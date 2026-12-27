@@ -37,7 +37,7 @@ const TITLES: Record<CredentialConnectPlatform, string> = {
 };
 
 const INPUT_CLASS =
-  'mt-1.5 w-full min-h-[44px] sm:min-h-[40px] rounded-xl border border-slate-200 bg-white px-3.5 text-xs text-slate-800 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/15';
+  'mt-1.5 w-full h-[44px] sm:h-[40px] rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs leading-normal text-slate-800 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/15';
 
 export function MarketplaceConnectModal({
   open,
