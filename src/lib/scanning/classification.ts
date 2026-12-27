@@ -30,6 +30,8 @@ export interface ScanMeta {
   outputTokens: number;
   latencyMs: number;
   catalogMatched: boolean;
+  priceSource?: string;
+  isEnRefPrice?: boolean;
 }
 
 export interface CandidatePrinting {
@@ -59,6 +61,7 @@ export interface GeminiCardScanResult {
   setName: string | null;
   setCode: string | null;
   collectorNumber: string | null;
+  cardNumberNumerator?: string | null;
   printedSetCode?: string | null;
   printedCardNumber?: string | null;
   printedCopyrightYear?: string | null;
@@ -74,6 +77,8 @@ export interface GeminiCardScanResult {
   imageQuality: string;
   confidence: number;
   marketPrice?: number | null;
+  isEnRefPrice?: boolean;
+  marketQuote?: {is_en_ref?: boolean} | null;
   candidatePrintings?: CandidatePrinting[];
   identifiersRead: ScanIdentifiersRead;
   diagnosticReason: string;

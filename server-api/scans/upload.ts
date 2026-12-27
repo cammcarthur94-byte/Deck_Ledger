@@ -3,12 +3,15 @@ import {consumeOrgScanQuota, refundOrgScanQuota} from '../../src/lib/billing/ser
 import {GeminiScannerError, runCardScan} from '../../src/lib/gemini/server';
 import {getServiceSupabase} from '../../src/lib/marketplaces/serverClient';
 import {reportError} from '../../src/lib/observability/reportError';
+import {convertAmount} from '../../src/lib/currency';
 import {resolveMarketPriceQuote} from '../../src/lib/pricing/router';
 import {
   evaluateCatalogCrossCheck,
+  extractCardNumberNumerator,
   findCandidatePrintingsByName,
   verifyCardAgainstCatalog,
 } from '../../src/lib/scanning/catalogVerifier';
+import {resolveFinishLock} from '../../src/lib/scanning/foil-detection';
 import {
   upsertInMemoryBatchScanItem,
   validatePairingCredential,
@@ -262,31 +265,95 @@ export default async function handler(req: Request, res: Response) {
     }
 
     // 5. Strict catalog cross-verification + free pricing lookup
-    const [priceRes, catalogVerification] = await Promise.all([
-      resolveMarketPriceQuote(
-        {
-          game: aiResult.game,
-          setCode: aiResult.setCode,
-          setName: aiResult.setName,
-          cardNumber: aiResult.collectorNumber,
-          cardName: aiResult.cardName,
-          language: aiResult.language,
-          finish: aiResult.finish,
-        },
-        {supabase},
-      ),
-      verifyCardAgainstCatalog({
+    const catalogVerification = await verifyCardAgainstCatalog({
+      game: aiResult.game,
+      setCode: aiResult.setCode,
+      collectorNumber: aiResult.collectorNumber,
+      cardName: aiResult.cardName,
+      setName: aiResult.setName,
+      rarity: aiResult.rarity,
+      language: aiResult.language,
+    });
+
+    if (catalogVerification.matched && catalogVerification.record) {
+      const rec = catalogVerification.record;
+      const finishLock = resolveFinishLock({
+        game: rec.game || aiResult.game,
+        rarity: rec.rarity ?? aiResult.rarity,
+        cardName: rec.cardName || aiResult.cardName,
+        rawFinish: aiResult.finish,
+        imageQuality: aiResult.imageQuality,
+        catalogFinishes: rec.allowedFinishes ?? validation.data.catalogFinishes,
+      });
+      aiResult = {
+        ...aiResult,
+        game: rec.game || aiResult.game,
+        cardName: rec.cardName || aiResult.cardName,
+        setCode: rec.setCode || aiResult.setCode,
+        setName: rec.setName || aiResult.setName,
+        collectorNumber: rec.collectorNumber || aiResult.collectorNumber,
+        rarity: rec.rarity ?? aiResult.rarity,
+        year: rec.year ?? aiResult.year,
+        language: rec.language ?? aiResult.language,
+        finish: finishLock.finish,
+        allowedFinishes: finishLock.allowedFinishes,
+        autoLocked: finishLock.autoLocked,
+        needsFinishReview: finishLock.needsFinishReview,
+        marketPrice: rec.marketPrice ?? aiResult.marketPrice,
+      };
+      console.info('[DeckLedger:CatalogMatch]', {
+        route: 'api/scans/upload',
+        scanItemId,
+        source: catalogVerification.source,
         game: aiResult.game,
-        setCode: aiResult.setCode,
-        collectorNumber: aiResult.collectorNumber,
-        cardName: aiResult.cardName,
-        setName: aiResult.setName,
+        name: aiResult.cardName,
+        set_code: aiResult.setCode,
+        set_name: aiResult.setName,
+        collector_number: aiResult.collectorNumber,
         rarity: aiResult.rarity,
         language: aiResult.language,
-      }),
-    ]);
+        finish: aiResult.finish,
+      });
+    } else {
+      console.info('[DeckLedger:CatalogMiss]', {
+        route: 'api/scans/upload',
+        scanItemId,
+        game: aiResult.game,
+        name: aiResult.cardName,
+        set_code: aiResult.setCode,
+        collector_number: aiResult.collectorNumber,
+        mismatchReason: catalogVerification.mismatchReason,
+      });
+    }
+
+    const priceRes = await resolveMarketPriceQuote(
+      {
+        game: aiResult.game,
+        setCode: aiResult.setCode,
+        setName: aiResult.setName,
+        cardNumber: aiResult.collectorNumber,
+        cardName: aiResult.cardName,
+        language: aiResult.language,
+        finish: aiResult.finish,
+      },
+      {supabase, allowEnglishRefFallback: true},
+    );
 
     const hasMatchedCatalog = Boolean(priceRes.quote && priceRes.quote.amount_raw > 0);
+    const resolvedUsdPrice = (() => {
+      if (priceRes.quote && priceRes.quote.amount_raw > 0) {
+        if (priceRes.quote.currency_raw === 'USD') return priceRes.quote.amount_raw;
+        if (priceRes.quote.currency_raw === 'EUR' || priceRes.quote.currency_raw === 'CAD') {
+          return (
+            convertAmount(priceRes.quote.amount_raw, priceRes.quote.currency_raw, 'USD') ??
+            priceRes.quote.amount_raw
+          );
+        }
+        return Math.round(priceRes.quote.amount_raw * 1.27 * 100) / 100;
+      }
+      return aiResult.marketPrice ?? 0;
+    })();
+
     console.info('[DeckLedger:ScanPricing]', {
       route: 'api/scans/upload',
       scanItemId,
@@ -294,10 +361,14 @@ export default async function handler(req: Request, res: Response) {
       name: aiResult.cardName,
       set_code: aiResult.setCode,
       collector_number: aiResult.collectorNumber,
+      numerator: extractCardNumberNumerator(aiResult.collectorNumber),
       finish: aiResult.finish,
+      language: aiResult.language,
       source: priceRes.quote?.source ?? null,
+      is_en_ref: priceRes.quote?.is_en_ref ?? false,
       amount_raw: priceRes.quote?.amount_raw ?? null,
       currency_raw: priceRes.quote?.currency_raw ?? null,
+      resolved_usd: resolvedUsdPrice,
       missing_reason: priceRes.missing_reason ?? null,
     });
     const shouldLookupCandidates =
@@ -344,10 +415,7 @@ export default async function handler(req: Request, res: Response) {
       card_number: aiResult.collectorNumber ?? '',
       condition: aiResult.conditionEstimate || 'NM',
       confidence: aiResult.confidence,
-      estimated_price:
-        finalStatus === 'matched'
-          ? (priceRes.quote?.amount_raw ?? aiResult.marketPrice ?? 0)
-          : 0,
+      estimated_price: resolvedUsdPrice,
       status: finalStatus,
       diagnostic_reason: diagnosticReason,
       raw_ai_payload: {
@@ -356,6 +424,7 @@ export default async function handler(req: Request, res: Response) {
         rarity: aiResult.rarity,
         year: aiResult.year,
         setCode: aiResult.setCode,
+        card_number_numerator: extractCardNumberNumerator(aiResult.collectorNumber),
         printedSetCode: aiResult.printedSetCode ?? null,
         printedCardNumber: aiResult.printedCardNumber ?? null,
         printedCopyrightYear: aiResult.printedCopyrightYear ?? null,
@@ -363,7 +432,7 @@ export default async function handler(req: Request, res: Response) {
         twoSided: Boolean(validation.data.backImage),
         language: aiResult.language,
         languageConfidence: aiResult.languageConfidence,
-        marketQuote: finalStatus === 'matched' ? priceRes.quote : null,
+        marketQuote: priceRes.quote ?? null,
         candidatePrintings: crossCheck.candidatePrintings,
         diagnosticReason,
       },

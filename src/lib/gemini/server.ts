@@ -117,10 +117,11 @@ export type GeminiPassInvoker = (
 export const CARD_SCAN_PASS1_INSTRUCTION = [
   'You are a fast, exact trading card & sports card identifier reader.',
   'Read the single stitched contact sheet (badges: FULL, TL, TR, BL, BR, MID-R, BOTTOM) or labeled crops.',
+  'Anchor strictly on the printed metadata block (bottom-left/bottom-right collector number XXX/YYY, set code/symbol, regulation mark, copyright line) rather than guessing from artwork alone.',
   'Classify game from frame layout & copyright before title (MTG Universes Beyond = "Magic: The Gathering").',
   'Supported games: Pokémon, Magic: The Gathering, Yu-Gi-Oh!, Disney Lorcana, One Piece, Riftbound, Dragon Ball Super, Star Wars: Unlimited, Union Arena, Gundam, Naruto, Flesh and Blood, Digimon, Sports Cards.',
-  'Extract: game (or null if uncertain), cardName, printed_set_code, printed_card_number, printed_copyright_year, setCode, collectorNumber, rarity, year, finish (normal|holo|reverse_holo|etched|unknown), language (EN|JP|KR|ZH-CN|ZH-TW|FR|DE|ES|IT|PT|OTHER|UNKNOWN), languageConfidence (0-100), conditionEstimate, imageQuality (good|glare|blur|tilt), confidence (0-100 or 0-1).',
-  'For language: read the printed card text, card title, and rules/attack descriptions—do NOT rely on the game logo, which often stays in English on Japanese or European cards. Return "UNKNOWN" if text is unreadable.',
+  'Extract: game (or null if uncertain), cardName, printed_set_code, printed_card_number (preserve exact slash e.g. "232/091"), printed_copyright_year, setCode, collectorNumber, rarity, year, finish (normal|holo|reverse_holo|etched|unknown), language (EN|JP|KR|ZH-CN|ZH-TW|FR|DE|ES|IT|PT|OTHER|UNKNOWN), languageConfidence (0-100), conditionEstimate, imageQuality (good|glare|blur|tilt), confidence (0-100 or 0-1).',
+  'For language: default to "EN" unless non-Latin script (Japanese kanji/hiragana/katakana, Korean hangul, Chinese hanzi) or explicit non-English rules/title text is clearly printed on the card. Never infer "JP" just because a set name or art style is recognized. Return "UNKNOWN" only if text is unreadable.',
   'Transcribe only characters you can clearly read. If any character in the set code or collector number is obscured by blur or glare, return null rather than guessing.',
   'Keep JSON lean: omit verbose diagnosticReason (use "") whenever confidence >= 85 and imageQuality is "good".',
 ].join('\n');
@@ -220,13 +221,13 @@ export const CARD_SCAN_SYSTEM_INSTRUCTION = [
   '- Sports Cards: Read player name, brand/set, year, card number, parallel/refractor/serial numbering cues (e.g. /99), and finish (normal, holo, etched).',
   '',
   'STEP 3 — STRICT LANGUAGE & SCRIPT DETECTION:',
-  '- Determine language strictly from the printed card title, rules text, and attack/ability descriptions (ignore the English game logo).',
+  '- Default to "EN" unless non-Latin script or explicit non-English text is clearly printed in the card title, rules text, or attack/ability descriptions (ignore the English game logo). Never infer "JP" from artwork style or set name alone.',
   '- Non-Latin script cues: Japanese kanji/hiragana/katakana → "JP"; Korean hangul → "KR"; Simplified Chinese hanzi → "ZH-CN"; Traditional Chinese hanzi → "ZH-TW".',
   '- European accented keyword cues: French (é/è/ê/à, "Évolution", "Faiblesse") → "FR"; German (ä/ö/ü/ß, "Entwicklung", "Schwäche") → "DE"; Spanish (á/é/í/ó/ú/ñ, "Evolución", "Debilidad") → "ES"; Italian ("Evoluzione", "Debolezza") → "IT"; Portuguese (ã/õ/ç, "Evolução", "Fraqueza") → "PT".',
   '- Output canonical code (EN, JP, KR, ZH-CN, ZH-TW, FR, DE, ES, IT, PT, OTHER, UNKNOWN) and languageConfidence (0-100). If text is too blurry/glared to read, return "UNKNOWN".',
   '',
   'STEP 4 — LITERAL-FIRST TRANSCRIPTION, STRICT HONESTY & FINISH SAFETY:',
-  '- Transcribe printed_set_code, printed_card_number, and printed_copyright_year as literal strings BEFORE normalized setCode and collectorNumber.',
+  '- Transcribe printed_set_code, printed_card_number (preserve exact XXX/YYY format, e.g. "232/091", never strip the slash), and printed_copyright_year as literal strings BEFORE normalized setCode and collectorNumber.',
   '- Transcribe only characters you can clearly read. If any character in the set code or collector number is obscured by blur or glare, return null rather than guessing.',
   '- Record exact observations in identifiersRead: setSymbolDescription, setCodeLocation, rarityIndicatorDescription, copyrightLine, foilCueDescription.',
   '- If ANY indicator (year, rarity, setCode, collectorNumber, or foil cue) is obscured by glare, sleeve reflection, or blur in the close-up regions, return null for that field (and "unknown" for finish) and explain briefly in diagnosticReason. Never fabricate a year, rarity, or finish.',
@@ -499,13 +500,16 @@ export function postProcessGeminiScanResult(
   const finishResolution = resolveFinishLock({
     game,
     rarity: resolvedRarity,
+    cardName: matchedRecord?.cardName || raw.cardName || raw.player || null,
     rawFinish: raw.finish,
     imageQuality: raw.imageQuality,
     catalogFinishes: mergedCatalogFinishes,
   });
 
   const confidence = normalizeConfidenceValue(raw.confidence);
-  const normalizedLang = normalizeLanguage(raw.language);
+  const normalizedLang = matchedRecord?.language
+    ? normalizeLanguage(matchedRecord.language)
+    : normalizeLanguage(raw.language);
   const rawLangConf = raw.languageConfidence;
   const languageConfidence =
     typeof rawLangConf === 'number' && Number.isFinite(rawLangConf)

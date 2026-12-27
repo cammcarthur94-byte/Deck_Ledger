@@ -145,6 +145,7 @@ export async function resolveMarketPriceQuote(
     supabase?: SupabaseClient | null;
     fetchImpl?: PricingFetchFn;
     nowMs?: number;
+    allowEnglishRefFallback?: boolean;
   } = {},
 ): Promise<PriceResolutionResult> {
   const nowMs = deps.nowMs ?? Date.now();
@@ -209,6 +210,34 @@ export async function resolveMarketPriceQuote(
   // 3. Fallback to TCGCSV in card_catalog_cache (English only)
   if (!fresh) {
     fresh = await lookupTcgcsvCacheQuote(input, supabase, nowMs);
+  }
+
+  // 3b. Optional English-counterpart fallback for JP/non-EN cards
+  if (!fresh && lang !== 'en' && deps.allowEnglishRefFallback) {
+    const enInput: PriceLookupInput = {...input, language: 'EN'};
+    let enQuote: MarketPriceQuote | null = null;
+    if (gameSlug === 'mtg') {
+      enQuote = await fetchScryfallQuote(enInput, fetchImpl, nowMs);
+    } else if (gameSlug === 'yugioh') {
+      enQuote = await fetchYgoprodeckQuote(enInput, fetchImpl, nowMs);
+    } else if (gameSlug === 'pokemon') {
+      enQuote = await fetchTcgdexQuote(enInput, fetchImpl, nowMs);
+    } else if (gameSlug === 'lorcana') {
+      enQuote = await fetchLorcastQuote(enInput, fetchImpl, nowMs);
+    } else if (gameSlug === 'swu') {
+      enQuote = await fetchSwuDbQuote(enInput, fetchImpl, nowMs);
+    }
+    if (!enQuote) {
+      enQuote = await lookupTcgcsvCacheQuote(enInput, supabase, nowMs);
+    }
+    if (enQuote && enQuote.amount_raw > 0) {
+      fresh = {
+        ...enQuote,
+        card_key: cardKey,
+        confidence: enQuote.confidence === 'high' ? 'medium' : enQuote.confidence,
+        is_en_ref: true,
+      };
+    }
   }
 
   if (fresh && fresh.amount_raw > 0) {

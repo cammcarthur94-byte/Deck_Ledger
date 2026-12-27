@@ -1,6 +1,6 @@
 import {createClient, type SupabaseClient} from '@supabase/supabase-js';
 import type {CandidatePrinting} from '@/src/lib/scanning/classification';
-import type {NormalizedFinish} from '@/src/lib/scanning/foil-detection';
+import {getAllowedFinishes, type NormalizedFinish} from '@/src/lib/scanning/foil-detection';
 import {normalizeLanguage} from '@/src/lib/scanning/language';
 
 export const CATALOG_METADATA_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
@@ -41,7 +41,7 @@ export type CatalogMismatchReason =
 
 export interface CatalogVerificationResult {
   matched: boolean;
-  source: 'supabase_cache' | 'local_catalog' | 'custom_lookup' | 'none';
+  source: 'supabase_cache' | 'local_catalog' | 'live_catalog' | 'custom_lookup' | 'none';
   record: CatalogCardRecord | null;
   mismatchReason: CatalogMismatchReason | null;
   priceStale: boolean;
@@ -152,6 +152,71 @@ export const LOCAL_REFERENCE_CATALOG: CatalogCardRecord[] = [
     allowedFinishes: ['holo'],
   },
 ];
+
+export function extractCardNumberNumerator(raw: string | null | undefined): string | null {
+  const trimmed = (raw ?? '').trim().replace(/^#/, '');
+  if (!trimmed) return null;
+  const slashIdx = trimmed.indexOf('/');
+  const part = slashIdx > 0 ? trimmed.slice(0, slashIdx).trim() : trimmed;
+  return part || null;
+}
+
+const POKEMON_PRINTED_TO_TCGDEX_SET: Record<string, string> = {
+  SVI: 'sv01',
+  SV1: 'sv01',
+  PAL: 'sv02',
+  SV2: 'sv02',
+  OBF: 'sv03',
+  SV3: 'sv03',
+  MEW: 'sv03.5',
+  SV3PT5: 'sv03.5',
+  PAR: 'sv04',
+  SV4: 'sv04',
+  PAF: 'sv04.5',
+  SV4PT5: 'sv04.5',
+  TEF: 'sv05',
+  SV5: 'sv05',
+  TWM: 'sv06',
+  SV6: 'sv06',
+  SFA: 'sv06.5',
+  SV6PT5: 'sv06.5',
+  SCR: 'sv07',
+  SV7: 'sv07',
+  SSP: 'sv08',
+  SV8: 'sv08',
+  PRE: 'sv08.5',
+  SV8PT5: 'sv08.5',
+  JTG: 'sv09',
+  SV9: 'sv09',
+  DRI: 'sv10',
+  SV10: 'sv10',
+  SVP: 'svp',
+  PRSV: 'svp',
+  CRZ: 'swsh12.5',
+  SIT: 'swsh12',
+  LOR: 'swsh11',
+  ASR: 'swsh10',
+  BRS: 'swsh9',
+  FST: 'swsh8',
+  CEL: 'cel25',
+  EVS: 'swsh7',
+  CRE: 'swsh6',
+  BST: 'swsh5',
+  VIV: 'swsh4',
+  CPA: 'swsh3.5',
+  DAA: 'swsh3',
+  RCL: 'swsh2',
+  SSH: 'swsh1',
+};
+
+export function resolvePokemonTcgdexSetId(rawSetCode: string | null | undefined): string | null {
+  const cleaned = normalizeCodeToken(rawSetCode);
+  if (!cleaned) return null;
+  if (POKEMON_PRINTED_TO_TCGDEX_SET[cleaned]) {
+    return POKEMON_PRINTED_TO_TCGDEX_SET[cleaned];
+  }
+  return cleaned.toLowerCase();
+}
 
 export function normalizeCodeToken(raw: string | null | undefined): string {
   return (raw ?? '')
@@ -433,6 +498,114 @@ async function lookupSupabaseCatalogCache(
   }
 }
 
+async function lookupLiveFreeCatalog(
+  query: CatalogLookupQuery,
+  nowMs: number,
+): Promise<CatalogCardRecord | null> {
+  if (typeof fetch !== 'function') return null;
+  const game = normalizeGameToken(query.game);
+  const rawSet = query.setCode?.trim();
+  const numerator = extractCardNumberNumerator(query.collectorNumber);
+  if (!rawSet || !numerator) return null;
+
+  const nowIso = new Date(nowMs).toISOString();
+  const fetchJson = async (url: string): Promise<Record<string, unknown> | null> => {
+    try {
+      const res = await fetch(url, {
+        signal: AbortSignal.timeout(3500),
+        headers: {Accept: 'application/json'},
+      });
+      if (!res.ok) return null;
+      return (await res.json()) as Record<string, unknown>;
+    } catch {
+      return null;
+    }
+  };
+
+  if (game.includes('pokemon')) {
+    const tcgdexSet = resolvePokemonTcgdexSetId(rawSet);
+    if (!tcgdexSet) return null;
+    const unpadded = numerator.replace(/^0+(?=\d)/, '');
+    const candidates = unpadded !== numerator ? [numerator, unpadded] : [numerator];
+    const reqLang = normalizeLanguage(query.language);
+    const langs = reqLang === 'JP' ? ['ja', 'en'] : ['en'];
+
+    for (const langSlug of langs) {
+      for (const numCandidate of candidates) {
+        const data = await fetchJson(
+          `https://api.tcgdex.net/v2/${langSlug}/cards/${encodeURIComponent(tcgdexSet)}-${encodeURIComponent(numCandidate)}`,
+        );
+        if (!data || typeof data.name !== 'string') continue;
+        const setObj = (data.set as Record<string, unknown> | undefined) ?? {};
+        const cardCountObj = (setObj.cardCount as Record<string, unknown> | undefined) ?? {};
+        const officialCount =
+          typeof cardCountObj.official === 'number' ? cardCountObj.official : null;
+        const localId = typeof data.localId === 'string' ? data.localId : numCandidate;
+        const formattedNumber =
+          officialCount && !localId.includes('/')
+            ? `${localId}/${String(officialCount).padStart(3, '0')}`
+            : (query.collectorNumber?.trim() || localId);
+        const releaseDate =
+          typeof setObj.releaseDate === 'string' ? setObj.releaseDate : null;
+        const yearMatch = releaseDate?.match(/^(\d{4})/);
+        return {
+          game: 'Pokémon',
+          setCode: rawSet.toUpperCase(),
+          setName: typeof setObj.name === 'string' ? setObj.name : rawSet.toUpperCase(),
+          collectorNumber: formattedNumber,
+          cardName: data.name,
+          rarity: typeof data.rarity === 'string' ? data.rarity : 'Unknown',
+          year: yearMatch ? Number(yearMatch[1]) : null,
+          allowedFinishes: getAllowedFinishes({
+            game: 'Pokémon',
+            rarity: typeof data.rarity === 'string' ? data.rarity : null,
+            cardName: data.name,
+          }),
+          language: langSlug === 'ja' ? 'JP' : 'EN',
+          marketPrice: null,
+          metadataUpdatedAt: nowIso,
+          priceUpdatedAt: nowIso,
+        };
+      }
+    }
+    return null;
+  }
+
+  if (game.includes('magic')) {
+    const data = await fetchJson(
+      `https://api.scryfall.com/cards/${encodeURIComponent(rawSet.toLowerCase())}/${encodeURIComponent(numerator)}`,
+    );
+    if (!data || typeof data.name !== 'string') return null;
+    const releasedAt = typeof data.released_at === 'string' ? data.released_at : null;
+    const yearMatch = releasedAt?.match(/^(\d{4})/);
+    const finishes = Array.isArray(data.finishes)
+      ? data.finishes.filter((f): f is string => typeof f === 'string')
+      : [];
+    const normalizedFinishes = finishes
+      .map((f) => (f === 'foil' ? 'holo' : f === 'etched' ? 'etched' : 'normal'))
+      .filter((f): f is 'normal' | 'holo' | 'etched' =>
+        f === 'normal' || f === 'holo' || f === 'etched',
+      );
+    return {
+      game: 'Magic: The Gathering',
+      setCode: typeof data.set === 'string' ? data.set.toUpperCase() : rawSet.toUpperCase(),
+      setName: typeof data.set_name === 'string' ? data.set_name : rawSet.toUpperCase(),
+      collectorNumber:
+        typeof data.collector_number === 'string' ? data.collector_number : numerator,
+      cardName: data.name,
+      rarity: typeof data.rarity === 'string' ? data.rarity : 'Unknown',
+      year: yearMatch ? Number(yearMatch[1]) : null,
+      allowedFinishes: normalizedFinishes.length > 0 ? normalizedFinishes : ['normal', 'holo'],
+      language: typeof data.lang === 'string' ? normalizeLanguage(data.lang) : 'EN',
+      marketPrice: null,
+      metadataUpdatedAt: nowIso,
+      priceUpdatedAt: nowIso,
+    };
+  }
+
+  return null;
+}
+
 export async function verifyCardAgainstCatalog(
   query: CatalogLookupQuery,
   options?: {
@@ -482,6 +655,12 @@ export async function verifyCardAgainstCatalog(
       if (local) {
         record = local;
         source = 'local_catalog';
+      } else {
+        const live = await lookupLiveFreeCatalog(query, nowMs);
+        if (live) {
+          record = live;
+          source = 'live_catalog';
+        }
       }
     }
   }
@@ -496,7 +675,7 @@ export async function verifyCardAgainstCatalog(
     };
   }
 
-  if (!isSetNameCompatible(query.setName, record.setName)) {
+  if (source !== 'live_catalog' && !isSetNameCompatible(query.setName, record.setName)) {
     return {
       matched: false,
       source,

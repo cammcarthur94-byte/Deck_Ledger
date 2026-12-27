@@ -71,6 +71,7 @@ export function normalizeFinish(raw: string | null | undefined): NormalizedFinis
 export function getAllowedFinishes(params: {
   game: string;
   rarity?: string | null;
+  cardName?: string | null;
   catalogFinishes?: string[] | null;
 }): NormalizedFinish[] {
   // 1. Catalog match takes precedence when provided
@@ -92,8 +93,10 @@ export function getAllowedFinishes(params: {
 
   const game = params.game.trim();
   const rarity = (params.rarity ?? '').trim().toLowerCase();
+  const cardName = (params.cardName ?? '').trim();
 
   if (game === 'Pokémon') {
+    const isFoilSuffixCard = /\b(ex|EX|GX|V|VMAX|VSTAR|BREAK)\b/.test(cardName);
     if (rarity.includes('illustration rare') && !rarity.includes('special')) {
       return ['holo'];
     }
@@ -112,9 +115,9 @@ export function getAllowedFinishes(params: {
       rarity.includes('ultra rare') ||
       rarity.includes('vmax') ||
       rarity.includes('vstar') ||
-      rarity.includes('ex') ||
-      rarity.includes('gx') ||
-      rarity.includes('promo')
+      /\b(ex|gx|v)\b/i.test(rarity) ||
+      rarity.includes('promo') ||
+      isFoilSuffixCard
     ) {
       return ['holo'];
     }
@@ -197,6 +200,7 @@ export interface FinishLockResult {
 export function resolveFinishLock(params: {
   game: string;
   rarity?: string | null;
+  cardName?: string | null;
   rawFinish?: string | null;
   imageQuality?: string | null;
   catalogFinishes?: string[] | null;
@@ -204,6 +208,7 @@ export function resolveFinishLock(params: {
   const allowedFinishes = getAllowedFinishes({
     game: params.game,
     rarity: params.rarity,
+    cardName: params.cardName,
     catalogFinishes: params.catalogFinishes,
   });
 
@@ -225,6 +230,20 @@ export function resolveFinishLock(params: {
     quality.includes('blur') ||
     quality.includes('poor') ||
     quality.includes('low');
+
+  // Rarity-to-finish sanity check: guaranteed foil rarities cannot default to normal
+  if (normalized === 'normal' && !allowedFinishes.includes('normal')) {
+    const upgradedFinish: NormalizedFinish = allowedFinishes.includes('holo')
+      ? 'holo'
+      : allowedFinishes[0];
+    return {
+      finish: upgradedFinish,
+      allowedFinishes,
+      autoLocked: false,
+      needsFinishReview: false,
+      reason: `Auto-upgraded from normal to ${upgradedFinish} based on foil-only rarity (${params.rarity || params.cardName || 'card'}).`,
+    };
+  }
 
   if (normalized === 'unknown' || !allowedFinishes.includes(normalized) || hasGlareOrBlur) {
     return {

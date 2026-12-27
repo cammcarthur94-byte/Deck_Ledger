@@ -761,22 +761,23 @@ export default function App() {
     return alloc.slotCode;
   };
 
-  const handleCreateLocation = async (payload: {
+  const handleCreateLocationWithId = async (payload: {
     name: string;
     prefix: string;
     zone: string;
     maxCapacity: number;
     nextPrefix: string | null;
-  }) => {
+  }): Promise<string | undefined> => {
     if (!workspace) {
-      return;
+      return undefined;
     }
     const now = new Date().toISOString();
+    const newId = crypto.randomUUID();
     await persistWorkspaceDiff(workspace.organization.id, {
       storageLocations: {
         upserts: [
           {
-            id: crypto.randomUUID(),
+            id: newId,
             org_id: workspace.organization.id,
             name: payload.name,
             prefix: payload.prefix,
@@ -792,6 +793,17 @@ export default function App() {
       },
     });
     await reloadCurrentOrg();
+    return newId;
+  };
+
+  const handleCreateLocation = async (payload: {
+    name: string;
+    prefix: string;
+    zone: string;
+    maxCapacity: number;
+    nextPrefix: string | null;
+  }): Promise<void> => {
+    await handleCreateLocationWithId(payload);
   };
 
   const handleUpdateLocation = async (location: StorageLocation) => {
@@ -2840,7 +2852,8 @@ export default function App() {
       const alloc = targetLocId ? await allocateLocationSlot(orgId, targetLocId) : null;
       const res = entry.result;
       const skuBase = (res.setCode || res.game.slice(0, 3)).toUpperCase().replace(/[^A-Z0-9]/g, '');
-      const cardNum = (res.collectorNumber || entry.id.slice(0, 4)).replace(/[^A-Za-z0-9]/g, '');
+      const rawCardNum = (res.cardNumberNumerator || res.collectorNumber?.split('/')[0] || entry.id.slice(0, 4)).trim();
+      const cardNum = rawCardNum.replace(/[^A-Za-z0-9-]/g, '');
       const newInvId = crypto.randomUUID();
       const resolvedMarket =
         typeof res.marketPrice === 'number' && res.marketPrice > 0 ? res.marketPrice : null;
@@ -3171,6 +3184,8 @@ export default function App() {
                       onCloseSession={handleCloseScanningSession}
                       onReopenSession={handleReopenScanningSession}
                       onViewHistory={() => updateHubTab('history')}
+                      onViewInventory={() => navigateToView('inventory')}
+                      onCreateLocation={handleCreateLocationWithId}
                       onSaveScanItems={handleSaveScanItems}
                       onDeleteScanItem={handleDeleteScanItem}
                       onCommitScanQueue={handleCommitScanQueue}

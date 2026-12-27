@@ -31,6 +31,7 @@ export interface MarketPriceQuote {
   fetched_at: string; // ISO timestamp
   expires_at: string; // fetched_at + 24h
   is_stale?: boolean;
+  is_en_ref?: boolean;
 }
 
 export interface PriceLookupInput {

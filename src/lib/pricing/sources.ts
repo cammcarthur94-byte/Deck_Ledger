@@ -1,5 +1,9 @@
 import type {SupabaseClient} from '@supabase/supabase-js';
 import {
+  extractCardNumberNumerator,
+  resolvePokemonTcgdexSetId,
+} from '@/src/lib/scanning/catalogVerifier';
+import {
   buildCardKey,
   normalizeFinishSlug,
   normalizeLangSlug,
@@ -237,14 +241,21 @@ export async function fetchTcgdexQuote(
   const tcgdexLang = TCGDEX_LANG_MAP[lang];
   if (!tcgdexLang) return null;
 
-  const setCode = input.setCode?.trim().toLowerCase();
-  const num = input.cardNumber?.trim().replace(/^#/, '').split('/')[0];
-  if (!setCode || !num) return null;
+  const setCode = resolvePokemonTcgdexSetId(input.setCode);
+  const rawNum = extractCardNumberNumerator(input.cardNumber);
+  if (!setCode || !rawNum) return null;
 
-  const data = await fetchJsonSafe(
-    `https://api.tcgdex.net/v2/${tcgdexLang}/cards/${encodeURIComponent(setCode)}-${encodeURIComponent(num)}`,
-    fetchImpl,
-  );
+  const unpadded = rawNum.replace(/^0+(?=\d)/, '');
+  const numCandidates = unpadded !== rawNum ? [rawNum, unpadded] : [rawNum];
+
+  let data: Record<string, unknown> | null = null;
+  for (const num of numCandidates) {
+    data = await fetchJsonSafe(
+      `https://api.tcgdex.net/v2/${tcgdexLang}/cards/${encodeURIComponent(setCode)}-${encodeURIComponent(num)}`,
+      fetchImpl,
+    );
+    if (data) break;
+  }
   if (!data) return null;
 
   const pricing = (data.pricing as Record<string, unknown> | undefined) ?? {};

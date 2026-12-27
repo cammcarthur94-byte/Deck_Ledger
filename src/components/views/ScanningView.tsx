@@ -382,6 +382,10 @@ function scanItemToQueueItem(item: ScanItem): ScanQueueItem {
       setName: item.set_name || null,
       setCode: typeof raw.setCode === 'string' ? raw.setCode : null,
       collectorNumber: item.card_number || null,
+      cardNumberNumerator:
+        typeof raw.card_number_numerator === 'string'
+          ? raw.card_number_numerator
+          : item.card_number?.split('/')[0] || null,
       rarity: typeof raw.rarity === 'string' ? raw.rarity : null,
       year: typeof raw.year === 'number' ? raw.year : null,
       language: normalizeLanguage(typeof raw.language === 'string' ? raw.language : 'EN'),
@@ -393,6 +397,9 @@ function scanItemToQueueItem(item: ScanItem): ScanQueueItem {
       needsFinishReview: item.status === 'manual_review' || finishRaw === 'unknown',
       conditionEstimate: item.condition || 'NM',
       marketPrice: item.estimated_price > 0 ? item.estimated_price : null,
+      isEnRefPrice: Boolean(
+        (raw.marketQuote as {is_en_ref?: boolean} | undefined)?.is_en_ref,
+      ),
       confidence: confUnit,
       imageQuality: 'good',
       identifiersRead: {
@@ -432,6 +439,14 @@ interface ScanningViewProps {
   onCloseSession?: (sessionId: string, reason: ScanSessionCloseReason) => Promise<void>;
   onReopenSession?: (sessionId: string) => Promise<void>;
   onViewHistory?: () => void;
+  onViewInventory?: () => void;
+  onCreateLocation?: (payload: {
+    name: string;
+    prefix: string;
+    zone: string;
+    maxCapacity: number;
+    nextPrefix: string | null;
+  }) => Promise<string | undefined>;
   onSaveScanItems?: (items: ScanItem[]) => Promise<void>;
   onDeleteScanItem?: (scanItemId: string) => Promise<void>;
   onCommitScanQueue: (items: ScanQueueItem[]) => Promise<void>;
@@ -461,6 +476,8 @@ export function ScanningView({
   onCloseSession,
   onReopenSession,
   onViewHistory,
+  onViewInventory,
+  onCreateLocation,
   onSaveScanItems,
   onDeleteScanItem,
   onCommitScanQueue,
@@ -524,6 +541,13 @@ export function ScanningView({
   const [scanError, setScanError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [committing, setCommitting] = useState(false);
+  const [commitModalOpen, setCommitModalOpen] = useState(false);
+  const [commitLocationId, setCommitLocationId] = useState('');
+  const [creatingLocationOpen, setCreatingLocationOpen] = useState(false);
+  const [newLocName, setNewLocName] = useState('');
+  const [newLocPrefix, setNewLocPrefix] = useState('');
+  const [newLocZone, setNewLocZone] = useState('Counter');
+  const [creatingLocationBusy, setCreatingLocationBusy] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -1021,6 +1045,11 @@ export function ScanningView({
             rarity: row.result.rarity,
             year: row.result.year,
             setCode: row.result.setCode,
+            card_number_numerator:
+              row.result.cardNumberNumerator ??
+              row.result.collectorNumber?.split('/')[0] ??
+              null,
+            marketQuote: row.result.marketQuote ?? null,
             language: row.result.language,
             languageConfidence: row.result.languageConfidence,
             destinationLocationId: row.destinationLocationId ?? null,
@@ -1384,20 +1413,55 @@ export function ScanningView({
     updateRow,
   ]);
 
-  const handleCommitSelected = async () => {
-    const selectedItems = queue.filter((q) => q.selected).map((q) => ({
+  const getCommitTargetRows = () => {
+    const checked = queue.filter((q) => q.selected);
+    if (checked.length > 0) {
+      return checked;
+    }
+    return queue.filter((q) => !isRowNeedsReview(q));
+  };
+
+  const openCommitModal = () => {
+    const targetRows = getCommitTargetRows();
+    if (targetRows.length === 0) {
+      pushToast({
+        tone: 'info',
+        title: 'No cards ready to add',
+        description: 'Confirm or check at least one card before adding to stock.',
+      });
+      return;
+    }
+    setCommitLocationId(defaultDestinationId || workspace.storageLocations[0]?.id || '');
+    setCreatingLocationOpen(false);
+    setCommitModalOpen(true);
+  };
+
+  const handleConfirmCommit = async () => {
+    const targetRows = getCommitTargetRows();
+    const targetIds = new Set(targetRows.map((r) => r.id));
+    const chosenLocId = commitLocationId || defaultDestinationId || null;
+    const selectedItems = targetRows.map((q) => ({
       ...q,
-      destinationLocationId: q.destinationLocationId || defaultDestinationId || null,
+      destinationLocationId: chosenLocId || q.destinationLocationId || null,
     }));
     if (selectedItems.length === 0) {
       return;
     }
-    const remainingAfter = queue.filter((q) => !q.selected);
+    const remainingAfter = queue.filter((q) => !targetIds.has(q.id));
+    const chosenLoc = workspace.storageLocations.find((l) => l.id === chosenLocId);
+    const locLabel = chosenLoc
+      ? `${chosenLoc.name} (${chosenLoc.prefix})`
+      : 'Unassigned Inventory';
+
     setCommitting(true);
     setScanError(null);
     try {
       await onCommitScanQueue(selectedItems);
       setQueue(remainingAfter);
+      setCommitModalOpen(false);
+      if (chosenLocId) {
+        setDefaultDestinationId(chosenLocId);
+      }
 
       if (activeSession && remainingAfter.length === 0) {
         if (onCloseSession) {
@@ -1406,23 +1470,41 @@ export function ScanningView({
         exitToHub();
         pushToast({
           tone: 'success',
-          title: 'All cards added — session completed and moved to Scan History.',
-          action: onViewHistory
+          title: `Added ${selectedItems.length} ${selectedItems.length === 1 ? 'card' : 'cards'} to ${locLabel}`,
+          description: 'Session completed and moved to Scan History.',
+          action: onViewInventory
             ? {
-                label: 'View History',
-                onClick: onViewHistory,
+                label: 'View Inventory',
+                onClick: onViewInventory,
               }
-            : undefined,
+            : onViewHistory
+              ? {
+                  label: 'View History',
+                  onClick: onViewHistory,
+                }
+              : undefined,
         });
       } else {
         pushToast({
           tone: 'success',
-          title: `Added ${selectedItems.length} ${selectedItems.length === 1 ? 'card' : 'cards'} to inventory`,
+          title: `Added ${selectedItems.length} ${selectedItems.length === 1 ? 'card' : 'cards'} to ${locLabel}`,
           description: `${remainingAfter.length} ${remainingAfter.length === 1 ? 'card' : 'cards'} remaining in session.`,
+          action: onViewInventory
+            ? {
+                label: 'View Inventory',
+                onClick: onViewInventory,
+              }
+            : undefined,
         });
       }
     } catch (err) {
-      setScanError(err instanceof Error ? err.message : 'Failed to add scanned cards');
+      const msg = err instanceof Error ? err.message : 'Failed to add scanned cards to inventory.';
+      setScanError(msg);
+      pushToast({
+        tone: 'error',
+        title: 'Could not add cards to stock',
+        description: msg,
+      });
     } finally {
       setCommitting(false);
     }
@@ -1499,6 +1581,8 @@ export function ScanningView({
   };
 
   const selectedCount = queue.filter((q) => q.selected).length;
+  const readyToCommitCount = queue.filter((q) => !isRowNeedsReview(q)).length;
+  const commitTargetCount = selectedCount > 0 ? selectedCount : readyToCommitCount;
 
   const scanKpis = useMemo(() => {
     const inQueue = queue.length;
@@ -2032,6 +2116,11 @@ export function ScanningView({
           rawUsd !== null
             ? (convertAmount(rawUsd, 'USD', currency, currencyCtx.fxRates, 0) ?? rawUsd)
             : null;
+        const isEnRef = Boolean(
+          row.result.isEnRefPrice ||
+            row.result.marketQuote?.is_en_ref ||
+            row.scanMeta?.isEnRefPrice,
+        );
         return (
           <div className="min-w-[130px]">
             <MarketPriceCell
@@ -2040,11 +2129,20 @@ export function ScanningView({
               usdFormatted={rawUsd !== null && currency !== 'USD' ? formatMoney(rawUsd, 'USD') : null}
               showUsdSubLabel={currency !== 'USD'}
               sourceTooltip={
-                row.scanMeta?.catalogMatched
-                  ? 'TCGCSV · Catalog verified'
-                  : 'Cache · Scan estimate'
+                isEnRef
+                  ? 'English counterpart market price reference (EN ref)'
+                  : row.scanMeta?.catalogMatched
+                    ? 'Catalog verified market price'
+                    : 'Free catalog market price'
               }
             />
+            {isEnRef && rawUsd !== null && (
+              <div className="mt-0.5 flex justify-end">
+                <span className="inline-flex rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+                  EN ref
+                </span>
+              </div>
+            )}
           </div>
         );
       },
@@ -2436,13 +2534,17 @@ export function ScanningView({
             </button>
             <button
               type="button"
-              disabled={committing || selectedCount === 0}
-              onClick={handleCommitSelected}
+              disabled={committing || commitTargetCount === 0}
+              onClick={openCommitModal}
               className="inline-flex min-h-[44px] sm:min-h-[40px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 whitespace-nowrap motion-safe:transition-colors"
             >
               <Check className="h-4 w-4" />
               <span>
-                {committing ? 'Adding...' : `Add Selected to Stock (${selectedCount})`}
+                {committing
+                  ? 'Adding...'
+                  : selectedCount > 0
+                    ? `Add Selected to Stock (${selectedCount})`
+                    : `Add Ready to Stock (${readyToCommitCount})`}
               </span>
             </button>
           </div>
@@ -2921,6 +3023,168 @@ export function ScanningView({
                 className="w-full min-h-[44px] rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 motion-safe:transition-colors"
               >
                 Keep Scanning
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Add to Stock Confirmation Modal */}
+      {commitModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-[2px]"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="commit-stock-title"
+          onClick={() => !committing && setCommitModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 id="commit-stock-title" className="text-base font-bold text-slate-900">
+                  Add {commitTargetCount} {commitTargetCount === 1 ? 'Card' : 'Cards'} to Stock
+                </h3>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  {selectedCount > 0
+                    ? 'Committing your checked cards to inventory.'
+                    : 'No rows checked — targeting all Ready to Confirm cards.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={committing}
+                onClick={() => setCommitModalOpen(false)}
+                aria-label="Close modal"
+                className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-semibold text-slate-700">
+                  Destination Inventory Location
+                </label>
+                {onCreateLocation && (
+                  <button
+                    type="button"
+                    onClick={() => setCreatingLocationOpen((prev) => !prev)}
+                    className="text-xs font-semibold text-emerald-700 hover:text-emerald-800"
+                  >
+                    {creatingLocationOpen ? 'Cancel New Location' : '+ Create Location'}
+                  </button>
+                )}
+              </div>
+              <PortalSelect
+                value={commitLocationId}
+                options={locationSelectOptions}
+                ariaLabel="Destination inventory location"
+                placeholder={
+                  locationSelectOptions.length > 0
+                    ? 'Select Inventory Location'
+                    : 'No locations created yet'
+                }
+                onChange={setCommitLocationId}
+                className="w-full"
+              />
+            </div>
+
+            {creatingLocationOpen && onCreateLocation && (
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-3.5 space-y-2.5">
+                <div className="text-xs font-semibold text-slate-800">
+                  New Inventory Location
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <input
+                    type="text"
+                    placeholder="Name (e.g. Singles Cabinet A)"
+                    value={newLocName}
+                    onChange={(e) => setNewLocName(e.target.value)}
+                    className="sm:col-span-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-emerald-500 focus:outline-none"
+                  />
+                  <input
+                    type="text"
+                    placeholder="Prefix (e.g. A)"
+                    value={newLocPrefix}
+                    onChange={(e) => setNewLocPrefix(e.target.value.toUpperCase())}
+                    className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-emerald-500 focus:outline-none"
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <input
+                    type="text"
+                    placeholder="Zone (e.g. Counter)"
+                    value={newLocZone}
+                    onChange={(e) => setNewLocZone(e.target.value)}
+                    className="flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-emerald-500 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    disabled={
+                      creatingLocationBusy || !newLocName.trim() || !newLocPrefix.trim()
+                    }
+                    onClick={async () => {
+                      setCreatingLocationBusy(true);
+                      try {
+                        const createdId = await onCreateLocation({
+                          name: newLocName.trim(),
+                          prefix: newLocPrefix.trim().toUpperCase(),
+                          zone: newLocZone.trim() || 'Counter',
+                          maxCapacity: 500,
+                          nextPrefix: null,
+                        });
+                        if (createdId) {
+                          setCommitLocationId(createdId);
+                          setDefaultDestinationId(createdId);
+                        }
+                        setNewLocName('');
+                        setNewLocPrefix('');
+                        setCreatingLocationOpen(false);
+                        pushToast({
+                          tone: 'success',
+                          title: `Created location ${newLocName.trim()}`,
+                        });
+                      } catch (locErr) {
+                        pushToast({
+                          tone: 'error',
+                          title: 'Could not create location',
+                          description:
+                            locErr instanceof Error ? locErr.message : 'Unexpected error',
+                        });
+                      } finally {
+                        setCreatingLocationBusy(false);
+                      }
+                    }}
+                    className="min-h-[36px] rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                  >
+                    {creatingLocationBusy ? 'Saving...' : 'Save Box'}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={committing}
+                onClick={() => setCommitModalOpen(false)}
+                className="min-h-[44px] rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={committing}
+                onClick={() => void handleConfirmCommit()}
+                className="min-h-[44px] rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+              >
+                {committing
+                  ? 'Adding to Stock...'
+                  : `Confirm & Add (${commitTargetCount})`}
               </button>
             </div>
           </div>

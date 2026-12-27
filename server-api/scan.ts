@@ -8,6 +8,11 @@ import {
 } from '../src/lib/marketplaces/serverClient';
 import {reportError} from '../src/lib/observability/reportError';
 import {resolveMarketPriceQuote} from '../src/lib/pricing/router';
+import {
+  extractCardNumberNumerator,
+  verifyCardAgainstCatalog,
+} from '../src/lib/scanning/catalogVerifier';
+import {resolveFinishLock} from '../src/lib/scanning/foil-detection';
 import {validateScanPayload} from '../src/lib/scanning/requestValidation';
 import {
   checkDuplicateScanInMemory,
@@ -119,7 +124,7 @@ export default async function handler(req: Request, res: Response) {
   }
 
   try {
-    const result = await withTimeout(
+    let result = await withTimeout(
       runCardScan({
         crops: validation.data.crops,
         isComposite: validation.data.isComposite,
@@ -130,8 +135,70 @@ export default async function handler(req: Request, res: Response) {
       'Card recognition timed out after 25s. Please try again.',
     );
 
+    const catalogVerification = await verifyCardAgainstCatalog({
+      game: result.game,
+      setCode: result.setCode,
+      collectorNumber: result.collectorNumber,
+      cardName: result.cardName,
+      setName: result.setName,
+      rarity: result.rarity,
+      language: result.language,
+    });
+    if (catalogVerification.matched && catalogVerification.record) {
+      const rec = catalogVerification.record;
+      const finishLock = resolveFinishLock({
+        game: rec.game || result.game,
+        rarity: rec.rarity ?? result.rarity,
+        cardName: rec.cardName || result.cardName,
+        rawFinish: result.finish,
+        imageQuality: result.imageQuality,
+        catalogFinishes: rec.allowedFinishes ?? validation.data.catalogFinishes,
+      });
+      result = {
+        ...result,
+        game: rec.game || result.game,
+        cardName: rec.cardName || result.cardName,
+        setCode: rec.setCode || result.setCode,
+        setName: rec.setName || result.setName,
+        collectorNumber: rec.collectorNumber || result.collectorNumber,
+        rarity: rec.rarity ?? result.rarity,
+        year: rec.year ?? result.year,
+        language: rec.language ?? result.language,
+        finish: finishLock.finish,
+        allowedFinishes: finishLock.allowedFinishes,
+        autoLocked: finishLock.autoLocked,
+        needsFinishReview: finishLock.needsFinishReview,
+        marketPrice: rec.marketPrice ?? result.marketPrice,
+        scanMeta: result.scanMeta
+          ? {...result.scanMeta, catalogMatched: true}
+          : undefined,
+      };
+      console.info('[DeckLedger:CatalogMatch]', {
+        route: 'api/scan',
+        source: catalogVerification.source,
+        game: result.game,
+        name: result.cardName,
+        set_code: result.setCode,
+        set_name: result.setName,
+        collector_number: result.collectorNumber,
+        rarity: result.rarity,
+        language: result.language,
+        finish: result.finish,
+      });
+    } else {
+      console.info('[DeckLedger:CatalogMiss]', {
+        route: 'api/scan',
+        game: result.game,
+        name: result.cardName,
+        set_code: result.setCode,
+        collector_number: result.collectorNumber,
+        mismatchReason: catalogVerification.mismatchReason,
+      });
+    }
+
     let finalMarketPrice = result.marketPrice;
     let priceSource: string | null = result.scanMeta?.catalogMatched ? 'catalog_cache' : null;
+    let resolvedMarketQuote: Awaited<ReturnType<typeof resolveMarketPriceQuote>>['quote'] = null;
 
     if (!finalMarketPrice || finalMarketPrice <= 0) {
       const priceRes = await resolveMarketPriceQuote(
@@ -144,16 +211,20 @@ export default async function handler(req: Request, res: Response) {
           finish: result.finish,
           language: result.language,
         },
-        {supabase},
+        {supabase, allowEnglishRefFallback: true},
       );
+      resolvedMarketQuote = priceRes.quote;
       console.info('[DeckLedger:ScanPricing]', {
         route: 'api/scan',
         game: result.game,
         name: result.cardName,
         set_code: result.setCode,
         collector_number: result.collectorNumber,
+        numerator: extractCardNumberNumerator(result.collectorNumber),
         finish: result.finish,
+        language: result.language,
         source: priceRes.quote?.source ?? null,
+        is_en_ref: priceRes.quote?.is_en_ref ?? false,
         amount_raw: priceRes.quote?.amount_raw ?? null,
         currency_raw: priceRes.quote?.currency_raw ?? null,
         missing_reason: priceRes.missing_reason ?? null,
@@ -174,11 +245,14 @@ export default async function handler(req: Request, res: Response) {
 
     const enrichedResult = {
       ...result,
+      cardNumberNumerator: extractCardNumberNumerator(result.collectorNumber),
       marketPrice: finalMarketPrice,
+      marketQuote: resolvedMarketQuote,
       scanMeta: result.scanMeta
         ? {
             ...result.scanMeta,
             ...(priceSource ? {priceSource} : {}),
+            ...(resolvedMarketQuote ? {marketQuote: resolvedMarketQuote} : {}),
           }
         : undefined,
     };
