@@ -63,7 +63,7 @@ import {
   toBillingPlanId,
 } from '@/src/lib/billing/plans';
 import {type MobilePairingSessionRecord} from '@/src/lib/scanning/pairing';
-import {formatMoney, getOrgCurrencyContext} from '@/src/lib/currency';
+import {convertAmount, formatMoney, getOrgCurrencyContext} from '@/src/lib/currency';
 import type {
   CandidatePrinting,
   GeminiCardScanResult,
@@ -528,7 +528,8 @@ export function ScanningView({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const {flashedRowId, triggerRowFlash} = useRowFlash(650);
-  const currency = getOrgCurrencyContext(workspace.organization).baseCurrency;
+  const currencyCtx = getOrgCurrencyContext(workspace.organization);
+  const currency = currencyCtx.baseCurrency;
 
   useEffect(() => {
     setActiveSessionId(initialSessionId ?? null);
@@ -1504,11 +1505,13 @@ export function ScanningView({
     const needsReview = queue.filter(isRowNeedsReview).length;
     const readyCount = inQueue - needsReview;
     const estMarketValue = queue.reduce((sum, row) => {
-      const m =
+      const rawUsd =
         typeof row.result.marketPrice === 'number' && row.result.marketPrice > 0
           ? row.result.marketPrice
           : 0;
-      return sum + (Number.isFinite(m) && m > 0 ? m : 0);
+      if (rawUsd <= 0) return sum;
+      const converted = convertAmount(rawUsd, 'USD', currency, currencyCtx.fxRates, 0) ?? rawUsd;
+      return sum + (Number.isFinite(converted) && converted > 0 ? converted : 0);
     }, 0);
     return {inQueue, needsReview, readyCount, estMarketValue};
   }, [queue, isRowNeedsReview]);
@@ -2020,23 +2023,31 @@ export function ScanningView({
       sortValue: (r) => r.result.marketPrice ?? -1,
       sortType: 'number',
       align: 'right',
-      render: (row) => (
-        <div className="min-w-[130px]">
-          <MarketPriceCell
-            amount={
-              typeof row.result.marketPrice === 'number' && row.result.marketPrice > 0
-                ? row.result.marketPrice
-                : null
-            }
-            currency={currency}
-            sourceTooltip={
-              row.scanMeta?.catalogMatched
-                ? 'TCGCSV · Catalog verified'
-                : 'Cache · Scan estimate'
-            }
-          />
-        </div>
-      ),
+      render: (row) => {
+        const rawUsd =
+          typeof row.result.marketPrice === 'number' && row.result.marketPrice > 0
+            ? row.result.marketPrice
+            : null;
+        const displayAmount =
+          rawUsd !== null
+            ? (convertAmount(rawUsd, 'USD', currency, currencyCtx.fxRates, 0) ?? rawUsd)
+            : null;
+        return (
+          <div className="min-w-[130px]">
+            <MarketPriceCell
+              amount={displayAmount}
+              currency={currency}
+              usdFormatted={rawUsd !== null && currency !== 'USD' ? formatMoney(rawUsd, 'USD') : null}
+              showUsdSubLabel={currency !== 'USD'}
+              sourceTooltip={
+                row.scanMeta?.catalogMatched
+                  ? 'TCGCSV · Catalog verified'
+                  : 'Cache · Scan estimate'
+              }
+            />
+          </div>
+        );
+      },
     },
     {
       id: 'actions',

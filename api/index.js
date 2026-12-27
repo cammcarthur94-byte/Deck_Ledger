@@ -1501,6 +1501,24 @@ function normalizeFxRates(rates) {
     EUR: Number.isFinite(eur) && eur > 0 ? eur : DEFAULT_FX_RATES.EUR
   };
 }
+function roundMoney(value) {
+  return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+function convertAmount(amount, fromCurrency, toCurrency, rates = DEFAULT_FX_RATES, bufferPct = 0) {
+  if (amount === null || amount === void 0 || !Number.isFinite(amount)) {
+    return null;
+  }
+  if (fromCurrency === toCurrency) {
+    return roundMoney(amount);
+  }
+  const normalizedRates = normalizeFxRates(rates);
+  const fromRate = normalizedRates[fromCurrency] || 1;
+  const toRate = normalizedRates[toCurrency] || 1;
+  const safeBuffer = Number.isFinite(bufferPct) && bufferPct > 0 ? bufferPct : 0;
+  const amountInUsd = fromCurrency === "USD" ? amount : amount / fromRate;
+  const converted = amountInUsd * toRate * (1 + safeBuffer / 100);
+  return roundMoney(converted);
+}
 var FORMATTERS = {
   USD: new Intl.NumberFormat("en-US", {
     style: "currency",
@@ -7143,12 +7161,23 @@ async function fetchScryfallQuote(input, fetchImpl = fetch, nowMs) {
   const finish = normalizeFinishSlug(input.finish);
   let amount = null;
   let currency = "USD";
+  let usedBaseFallback = false;
   if (finish === "etched") {
-    amount = parsePositiveAmount(prices.usd_etched) ?? parsePositiveAmount(prices.usd_foil);
+    amount = parsePositiveAmount(prices.usd_etched) ?? parsePositiveAmount(prices.usd_foil) ?? parsePositiveAmount(prices.usd);
+    if (!parsePositiveAmount(prices.usd_etched) && !parsePositiveAmount(prices.usd_foil) && amount) {
+      usedBaseFallback = true;
+    }
   } else if (finish === "holo") {
     amount = parsePositiveAmount(prices.usd_foil) ?? parsePositiveAmount(prices.eur_foil);
     if (!parsePositiveAmount(prices.usd_foil) && parsePositiveAmount(prices.eur_foil)) {
       currency = "EUR";
+    }
+    if (!amount) {
+      amount = parsePositiveAmount(prices.usd) ?? parsePositiveAmount(prices.eur);
+      if (!parsePositiveAmount(prices.usd) && parsePositiveAmount(prices.eur)) {
+        currency = "EUR";
+      }
+      if (amount) usedBaseFallback = true;
     }
   } else {
     amount = parsePositiveAmount(prices.usd) ?? parsePositiveAmount(prices.eur);
@@ -7164,7 +7193,7 @@ async function fetchScryfallQuote(input, fetchImpl = fetch, nowMs) {
     amount_raw: amount,
     currency_raw: currency,
     condition_basis: "NM",
-    confidence: setCode && num ? "high" : "medium",
+    confidence: setCode && num && !usedBaseFallback ? "high" : "medium",
     nowMs
   });
 }
@@ -7627,11 +7656,57 @@ async function handler16(req, res) {
       25e3,
       "Card recognition timed out after 25s. Please try again."
     );
+    let finalMarketPrice = result.marketPrice;
+    let priceSource = result.scanMeta?.catalogMatched ? "catalog_cache" : null;
+    if (!finalMarketPrice || finalMarketPrice <= 0) {
+      const priceRes = await resolveMarketPriceQuote(
+        {
+          game: result.game,
+          cardName: result.cardName,
+          setCode: result.setCode,
+          setName: result.setName,
+          cardNumber: result.collectorNumber,
+          finish: result.finish,
+          language: result.language
+        },
+        { supabase }
+      );
+      console.info("[DeckLedger:ScanPricing]", {
+        route: "api/scan",
+        game: result.game,
+        name: result.cardName,
+        set_code: result.setCode,
+        collector_number: result.collectorNumber,
+        finish: result.finish,
+        source: priceRes.quote?.source ?? null,
+        amount_raw: priceRes.quote?.amount_raw ?? null,
+        currency_raw: priceRes.quote?.currency_raw ?? null,
+        missing_reason: priceRes.missing_reason ?? null
+      });
+      if (priceRes.quote && priceRes.quote.amount_raw > 0) {
+        if (priceRes.quote.currency_raw === "USD") {
+          finalMarketPrice = priceRes.quote.amount_raw;
+        } else if (priceRes.quote.currency_raw === "EUR" || priceRes.quote.currency_raw === "CAD") {
+          finalMarketPrice = convertAmount(priceRes.quote.amount_raw, priceRes.quote.currency_raw, "USD") ?? priceRes.quote.amount_raw;
+        } else {
+          finalMarketPrice = Math.round(priceRes.quote.amount_raw * 1.27 * 100) / 100;
+        }
+        priceSource = priceRes.quote.source;
+      }
+    }
+    const enrichedResult = {
+      ...result,
+      marketPrice: finalMarketPrice,
+      scanMeta: result.scanMeta ? {
+        ...result.scanMeta,
+        ...priceSource ? { priceSource } : {}
+      } : void 0
+    };
     const payload = {
       mode: validation.data.mode,
       cropsSent: validation.data.isComposite ? validation.data.includedRegions ?? ["composite"] : validation.data.crops.map((c) => c.region),
-      result,
-      scanMeta: result.scanMeta,
+      result: enrichedResult,
+      scanMeta: enrichedResult.scanMeta,
       quotaRemaining: Math.max(0, quota.monthly_cap - quota.scans_used) + quota.bonus_balance,
       quotaUsagePct: quota.usage_pct
     };
@@ -8205,6 +8280,19 @@ async function handler19(req, res) {
       })
     ]);
     const hasMatchedCatalog = Boolean(priceRes.quote && priceRes.quote.amount_raw > 0);
+    console.info("[DeckLedger:ScanPricing]", {
+      route: "api/scans/upload",
+      scanItemId,
+      game: aiResult.game,
+      name: aiResult.cardName,
+      set_code: aiResult.setCode,
+      collector_number: aiResult.collectorNumber,
+      finish: aiResult.finish,
+      source: priceRes.quote?.source ?? null,
+      amount_raw: priceRes.quote?.amount_raw ?? null,
+      currency_raw: priceRes.quote?.currency_raw ?? null,
+      missing_reason: priceRes.missing_reason ?? null
+    });
     const shouldLookupCandidates = !aiResult.setCode || catalogVerification.mismatchReason === "set_number_name_mismatch" || !catalogVerification.matched && !hasMatchedCatalog;
     const candidatePrintings = shouldLookupCandidates ? await findCandidatePrintingsByName({
       game: aiResult.game,

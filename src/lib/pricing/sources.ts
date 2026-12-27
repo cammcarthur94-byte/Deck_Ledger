@@ -111,13 +111,27 @@ export async function fetchScryfallQuote(
 
   let amount: number | null = null;
   let currency: PriceCurrency = 'USD';
+  let usedBaseFallback = false;
 
   if (finish === 'etched') {
-    amount = parsePositiveAmount(prices.usd_etched) ?? parsePositiveAmount(prices.usd_foil);
+    amount =
+      parsePositiveAmount(prices.usd_etched) ??
+      parsePositiveAmount(prices.usd_foil) ??
+      parsePositiveAmount(prices.usd);
+    if (!parsePositiveAmount(prices.usd_etched) && !parsePositiveAmount(prices.usd_foil) && amount) {
+      usedBaseFallback = true;
+    }
   } else if (finish === 'holo') {
     amount = parsePositiveAmount(prices.usd_foil) ?? parsePositiveAmount(prices.eur_foil);
     if (!parsePositiveAmount(prices.usd_foil) && parsePositiveAmount(prices.eur_foil)) {
       currency = 'EUR';
+    }
+    if (!amount) {
+      amount = parsePositiveAmount(prices.usd) ?? parsePositiveAmount(prices.eur);
+      if (!parsePositiveAmount(prices.usd) && parsePositiveAmount(prices.eur)) {
+        currency = 'EUR';
+      }
+      if (amount) usedBaseFallback = true;
     }
   } else {
     amount = parsePositiveAmount(prices.usd) ?? parsePositiveAmount(prices.eur);
@@ -135,7 +149,7 @@ export async function fetchScryfallQuote(
     amount_raw: amount,
     currency_raw: currency,
     condition_basis: 'NM',
-    confidence: setCode && num ? 'high' : 'medium',
+    confidence: setCode && num && !usedBaseFallback ? 'high' : 'medium',
     nowMs,
   });
 }

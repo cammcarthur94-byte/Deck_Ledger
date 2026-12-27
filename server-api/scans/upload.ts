@@ -287,6 +287,19 @@ export default async function handler(req: Request, res: Response) {
     ]);
 
     const hasMatchedCatalog = Boolean(priceRes.quote && priceRes.quote.amount_raw > 0);
+    console.info('[DeckLedger:ScanPricing]', {
+      route: 'api/scans/upload',
+      scanItemId,
+      game: aiResult.game,
+      name: aiResult.cardName,
+      set_code: aiResult.setCode,
+      collector_number: aiResult.collectorNumber,
+      finish: aiResult.finish,
+      source: priceRes.quote?.source ?? null,
+      amount_raw: priceRes.quote?.amount_raw ?? null,
+      currency_raw: priceRes.quote?.currency_raw ?? null,
+      missing_reason: priceRes.missing_reason ?? null,
+    });
     const shouldLookupCandidates =
       !aiResult.setCode ||
       catalogVerification.mismatchReason === 'set_number_name_mismatch' ||

@@ -1,11 +1,13 @@
 import type {Request, Response} from 'express';
 import {consumeOrgScanQuota, refundOrgScanQuota} from '../src/lib/billing/serverQuota';
+import {convertAmount} from '../src/lib/currency';
 import {GeminiScannerError, runCardScan} from '../src/lib/gemini/server';
 import {
   authorizeOrgMemberRequest,
   getServiceSupabase,
 } from '../src/lib/marketplaces/serverClient';
 import {reportError} from '../src/lib/observability/reportError';
+import {resolveMarketPriceQuote} from '../src/lib/pricing/router';
 import {validateScanPayload} from '../src/lib/scanning/requestValidation';
 import {
   checkDuplicateScanInMemory,
@@ -128,13 +130,66 @@ export default async function handler(req: Request, res: Response) {
       'Card recognition timed out after 25s. Please try again.',
     );
 
+    let finalMarketPrice = result.marketPrice;
+    let priceSource: string | null = result.scanMeta?.catalogMatched ? 'catalog_cache' : null;
+
+    if (!finalMarketPrice || finalMarketPrice <= 0) {
+      const priceRes = await resolveMarketPriceQuote(
+        {
+          game: result.game,
+          cardName: result.cardName,
+          setCode: result.setCode,
+          setName: result.setName,
+          cardNumber: result.collectorNumber,
+          finish: result.finish,
+          language: result.language,
+        },
+        {supabase},
+      );
+      console.info('[DeckLedger:ScanPricing]', {
+        route: 'api/scan',
+        game: result.game,
+        name: result.cardName,
+        set_code: result.setCode,
+        collector_number: result.collectorNumber,
+        finish: result.finish,
+        source: priceRes.quote?.source ?? null,
+        amount_raw: priceRes.quote?.amount_raw ?? null,
+        currency_raw: priceRes.quote?.currency_raw ?? null,
+        missing_reason: priceRes.missing_reason ?? null,
+      });
+      if (priceRes.quote && priceRes.quote.amount_raw > 0) {
+        if (priceRes.quote.currency_raw === 'USD') {
+          finalMarketPrice = priceRes.quote.amount_raw;
+        } else if (priceRes.quote.currency_raw === 'EUR' || priceRes.quote.currency_raw === 'CAD') {
+          finalMarketPrice =
+            convertAmount(priceRes.quote.amount_raw, priceRes.quote.currency_raw, 'USD') ??
+            priceRes.quote.amount_raw;
+        } else {
+          finalMarketPrice = Math.round(priceRes.quote.amount_raw * 1.27 * 100) / 100;
+        }
+        priceSource = priceRes.quote.source;
+      }
+    }
+
+    const enrichedResult = {
+      ...result,
+      marketPrice: finalMarketPrice,
+      scanMeta: result.scanMeta
+        ? {
+            ...result.scanMeta,
+            ...(priceSource ? {priceSource} : {}),
+          }
+        : undefined,
+    };
+
     const payload = {
       mode: validation.data.mode,
       cropsSent: validation.data.isComposite
         ? (validation.data.includedRegions ?? ['composite'])
         : validation.data.crops.map((c) => c.region),
-      result,
-      scanMeta: result.scanMeta,
+      result: enrichedResult,
+      scanMeta: enrichedResult.scanMeta,
       quotaRemaining:
         Math.max(0, quota.monthly_cap - quota.scans_used) + quota.bonus_balance,
       quotaUsagePct: quota.usage_pct,
