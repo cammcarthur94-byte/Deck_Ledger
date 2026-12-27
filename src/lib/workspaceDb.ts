@@ -1,6 +1,10 @@
 import type {SupabaseClient} from '@supabase/supabase-js';
 import {createDemoWorkspace} from '@/src/lib/demoData';
 import {calculatePlatformFees, computeNextLocationSlot} from '@/src/lib/formatters';
+import {
+  readLocalMarketplaceSettings,
+  writeLocalMarketplaceSettings,
+} from '@/src/lib/marketplaces/settings';
 import {getSupabaseClient, isSupabaseConfigured} from '@/src/lib/supabaseClient';
 import {buildDefaultTemplateForPlatform} from '@/src/lib/templates/defaults';
 import type {
@@ -307,7 +311,13 @@ export async function loadTenantWorkspace(
       const match = item.notes?.match(/TCGPLAYER[:#\s-]*(\d+)/i);
       return match?.[1] ? {...item, tcgplayer_id: match[1]} : item;
     }),
-    marketplaceConnections: (connectionsRes.data ?? []) as MarketplaceConnectionSafe[],
+    marketplaceConnections: ((connectionsRes.data ?? []) as MarketplaceConnectionSafe[]).map((c) => ({
+      ...c,
+      settings:
+        c.settings && Object.keys(c.settings).length > 0
+          ? c.settings
+          : readLocalMarketplaceSettings(orgId, c.platform),
+    })),
     marketplaceListings: (listingsRes.data ?? []) as TenantWorkspace['marketplaceListings'],
     orders: (ordersRes.data ?? []) as TenantWorkspace['orders'],
     orderItems: (orderItemsRes.data ?? []) as TenantWorkspace['orderItems'],
@@ -546,6 +556,11 @@ export async function persistWorkspaceDiff(
   }
 
   if (diff.marketplaceConnections?.upserts?.length) {
+    for (const c of diff.marketplaceConnections.upserts) {
+      if (c.settings) {
+        writeLocalMarketplaceSettings(orgId, c.platform, c.settings);
+      }
+    }
     const safeRows = diff.marketplaceConnections.upserts.map((c) => ({
       id: c.id,
       org_id: orgId,
@@ -555,11 +570,21 @@ export async function persistWorkspaceDiff(
       status: c.status,
       mode: c.mode,
       last_synced_at: c.last_synced_at,
+      ...(c.settings ? {settings: c.settings} : {}),
     }));
     const res = await supabase
       .from('marketplace_connections')
       .upsert(safeRows, {onConflict: 'org_id,platform'});
-    assertOk(res, 'Failed to upsert marketplace_connections');
+    if (res.error && /settings/i.test(res.error.message ?? '')) {
+      // Fallback if 20261227000000_marketplace_settings.sql hasn't been applied yet
+      const fallbackRows = safeRows.map(({settings: _s, ...rest}) => rest);
+      const retryRes = await supabase
+        .from('marketplace_connections')
+        .upsert(fallbackRows, {onConflict: 'org_id,platform'});
+      assertOk(retryRes, 'Failed to upsert marketplace_connections');
+    } else {
+      assertOk(res, 'Failed to upsert marketplace_connections');
+    }
   }
 
   if (diff.marketplaceListings?.upserts?.length) {

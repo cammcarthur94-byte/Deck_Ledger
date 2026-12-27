@@ -1,3 +1,5 @@
+import type {MarketplaceChannelSettings} from '@/src/lib/marketplaces/settings';
+
 export type PlanTier = 'starter' | 'pro' | 'business';
 
 export type SupportedCurrency = 'CAD' | 'USD' | 'EUR';
@@ -272,6 +274,7 @@ export interface MarketplaceConnectionSafe {
   status: 'connected' | 'disconnected' | 'error' | 'syncing';
   mode: 'live' | 'simulated';
   token_expires_at: string | null;
+  settings?: MarketplaceChannelSettings | null;
   last_synced_at: string | null;
   created_at: string;
   updated_at: string;

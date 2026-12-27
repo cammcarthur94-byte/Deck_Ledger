@@ -1,22 +1,26 @@
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   ExternalLink,
+  MoreHorizontal,
   Plus,
   RefreshCw,
   RotateCcw,
+  Settings,
   Share2,
   ShieldAlert,
 } from 'lucide-react';
-import {useEffect, useMemo, useState} from 'react';
+import {useEffect, useMemo, useRef, useState} from 'react';
 import {
   CreateListingModal,
   type MultiChannelCreatePayload,
 } from '@/src/components/CreateListingModal';
+import {MarketplaceSettingsDrawer} from '@/src/components/marketplaces/MarketplaceSettingsDrawer';
 import {
   CardImageLightboxModal,
   CardThumbnailCell,
-  MarketplaceBrandIcon,
   MarketplaceChannelBadge,
   type LightboxImageTarget,
 } from '@/src/components/ui/CardTableCells';
@@ -27,11 +31,13 @@ import {
   type DataTableFilterDef,
   type TableDensity,
 } from '@/src/components/ui/DataTable';
+import {MarketplaceLogo} from '@/src/components/ui/MarketplaceLogo';
 import {InlineSavedCheck, useToast} from '@/src/components/ui/ToastProvider';
 import {ListingTemplatesTab} from '@/src/components/views/ListingTemplatesTab';
 import {OrdersPickListView} from '@/src/components/views/OrdersPickListView';
 import {PriceRulesView} from '@/src/components/views/PriceRulesView';
 import {evaluatePriceGuard} from '@/src/lib/catalog/intelligence';
+import type {MarketplaceChannelSettings} from '@/src/lib/marketplaces/settings';
 import {
   CARD_LANGUAGE_OPTIONS,
   getLanguageLabel,
@@ -96,6 +102,11 @@ interface SellingViewsProps {
   onToggleConnection: (conn: MarketplaceConnectionSafe) => Promise<void>;
   onAddConnection: (platform: MarketplacePlatform) => Promise<void>;
   onRemoveConnection: (conn: MarketplaceConnectionSafe) => Promise<void>;
+  onSaveConnectionSettings: (
+    conn: MarketplaceConnectionSafe,
+    settings: MarketplaceChannelSettings,
+  ) => Promise<void>;
+  onOpenPriceRules?: () => void;
   onConnectOAuth: (platform: MarketplacePlatform, shopDomain?: string) => Promise<void>;
   onVerifyConnections: (
     platform?: MarketplacePlatform,
@@ -184,6 +195,8 @@ export function SellingViews({
   onToggleConnection,
   onAddConnection,
   onRemoveConnection,
+  onSaveConnectionSettings,
+  onOpenPriceRules,
   onConnectOAuth,
   onVerifyConnections,
   onRetrySyncJob,
@@ -202,9 +215,39 @@ export function SellingViews({
   const [verifying, setVerifying] = useState(false);
   const [retryingJobId, setRetryingJobId] = useState<string | null>(null);
   const [shopifyDomainInput, setShopifyDomainInput] = useState('');
+  const [settingsConnection, setSettingsConnection] =
+    useState<MarketplaceConnectionSafe | null>(null);
+  const [openMenuPlatform, setOpenMenuPlatform] = useState<MarketplacePlatform | null>(null);
+  const [expandedDetailsByPlatform, setExpandedDetailsByPlatform] = useState<
+    Partial<Record<MarketplacePlatform, boolean>>
+  >({});
+  const menuContainerRef = useRef<HTMLDivElement | null>(null);
   const [savedListingId, setSavedListingId] = useState<string | null>(null);
   const [listingDensity, setListingDensity] = useState<TableDensity>('comfortable');
   const [lightboxTarget, setLightboxTarget] = useState<LightboxImageTarget | null>(null);
+
+  useEffect(() => {
+    if (!openMenuPlatform) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (
+        menuContainerRef.current &&
+        !menuContainerRef.current.contains(e.target as Node)
+      ) {
+        setOpenMenuPlatform(null);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setOpenMenuPlatform(null);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [openMenuPlatform]);
 
   useEffect(() => {
     if (initialListingsTab) {
@@ -722,7 +765,7 @@ export function SellingViews({
         return (
           <div>
             <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-              <MarketplaceBrandIcon platform={j.platform} className="h-4 w-4 shrink-0" />
+              <MarketplaceLogo platform={j.platform} size="sm" />
               <span>
                 {PLATFORM_NAMES[j.platform]} · {OPERATION_LABELS[j.operation]}
               </span>
@@ -819,7 +862,7 @@ export function SellingViews({
   const syncFilters: DataTableFilterDef<MarketplaceSyncQueueItem>[] = [
     {
       id: 'platform',
-      label: 'Channel',
+      label: 'Channels',
       options: [
         {value: 'ebay', label: 'eBay'},
         {value: 'shopify', label: 'Shopify'},
@@ -830,7 +873,7 @@ export function SellingViews({
     },
     {
       id: 'status',
-      label: 'Status',
+      label: 'Statuses',
       options: [
         {value: 'dead_letter', label: 'Needs Attention (Retry Failed)'},
         {value: 'retrying', label: 'Retrying'},
@@ -842,21 +885,21 @@ export function SellingViews({
   ];
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white px-5 py-4 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white px-4 py-3 shadow-[0_1px_8px_-4px_rgba(15,23,42,0.05)]">
         <div>
           <h2 className="text-sm font-semibold text-slate-900">
-            Sales Channels &amp; Secure Connections
+            Sales Channels &amp; Connections
           </h2>
-          <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
-            Connect your eBay, Shopify, Wix, and Square storefronts with a Secure Connection. Channels without live keys run safely in Practice Mode.
+          <p className="text-xs text-slate-500 mt-0.5">
+            Connect eBay, Shopify, Square, and Wix to sync inventory and orders automatically.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={onOpenTemplatesFromMarketplaces}
-            className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap motion-safe:transition-colors"
+            className="inline-flex min-h-[44px] sm:min-h-[36px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap motion-safe:transition-colors"
           >
             <ExternalLink className="h-3.5 w-3.5" />
             <span>Listing Templates</span>
@@ -865,7 +908,7 @@ export function SellingViews({
             type="button"
             disabled={verifying}
             onClick={() => void handleVerifyAll()}
-            className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 whitespace-nowrap motion-safe:transition-colors"
+            className="inline-flex min-h-[44px] sm:min-h-[36px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 whitespace-nowrap motion-safe:transition-colors"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${verifying ? 'animate-spin' : ''}`} />
             <span>{verifying ? 'Checking...' : 'Check Connections'}</span>
@@ -904,21 +947,48 @@ export function SellingViews({
         </div>
       )}
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-stretch">
+      <div ref={menuContainerRef} className="grid grid-cols-1 md:grid-cols-2 gap-4 items-stretch">
         {(['ebay', 'shopify', 'square', 'wix'] as MarketplacePlatform[]).map((platform) => {
           const conn =
             workspace.marketplaceConnections.find((c) => c.platform === platform) ?? null;
-          const connected = conn?.status === 'connected';
+          const isActive = conn?.status === 'connected';
           const health = healthByPlatform[platform];
-          const badge = conn
-            ? health?.badge ?? (conn.mode === 'live' ? 'Live Connected' : 'Simulated')
-            : null;
+          const needsReconnect = Boolean(
+            conn && (conn.status === 'error' || health?.badge === 'Missing Key'),
+          );
+
+          let pillLabel = 'Not Connected';
+          let pillClass = 'border-slate-200 bg-slate-50 text-slate-600';
+          if (conn) {
+            if (needsReconnect) {
+              pillLabel = 'Needs Reconnect';
+              pillClass = 'border-amber-200 bg-amber-50 text-amber-800';
+            } else if (conn.mode === 'live') {
+              pillLabel = 'Connected';
+              pillClass = 'border-emerald-200 bg-emerald-50 text-emerald-700';
+            } else {
+              pillLabel = 'Practice Mode';
+              pillClass = 'border-slate-200 bg-slate-100 text-slate-700';
+            }
+          }
+
+          const rightStatusLabel = !conn ? 'Available' : isActive ? 'Active' : 'Paused';
+          const rightStatusClass = !conn
+            ? 'text-slate-400'
+            : isActive
+              ? 'text-emerald-700'
+              : 'text-slate-500';
+
           const platformDescriptions: Record<MarketplacePlatform, string> = {
-            ebay: 'Sync TCG & sports card listings, quantities, and orders with eBay.',
+            ebay: 'Sync trading card listings, quantities, and orders with eBay.',
             shopify: 'Enter your store domain below to connect your Shopify storefront.',
             square: 'Keep POS inventory quantities and in-store orders in sync with Square.',
             wix: 'Publish card inventory and sync order updates with your Wix store.',
           };
+
+          const rawTechnicalDetail = health?.message ?? null;
+          const showPlainEnglishError = Boolean(conn && needsReconnect);
+          const detailsExpanded = Boolean(expandedDetailsByPlatform[platform]);
 
           return (
             <div
@@ -927,53 +997,78 @@ export function SellingViews({
             >
               <div className="flex-1">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2.5">
-                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-slate-50">
-                      <MarketplaceBrandIcon platform={platform} className="h-5 w-5" />
-                    </span>
-                    <h3 className="text-base font-semibold text-slate-900">
-                      {PLATFORM_NAMES[platform]}
-                    </h3>
-                    {badge ? (
-                      <span
-                        className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold whitespace-nowrap ${badgeClass(badge)}`}
-                      >
-                        {badge === 'Simulated' ? 'Practice Mode' : badge}
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-[11px] font-semibold text-slate-600 whitespace-nowrap">
-                        Not Connected
-                      </span>
-                    )}
+                  <div className="flex items-center gap-3">
+                    <MarketplaceLogo platform={platform} size="md" />
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="text-base font-semibold text-slate-900">
+                          {PLATFORM_NAMES[platform]}
+                        </h3>
+                        <span
+                          className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold whitespace-nowrap ${pillClass}`}
+                        >
+                          {pillLabel}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        {conn
+                          ? `${conn.account_label} · ${conn.mode === 'live' ? 'Live Sync' : 'Practice Mode'}`
+                          : 'Ready to connect'}
+                      </p>
+                    </div>
                   </div>
                   <span
-                    className={`inline-flex items-center gap-1 text-xs font-semibold ${
-                      conn
-                        ? connected
-                          ? 'text-emerald-700'
-                          : 'text-slate-500'
-                        : 'text-slate-400'
-                    }`}
+                    className={`inline-flex items-center gap-1 text-xs font-semibold ${rightStatusClass}`}
                   >
-                    {conn && connected && <CheckCircle2 className="h-3.5 w-3.5" />}
-                    {conn ? (connected ? 'Enabled' : 'Paused') : 'Available'}
+                    {conn && isActive && !needsReconnect && (
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                    )}
+                    {rightStatusLabel}
                   </span>
                 </div>
 
-                {conn ? (
-                  <div className="mt-3 text-xs text-slate-600">
-                    <span>Store Account: {conn.account_label}</span>
-                    <span className="mx-1.5" aria-hidden="true">·</span>
-                    <span>{conn.mode === 'live' ? 'Live Sync' : 'Practice Mode'}</span>
-                  </div>
-                ) : (
+                {!conn && (
                   <p className="mt-3 text-xs text-slate-500 leading-relaxed">
                     {platformDescriptions[platform]}
                   </p>
                 )}
 
-                {health?.message && conn && (
-                  <p className="mt-1.5 text-xs text-slate-500 leading-relaxed">{health.message}</p>
+                {showPlainEnglishError && (
+                  <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs text-amber-900">
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="leading-relaxed">
+                        Connection expired or needs attention. Reconnect to resume syncing.
+                      </span>
+                      {rawTechnicalDetail && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedDetailsByPlatform((prev) => ({
+                              ...prev,
+                              [platform]: !prev[platform],
+                            }))
+                          }
+                          className="inline-flex shrink-0 items-center gap-0.5 text-[11px] font-semibold text-amber-800 hover:underline"
+                        >
+                          <span>View details</span>
+                          {detailsExpanded ? (
+                            <ChevronUp className="h-3 w-3" />
+                          ) : (
+                            <ChevronDown className="h-3 w-3" />
+                          )}
+                        </button>
+                      )}
+                    </div>
+                    {detailsExpanded && rawTechnicalDetail && (
+                      <div className="mt-1.5 pt-1.5 border-t border-amber-200/80 text-[11px] text-amber-800/90 break-words">
+                        {rawTechnicalDetail}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {conn && !needsReconnect && health?.message && conn.mode === 'live' && (
+                  <p className="mt-3 text-xs text-slate-500 leading-relaxed">{health.message}</p>
                 )}
 
                 {platform === 'shopify' && (
@@ -994,56 +1089,106 @@ export function SellingViews({
                   {conn ? (
                     <>
                       <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => void handleVerifyAll(platform)}
-                          className="inline-flex min-h-[44px] sm:min-h-[38px] items-center rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap motion-safe:transition-colors"
-                        >
-                          Check Status
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            void onRemoveConnection(conn).then(() => {
-                              showToast(`${PLATFORM_NAMES[platform]} connection removed.`, 'info');
-                            });
-                          }}
-                          className="inline-flex min-h-[44px] sm:min-h-[38px] items-center rounded-xl border border-red-200 bg-white px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50 whitespace-nowrap motion-safe:transition-colors"
-                        >
-                          Remove
-                        </button>
+                        {needsReconnect ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void onConnectOAuth(
+                                platform,
+                                platform === 'shopify' ? shopifyDomainInput.trim() : undefined,
+                              )
+                            }
+                            className="inline-flex min-h-[44px] sm:min-h-[38px] items-center rounded-xl bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 whitespace-nowrap motion-safe:transition-colors"
+                          >
+                            Reconnect {PLATFORM_NAMES[platform]}
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setSettingsConnection(conn)}
+                            className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 whitespace-nowrap motion-safe:transition-colors"
+                          >
+                            <Settings className="h-3.5 w-3.5" />
+                            <span>Settings</span>
+                          </button>
+                        )}
+
+                        {needsReconnect && (
+                          <button
+                            type="button"
+                            onClick={() => setSettingsConnection(conn)}
+                            className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap motion-safe:transition-colors"
+                          >
+                            <Settings className="h-3.5 w-3.5" />
+                            <span>Settings</span>
+                          </button>
+                        )}
                       </div>
-                      <div className="flex items-center gap-2">
+
+                      <div className="relative">
                         <button
                           type="button"
+                          aria-label={`${PLATFORM_NAMES[platform]} actions`}
+                          aria-expanded={openMenuPlatform === platform}
                           onClick={() =>
-                            void onConnectOAuth(
-                              platform,
-                              platform === 'shopify' ? shopifyDomainInput.trim() : undefined,
-                            )
+                            setOpenMenuPlatform((prev) => (prev === platform ? null : platform))
                           }
-                          className="inline-flex min-h-[44px] sm:min-h-[38px] items-center rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/40 hover:text-emerald-800 whitespace-nowrap motion-safe:transition-colors"
+                          className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-[38px] sm:min-w-[38px] items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 motion-safe:transition-colors"
                         >
-                          Secure Connect
+                          <MoreHorizontal className="h-4 w-4" />
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            void onToggleConnection(conn).then(() => {
-                              showToast(
-                                `${PLATFORM_NAMES[platform]} ${connected ? 'paused' : 'enabled'}.`,
-                                'success',
-                              );
-                            });
-                          }}
-                          className={`inline-flex min-h-[44px] sm:min-h-[38px] items-center rounded-xl px-3.5 py-1.5 text-xs font-semibold motion-safe:transition-colors whitespace-nowrap ${
-                            connected
-                              ? 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                              : 'bg-emerald-600 text-white hover:bg-emerald-700'
-                          }`}
-                        >
-                          {connected ? 'Pause Channel' : 'Enable Channel'}
-                        </button>
+
+                        {openMenuPlatform === platform && (
+                          <div
+                            role="menu"
+                            className="absolute right-0 bottom-full mb-1.5 w-48 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg z-20"
+                          >
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setOpenMenuPlatform(null);
+                                void handleVerifyAll(platform);
+                              }}
+                              className="flex w-full min-h-[40px] items-center rounded-lg px-3 py-1.5 text-left text-xs font-medium text-slate-700 hover:bg-slate-50"
+                            >
+                              Check Status
+                            </button>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setOpenMenuPlatform(null);
+                                void onToggleConnection(conn).then(() => {
+                                  showToast(
+                                    `${PLATFORM_NAMES[platform]} ${isActive ? 'paused' : 'resumed'}.`,
+                                    'success',
+                                  );
+                                });
+                              }}
+                              className="flex w-full min-h-[40px] items-center rounded-lg px-3 py-1.5 text-left text-xs font-medium text-slate-700 hover:bg-slate-50"
+                            >
+                              {isActive ? 'Pause Channel' : 'Resume Channel'}
+                            </button>
+                            <div className="my-1 border-t border-slate-100" />
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setOpenMenuPlatform(null);
+                                void onRemoveConnection(conn).then(() => {
+                                  showToast(
+                                    `${PLATFORM_NAMES[platform]} disconnected.`,
+                                    'info',
+                                  );
+                                });
+                              }}
+                              className="flex w-full min-h-[40px] items-center rounded-lg px-3 py-1.5 text-left text-xs font-semibold text-red-700 hover:bg-red-50"
+                            >
+                              Disconnect / Remove
+                            </button>
+                          </div>
+                        )}
                       </div>
                     </>
                   ) : (
@@ -1052,7 +1197,10 @@ export function SellingViews({
                         type="button"
                         onClick={() => {
                           void onAddConnection(platform).then(() => {
-                            showToast(`${PLATFORM_NAMES[platform]} added in Practice Mode.`, 'success');
+                            showToast(
+                              `${PLATFORM_NAMES[platform]} added in Practice Mode.`,
+                              'success',
+                            );
                           });
                         }}
                         className="inline-flex min-h-[44px] sm:min-h-[38px] items-center rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap motion-safe:transition-colors"
@@ -1108,7 +1256,7 @@ export function SellingViews({
           rowKey={(j) => j.id}
           columns={syncColumns}
           filters={syncFilters}
-          searchPlaceholder="Filter sync queue by channel, card ref, or error..."
+          searchPlaceholder="Search channel, card, or error..."
           searchAccessor={(j) =>
             `${PLATFORM_NAMES[j.platform]} ${OPERATION_LABELS[j.operation]} ${String(j.payload?.sku ?? '')} ${j.last_error ?? ''} ${SYNC_STATUS_LABELS[j.status]}`
           }
@@ -1116,6 +1264,18 @@ export function SellingViews({
           emptyDescription="Every quantity and price update across your connected storefronts is up to date."
         />
       </div>
+
+      <MarketplaceSettingsDrawer
+        open={Boolean(settingsConnection)}
+        orgId={workspace.organization.id}
+        connection={settingsConnection}
+        onClose={() => setSettingsConnection(null)}
+        onOpenPriceRules={onOpenPriceRules}
+        onSave={async (conn, settings) => {
+          await onSaveConnectionSettings(conn, settings);
+          showToast(`${PLATFORM_NAMES[conn.platform]} settings saved.`, 'success');
+        }}
+      />
     </div>
   );
 }

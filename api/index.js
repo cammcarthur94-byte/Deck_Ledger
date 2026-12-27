@@ -1631,6 +1631,60 @@ async function handler6(req, res) {
   });
 }
 
+// src/lib/marketplaces/settings.ts
+function getDefaultMarketplaceSettings(platform) {
+  switch (platform) {
+    case "ebay":
+      return {
+        fulfillmentPolicyId: "default-tracked-singles",
+        paymentPolicyId: "default-managed-payments",
+        returnPolicyId: "default-30-day-returns",
+        marketplaceSite: "ebay.ca",
+        defaultCategory: "ccg_singles",
+        listingFormat: "FIXED_PRICE_GTC",
+        conditionMapping: "standard_tcg",
+        merchantLocationKey: "main-shop",
+        handlingTimeDays: 1,
+        bestOfferEnabled: false,
+        bestOfferAutoAcceptPct: 90,
+        bestOfferAutoDeclinePct: 70,
+        autoDelistOnSale: true,
+        applyPriceRules: true
+      };
+    case "shopify":
+      return {
+        defaultLocationName: "Main Shop Floor",
+        onlineStoreEnabled: true,
+        defaultProductType: "Trading Card Singles",
+        vendor: "DeckLedger",
+        autoTagGame: true,
+        autoTagSet: true,
+        autoTagFinish: true,
+        publishStatus: "active",
+        useCompareAtPrice: false,
+        chargeTax: true,
+        skuFormat: "game_set_num_finish"
+      };
+    case "square":
+      return {
+        posLocationName: "Front Counter POS",
+        defaultCategory: "Trading Cards",
+        posVisible: true,
+        chargeTax: true,
+        autoDeductOnInPersonSale: true,
+        restockOnRefund: true
+      };
+    case "wix":
+      return {
+        defaultCollection: "Trading Card Singles",
+        trackInventory: true,
+        visibility: "visible",
+        packageProfile: "single_card_envelope",
+        fulfillmentStatusMapping: "auto_fulfilled_on_ship"
+      };
+  }
+}
+
 // src/lib/security/marketplaceCrypto.ts
 import crypto2 from "crypto";
 var ENVELOPE_VERSION = "v1";
@@ -1700,6 +1754,120 @@ function decryptToken(value, rawKey) {
   }
 }
 
+// server-api/marketplaces/ebay/policies.ts
+function fallbackPolicies(note) {
+  const defaults = getDefaultMarketplaceSettings("ebay");
+  const d = defaults;
+  return {
+    fulfillmentPolicies: [
+      { id: d.fulfillmentPolicyId, name: "Tracked Singles & PWE Default" },
+      { id: "ebay-expedited-parcel", name: "Expedited Parcel (High-Value)" }
+    ],
+    paymentPolicies: [
+      { id: d.paymentPolicyId, name: "eBay Managed Payments (Immediate Pay)" }
+    ],
+    returnPolicies: [
+      { id: d.returnPolicyId, name: "30-Day Buyer-Paid Returns" },
+      { id: "ebay-no-returns", name: "No Returns Accepted (Final Sale)" }
+    ],
+    source: "practice_defaults",
+    note
+  };
+}
+async function fetchEbayPolicyList(url, accessToken, listKey, idKey) {
+  const res = await fetch(url, {
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      Accept: "application/json"
+    }
+  });
+  if (!res.ok) {
+    return [];
+  }
+  const json = await res.json();
+  const rawList = Array.isArray(json[listKey]) ? json[listKey] : [];
+  return rawList.map((item) => {
+    const rec = item;
+    const id = String(rec[idKey] ?? "").trim();
+    const name = String(rec.name ?? id).trim();
+    return id ? { id, name } : null;
+  }).filter((v) => Boolean(v));
+}
+async function handler7(req, res) {
+  if (req.method !== "POST") {
+    res.status(405).json({ error: "Method not allowed" });
+    return;
+  }
+  const body = req.body ?? {};
+  const orgId = typeof body.orgId === "string" ? body.orgId.trim() : "";
+  const marketplaceId = typeof body.marketplaceId === "string" && body.marketplaceId.trim() ? body.marketplaceId.trim() : "EBAY_CA";
+  const supabase = getServiceSupabase();
+  if (!supabase) {
+    res.status(200).json(fallbackPolicies("Practice Mode defaults loaded (connect live eBay to sync policies)."));
+    return;
+  }
+  if (!orgId) {
+    res.status(400).json({ error: "orgId is required." });
+    return;
+  }
+  const auth = await authorizeOrgAdminRequest({
+    supabase,
+    authHeader: req.headers.authorization,
+    orgId
+  });
+  if (!auth.ok) {
+    res.status(auth.status).json({ error: auth.error });
+    return;
+  }
+  const { data: conn } = await supabase.from("marketplace_connections").select("mode, encrypted_access_token").eq("org_id", orgId).eq("platform", "ebay").maybeSingle();
+  const row = conn;
+  if (!row || row.mode !== "live" || !row.encrypted_access_token) {
+    res.status(200).json(fallbackPolicies("Using default policy presets. Connect live eBay to refresh from your seller account."));
+    return;
+  }
+  try {
+    const accessToken = decryptToken(row.encrypted_access_token);
+    const [fulfillmentPolicies, paymentPolicies, returnPolicies] = await Promise.all([
+      fetchEbayPolicyList(
+        `https://api.ebay.com/sell/account/v1/fulfillment_policy?marketplace_id=${encodeURIComponent(marketplaceId)}`,
+        accessToken,
+        "fulfillmentPolicies",
+        "fulfillmentPolicyId"
+      ),
+      fetchEbayPolicyList(
+        `https://api.ebay.com/sell/account/v1/payment_policy?marketplace_id=${encodeURIComponent(marketplaceId)}`,
+        accessToken,
+        "paymentPolicies",
+        "paymentPolicyId"
+      ),
+      fetchEbayPolicyList(
+        `https://api.ebay.com/sell/account/v1/return_policy?marketplace_id=${encodeURIComponent(marketplaceId)}`,
+        accessToken,
+        "returnPolicies",
+        "returnPolicyId"
+      )
+    ]);
+    if (fulfillmentPolicies.length === 0 && paymentPolicies.length === 0 && returnPolicies.length === 0) {
+      res.status(200).json(
+        fallbackPolicies(
+          "Could not read eBay Business Policies (check Business Policies opt-in or reconnect eBay). Showing default presets."
+        )
+      );
+      return;
+    }
+    const fb = fallbackPolicies("");
+    const payload = {
+      fulfillmentPolicies: fulfillmentPolicies.length > 0 ? fulfillmentPolicies : fb.fulfillmentPolicies,
+      paymentPolicies: paymentPolicies.length > 0 ? paymentPolicies : fb.paymentPolicies,
+      returnPolicies: returnPolicies.length > 0 ? returnPolicies : fb.returnPolicies,
+      source: "live_ebay"
+    };
+    res.status(200).json(payload);
+  } catch {
+    res.status(200).json(fallbackPolicies("Could not reach eBay right now. Showing default policy presets."));
+  }
+}
+
 // server-api/marketplaces/oauth/connect.ts
 import crypto3 from "crypto";
 var g = globalThis;
@@ -1753,7 +1921,7 @@ function verifySignedOAuthState(token) {
     return null;
   }
 }
-async function handler7(req, res) {
+async function handler8(req, res) {
   if (req.method !== "GET" && req.method !== "POST") {
     res.status(405).json({ error: "Method not allowed" });
     return;
@@ -1800,7 +1968,8 @@ async function handler7(req, res) {
     const ebayScopes = [
       "https://api.ebay.com/oauth/api_scope",
       "https://api.ebay.com/oauth/api_scope/sell.inventory",
-      "https://api.ebay.com/oauth/api_scope/sell.fulfillment"
+      "https://api.ebay.com/oauth/api_scope/sell.fulfillment",
+      "https://api.ebay.com/oauth/api_scope/sell.account.readonly"
     ].join(" ");
     authorizeUrl = `https://auth.ebay.com/oauth2/authorize?client_id=${encodeURIComponent(
       process.env.EBAY_CLIENT_ID
@@ -1865,7 +2034,7 @@ function renderPopupHtml(payload) {
 </body>
 </html>`;
 }
-async function handler8(req, res) {
+async function handler9(req, res) {
   if (req.method !== "GET") {
     res.status(405).json({ error: "Method not allowed" });
     return;
@@ -3200,7 +3369,7 @@ function buildCrossChannelSyncJobs(params) {
 }
 
 // server-api/marketplaces/sync-worker.ts
-async function handler9(req, res) {
+async function handler10(req, res) {
   if (req.method !== "POST") {
     res.status(405).json({ error: "Method not allowed" });
     return;
@@ -3302,7 +3471,7 @@ async function handler9(req, res) {
 
 // server-api/marketplaces/verify.ts
 var ALL_PLATFORMS = ["ebay", "shopify", "wix", "square"];
-async function handler10(req, res) {
+async function handler11(req, res) {
   if (req.method !== "POST") {
     res.status(405).json({ error: "Method not allowed" });
     return;
@@ -5774,7 +5943,7 @@ function consumeMonthlyScanQuota(params) {
 }
 
 // server-api/mobile-scan/submit.ts
-async function handler11(req, res) {
+async function handler12(req, res) {
   if (req.method !== "POST") {
     res.status(405).json({ error: "Method not allowed" });
     return;
@@ -5902,7 +6071,7 @@ async function handler11(req, res) {
 }
 
 // server-api/org/members.ts
-async function handler12(req, res) {
+async function handler13(req, res) {
   if (req.method !== "POST") {
     res.status(405).json({ error: "Method not allowed" });
     return;
@@ -6449,7 +6618,7 @@ async function resolveMarketPriceQuote(input, deps = {}) {
 }
 
 // server-api/pricing/lookup.ts
-async function handler13(req, res) {
+async function handler14(req, res) {
   if (req.method !== "POST") {
     res.status(405).json({ error: "Method not allowed" });
     return;
@@ -6475,7 +6644,7 @@ async function handler13(req, res) {
 }
 
 // server-api/scan.ts
-async function handler14(req, res) {
+async function handler15(req, res) {
   if (req.method !== "POST") {
     res.status(405).json({ error: "Method not allowed" });
     return;
@@ -6719,7 +6888,7 @@ async function listBatchScanItems(params) {
 }
 
 // server-api/scans/batch.ts
-async function handler15(req, res) {
+async function handler16(req, res) {
   if (req.method !== "GET") {
     res.status(405).json({ error: "Method not allowed" });
     return;
@@ -6822,7 +6991,7 @@ function checkSlidingWindowRateLimit(params) {
 }
 
 // server-api/scans/pair.ts
-async function handler16(req, res) {
+async function handler17(req, res) {
   const supabase = getServiceSupabase();
   try {
     if (req.method === "GET") {
@@ -6920,7 +7089,7 @@ async function withTimeout(promise, ms, message) {
     if (timer) clearTimeout(timer);
   }
 }
-async function handler17(req, res) {
+async function handler18(req, res) {
   if (req.method !== "POST") {
     res.status(405).json({ error: "Method not allowed" });
     return;
@@ -7505,7 +7674,7 @@ function extractBearerToken(req) {
 function hashSorterDeviceToken(token) {
   return createHash3("sha256").update(token).digest("hex");
 }
-async function handler18(req, res) {
+async function handler19(req, res) {
   if (req.method !== "POST") {
     res.status(405).json({ error: "Method not allowed" });
     return;
@@ -7946,51 +8115,52 @@ async function handleMarketplaceOrderWebhook(platform, req, res) {
 }
 
 // server-api/webhooks/ebay/orders.ts
-async function handler19(req, res) {
+async function handler20(req, res) {
   await handleMarketplaceOrderWebhook("ebay", req, res);
 }
 
 // server-api/webhooks/shopify/orders.ts
-async function handler20(req, res) {
+async function handler21(req, res) {
   await handleMarketplaceOrderWebhook("shopify", req, res);
 }
 
 // server-api/webhooks/square/orders.ts
-async function handler21(req, res) {
+async function handler22(req, res) {
   await handleMarketplaceOrderWebhook("square", req, res);
 }
 
 // server-api/webhooks/wix/orders.ts
-async function handler22(req, res) {
+async function handler23(req, res) {
   await handleMarketplaceOrderWebhook("wix", req, res);
 }
 
 // server-api/router.ts
 var ROUTE_TABLE = {
   "/api/health": handler6,
-  "/api/scan": handler14,
-  "/api/scans/pair": handler16,
-  "/api/scans/batch": handler15,
-  "/api/scans/upload": handler17,
-  "/api/mobile-scan/submit": handler11,
-  "/api/sorter/scan": handler18,
-  "/api/pricing/lookup": handler13,
+  "/api/scan": handler15,
+  "/api/scans/pair": handler17,
+  "/api/scans/batch": handler16,
+  "/api/scans/upload": handler18,
+  "/api/mobile-scan/submit": handler12,
+  "/api/sorter/scan": handler19,
+  "/api/pricing/lookup": handler14,
   "/api/currency/rates": handler5,
   "/api/cron/sync-tcgcsv": handler4,
-  "/api/org/members": handler12,
+  "/api/org/members": handler13,
   "/api/billing/checkout": handler,
   "/api/billing/portal": handler2,
   "/api/billing/webhook": handler3,
-  "/api/marketplaces/verify": handler10,
-  "/api/marketplaces/sync-worker": handler9,
-  "/api/marketplaces/oauth/connect": handler7,
-  "/api/marketplaces/oauth/callback": handler8,
-  "/api/webhooks/shopify/orders": handler20,
-  "/api/webhooks/square/orders": handler21,
-  "/api/webhooks/wix/orders": handler22,
-  "/api/webhooks/ebay/orders": handler19
+  "/api/marketplaces/verify": handler11,
+  "/api/marketplaces/ebay/policies": handler7,
+  "/api/marketplaces/sync-worker": handler10,
+  "/api/marketplaces/oauth/connect": handler8,
+  "/api/marketplaces/oauth/callback": handler9,
+  "/api/webhooks/shopify/orders": handler21,
+  "/api/webhooks/square/orders": handler22,
+  "/api/webhooks/wix/orders": handler23,
+  "/api/webhooks/ebay/orders": handler20
 };
-async function handler23(req, res) {
+async function handler24(req, res) {
   const rawUrl = req.url ?? "/";
   const urlObj = new URL(rawUrl, "http://localhost");
   const queryPath = typeof req.query?.__path === "string" && req.query.__path.trim() ? `/api/${req.query.__path.replace(/^\/+/, "")}` : null;
@@ -8003,5 +8173,5 @@ async function handler23(req, res) {
   await target(req, res);
 }
 export {
-  handler23 as default
+  handler24 as default
 };

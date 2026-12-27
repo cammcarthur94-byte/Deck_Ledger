@@ -134,6 +134,7 @@ export default async function handler(req: Request, res: Response) {
       'https://api.ebay.com/oauth/api_scope',
       'https://api.ebay.com/oauth/api_scope/sell.inventory',
       'https://api.ebay.com/oauth/api_scope/sell.fulfillment',
+      'https://api.ebay.com/oauth/api_scope/sell.account.readonly',
     ].join(' ');
     authorizeUrl = `https://auth.ebay.com/oauth2/authorize?client_id=${encodeURIComponent(
       process.env.EBAY_CLIENT_ID,

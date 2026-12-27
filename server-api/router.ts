@@ -5,6 +5,7 @@ import billingWebhookHandler from './billing/webhook';
 import cronSyncTcgcsvHandler from './cron/sync-tcgcsv';
 import currencyRatesHandler from './currency/rates';
 import healthHandler from './health';
+import marketplaceEbayPoliciesHandler from './marketplaces/ebay/policies';
 import marketplaceOAuthCallbackHandler from './marketplaces/oauth/callback';
 import marketplaceOAuthConnectHandler from './marketplaces/oauth/connect';
 import marketplaceSyncWorkerHandler from './marketplaces/sync-worker';
@@ -38,6 +39,7 @@ const ROUTE_TABLE: Record<string, (req: Request, res: Response) => Promise<void>
   '/api/billing/portal': billingPortalHandler,
   '/api/billing/webhook': billingWebhookHandler,
   '/api/marketplaces/verify': marketplaceVerifyHandler,
+  '/api/marketplaces/ebay/policies': marketplaceEbayPoliciesHandler,
   '/api/marketplaces/sync-worker': marketplaceSyncWorkerHandler,
   '/api/marketplaces/oauth/connect': marketplaceOAuthConnectHandler,
   '/api/marketplaces/oauth/callback': marketplaceOAuthCallbackHandler,

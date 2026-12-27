@@ -1648,6 +1648,27 @@ export default function App() {
     await reloadCurrentOrg();
   };
 
+  const handleSaveConnectionSettings = async (
+    conn: MarketplaceConnectionSafe,
+    settings: NonNullable<MarketplaceConnectionSafe['settings']>,
+  ) => {
+    if (!workspace) {
+      return;
+    }
+    await persistWorkspaceDiff(workspace.organization.id, {
+      marketplaceConnections: {
+        upserts: [
+          {
+            ...conn,
+            settings,
+            updated_at: new Date().toISOString(),
+          },
+        ],
+      },
+    });
+    await reloadCurrentOrg();
+  };
+
   const handleToggleConnection = async (conn: MarketplaceConnectionSafe) => {
     if (!workspace) {
       return;
@@ -2949,6 +2970,8 @@ export default function App() {
                   onToggleConnection={handleToggleConnection}
                   onAddConnection={handleAddConnection}
                   onRemoveConnection={handleRemoveConnection}
+                  onSaveConnectionSettings={handleSaveConnectionSettings}
+                  onOpenPriceRules={() => setActiveView('price_rules')}
                   onConnectOAuth={handleConnectOAuth}
                   onVerifyConnections={handleVerifyConnections}
                   onRetrySyncJob={handleRetrySyncJob}

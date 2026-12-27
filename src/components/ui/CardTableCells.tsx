@@ -1,6 +1,7 @@
 import {Image as ImageIcon, Sparkles, Store, X} from 'lucide-react';
 import {useEffect} from 'react';
 import type {TableDensity} from '@/src/components/ui/DataTable';
+import {MarketplaceLogo} from '@/src/components/ui/MarketplaceLogo';
 import {
   formatMoney,
   getMarketPriceAgeDays,
@@ -323,70 +324,10 @@ export function MarketplaceBrandIcon({
   platform: OrderPlatform;
   className?: string;
 }) {
-  if (platform === 'shopify') {
-    return (
-      <svg viewBox="0 0 24 24" aria-hidden="true" className={className} fill="none">
-        <path
-          d="M17.5 6.8c-.1-.5-.5-.8-.9-.8-.4 0-.8-.1-.8-.1s-.6-.6-.9-.9c-.2-.2-.5-.2-.7-.1l-.6.2C13.2 4 12.4 3 11.1 3c-.1 0-.2 0-.3.1-.5-.6-1.1-.8-1.6-.7-1.4.2-2.2 1.8-2.5 3.3l-1.9.6c-.5.2-.6.2-.6.7L2.5 19.3 15 21.6l6-1.3L17.5 6.8Z"
-          fill="#95BF47"
-        />
-        <path
-          d="M16.6 6c-.4 0-.8-.1-.8-.1s-.6-.6-.9-.9c-.1-.1-.2-.1-.3-.1V21.5l6-1.3-3.1-13.4c-.1-.5-.5-.8-.9-.8Z"
-          fill="#5E8E3E"
-        />
-        <path
-          d="M11.6 9.9l-.7 2.1s-.6-.3-1.4-.3c-1.1 0-1.2.7-1.2.9 0 1 2.5 1.3 2.5 3.6 0 1.8-1.1 2.9-2.6 2.9-1.8 0-2.7-1.1-2.7-1.1l.5-1.6s.9.8 1.7.8c.5 0 .7-.4.7-.7 0-1.2-2.1-1.3-2.1-3.3 0-1.7 1.2-3.4 3.7-3.4.9-.1 1.6.1 1.6.1Z"
-          fill="#FFFFFF"
-        />
-      </svg>
-    );
+  if (platform === 'manual') {
+    return <Store className={`${className} text-slate-600`} />;
   }
-
-  if (platform === 'ebay') {
-    return (
-      <svg viewBox="0 0 24 24" aria-hidden="true" className={className} fill="none">
-        <rect x="2" y="4" width="20" height="16" rx="4" fill="#EFF6FF" stroke="#BFDBFE" />
-        <text
-          x="12"
-          y="15"
-          textAnchor="middle"
-          fontSize="8.5"
-          fontWeight="800"
-          fontFamily="Open Sans, system-ui, sans-serif"
-          fill="#2563EB"
-        >
-          eBay
-        </text>
-      </svg>
-    );
-  }
-
-  if (platform === 'square') {
-    return (
-      <svg viewBox="0 0 24 24" aria-hidden="true" className={className} fill="none">
-        <rect x="3" y="3" width="18" height="18" rx="4.5" fill="#0F172A" />
-        <rect x="7" y="7" width="10" height="10" rx="2" fill="#FFFFFF" />
-        <rect x="9.5" y="9.5" width="5" height="5" rx="1" fill="#0F172A" />
-      </svg>
-    );
-  }
-
-  if (platform === 'wix') {
-    return (
-      <svg viewBox="0 0 24 24" aria-hidden="true" className={className} fill="none">
-        <rect x="2" y="4" width="20" height="16" rx="4" fill="#FEF3C7" stroke="#FDE68A" />
-        <path
-          d="M5.8 9.2l1.9 6.2 1.6-4.5 1.6 4.5 1.9-6.2M14.5 9.2v6.2M16.5 9.2l3 6.2M19.5 9.2l-3 6.2"
-          stroke="#B45309"
-          strokeWidth="1.6"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-      </svg>
-    );
-  }
-
-  return <Store className={`${className} text-slate-600`} />;
+  return <MarketplaceLogo platform={platform} size="sm" className={className} />;
 }
 
 const CHANNEL_BADGE_INFO: Record<
