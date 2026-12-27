@@ -11,11 +11,13 @@ export function getServiceSupabase(): SupabaseClient | null {
   });
 }
 
-export async function authorizeOrgAdminRequest(params: {
+export async function authorizeOrgMemberRequest(params: {
   supabase: SupabaseClient;
   authHeader: string | undefined;
   orgId: string;
-}): Promise<{ok: true; userId: string} | {ok: false; status: number; error: string}> {
+}): Promise<
+  {ok: true; userId: string; role: string} | {ok: false; status: number; error: string}
+> {
   const token = params.authHeader?.replace(/^Bearer\s+/i, '').trim();
   if (!token) {
     return {ok: false, status: 401, error: 'Missing Authorization Bearer token.'};
@@ -34,9 +36,20 @@ export async function authorizeOrgAdminRequest(params: {
   if (memberErr || !member) {
     return {ok: false, status: 403, error: 'User does not belong to this organization.'};
   }
-  const role = (member as {role: string}).role;
-  if (role !== 'owner' && role !== 'admin') {
+  return {ok: true, userId: userData.user.id, role: (member as {role: string}).role};
+}
+
+export async function authorizeOrgAdminRequest(params: {
+  supabase: SupabaseClient;
+  authHeader: string | undefined;
+  orgId: string;
+}): Promise<{ok: true; userId: string} | {ok: false; status: number; error: string}> {
+  const memberAuth = await authorizeOrgMemberRequest(params);
+  if (!memberAuth.ok) {
+    return memberAuth;
+  }
+  if (memberAuth.role !== 'owner' && memberAuth.role !== 'admin') {
     return {ok: false, status: 403, error: 'Owner or admin role required.'};
   }
-  return {ok: true, userId: userData.user.id};
+  return {ok: true, userId: memberAuth.userId};
 }

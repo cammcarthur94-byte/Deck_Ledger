@@ -1,5 +1,8 @@
 import type {Request, Response} from 'express';
-import {getServiceSupabase} from '../../src/lib/marketplaces/serverClient';
+import {
+  authorizeOrgMemberRequest,
+  getServiceSupabase,
+} from '../../src/lib/marketplaces/serverClient';
 import {reportError} from '../../src/lib/observability/reportError';
 import type {PairingSessionStatus} from '../../src/lib/scanning/pairing';
 import {
@@ -7,6 +10,11 @@ import {
   updatePairingSessionStatus,
   validatePairingCredential,
 } from '../../src/lib/scanning/pairingStore';
+import {
+  checkSlidingWindowRateLimit,
+  getClientIp,
+  getShortCodeRateLimitPerMinute,
+} from '../../src/lib/security/rateLimiter';
 
 export default async function handler(req: Request, res: Response) {
   const supabase = getServiceSupabase();
@@ -15,6 +23,23 @@ export default async function handler(req: Request, res: Response) {
     if (req.method === 'GET') {
       const token = typeof req.query?.token === 'string' ? req.query.token : null;
       const code = typeof req.query?.code === 'string' ? req.query.code : null;
+      if (code && code.trim()) {
+        const limit = getShortCodeRateLimitPerMinute();
+        const rl = checkSlidingWindowRateLimit({
+          key: `pair-short-code:${getClientIp(req)}`,
+          maxRequests: limit,
+        });
+        if (!rl.allowed) {
+          if (typeof res.setHeader === 'function') {
+            res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+          }
+          res.status(429).json({
+            error: `Too many pairing code attempts. Please retry in ${rl.retryAfterSeconds}s.`,
+            retryAfterSeconds: rl.retryAfterSeconds,
+          });
+          return;
+        }
+      }
       const result = await validatePairingCredential({token, shortCode: code, supabase});
       if (!result.ok) {
         res.status(result.status).json({error: result.error});
@@ -31,6 +56,17 @@ export default async function handler(req: Request, res: Response) {
       if (!orgId || !batchId) {
         res.status(400).json({error: 'orgId and batchId are required.'});
         return;
+      }
+      if (supabase) {
+        const auth = await authorizeOrgMemberRequest({
+          supabase,
+          authHeader: req.headers?.authorization,
+          orgId,
+        });
+        if (!auth.ok) {
+          res.status(auth.status).json({error: auth.error});
+          return;
+        }
       }
       const session = await createPairingSession({orgId, batchId, supabase});
       res.status(200).json({ok: true, session});

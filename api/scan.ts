@@ -1,7 +1,10 @@
 import type {Request, Response} from 'express';
 import {consumeOrgScanQuota, refundOrgScanQuota} from '../src/lib/billing/serverQuota';
 import {GeminiScannerError, runCardScan} from '../src/lib/gemini/server';
-import {getServiceSupabase} from '../src/lib/marketplaces/serverClient';
+import {
+  authorizeOrgMemberRequest,
+  getServiceSupabase,
+} from '../src/lib/marketplaces/serverClient';
 import {reportError} from '../src/lib/observability/reportError';
 import {validateScanPayload} from '../src/lib/scanning/requestValidation';
 import {
@@ -16,14 +19,32 @@ export default async function handler(req: Request, res: Response) {
     return;
   }
 
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const orgId = typeof body.orgId === 'string' && body.orgId.trim() ? body.orgId.trim() : 'default-org';
+
+  const supabase = getServiceSupabase();
+  if (supabase) {
+    if (typeof body.orgId !== 'string' || !body.orgId.trim()) {
+      res.status(400).json({error: 'orgId is required.'});
+      return;
+    }
+    const auth = await authorizeOrgMemberRequest({
+      supabase,
+      authHeader: req.headers?.authorization,
+      orgId,
+    });
+    if (!auth.ok) {
+      res.status(auth.status).json({error: auth.error});
+      return;
+    }
+  }
+
   const validation = validateScanPayload(req.body);
   if (!validation.ok) {
     res.status(validation.status).json({error: validation.error});
     return;
   }
 
-  const body = (req.body ?? {}) as Record<string, unknown>;
-  const orgId = typeof body.orgId === 'string' && body.orgId.trim() ? body.orgId.trim() : 'default-org';
   const sessionId = typeof body.sessionId === 'string' && body.sessionId.trim() ? body.sessionId.trim() : null;
   const planTier = typeof body.planTier === 'string' ? body.planTier : 'starter';
   const idempotencyHeader = req.headers?.['idempotency-key'];
@@ -52,7 +73,6 @@ export default async function handler(req: Request, res: Response) {
     return;
   }
 
-  const supabase = getServiceSupabase();
   if (typeof body.remainingScans === 'number' && body.remainingScans <= 0) {
     res.status(402).json({
       code: 'SCAN_QUOTA_EXCEEDED',

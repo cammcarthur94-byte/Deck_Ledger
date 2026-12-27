@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import {useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent} from 'react';
+import {getSupabaseAuthHeaders} from '@/src/lib/supabaseClient';
 import {HotkeyToolbarControls, ShortcutSheetModal} from '@/src/components/ShortcutSheetModal';
 import {QrCodeSvg} from '@/src/components/growth/PublicBinderModal';
 import {DataTable, type DataTableColumn, type DataTableFilterDef} from '@/src/components/ui/DataTable';
@@ -320,10 +321,12 @@ export function BuylistView({
       let detectedMarket: number | null = null;
 
       try {
+        const authHeaders = await getSupabaseAuthHeaders();
         const res = await fetch('/api/scan', {
           method: 'POST',
-          headers: {'Content-Type': 'application/json'},
+          headers: {'Content-Type': 'application/json', ...authHeaders},
           body: JSON.stringify({
+            orgId: workspace.organization.id,
             mode: 'composite',
             composite: {
               mimeType: composite.mimeType,

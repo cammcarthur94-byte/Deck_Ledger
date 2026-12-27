@@ -15,6 +15,9 @@ export type ScanEscalationReason =
   | 'poor_image_quality'
   | 'crossover_or_unknown_game'
   | 'catalog_mismatch'
+  | 'set_number_name_mismatch'
+  | 'ambiguous_reprint'
+  | 'missing_set_or_number'
   | 'finish_ambiguous'
   | 'language_uncertain';
 
@@ -38,6 +41,16 @@ export interface CandidatePrinting {
   finish: string;
   marketPrice: number | null;
   source: string;
+}
+
+export interface SportsCardDetails {
+  player: string | null;
+  team: string | null;
+  sport: string | null;
+  brand: string | null;
+  rookie: boolean | null;
+  autograph: boolean | null;
+  serialNumber: string | null;
 }
 
 export interface GeminiCardScanResult {
@@ -64,6 +77,7 @@ export interface GeminiCardScanResult {
   candidatePrintings?: CandidatePrinting[];
   identifiersRead: ScanIdentifiersRead;
   diagnosticReason: string;
+  sportsDetails?: SportsCardDetails;
   scanMeta?: ScanMeta;
 }
 

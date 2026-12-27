@@ -1,0 +1,69 @@
+{
+  "cards": [
+    {
+      "id": "ygo-lob-001",
+      "image": "ygo-lob-001.webp",
+      "backImage": null,
+      "expected": {
+        "game": "yugioh",
+        "name": "Blue-Eyes White Dragon",
+        "setCode": "LOB",
+        "collectorNumber": "EN001",
+        "finish": "holo"
+      },
+      "tags": ["mid-card-code", "sleeved", "foil"]
+    },
+    {
+      "id": "pkmn-mew-199",
+      "image": "pkmn-mew-199.webp",
+      "backImage": null,
+      "expected": {
+        "game": "pokemon",
+        "name": "Charizard ex",
+        "setCode": "MEW",
+        "collectorNumber": "199/165",
+        "finish": "holo"
+      },
+      "tags": ["foil", "full-art"]
+    },
+    {
+      "id": "mtg-mh3-029",
+      "image": "mtg-mh3-029.webp",
+      "backImage": null,
+      "expected": {
+        "game": "magic",
+        "name": "Guide of Souls",
+        "setCode": "MH3",
+        "collectorNumber": "029",
+        "finish": "normal"
+      },
+      "tags": ["modern-frame"]
+    },
+    {
+      "id": "sports-wemby-front",
+      "image": "sports-wemby-front.webp",
+      "backImage": null,
+      "expected": {
+        "game": "sports",
+        "name": "Victor Wembanyama",
+        "setCode": null,
+        "collectorNumber": null,
+        "finish": "holo"
+      },
+      "tags": ["sports-front-only", "foil"]
+    },
+    {
+      "id": "sports-wemby-2sided",
+      "image": "sports-wemby-2sided-front.webp",
+      "backImage": "sports-wemby-2sided-back.webp",
+      "expected": {
+        "game": "sports",
+        "name": "Victor Wembanyama",
+        "setCode": null,
+        "collectorNumber": "136",
+        "finish": "holo"
+      },
+      "tags": ["sports-2sided", "foil"]
+    }
+  ]
+}

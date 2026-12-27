@@ -329,18 +329,24 @@ describe('Two-Tier Gemini Model Cascade & Catalog Cross-Verification', () => {
       },
     );
 
-    const catalogLookup = vi.fn<CatalogLookupFn>(async () => ({
-      game: 'Magic: The Gathering',
-      setCode: 'LTR',
-      collectorNumber: '246',
-      cardName: 'The One Ring',
-      setName: 'The Lord of the Rings: Tales of Middle-earth',
-      rarity: 'Mythic Rare',
-      year: 2023,
-      allowedFinishes: ['normal', 'holo'],
-      marketPrice: 78.25,
-      source: 'supabase_cache',
-    }));
+    const catalogLookup = vi.fn<CatalogLookupFn>(async ({collectorNumber}) => {
+      // Simulate Pass 1 miss when collectorNumber is misread or unverified, and Pass 2 hit
+      if (calls.length >= 2 && collectorNumber === '246') {
+        return {
+          game: 'Magic: The Gathering',
+          setCode: 'LTR',
+          collectorNumber: '246',
+          cardName: 'The One Ring',
+          setName: 'The Lord of the Rings: Tales of Middle-earth',
+          rarity: 'Mythic Rare',
+          year: 2023,
+          allowedFinishes: ['normal', 'holo'],
+          marketPrice: 78.25,
+          source: 'supabase_cache',
+        };
+      }
+      return null;
+    });
 
     const result = await analyzeCardCropsWithGemini({
       crops: SAMPLE_COMPOSITE_CROP,
@@ -363,52 +369,31 @@ describe('Two-Tier Gemini Model Cascade & Catalog Cross-Verification', () => {
     expect(result.scanMeta?.modelUsed).toBe('pass1+pass2');
     expect(result.scanMeta?.pass1Model).toBe(DEFAULT_GEMINI_MODEL_PASS1);
     expect(result.scanMeta?.pass2Model).toBe(DEFAULT_GEMINI_MODEL_PASS2);
-    expect(result.scanMeta?.escalationReason).toBe('low_confidence');
+    expect(result.scanMeta?.escalationReason).toBe('catalog_mismatch');
     expect(result.scanMeta?.catalogMatched).toBe(true);
     expect(result.scanMeta?.inputTokens).toBe(380 + 920);
     expect(result.scanMeta?.outputTokens).toBe(65 + 185);
   });
 
-  it('escalates once on glare and keeps still-ambiguous multi-finish cards as unknown with needsFinishReview', async () => {
+  it('skips Pass 2 on glare when catalog matches and keeps ambiguous multi-finish cards as unknown with needsFinishReview', async () => {
     const invokeGeminiPass = vi.fn(
-      async (req: GeminiPassCallRequest): Promise<GeminiPassCallResponse> => {
-        if (req.pass === 'pass1') {
-          return {
-            rawJson: {
-              game: 'Pokémon TCG',
-              cardName: 'Bulbasaur',
-              setCode: 'SV151',
-              collectorNumber: '001/165',
-              rarity: 'Common',
-              finish: 'normal',
-              language: 'EN',
-              year: 2023,
-              conditionEstimate: 'NM',
-              imageQuality: 'glare',
-              confidence: 0.91,
-            },
-            usageMetadata: {promptTokenCount: 400, candidatesTokenCount: 70},
-          };
-        }
-        return {
-          rawJson: {
-            game: 'Pokémon TCG',
-            cardName: 'Bulbasaur',
-            setName: 'Scarlet & Violet—151',
-            setCode: 'SV151',
-            collectorNumber: '001/165',
-            rarity: 'Common',
-            finish: 'unknown',
-            language: 'EN',
-            year: 2023,
-            conditionEstimate: 'NM',
-            imageQuality: 'glare',
-            confidence: 0.82,
-            diagnosticReason: 'Glare across text box prevents confirming Reverse Holo vs Normal.',
-          },
-          usageMetadata: {promptTokenCount: 950, candidatesTokenCount: 160},
-        };
-      },
+      async (): Promise<GeminiPassCallResponse> => ({
+        rawJson: {
+          game: 'Pokémon TCG',
+          cardName: 'Bulbasaur',
+          setCode: 'SV151',
+          collectorNumber: '001/165',
+          rarity: 'Common',
+          finish: 'unknown',
+          language: 'EN',
+          year: 2023,
+          conditionEstimate: 'NM',
+          imageQuality: 'glare',
+          confidence: 0.91,
+          diagnosticReason: 'Glare across text box prevents confirming Reverse Holo vs Normal.',
+        },
+        usageMetadata: {promptTokenCount: 400, candidatesTokenCount: 70},
+      }),
     );
 
     const catalogLookup = vi.fn<CatalogLookupFn>(async () => ({
@@ -432,10 +417,10 @@ describe('Two-Tier Gemini Model Cascade & Catalog Cross-Verification', () => {
       catalogLookup,
     });
 
-    // Exactly one escalation (Pass 1 + Pass 2, never a third pass)
-    expect(invokeGeminiPass).toHaveBeenCalledTimes(2);
-    expect(result.scanMeta?.modelUsed).toBe('pass1+pass2');
-    expect(result.scanMeta?.escalationReason).toBe('poor_image_quality');
+    // poor_image_quality and finish_ambiguous no longer trigger Pass 2
+    expect(invokeGeminiPass).toHaveBeenCalledTimes(1);
+    expect(result.scanMeta?.modelUsed).toBe('pass1');
+    expect(result.scanMeta?.escalationReason).toBeNull();
 
     // Never silently defaults to 'normal' when finish remains ambiguous on multi-finish card
     expect(result.finish).toBe('unknown');

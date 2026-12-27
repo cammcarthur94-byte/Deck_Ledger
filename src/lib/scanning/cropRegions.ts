@@ -10,9 +10,11 @@ export type CropRegionKey =
   | 'bottomLeft'
   | 'bottomRight'
   | 'midRight'
+  | 'back'
+  | 'backRoiStrip'
   | 'composite';
 
-export type SourceCropRegionKey = Exclude<CropRegionKey, 'composite'>;
+export type SourceCropRegionKey = Exclude<CropRegionKey, 'composite' | 'back' | 'backRoiStrip'>;
 
 export const COMPOSITE_BADGE_LABELS: Record<SourceCropRegionKey, string> = {
   full: 'FULL',

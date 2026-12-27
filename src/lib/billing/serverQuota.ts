@@ -1,8 +1,10 @@
 import type {SupabaseClient} from '@supabase/supabase-js';
 import {
   createDefaultOrgBilling,
+  EXTRA_SEAT_MONTHLY_PRICE_USD,
   getBillingPlanConfig,
   getBillingUsageSummary,
+  SCAN_PACK_1000_ADDON,
   SCAN_PACK_ADDON,
   toBillingPlanId,
   type BillingPlanId,
@@ -219,16 +221,22 @@ export async function processStripeWebhookEvent(params: {
   if (event.type === 'checkout.session.completed') {
     const mode = String(obj.mode ?? '');
     const purchaseType = String(metadata.purchase_type ?? '');
-    if (mode === 'payment' && purchaseType === 'scan_pack_250' && orgId) {
+    const bonusScans =
+      purchaseType === 'scan_pack_1000'
+        ? SCAN_PACK_1000_ADDON.bonusScans
+        : purchaseType === 'scan_pack_250'
+          ? SCAN_PACK_ADDON.bonusScans
+          : 0;
+    if (mode === 'payment' && bonusScans > 0 && orgId) {
       if (supabase) {
         await supabase.rpc('credit_bonus_scans', {
           p_org_id: orgId,
-          p_scans: SCAN_PACK_ADDON.bonusScans,
+          p_scans: bonusScans,
         });
       } else {
         const cur =
           inMemoryBillingStore.get(orgId) ?? createDefaultOrgBilling(orgId, 'trial', 0, 0);
-        cur.bonus_scans_balance += SCAN_PACK_ADDON.bonusScans;
+        cur.bonus_scans_balance += bonusScans;
         cur.updated_at = new Date().toISOString();
         inMemoryBillingStore.set(orgId, cur);
       }
@@ -365,4 +373,71 @@ export async function processStripeWebhookEvent(params: {
   }
 
   return {duplicate: false, handled: false};
+}
+
+export interface SeatLimitCheckResult {
+  allowed: boolean;
+  status: 200 | 403;
+  code?: 'SEAT_LIMIT_REACHED';
+  currentSeats: number;
+  maxSeats: number;
+  extraSeatMonthlyUsd: number;
+  error?: string;
+}
+
+export async function checkOrgSeatLimit(params: {
+  orgId: string;
+  planId?: BillingPlanId;
+  extraSeatsPurchased?: number;
+  currentMemberCount?: number;
+  supabase?: SupabaseClient | null;
+}): Promise<SeatLimitCheckResult> {
+  let planId = params.planId;
+  let currentSeats = params.currentMemberCount ?? 1;
+  const extraSeats = Math.max(0, Math.floor(params.extraSeatsPurchased ?? 0));
+
+  if (params.supabase) {
+    if (!planId) {
+      const {data: billingRow} = await params.supabase
+        .from('org_billing')
+        .select('plan_id')
+        .eq('org_id', params.orgId)
+        .maybeSingle();
+      planId = toBillingPlanId((billingRow as {plan_id?: string} | null)?.plan_id ?? 'trial');
+    }
+
+    if (params.currentMemberCount === undefined) {
+      const {count} = await params.supabase
+        .from('org_members')
+        .select('user_id', {count: 'exact', head: true})
+        .eq('org_id', params.orgId);
+      currentSeats = typeof count === 'number' ? count : 1;
+    }
+  } else {
+    if (!planId) {
+      planId = inMemoryBillingStore.get(params.orgId)?.plan_id ?? 'trial';
+    }
+  }
+
+  const plan = getBillingPlanConfig(planId);
+  const maxSeats = plan.seats + extraSeats;
+  if (currentSeats >= maxSeats) {
+    return {
+      allowed: false,
+      status: 403,
+      code: 'SEAT_LIMIT_REACHED',
+      currentSeats,
+      maxSeats,
+      extraSeatMonthlyUsd: EXTRA_SEAT_MONTHLY_PRICE_USD,
+      error: `Seat limit reached (${currentSeats}/${maxSeats} seats used on ${plan.name}). Add an extra seat (+$${EXTRA_SEAT_MONTHLY_PRICE_USD}/mo) or upgrade your plan.`,
+    };
+  }
+
+  return {
+    allowed: true,
+    status: 200,
+    currentSeats,
+    maxSeats,
+    extraSeatMonthlyUsd: EXTRA_SEAT_MONTHLY_PRICE_USD,
+  };
 }

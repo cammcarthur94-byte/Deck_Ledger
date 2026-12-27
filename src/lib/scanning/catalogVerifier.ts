@@ -697,7 +697,7 @@ export function evaluateCatalogCrossCheck(params: {
   }
 
   const confidentRead = confidence >= 0.75 && !needsFinishReview;
-  if ((hasMarketQuote || catalogVerification.matched) && confidentRead) {
+  if ((catalogVerification.matched && !needsFinishReview) || (hasMarketQuote && confidentRead)) {
     return {
       status: 'matched',
       diagnosticReason: null,

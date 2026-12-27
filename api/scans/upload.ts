@@ -14,6 +14,15 @@ import {
   validatePairingCredential,
 } from '../../src/lib/scanning/pairingStore';
 import {validateScanPayload} from '../../src/lib/scanning/requestValidation';
+import {
+  isSportsFrontOnlyGame,
+  type RoiRegionSpec,
+} from '../../src/lib/scanning/roiProfiles';
+import {
+  checkSlidingWindowRateLimit,
+  getClientIp,
+  getScanUploadRateLimitPerMinute,
+} from '../../src/lib/security/rateLimiter';
 import type {ScanItem} from '../../src/types/domain';
 
 const GEMINI_TIMEOUT_MS = 12_000;
@@ -44,6 +53,23 @@ export default async function handler(req: Request, res: Response) {
 
   if (!pairingToken) {
     res.status(401).json({error: 'pairingToken is required.'});
+    return;
+  }
+
+  const uploadLimit = getScanUploadRateLimitPerMinute();
+  const clientIp = getClientIp(req);
+  const rl = checkSlidingWindowRateLimit({
+    key: `upload:${pairingToken}:${clientIp}`,
+    maxRequests: uploadLimit,
+  });
+  if (!rl.allowed) {
+    if (typeof res.setHeader === 'function') {
+      res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+    }
+    res.status(429).json({
+      error: `Rate limit exceeded (${uploadLimit} uploads/minute). Retry in ${rl.retryAfterSeconds}s.`,
+      retryAfterSeconds: rl.retryAfterSeconds,
+    });
     return;
   }
 
@@ -148,15 +174,36 @@ export default async function handler(req: Request, res: Response) {
   }
 
   // 4. Call Gemini Vision with bounded 12s timeout + 1 retry on transient error
+  //    Pass 1 uses single cropped full card; Pass 2 escalates with game-aware ROI strips
+  const escalationCropsResolver = ({
+    roiRegions,
+  }: {
+    game: string;
+    roiRegions: RoiRegionSpec[];
+  }) => {
+    const wantedKeys = new Set(roiRegions.map((r) => r.regionKey));
+    const matchedStrips = validation.data.crops.filter(
+      (c) => c.region !== 'full' && wantedKeys.has(c.region),
+    );
+    if (matchedStrips.length > 0) {
+      return matchedStrips;
+    }
+    return validation.data.crops.filter((c) => c.region !== 'full');
+  };
+
   try {
     let aiResult;
     try {
       aiResult = await withTimeout(
         runCardScan({
           crops: validation.data.crops,
+          backImage: validation.data.backImage,
+          backRoiStrip: validation.data.backRoiStrip,
           isComposite: validation.data.isComposite,
           includedRegions: validation.data.includedRegions,
           catalogFinishes: validation.data.catalogFinishes,
+          useSingleCropPass1: !validation.data.isComposite && !validation.data.backImage,
+          escalationCropsResolver,
         }),
         GEMINI_TIMEOUT_MS,
         'Gemini Vision request timed out after 12 seconds.',
@@ -171,9 +218,13 @@ export default async function handler(req: Request, res: Response) {
       aiResult = await withTimeout(
         runCardScan({
           crops: validation.data.crops,
+          backImage: validation.data.backImage,
+          backRoiStrip: validation.data.backRoiStrip,
           isComposite: validation.data.isComposite,
           includedRegions: validation.data.includedRegions,
           catalogFinishes: validation.data.catalogFinishes,
+          useSingleCropPass1: !validation.data.isComposite && !validation.data.backImage,
+          escalationCropsResolver,
         }),
         GEMINI_TIMEOUT_MS,
         'Gemini Vision retry timed out after 12 seconds.',
@@ -233,7 +284,14 @@ export default async function handler(req: Request, res: Response) {
     });
 
     const finalStatus: ScanItem['status'] = crossCheck.status;
-    const diagnosticReason = crossCheck.diagnosticReason;
+    const sportsFrontNote =
+      !validation.data.backImage &&
+      isSportsFrontOnlyGame(aiResult.game) &&
+      !aiResult.collectorNumber
+        ? 'No front card number present on sports card front.'
+        : null;
+    const diagnosticReason =
+      [crossCheck.diagnosticReason, sportsFrontNote].filter(Boolean).join(' ') || null;
 
     const updatedPayload: ScanItem = {
       ...processingRow,
@@ -258,6 +316,8 @@ export default async function handler(req: Request, res: Response) {
         printedSetCode: aiResult.printedSetCode ?? null,
         printedCardNumber: aiResult.printedCardNumber ?? null,
         printedCopyrightYear: aiResult.printedCopyrightYear ?? null,
+        sportsDetails: aiResult.sportsDetails ?? null,
+        twoSided: Boolean(validation.data.backImage),
         language: aiResult.language,
         languageConfidence: aiResult.languageConfidence,
         marketQuote: finalStatus === 'matched' ? priceRes.quote : null,

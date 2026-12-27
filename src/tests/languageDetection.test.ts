@@ -65,7 +65,7 @@ describe('Card language detection & normalization', () => {
     expect(isLanguageUncertain(processed.language, processed.languageConfidence)).toBe(true);
   });
 
-  it('3. language === UNKNOWN or languageConfidence < 80 triggers Pass 2 escalation in the scan cascade', async () => {
+  it('3. language === UNKNOWN or languageConfidence < 80 does NOT trigger Pass 2 escalation when catalog matches', async () => {
     const rawUnknown = {
       game: 'Pokémon',
       cardName: 'Charizard ex',
@@ -92,10 +92,10 @@ describe('Card language detection & normalization', () => {
         priceStale: false,
       },
     });
-    expect(escUnknown.shouldEscalate).toBe(true);
-    expect(escUnknown.reason).toBe('language_uncertain');
+    expect(escUnknown.shouldEscalate).toBe(false);
+    expect(escUnknown.reason).toBeNull();
 
-    // Also verify low languageConfidence (< 80) on a recognized language escalates to Pass 2
+    // Also verify low languageConfidence (< 80) on a recognized language does not escalate
     let passCalls = 0;
     const result = await analyzeCardCropsWithGemini({
       crops: [
@@ -106,27 +106,8 @@ describe('Card language detection & normalization', () => {
           byteLength: 4,
         },
       ],
-      invokeGeminiPass: async (req) => {
+      invokeGeminiPass: async () => {
         passCalls += 1;
-        if (req.pass === 'pass1') {
-          return {
-            rawJson: {
-              game: 'Pokémon',
-              cardName: 'Charizard ex',
-              setName: 'Scarlet & Violet — 151',
-              setCode: 'MEW',
-              collectorNumber: '199/165',
-              rarity: 'Special Illustration Rare',
-              year: 2023,
-              finish: 'holo',
-              language: 'EN',
-              languageConfidence: 62,
-              conditionEstimate: 'NM',
-              imageQuality: 'good',
-              confidence: 92,
-            },
-          };
-        }
         return {
           rawJson: {
             game: 'Pokémon',
@@ -137,29 +118,21 @@ describe('Card language detection & normalization', () => {
             rarity: 'Special Illustration Rare',
             year: 2023,
             finish: 'holo',
-            language: 'JP',
-            languageConfidence: 96,
+            language: 'EN',
+            languageConfidence: 62,
             conditionEstimate: 'NM',
             imageQuality: 'good',
-            confidence: 95,
-            diagnosticReason: 'Japanese kanji/kana rules text confirmed.',
-            identifiersRead: {
-              setSymbolDescription: 'MEW',
-              setCodeLocation: 'BL',
-              rarityIndicatorDescription: 'Double gold star',
-              copyrightLine: '©2023 Pokémon',
-              foilCueDescription: 'Textured holo',
-            },
+            confidence: 92,
           },
         };
       },
     });
 
-    expect(passCalls).toBe(2);
-    expect(result.scanMeta?.modelUsed).toBe('pass1+pass2');
-    expect(result.scanMeta?.escalationReason).toBe('language_uncertain');
-    expect(result.language).toBe('JP');
-    expect(result.languageConfidence).toBe(96);
+    expect(passCalls).toBe(1);
+    expect(result.scanMeta?.modelUsed).toBe('pass1');
+    expect(result.scanMeta?.escalationReason).toBeNull();
+    expect(result.language).toBe('EN');
+    expect(result.languageConfidence).toBe(62);
   });
 
   it('4. non-English scans do not inherit English catalog prices and persist language into inventory_items', async () => {

@@ -20,6 +20,11 @@ import type {SourceCropRegionKey} from '@/src/lib/scanning/cropRegions';
 import {resolveFinishLock} from '@/src/lib/scanning/foil-detection';
 import {isLanguageUncertain, normalizeLanguage} from '@/src/lib/scanning/language';
 import type {ValidatedCropInput} from '@/src/lib/scanning/requestValidation';
+import {
+  getRoiCropRegions,
+  isSportsFrontOnlyGame,
+  type RoiRegionSpec,
+} from '@/src/lib/scanning/roiProfiles';
 
 export const DEFAULT_GEMINI_MODEL_PASS1 = 'gemini-3.1-flash-lite';
 export const DEFAULT_GEMINI_MODEL_PASS2 = 'gemini-3-flash-preview';
@@ -61,11 +66,19 @@ export interface RawGeminiCardJson {
   confidence: number;
   diagnosticReason?: string | null;
   identifiersRead?: Partial<ScanIdentifiersRead> | null;
+  player?: string | null;
+  team?: string | null;
+  sport?: string | null;
+  brand?: string | null;
+  rookie?: boolean | null;
+  autograph?: boolean | null;
+  serial_number?: string | null;
 }
 
 export interface GeminiPassTokenUsage {
   inputTokens: number;
   outputTokens: number;
+  thoughtsTokens: number;
 }
 
 export interface GeminiPassCallRequest {
@@ -85,6 +98,7 @@ export interface GeminiPassCallResponse {
   usageMetadata?: {
     promptTokenCount?: number;
     candidatesTokenCount?: number;
+    thoughtsTokenCount?: number;
     totalTokenCount?: number;
     input_tokens?: number;
     output_tokens?: number;
@@ -110,6 +124,79 @@ export const CARD_SCAN_PASS1_INSTRUCTION = [
   'Transcribe only characters you can clearly read. If any character in the set code or collector number is obscured by blur or glare, return null rather than guessing.',
   'Keep JSON lean: omit verbose diagnosticReason (use "") whenever confidence >= 85 and imageQuality is "good".',
 ].join('\n');
+
+/**
+ * Sports Front + Back paired extraction instruction (temperature: 0, literal-first JSON).
+ */
+export const SPORTS_FRONT_BACK_INSTRUCTION = [
+  'You are a precision Sports Card identification engine for DeckLedger.',
+  'You receive the FRONT image and BACK image (plus an optional enhanced BACK ROI strip) of a SINGLE sports card.',
+  'FROM THE FRONT: extract player, team, sport, brand (e.g. Panini Prizm, Topps Chrome, Upper Deck), rookie (true if RC badge/Rookie Card indicator is visible, else false), parallel/refractor finish (normal|holo|etched|unknown), and autograph (true if signed/autographed, else false).',
+  'FROM THE BACK: transcribe literal printed_card_number, printed_copyright_year, exact setName/subset, and serial_number (e.g. "12/99", or null if not numbered/obscured).',
+  'STRICT HONESTY: Return null for any back field (printed_card_number, printed_copyright_year, serial_number, setCode) that is obscured by glare, blur, or missing—NEVER guess or fabricate.',
+  'Set game to "Sports Cards" and cardName to the player name.',
+].join('\n');
+
+export const SPORTS_FRONT_BACK_JSON_SCHEMA = {
+  type: 'object',
+  properties: {
+    game: {type: ['string', 'null']},
+    cardName: {type: 'string'},
+    player: {type: ['string', 'null']},
+    team: {type: ['string', 'null']},
+    sport: {type: ['string', 'null']},
+    brand: {type: ['string', 'null']},
+    rookie: {type: ['boolean', 'null']},
+    autograph: {type: ['boolean', 'null']},
+    serial_number: {type: ['string', 'null']},
+    setName: {type: ['string', 'null']},
+    printed_set_code: {type: ['string', 'null']},
+    printed_card_number: {type: ['string', 'null']},
+    printed_copyright_year: {type: ['string', 'null']},
+    setCode: {type: ['string', 'null']},
+    collectorNumber: {type: ['string', 'null']},
+    rarity: {type: ['string', 'null']},
+    year: {type: ['integer', 'null']},
+    finish: {
+      type: 'string',
+      enum: ['normal', 'holo', 'reverse_holo', 'etched', 'unknown'],
+    },
+    language: {type: 'string'},
+    languageConfidence: {type: 'number'},
+    conditionEstimate: {type: 'string'},
+    imageQuality: {
+      type: 'string',
+      enum: ['good', 'glare', 'blur', 'tilt'],
+    },
+    confidence: {type: 'number'},
+    diagnosticReason: {type: ['string', 'null']},
+  },
+  required: [
+    'game',
+    'cardName',
+    'player',
+    'team',
+    'sport',
+    'brand',
+    'rookie',
+    'autograph',
+    'serial_number',
+    'setName',
+    'printed_set_code',
+    'printed_card_number',
+    'printed_copyright_year',
+    'setCode',
+    'collectorNumber',
+    'rarity',
+    'year',
+    'finish',
+    'language',
+    'languageConfidence',
+    'conditionEstimate',
+    'imageQuality',
+    'confidence',
+  ],
+} as const;
 
 /**
  * Full Pass 2 multimodal instruction with complete per-game visual indicator rules.
@@ -354,7 +441,7 @@ export function extractTokenUsage(
   usage?: GeminiPassCallResponse['usageMetadata'] | null,
 ): GeminiPassTokenUsage {
   if (!usage) {
-    return {inputTokens: 0, outputTokens: 0};
+    return {inputTokens: 0, outputTokens: 0, thoughtsTokens: 0};
   }
   const inputTokens = Number(
     usage.promptTokenCount ?? usage.total_input_tokens ?? usage.input_tokens ?? 0,
@@ -362,9 +449,12 @@ export function extractTokenUsage(
   const outputTokens = Number(
     usage.candidatesTokenCount ?? usage.total_output_tokens ?? usage.output_tokens ?? 0,
   );
+  const thoughtsTokens = Number(usage.thoughtsTokenCount ?? 0);
   return {
     inputTokens: Number.isFinite(inputTokens) && inputTokens > 0 ? Math.round(inputTokens) : 0,
     outputTokens: Number.isFinite(outputTokens) && outputTokens > 0 ? Math.round(outputTokens) : 0,
+    thoughtsTokens:
+      Number.isFinite(thoughtsTokens) && thoughtsTokens > 0 ? Math.round(thoughtsTokens) : 0,
   };
 }
 
@@ -445,9 +535,23 @@ export function postProcessGeminiScanResult(
       ? null
       : raw.collectorNumber?.trim() || raw.printed_card_number?.trim() || null);
 
+  const hasSportsDetails =
+    raw.player !== undefined ||
+    raw.team !== undefined ||
+    raw.sport !== undefined ||
+    raw.brand !== undefined ||
+    raw.rookie !== undefined ||
+    raw.autograph !== undefined ||
+    raw.serial_number !== undefined;
+
+  const parsedCopyrightYear =
+    raw.printed_copyright_year && /^\d{4}$/.test(raw.printed_copyright_year.trim())
+      ? Number(raw.printed_copyright_year.trim())
+      : null;
+
   return {
     game,
-    cardName: (matchedRecord?.cardName || raw.cardName || 'Unidentified Card').trim(),
+    cardName: (matchedRecord?.cardName || raw.cardName || raw.player || 'Unidentified Card').trim(),
     setName: resolvedSetName,
     setCode: resolvedSetCode,
     collectorNumber: resolvedCollectorNumber,
@@ -461,14 +565,47 @@ export function postProcessGeminiScanResult(
     needsFinishReview: finishResolution.needsFinishReview,
     language: normalizedLang,
     languageConfidence,
-    year: resolvedYear,
+    year: resolvedYear ?? parsedCopyrightYear,
     conditionEstimate: (raw.conditionEstimate || 'NM').trim(),
     imageQuality: cleanQuality,
     confidence,
     marketPrice: matchedRecord?.marketPrice ?? null,
     identifiersRead: identifiers,
     diagnosticReason: reasonParts.join(' '),
+    ...(hasSportsDetails
+      ? {
+          sportsDetails: {
+            player: raw.player ?? null,
+            team: raw.team ?? null,
+            sport: raw.sport ?? null,
+            brand: raw.brand ?? null,
+            rookie: raw.rookie ?? null,
+            autograph: raw.autograph ?? null,
+            serialNumber: raw.serial_number ?? null,
+          },
+        }
+      : {}),
   };
+}
+
+const NO_NUMBER_VINTAGE_MTG_SETS = new Set([
+  'LEA', 'LEB', '2ED', '3ED', '4ED', '5ED',
+  'ARN', 'ATQ', 'LEG', 'DRK', 'FEM', 'ICE',
+  'HML', 'ALL', 'MIR', 'VIS', 'WTH', 'TMP', 'STH',
+]);
+
+export function isNoNumberVintageFrame(params: {
+  game: string;
+  year: number | null;
+  setCode: string | null;
+}): boolean {
+  const game = (params.game ?? '').toLowerCase();
+  const code = (params.setCode ?? '').trim().toUpperCase();
+  if (game.includes('magic')) {
+    if (NO_NUMBER_VINTAGE_MTG_SETS.has(code)) return true;
+    if (params.year !== null && params.year <= 1998 && code.length > 0) return true;
+  }
+  return false;
 }
 
 export function evaluatePass2Escalation(params: {
@@ -477,18 +614,14 @@ export function evaluatePass2Escalation(params: {
   catalogResult: CatalogVerificationResult;
 }): {shouldEscalate: boolean; reason: ScanEscalationReason | null} {
   const {rawPass1, processedPass1, catalogResult} = params;
+  const isSportsFrontOnly = isSportsFrontOnlyGame(processedPass1.game);
+  const isVintageNoNumber = isNoNumberVintageFrame({
+    game: processedPass1.game,
+    year: processedPass1.year,
+    setCode: processedPass1.setCode,
+  });
 
-  // 1. Confidence below 80%
-  if (processedPass1.confidence < 0.8) {
-    return {shouldEscalate: true, reason: 'low_confidence'};
-  }
-
-  // 2. Poor image quality (glare / blur / tilt)
-  if (!isGoodImageQuality(rawPass1.imageQuality)) {
-    return {shouldEscalate: true, reason: 'poor_image_quality'};
-  }
-
-  // 3. Unidentified game (game === null) or potential crossover frame (e.g. Universes Beyond)
+  // 1. Truly unknown game or potential crossover frame (e.g. Universes Beyond)
   const rawGameTrimmed = (rawPass1.game ?? '').trim();
   const isUnknownGame = !rawGameTrimmed || rawGameTrimmed.toLowerCase() === 'unknown';
   const possibleCrossover = isPossibleCrossoverCard({
@@ -501,24 +634,35 @@ export function evaluatePass2Escalation(params: {
     return {shouldEscalate: true, reason: 'crossover_or_unknown_game'};
   }
 
-  // 4. Catalog cross-verification failed to match (setCode, collectorNumber) or returned set/rarity mismatch
-  if (!catalogResult.matched) {
+  // 2. Code-strip-solvable catalog ambiguities
+  if (catalogResult.mismatchReason === 'set_number_name_mismatch') {
+    return {shouldEscalate: true, reason: 'set_number_name_mismatch'};
+  }
+  if (catalogResult.mismatchReason === 'ambiguous_reprint') {
+    return {shouldEscalate: true, reason: 'ambiguous_reprint'};
+  }
+  if (
+    !isSportsFrontOnly &&
+    (!processedPass1.setCode?.trim() ||
+      (!isVintageNoNumber && !processedPass1.collectorNumber?.trim()))
+  ) {
+    return {shouldEscalate: true, reason: 'missing_set_or_number'};
+  }
+
+  // 3. Catalog cross-verification failed to match (setCode, collectorNumber) or returned set/rarity mismatch
+  //    (skip for sports front-only scans where no front card number is printed)
+  if (!catalogResult.matched && !isSportsFrontOnly) {
     return {shouldEscalate: true, reason: 'catalog_mismatch'};
   }
 
-  // 5. Finish unknown on a card with multiple allowed finishes (never escalates auto-locked single-finish cards)
-  if (
-    processedPass1.finish === 'unknown' &&
-    processedPass1.allowedFinishes.length > 1
-  ) {
-    return {shouldEscalate: true, reason: 'finish_ambiguous'};
+  // 4. Gate low_confidence behind catalog verification:
+  //    if catalog matched (exact name + setCode + collectorNumber), skip Pass 2 even if confidence < 0.80.
+  if (!catalogResult.matched && processedPass1.confidence < 0.8) {
+    return {shouldEscalate: true, reason: 'low_confidence'};
   }
 
-  // 6. Language unknown or low language confidence (< 80%)
-  if (isLanguageUncertain(processedPass1.language, processedPass1.languageConfidence)) {
-    return {shouldEscalate: true, reason: 'language_uncertain'};
-  }
-
+  // Note: finish_ambiguous, language_uncertain, and poor_image_quality do NOT trigger Pass 2;
+  // they route straight to needs_review with diagnosticReason preserved.
   return {shouldEscalate: false, reason: null};
 }
 
@@ -627,9 +771,19 @@ async function defaultInvokeGeminiPass(
 
 export interface RunCardScanParams {
   crops: ValidatedCropInput[];
+  backImage?: ValidatedCropInput;
+  backRoiStrip?: ValidatedCropInput;
   isComposite?: boolean;
   includedRegions?: SourceCropRegionKey[];
   catalogFinishes?: string[];
+  /** Send only the cropped full card on Pass 1 when available, deferring ROI strips to Pass 2 */
+  useSingleCropPass1?: boolean;
+  /** Optional resolver returning game-specific enhanced ROI strip(s) on Pass 2 escalation */
+  escalationCropsResolver?: (params: {
+    game: string;
+    roiRegions: RoiRegionSpec[];
+    pass1Result: GeminiCardScanResult;
+  }) => Promise<ValidatedCropInput[]> | ValidatedCropInput[];
   /** Optional dependency injection hooks for deterministic unit testing */
   invokeGeminiPass?: GeminiPassInvoker;
   catalogLookup?: CatalogLookupFn;
@@ -641,6 +795,7 @@ export async function analyzeCardCropsWithGemini(
   params: RunCardScanParams,
 ): Promise<GeminiCardScanResult> {
   const startMs = Date.now();
+  const scanId = crypto.randomUUID();
   const invoke = params.invokeGeminiPass ?? defaultInvokeGeminiPass;
   const pass1Model = params.pass1Model ?? getGeminiPass1Model();
   const pass2Model = params.pass2Model ?? getGeminiPass2Model();
@@ -648,7 +803,19 @@ export async function analyzeCardCropsWithGemini(
   const isComposite =
     params.isComposite ?? (params.crops.length === 1 && params.crops[0].region === 'composite');
 
-  const regionSummary = isComposite
+  const isSportsFrontBack = Boolean(params.backImage);
+  const fullCrop = params.crops.find((c) => c.region === 'full');
+  const pass1Crops = isSportsFrontBack
+    ? [
+        ...(fullCrop ? [fullCrop] : params.crops),
+        params.backImage!,
+        ...(params.backRoiStrip ? [params.backRoiStrip] : []),
+      ]
+    : !isComposite && params.useSingleCropPass1 && fullCrop
+      ? [fullCrop]
+      : params.crops;
+
+  const pass1RegionSummary = isComposite
     ? (params.includedRegions ?? [
         'full',
         'topLeft',
@@ -658,12 +825,14 @@ export async function analyzeCardCropsWithGemini(
         'midRight',
         'bottomStrip',
       ]).join(', ')
-    : params.crops.map((c) => c.region).join(', ');
+    : pass1Crops.map((c) => c.region).join(', ');
 
-  // --- PASS 1: Fast, lean identifier extraction ---
-  const pass1Prompt = isComposite
-    ? `Read this single stitched WebP card contact sheet containing labeled regions (${regionSummary}). Return lean JSON identifiers only.`
-    : `Read these ${params.crops.length} cropped regions (${regionSummary}) from one card photo. Return lean JSON identifiers only.`;
+  // --- PASS 1: Fast, lean identifier extraction (or Sports Front + Back paired extraction) ---
+  const pass1Prompt = isSportsFrontBack
+    ? `Read these paired FRONT and BACK images (${pass1RegionSummary}) of one sports card. Extract player/team/sport/brand/RC/parallel/autograph from FRONT, and literal printed_card_number, printed_copyright_year, exact set/subset, and serial_number from BACK.`
+    : isComposite
+      ? `Read this single stitched WebP card contact sheet containing labeled regions (${pass1RegionSummary}). Return lean JSON identifiers only.`
+      : `Read these ${pass1Crops.length} cropped regions (${pass1RegionSummary}) from one card photo. Return lean JSON identifiers only.`;
 
   const invokeWithJsonRetry = async (
     req: GeminiPassCallRequest,
@@ -685,18 +854,23 @@ export async function analyzeCardCropsWithGemini(
   const pass1Response = await invokeWithJsonRetry({
     pass: 'pass1',
     model: pass1Model,
-    systemInstruction: CARD_SCAN_PASS1_INSTRUCTION,
+    systemInstruction: isSportsFrontBack
+      ? SPORTS_FRONT_BACK_INSTRUCTION
+      : CARD_SCAN_PASS1_INSTRUCTION,
     userPrompt: pass1Prompt,
-    crops: params.crops,
+    crops: pass1Crops,
     temperature: 0,
     responseMimeType: 'application/json',
-    schema: CARD_SCAN_PASS1_JSON_SCHEMA as unknown as Record<string, unknown>,
+    schema: (isSportsFrontBack
+      ? SPORTS_FRONT_BACK_JSON_SCHEMA
+      : CARD_SCAN_PASS1_JSON_SCHEMA) as unknown as Record<string, unknown>,
     thinkingBudget: 0,
   });
 
+  const pass1LatencyMs = Math.max(0, Date.now() - startMs);
   const pass1Usage = extractTokenUsage(pass1Response.usageMetadata);
   let totalInputTokens = pass1Usage.inputTokens;
-  let totalOutputTokens = pass1Usage.outputTokens;
+  let totalOutputTokens = pass1Usage.outputTokens + pass1Usage.thoughtsTokens;
 
   // Normalize Pass 1 game before catalog lookup
   const pass1NormalizedGame = pass1Response.rawJson.game
@@ -729,6 +903,37 @@ export async function analyzeCardCropsWithGemini(
     pass1Catalog,
   );
 
+  const pass1MediaResolution = isSportsFrontBack
+    ? 'sports_front_back'
+    : pass1Crops.length > 1
+      ? 'dual_crop_roi'
+      : isComposite
+        ? 'composite'
+        : 'single_crop';
+  const pass1Cost = estimateGeminiCostUsd({
+    model: pass1Model,
+    promptTokens: pass1Usage.inputTokens,
+    candidateTokens: pass1Usage.outputTokens,
+    thoughtsTokens: pass1Usage.thoughtsTokens,
+  });
+
+  logScanTelemetry({
+    pass: 'primary',
+    scanId,
+    model: pass1Model,
+    pass1Model,
+    pass2Model: null,
+    promptTokens: pass1Usage.inputTokens,
+    candidateTokens: pass1Usage.outputTokens,
+    thoughtsTokens: pass1Usage.thoughtsTokens,
+    totalTokens:
+      pass1Usage.inputTokens + pass1Usage.outputTokens + pass1Usage.thoughtsTokens,
+    mediaResolution: pass1MediaResolution,
+    latencyMs: pass1LatencyMs,
+    estimatedCostUsd: pass1Cost,
+    catalogMatched: pass1Catalog.matched,
+  });
+
   const escalation = evaluatePass2Escalation({
     rawPass1: pass1Response.rawJson,
     processedPass1,
@@ -747,53 +952,62 @@ export async function analyzeCardCropsWithGemini(
       latencyMs,
       catalogMatched: pass1Catalog.matched,
     };
-    logScanTelemetry({
-      model: pass1Model,
-      pass1Model,
-      pass2Model: null,
-      promptTokens: totalInputTokens,
-      candidateTokens: totalOutputTokens,
-      totalTokens: totalInputTokens + totalOutputTokens,
-      mediaResolution: params.crops.length > 1 ? 'dual_crop' : isComposite ? 'composite' : 'single_crop',
-      latencyMs,
-      estimatedCostUsd: estimateGeminiCostUsd({
-        model: pass1Model,
-        promptTokens: totalInputTokens,
-        candidateTokens: totalOutputTokens,
-      }),
-      catalogMatched: pass1Catalog.matched,
-    });
     return {
       ...processedPass1,
       scanMeta,
     };
   }
 
-  // --- PASS 2: Targeted escalation with full per-game visual rules (runs at most once) ---
+  // --- PASS 2: Targeted escalation with game-specific ROI strips (runs at most once) ---
+  const pass2StartMs = Date.now();
+  const roiRegions = getRoiCropRegions(processedPass1.game, 'escalation');
+  let pass2Crops = params.crops;
+  if (params.escalationCropsResolver) {
+    const resolvedRoiCrops = await params.escalationCropsResolver({
+      game: processedPass1.game,
+      roiRegions,
+      pass1Result: processedPass1,
+    });
+    if (resolvedRoiCrops.length > 0) {
+      const hasFullInResolved = resolvedRoiCrops.some((c) => c.region === 'full');
+      pass2Crops =
+        fullCrop && !hasFullInResolved ? [fullCrop, ...resolvedRoiCrops] : resolvedRoiCrops;
+    }
+  }
+
+  const pass2RegionSummary = isComposite
+    ? pass1RegionSummary
+    : pass2Crops.map((c) => c.region).join(', ');
+  const roiHint = roiRegions.map((r) => `${r.label} [${r.regionKey}]`).join('; ');
+
   const pass2Prompt = [
     isComposite
-      ? `Re-inspect this stitched WebP card contact sheet (${regionSummary}) carefully using all per-game visual indicator rules.`
-      : `Re-inspect these ${params.crops.length} cropped regions (${regionSummary}) carefully using all per-game visual indicator rules.`,
+      ? `Re-inspect this stitched WebP card contact sheet (${pass2RegionSummary}) carefully using all per-game visual indicator rules.`
+      : `Re-inspect these ${pass2Crops.length} cropped regions (${pass2RegionSummary}) carefully using all per-game visual indicator rules.`,
     `Escalation trigger: ${escalation.reason}.`,
+    roiHint ? `Priority ROI zones for ${processedPass1.game}: ${roiHint}.` : '',
     `Initial read was: game=${pass1Response.rawJson.game ?? 'null'}, cardName=${pass1Response.rawJson.cardName}, setCode=${pass1Response.rawJson.setCode ?? 'null'}, collectorNumber=${pass1Response.rawJson.collectorNumber ?? 'null'}, rarity=${pass1Response.rawJson.rarity ?? 'null'}, finish=${pass1Response.rawJson.finish}.`,
     'Verify every corner/strip indicator explicitly and return strict JSON. If finish cannot be verified with certainty on a multi-finish card, output "unknown".',
-  ].join(' ');
+  ]
+    .filter(Boolean)
+    .join(' ');
 
   const pass2Response = await invokeWithJsonRetry({
     pass: 'pass2',
     model: pass2Model,
     systemInstruction: CARD_SCAN_SYSTEM_INSTRUCTION,
     userPrompt: pass2Prompt,
-    crops: params.crops,
+    crops: pass2Crops,
     temperature: 0,
     responseMimeType: 'application/json',
     schema: CARD_SCAN_JSON_SCHEMA as unknown as Record<string, unknown>,
     thinkingBudget: null,
   });
 
+  const pass2LatencyMs = Math.max(0, Date.now() - pass2StartMs);
   const pass2Usage = extractTokenUsage(pass2Response.usageMetadata);
   totalInputTokens += pass2Usage.inputTokens;
-  totalOutputTokens += pass2Usage.outputTokens;
+  totalOutputTokens += pass2Usage.outputTokens + pass2Usage.thoughtsTokens;
 
   const pass2NormalizedGame = pass2Response.rawJson.game
     ? normalizeGameClassification({
@@ -837,27 +1051,29 @@ export async function analyzeCardCropsWithGemini(
     catalogMatched: pass2Catalog.matched,
   };
 
-  const pass1Cost = estimateGeminiCostUsd({
-    model: pass1Model,
-    promptTokens: pass1Usage.inputTokens,
-    candidateTokens: pass1Usage.outputTokens,
-  });
   const pass2Cost = estimateGeminiCostUsd({
     model: pass2Model,
     promptTokens: pass2Usage.inputTokens,
     candidateTokens: pass2Usage.outputTokens,
+    thoughtsTokens: pass2Usage.thoughtsTokens,
   });
+  const pass2MediaResolution =
+    pass2Crops.length > 1 ? 'dual_crop_roi' : isComposite ? 'composite' : 'single_crop';
 
   logScanTelemetry({
-    model: `${pass1Model}+${pass2Model}`,
+    pass: 'escalation',
+    scanId,
+    model: pass2Model,
     pass1Model,
     pass2Model,
-    promptTokens: totalInputTokens,
-    candidateTokens: totalOutputTokens,
-    totalTokens: totalInputTokens + totalOutputTokens,
-    mediaResolution: params.crops.length > 1 ? 'dual_crop' : isComposite ? 'composite' : 'single_crop',
-    latencyMs,
-    estimatedCostUsd: Number((pass1Cost + pass2Cost).toFixed(6)),
+    promptTokens: pass2Usage.inputTokens,
+    candidateTokens: pass2Usage.outputTokens,
+    thoughtsTokens: pass2Usage.thoughtsTokens,
+    totalTokens:
+      pass2Usage.inputTokens + pass2Usage.outputTokens + pass2Usage.thoughtsTokens,
+    mediaResolution: pass2MediaResolution,
+    latencyMs: pass2LatencyMs,
+    estimatedCostUsd: pass2Cost,
     catalogMatched: pass2Catalog.matched,
   });
 

@@ -4,13 +4,18 @@ dotenv.config({path: '.env.local', override: false});
 import express from 'express';
 import path from 'path';
 import {fileURLToPath} from 'url';
+import billingCheckoutHandler from './api/billing/checkout';
+import billingPortalHandler from './api/billing/portal';
+import billingWebhookHandler from './api/billing/webhook';
 import cronSyncTcgcsvHandler from './api/cron/sync-tcgcsv';
 import currencyRatesHandler from './api/currency/rates';
+import healthHandler from './api/health';
 import marketplaceOAuthCallbackHandler from './api/marketplaces/oauth/callback';
 import marketplaceOAuthConnectHandler from './api/marketplaces/oauth/connect';
 import marketplaceSyncWorkerHandler from './api/marketplaces/sync-worker';
 import marketplaceVerifyHandler from './api/marketplaces/verify';
 import mobileScanSubmitHandler from './api/mobile-scan/submit';
+import orgMembersHandler from './api/org/members';
 import scanHandler from './api/scan';
 import scansBatchHandler from './api/scans/batch';
 import scansPairHandler from './api/scans/pair';
@@ -32,7 +37,28 @@ async function startServer() {
 
   // Exact raw body preserved BEFORE express.json() for constant-time HMAC verification
   app.use('/api/webhooks', express.raw({type: '*/*', limit: '2mb'}));
+  app.use('/api/billing/webhook', express.raw({type: '*/*', limit: '2mb'}));
   app.use(express.json({limit: '6mb'}));
+
+  app.all('/api/health', (req, res) => {
+    void healthHandler(req, res);
+  });
+
+  app.post('/api/billing/checkout', (req, res) => {
+    void billingCheckoutHandler(req, res);
+  });
+
+  app.post('/api/billing/portal', (req, res) => {
+    void billingPortalHandler(req, res);
+  });
+
+  app.post('/api/billing/webhook', (req, res) => {
+    void billingWebhookHandler(req, res);
+  });
+
+  app.post('/api/org/members', (req, res) => {
+    void orgMembersHandler(req, res);
+  });
 
   app.all('/api/scans/pair', (req, res) => {
     void scansPairHandler(req, res);

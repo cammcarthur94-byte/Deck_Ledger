@@ -1,9 +1,11 @@
 import type {PlanTier} from '@/src/types/domain';
 
 export type BillingPlanId = 'trial' | 'starter' | 'shop_pro' | 'scale';
-export type BillingAddOnId = 'scan_pack_250';
+export type BillingAddOnId = 'scan_pack_250' | 'scan_pack_1000';
 export type BillingInterval = 'monthly' | 'annual';
 export type BillingStatus = 'trialing' | 'active' | 'past_due' | 'canceled' | 'expired';
+
+export const EXTRA_SEAT_MONTHLY_PRICE_USD = 8;
 
 export interface BillingPlanConfig {
   id: BillingPlanId;
@@ -140,11 +142,24 @@ export const PAID_SUBSCRIPTION_PLANS = BILLING_PLANS.filter((p) => p.id !== 'tri
 
 export const SCAN_PACK_ADDON: ScanPackConfig = {
   id: 'scan_pack_250',
-  name: 'Scan Pack Add-On',
+  name: 'Scan Pack 250',
   priceUsd: 5,
   bonusScans: 250,
   description: '+250 bonus AI scans · Never expires mid-month and rolls over until used.',
 };
+
+export const SCAN_PACK_1000_ADDON: ScanPackConfig = {
+  id: 'scan_pack_1000',
+  name: 'Scan Pack 1,000',
+  priceUsd: 15,
+  bonusScans: 1000,
+  description: '+1,000 bonus AI scans · Best value for high-volume shops and shows.',
+};
+
+export const SCAN_PACK_ADDONS: ScanPackConfig[] = [
+  SCAN_PACK_ADDON,
+  SCAN_PACK_1000_ADDON,
+];
 
 export const STRIPE_PRICE_ENV_KEYS = {
   starter: {
@@ -160,6 +175,7 @@ export const STRIPE_PRICE_ENV_KEYS = {
     annual: 'STRIPE_PRICE_SCALE_ANNUAL',
   },
   scan_pack_250: 'STRIPE_PRICE_SCAN_PACK_250',
+  scan_pack_1000: 'STRIPE_PRICE_SCAN_PACK_1000',
 } as const;
 
 export function getBillingPlanConfig(planId: BillingPlanId | string | null | undefined): BillingPlanConfig {

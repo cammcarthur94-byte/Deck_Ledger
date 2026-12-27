@@ -91,7 +91,7 @@ import {
   resolveBinChuteCode,
   type SorterScanHardwareResponse,
 } from '@/src/lib/sorter/bridge';
-import {getRuntimeMode, getSupabaseClient} from '@/src/lib/supabaseClient';
+import {getRuntimeMode, getSupabaseAuthHeaders, getSupabaseClient} from '@/src/lib/supabaseClient';
 import {getOpenSessions} from '@/src/lib/scanning/sessions';
 import type {
   ScanItem,
@@ -121,6 +121,9 @@ const ESCALATION_REASON_LABELS: Record<ScanEscalationReason, string> = {
   poor_image_quality: 'Glare or blur',
   crossover_or_unknown_game: 'Special frame / game check',
   catalog_mismatch: 'Catalog check',
+  set_number_name_mismatch: 'Set/number/name mismatch',
+  ambiguous_reprint: 'Ambiguous reprint',
+  missing_set_or_number: 'Missing set or number',
   finish_ambiguous: 'Foil / finish check',
   language_uncertain: 'Language check',
 };
@@ -550,9 +553,10 @@ export function ScanningView({
       setPairingModalOpen(true);
       setPairingLoading(true);
       try {
+        const authHeaders = await getSupabaseAuthHeaders();
         const resp = await fetch('/api/scans/pair', {
           method: 'POST',
-          headers: {'Content-Type': 'application/json'},
+          headers: {'Content-Type': 'application/json', ...authHeaders},
           body: JSON.stringify({
             orgId: workspace.organization.id,
             batchId,
@@ -807,8 +811,10 @@ export function ScanningView({
 
     const pollDesktop = async () => {
       try {
+        const authHeaders = await getSupabaseAuthHeaders();
         const res = await fetch(
           `/api/scans/batch?batchId=${encodeURIComponent(activeSessionId)}`,
+          {headers: authHeaders},
         );
         if (!res.ok || cancelled) return;
         const data = (await res.json()) as {items?: ScanItem[]};
@@ -883,12 +889,14 @@ export function ScanningView({
     const timeoutId = window.setTimeout(() => controller.abort(), SCAN_UPLOAD_TIMEOUT_MS);
     let response: Response;
     try {
+      const authHeaders = await getSupabaseAuthHeaders();
       response = await fetch('/api/scan', {
         method: 'POST',
         signal: controller.signal,
         headers: {
           'Content-Type': 'application/json',
           'Idempotency-Key': `${activeSession?.id ?? 'default'}:${file.name}:${file.size}:${file.lastModified}`,
+          ...authHeaders,
         },
         body: JSON.stringify({
           orgId: workspace.organization.id,

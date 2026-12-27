@@ -16,7 +16,12 @@ export default async function handler(req: Request, res: Response) {
   const body = (req.body ?? {}) as Record<string, unknown>;
   const orgId = typeof body.orgId === 'string' ? body.orgId.trim() : '';
   const purchaseType =
-    body.purchaseType === 'scan_pack_250' ? 'scan_pack_250' : 'subscription';
+    body.purchaseType === 'scan_pack_1000'
+      ? 'scan_pack_1000'
+      : body.purchaseType === 'scan_pack_250'
+        ? 'scan_pack_250'
+        : 'subscription';
+  const isScanPack = purchaseType === 'scan_pack_250' || purchaseType === 'scan_pack_1000';
   const planId = (typeof body.planId === 'string' ? body.planId : 'shop_pro') as BillingPlanId;
   const interval: BillingInterval = body.interval === 'annual' ? 'annual' : 'monthly';
   const origin =
@@ -67,18 +72,18 @@ export default async function handler(req: Request, res: Response) {
     }
 
     const session = await stripe.checkout.sessions.create({
-      mode: purchaseType === 'scan_pack_250' ? 'payment' : 'subscription',
+      mode: isScanPack ? 'payment' : 'subscription',
       customer: customerId,
       line_items: [{price: priceId, quantity: 1}],
       success_url: successUrl,
       cancel_url: cancelUrl,
       metadata: {
         org_id: orgId,
-        plan_id: purchaseType === 'scan_pack_250' ? 'scan_pack_250' : planId,
+        plan_id: isScanPack ? purchaseType : planId,
         purchase_type: purchaseType,
         interval,
       },
-      ...(purchaseType === 'subscription'
+      ...(!isScanPack
         ? {
             subscription_data: {
               metadata: {

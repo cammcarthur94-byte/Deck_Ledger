@@ -24,6 +24,10 @@ import {
   type AutoCaptureQualityHint,
   type AutoCaptureState,
 } from '@/src/lib/scanning/autoCapture';
+import {
+  CODE_STRIP_WEBP_QUALITY,
+  preprocessCodeStripCanvas,
+} from '@/src/lib/scanning/enhanceCodeStrip';
 import type {MobilePairingSessionRecord} from '@/src/lib/scanning/pairing';
 import {
   computeBottom20StripSourceRect,
@@ -31,11 +35,28 @@ import {
   computeTargetDimensions,
   MOBILE_CAPTURE_WEBP_QUALITY,
 } from '@/src/lib/scanning/reticleCrop';
+import {cropRoiRegionsFromSource} from '@/src/lib/scanning/roiProfiles';
 
 const PAIR_CAMERA_MAX_EDGE = 1024;
 const SAMPLE_WIDTH = 160;
 const SAMPLE_HEIGHT = 120;
 const MAX_UPLOAD_CONCURRENCY = 2;
+const TWO_SIDED_STORAGE_KEY = 'deckledger.mobilePair.twoSided';
+
+export type CaptureSide = 'front' | 'back';
+
+export interface PendingFrontCapture {
+  blob: Blob;
+  objectUrl: string;
+  base64Data: string;
+  mimeType: 'image/webp' | 'image/jpeg';
+  bottomStripBase64?: string;
+  bottomStripMimeType?: 'image/webp' | 'image/jpeg';
+  previewUrl: string;
+  width: number;
+  height: number;
+  byteLength: number;
+}
 
 export interface PairUploadJob {
   id: string;
@@ -43,6 +64,10 @@ export interface PairUploadJob {
   mimeType: 'image/webp' | 'image/jpeg';
   bottomStripBase64?: string;
   bottomStripMimeType?: 'image/webp' | 'image/jpeg';
+  backBase64Data?: string;
+  backMimeType?: 'image/webp' | 'image/jpeg';
+  backRoiStripBase64?: string;
+  backRoiStripMimeType?: 'image/webp' | 'image/jpeg';
   previewUrl: string;
   width: number;
   height: number;
@@ -55,6 +80,7 @@ export interface PairUploadJob {
 
 interface MobilePairPageProps {
   initialToken?: string | null;
+  enhanceCodeStrip?: boolean;
 }
 
 function blobToBase64(blob: Blob): Promise<string> {
@@ -78,7 +104,10 @@ function canvasToBlobAsync(
   return new Promise((resolve) => canvas.toBlob((b) => resolve(b), mimeType, quality));
 }
 
-export function MobilePairPage({initialToken = null}: MobilePairPageProps) {
+export function MobilePairPage({
+  initialToken = null,
+  enhanceCodeStrip = true,
+}: MobilePairPageProps) {
   const [session, setSession] = useState<MobilePairingSessionRecord | null>(null);
   const [validating, setValidating] = useState(Boolean(initialToken));
   const [pairError, setPairError] = useState<string | null>(null);
@@ -96,6 +125,19 @@ export function MobilePairPage({initialToken = null}: MobilePairPageProps) {
   const [torchSupported, setTorchSupported] = useState(false);
   const [torchOn, setTorchOn] = useState(false);
   const [captureMode, setCaptureMode] = useState<'manual' | 'auto'>('manual');
+  const [twoSided, setTwoSided] = useState<boolean>(() => {
+    try {
+      return typeof window !== 'undefined' && window.localStorage?.getItem(TWO_SIDED_STORAGE_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [side, setSide] = useState<CaptureSide>('front');
+  const [pendingFront, setPendingFront] = useState<PendingFrontCapture | null>(null);
+  const pendingFrontRef = useRef<PendingFrontCapture | null>(null);
+  pendingFrontRef.current = pendingFront;
+  const sideRef = useRef<CaptureSide>('front');
+  sideRef.current = side;
   const [muted, setMuted] = useState(false);
   const [paused, setPaused] = useState(false);
   const [sessionEnded, setSessionEnded] = useState(false);
@@ -108,6 +150,7 @@ export function MobilePairPage({initialToken = null}: MobilePairPageProps) {
   const [autoState, setAutoState] = useState<AutoCaptureState>('waiting_for_card');
   const [stabilityProgress, setStabilityProgress] = useState(0);
   const [qualityHint, setQualityHint] = useState<AutoCaptureQualityHint>('ok');
+  const [codeGlareHint, setCodeGlareHint] = useState(false);
   const [captureFlash, setCaptureFlash] = useState(false);
   const [inspectOpen, setInspectOpen] = useState(false);
   const [lastDebug, setLastDebug] = useState<{
@@ -243,6 +286,69 @@ export function MobilePairPage({initialToken = null}: MobilePairPageProps) {
     };
   }, [session, sessionEnded, paused, startCamera, stopCameraTracks]);
 
+  const clearPendingFront = useCallback(() => {
+    const current = pendingFrontRef.current;
+    if (current?.objectUrl) {
+      try {
+        URL.revokeObjectURL(current.objectUrl);
+      } catch {
+        // Ignore
+      }
+    }
+    pendingFrontRef.current = null;
+    setPendingFront(null);
+    sideRef.current = 'front';
+    setSide('front');
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (pendingFrontRef.current?.objectUrl) {
+        try {
+          URL.revokeObjectURL(pendingFrontRef.current.objectUrl);
+        } catch {
+          // Ignore
+        }
+      }
+    };
+  }, []);
+
+  const handleToggleTwoSided = useCallback(() => {
+    setTwoSided((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage?.setItem(TWO_SIDED_STORAGE_KEY, String(next));
+      } catch {
+        // Ignore
+      }
+      if (!next) {
+        clearPendingFront();
+      }
+      return next;
+    });
+  }, [clearPendingFront]);
+
+  const handleSkipBack = useCallback(() => {
+    const front = pendingFrontRef.current;
+    if (!front) return;
+    setJobs((prev) => [
+      {
+        id: crypto.randomUUID(),
+        base64Data: front.base64Data,
+        mimeType: front.mimeType,
+        bottomStripBase64: front.bottomStripBase64,
+        bottomStripMimeType: front.bottomStripMimeType,
+        previewUrl: front.previewUrl,
+        width: front.width,
+        height: front.height,
+        byteLength: front.byteLength,
+        status: 'queued',
+      },
+      ...prev,
+    ]);
+    clearPendingFront();
+  }, [clearPendingFront]);
+
   const uploadSingleJob = useCallback(
     async (job: PairUploadJob) => {
       if (!session) return;
@@ -270,6 +376,22 @@ export function MobilePairPage({initialToken = null}: MobilePairPageProps) {
                 ]
               : []),
           ],
+          ...(job.backBase64Data
+            ? {
+                backImage: {
+                  mimeType: job.backMimeType ?? job.mimeType,
+                  base64Data: job.backBase64Data,
+                },
+              }
+            : {}),
+          ...(job.backRoiStripBase64
+            ? {
+                backRoiStrip: {
+                  mimeType: job.backRoiStripMimeType ?? job.mimeType,
+                  base64Data: job.backRoiStripBase64,
+                },
+              }
+            : {}),
         }),
       });
       const json = (await resp.json().catch(() => ({}))) as {
@@ -302,6 +424,9 @@ export function MobilePairPage({initialToken = null}: MobilePairPageProps) {
       const next = jobsRef.current.find((j) => j.status === 'queued');
       if (!next) break;
       activeWorkersRef.current += 1;
+      jobsRef.current = jobsRef.current.map((j) =>
+        j.id === next.id ? {...j, status: 'processing', error: undefined} : j,
+      );
       setJobs((prev) =>
         prev.map((j) => (j.id === next.id ? {...j, status: 'processing', error: undefined} : j)),
       );
@@ -372,32 +497,65 @@ export function MobilePairPage({initialToken = null}: MobilePairPageProps) {
     );
 
     const previewUrl = canvas.toDataURL('image/webp', MOBILE_CAPTURE_WEBP_QUALITY);
+    const activeSide = twoSided ? sideRef.current : 'front';
 
-    // Tight crop of the bottom 20% (collector number, set code, rarity symbol, copyright year)
-    const stripRect = computeBottom20StripSourceRect(cropRect);
-    const stripTarget = computeTargetDimensions(
-      stripRect.sw,
-      stripRect.sh,
-      PAIR_CAMERA_MAX_EDGE,
-    );
-    const stripCanvas = document.createElement('canvas');
-    stripCanvas.width = stripTarget.width;
-    stripCanvas.height = stripTarget.height;
-    const stripCtx = stripCanvas.getContext('2d');
-    if (stripCtx) {
-      stripCtx.imageSmoothingEnabled = true;
-      stripCtx.imageSmoothingQuality = 'high';
-      stripCtx.drawImage(
-        video,
-        stripRect.sx,
-        stripRect.sy,
+    // Tight crop of the bottom code strip (collector number, set code, rarity symbol, copyright year)
+    // On 2-sided back capture, use Sports bottom ROI profile + contrast enhancement
+    let stripCanvas: HTMLCanvasElement | null = null;
+    let stripCtx: CanvasRenderingContext2D | null = null;
+
+    if (twoSided && activeSide === 'back') {
+      const backRois = cropRoiRegionsFromSource({
+        source: canvas,
+        sourceWidth: target.width,
+        sourceHeight: target.height,
+        game: 'sports',
+        mode: 'primary',
+        maxLongEdge: PAIR_CAMERA_MAX_EDGE,
+      });
+      if (backRois[0]) {
+        stripCanvas = backRois[0].canvas;
+        stripCtx = stripCanvas.getContext('2d', {willReadFrequently: true});
+        const stripStats = preprocessCodeStripCanvas(stripCanvas, {
+          enhanceCodeStrip,
+        });
+        setCodeGlareHint(stripStats.hasGlareWarning);
+      }
+    } else {
+      const stripRect = computeBottom20StripSourceRect(cropRect);
+      const stripTarget = computeTargetDimensions(
         stripRect.sw,
         stripRect.sh,
-        0,
-        0,
-        stripTarget.width,
-        stripTarget.height,
+        PAIR_CAMERA_MAX_EDGE,
       );
+      stripCanvas = document.createElement('canvas');
+      stripCanvas.width = stripTarget.width;
+      stripCanvas.height = stripTarget.height;
+      stripCtx = stripCanvas.getContext('2d', {willReadFrequently: true});
+      if (stripCtx) {
+        stripCtx.imageSmoothingEnabled = true;
+        stripCtx.imageSmoothingQuality = 'high';
+        stripCtx.drawImage(
+          video,
+          stripRect.sx,
+          stripRect.sy,
+          stripRect.sw,
+          stripRect.sh,
+          0,
+          0,
+          stripTarget.width,
+          stripTarget.height,
+        );
+        const stripStats = preprocessCodeStripCanvas(stripCanvas, {
+          enhanceCodeStrip,
+        });
+        setCodeGlareHint(stripStats.hasGlareWarning);
+      }
+    }
+
+    if (twoSided && activeSide === 'front') {
+      sideRef.current = 'back';
+      setSide('back');
     }
 
     void (async () => {
@@ -410,24 +568,23 @@ export function MobilePairPage({initialToken = null}: MobilePairPageProps) {
       if (!blob) return;
 
       const base64Data = await blobToBase64(blob);
-      let bottomStripBase64: string | undefined;
-      let bottomStripMimeType: 'image/webp' | 'image/jpeg' | undefined;
-      if (stripCtx) {
+      let stripBase64: string | undefined;
+      let stripMimeType: 'image/webp' | 'image/jpeg' | undefined;
+      if (stripCanvas && stripCtx) {
         let stripBlob = await canvasToBlobAsync(
           stripCanvas,
           'image/webp',
-          MOBILE_CAPTURE_WEBP_QUALITY,
+          CODE_STRIP_WEBP_QUALITY,
         );
-        bottomStripMimeType = 'image/webp';
+        stripMimeType = 'image/webp';
         if (!stripBlob) {
           stripBlob = await canvasToBlobAsync(stripCanvas, 'image/jpeg', 0.9);
-          bottomStripMimeType = 'image/jpeg';
+          stripMimeType = 'image/jpeg';
         }
         if (stripBlob) {
-          bottomStripBase64 = await blobToBase64(stripBlob);
+          stripBase64 = await blobToBase64(stripBlob);
         }
       }
-      const id = crypto.randomUUID();
 
       setLastDebug({
         previewUrl,
@@ -438,13 +595,66 @@ export function MobilePairPage({initialToken = null}: MobilePairPageProps) {
         streamH: vH,
       });
 
+      if (twoSided && activeSide === 'front') {
+        const objectUrl = URL.createObjectURL(blob);
+        if (pendingFrontRef.current?.objectUrl) {
+          try {
+            URL.revokeObjectURL(pendingFrontRef.current.objectUrl);
+          } catch {
+            // Ignore
+          }
+        }
+        const pending: PendingFrontCapture = {
+          blob,
+          objectUrl,
+          base64Data,
+          mimeType,
+          bottomStripBase64: stripBase64,
+          bottomStripMimeType: stripMimeType,
+          previewUrl,
+          width: target.width,
+          height: target.height,
+          byteLength: blob.size,
+        };
+        pendingFrontRef.current = pending;
+        setPendingFront(pending);
+        return;
+      }
+
+      if (twoSided && activeSide === 'back' && pendingFrontRef.current) {
+        const front = pendingFrontRef.current;
+        const id = crypto.randomUUID();
+        setJobs((prev) => [
+          {
+            id,
+            base64Data: front.base64Data,
+            mimeType: front.mimeType,
+            bottomStripBase64: front.bottomStripBase64,
+            bottomStripMimeType: front.bottomStripMimeType,
+            backBase64Data: base64Data,
+            backMimeType: mimeType,
+            backRoiStripBase64: stripBase64,
+            backRoiStripMimeType: stripMimeType,
+            previewUrl: front.previewUrl,
+            width: front.width,
+            height: front.height,
+            byteLength: front.byteLength + blob.size,
+            status: 'queued',
+          },
+          ...prev,
+        ]);
+        clearPendingFront();
+        return;
+      }
+
+      const id = crypto.randomUUID();
       setJobs((prev) => [
         {
           id,
           base64Data,
           mimeType,
-          bottomStripBase64,
-          bottomStripMimeType,
+          bottomStripBase64: stripBase64,
+          bottomStripMimeType: stripMimeType,
           previewUrl,
           width: target.width,
           height: target.height,
@@ -454,7 +664,7 @@ export function MobilePairPage({initialToken = null}: MobilePairPageProps) {
         ...prev,
       ]);
     })();
-  }, [muted, paused, sessionEnded]);
+  }, [muted, paused, sessionEnded, enhanceCodeStrip, twoSided, clearPendingFront]);
 
   // Continuous Auto-Capture loop
   useEffect(() => {
@@ -581,6 +791,7 @@ export function MobilePairPage({initialToken = null}: MobilePairPageProps) {
 
   const handleEndSession = async () => {
     detectorRef.current.reset();
+    clearPendingFront();
     stopCameraTracks();
     setSessionEnded(true);
     if (session) {
@@ -666,14 +877,14 @@ export function MobilePairPage({initialToken = null}: MobilePairPageProps) {
   let frameText = 'Place card inside frame';
   if (captureFlash) {
     frameClass = 'border-[3px] border-emerald-400 bg-emerald-400/15';
-    frameText = 'Captured — swap card';
+    frameText = twoSided && side === 'back' ? 'Front captured — flip for back' : 'Captured — swap card';
   } else if (paused) {
     frameClass = 'border-2 border-dashed border-slate-400/70';
     frameText = 'Paused';
   } else if (captureMode === 'auto') {
     if (autoState === 'waiting_for_swap') {
       frameClass = 'border-2 border-slate-400/80';
-      frameText = 'Swap card to continue';
+      frameText = twoSided && side === 'back' ? 'Step 2/2: Flip for Back' : 'Swap card to continue';
     } else if (autoState === 'stabilizing') {
       frameClass = 'border-2 border-amber-400';
       frameText =
@@ -685,6 +896,9 @@ export function MobilePairPage({initialToken = null}: MobilePairPageProps) {
     }
   } else {
     frameClass = 'border-2 border-emerald-400/90';
+    if (twoSided && side === 'back') {
+      frameText = 'Step 2/2: Flip for Back';
+    }
   }
 
   return (
@@ -729,33 +943,48 @@ export function MobilePairPage({initialToken = null}: MobilePairPageProps) {
           </div>
         </div>
 
-        <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-100">
-          <div className="inline-flex rounded-full border border-slate-200 bg-slate-100 p-1">
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100">
+          <div className="flex items-center gap-2">
+            <div className="inline-flex rounded-full border border-slate-200 bg-slate-100 p-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setCaptureMode('manual');
+                  detectorRef.current.reset();
+                }}
+                className={`min-h-[38px] rounded-full px-3.5 py-1 text-xs font-semibold transition-colors duration-200 motion-reduce:transition-none ${
+                  captureMode === 'manual' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                }`}
+              >
+                Manual
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setCaptureMode('auto');
+                  detectorRef.current.reset();
+                }}
+                className={`min-h-[38px] rounded-full px-3.5 py-1 text-xs font-semibold transition-colors duration-200 motion-reduce:transition-none ${
+                  captureMode === 'auto'
+                    ? 'bg-emerald-600 text-white shadow-xs'
+                    : 'text-slate-600'
+                }`}
+              >
+                Auto-Capture
+              </button>
+            </div>
+
             <button
               type="button"
-              onClick={() => {
-                setCaptureMode('manual');
-                detectorRef.current.reset();
-              }}
-              className={`min-h-[38px] rounded-full px-3.5 py-1 text-xs font-semibold ${
-                captureMode === 'manual' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+              aria-pressed={twoSided}
+              onClick={handleToggleTwoSided}
+              className={`min-h-[44px] rounded-full border px-3.5 py-1.5 text-xs font-semibold transition-colors duration-200 motion-reduce:transition-none ${
+                twoSided
+                  ? 'border-emerald-600 bg-emerald-50 text-emerald-800'
+                  : 'border-slate-200 bg-white text-slate-600'
               }`}
             >
-              Manual
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setCaptureMode('auto');
-                detectorRef.current.reset();
-              }}
-              className={`min-h-[38px] rounded-full px-3.5 py-1 text-xs font-semibold ${
-                captureMode === 'auto'
-                  ? 'bg-emerald-600 text-white shadow-xs'
-                  : 'text-slate-600'
-              }`}
-            >
-              Auto-Capture
+              2-Sided
             </button>
           </div>
 
@@ -768,6 +997,40 @@ export function MobilePairPage({initialToken = null}: MobilePairPageProps) {
             {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
           </button>
         </div>
+
+        {twoSided && side === 'back' && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2">
+            <div className="flex items-center gap-2.5">
+              {pendingFront && (
+                <img
+                  src={pendingFront.objectUrl}
+                  alt="Pending front capture"
+                  className="h-11 w-8 rounded-md border border-emerald-300 object-cover bg-white"
+                />
+              )}
+              <span className="rounded-full bg-emerald-600 px-2.5 py-0.5 text-[11px] font-semibold text-white">
+                Step 2/2: Flip for Back
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={handleSkipBack}
+                className="min-h-[44px] rounded-xl border border-emerald-200 bg-white px-3 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-50 transition-colors duration-200 motion-reduce:transition-none"
+              >
+                Skip Back
+              </button>
+              <button
+                type="button"
+                aria-label="Discard front capture"
+                onClick={clearPendingFront}
+                className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 transition-colors duration-200 motion-reduce:transition-none"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Camera Viewfinder */}
@@ -832,6 +1095,20 @@ export function MobilePairPage({initialToken = null}: MobilePairPageProps) {
         )}
 
         <div className="bg-white p-3.5 flex flex-wrap items-center gap-2.5 border-t border-slate-200">
+          {twoSided && side === 'back' && (
+            <div className="w-full rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800">
+              Step 2/2: Flip for Back
+            </div>
+          )}
+          {codeGlareHint && (
+            <div
+              role="status"
+              className="w-full rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800 flex items-center gap-2"
+            >
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+              <span>Glare over card code — tilt slightly</span>
+            </div>
+          )}
           {cameraState === 'active' && (
             <button
               type="button"
@@ -840,7 +1117,13 @@ export function MobilePairPage({initialToken = null}: MobilePairPageProps) {
               className="flex-1 min-h-[48px] inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-5 py-3 text-sm font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
             >
               <Camera className="h-4 w-4" />
-              <span>{captureMode === 'auto' ? 'Snap Now' : 'Capture Card'}</span>
+              <span>
+                {twoSided && side === 'back'
+                  ? 'Capture Back'
+                  : captureMode === 'auto'
+                    ? 'Snap Now'
+                    : 'Capture Card'}
+              </span>
             </button>
           )}
           <input

@@ -27,12 +27,12 @@ export function getStripeWebhookSecret(): string {
 }
 
 export function resolveStripePriceId(params: {
-  purchaseType: 'subscription' | 'scan_pack_250';
+  purchaseType: 'subscription' | 'scan_pack_250' | 'scan_pack_1000';
   planId?: BillingPlanId;
   interval?: BillingInterval;
 }): string {
-  if (params.purchaseType === 'scan_pack_250') {
-    const envName = STRIPE_PRICE_ENV_KEYS.scan_pack_250;
+  if (params.purchaseType === 'scan_pack_250' || params.purchaseType === 'scan_pack_1000') {
+    const envName = STRIPE_PRICE_ENV_KEYS[params.purchaseType];
     const priceId = process.env[envName]?.trim();
     if (!priceId) {
       throw new Error(`Missing server Stripe price configuration: ${envName}.`);

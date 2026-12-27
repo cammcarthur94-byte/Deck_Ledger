@@ -45,6 +45,18 @@ export function getRuntimeMode(): 'supabase' | 'demo' {
   return isSupabaseConfigured() ? 'supabase' : 'demo';
 }
 
+export async function getSupabaseAuthHeaders(): Promise<Record<string, string>> {
+  const client = getSupabaseClient();
+  if (!client) return {};
+  try {
+    const {data} = await client.auth.getSession();
+    const token = data.session?.access_token;
+    return token ? {Authorization: `Bearer ${token}`} : {};
+  } catch {
+    return {};
+  }
+}
+
 export function getAppUrl(): string {
   const configured = readEnv('VITE_APP_URL');
   if (configured) {

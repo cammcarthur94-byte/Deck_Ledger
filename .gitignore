@@ -6,3 +6,10 @@ coverage/
 *.log
 .env*
 !.env.example
+backups/
+benchmarks/cards/*.jpg
+benchmarks/cards/*.jpeg
+benchmarks/cards/*.png
+benchmarks/cards/*.webp
+benchmarks/cards/manifest.json
+benchmarks/results/

@@ -15,6 +15,8 @@ export interface ValidatedCropInput {
 export interface ValidatedScanPayload {
   mode: CropMode;
   crops: ValidatedCropInput[];
+  backImage?: ValidatedCropInput;
+  backRoiStrip?: ValidatedCropInput;
   isComposite: boolean;
   includedRegions?: SourceCropRegionKey[];
   catalogFinishes?: string[];
@@ -100,9 +102,10 @@ export function validateScanPayload(body: unknown): ScanValidationResult {
   }
 
   const record = body as Record<string, unknown>;
-  const rawMode = record.mode ?? (record.composite ? 'composite' : DEFAULT_CROP_MODE);
+  const rawModeInput = record.mode ?? (record.composite ? 'composite' : DEFAULT_CROP_MODE);
+  const rawMode = rawModeInput === 'full_only' ? 'standard' : rawModeInput;
   if (rawMode !== 'full_corners' && rawMode !== 'standard' && rawMode !== 'composite') {
-    return {ok: false, status: 400, error: `Unsupported crop mode: ${String(rawMode)}`};
+    return {ok: false, status: 400, error: `Unsupported crop mode: ${String(rawModeInput)}`};
   }
 
   let catalogFinishes: string[] | undefined;
@@ -189,6 +192,48 @@ export function validateScanPayload(body: unknown): ScanValidationResult {
     validatedCrops.push(single.crop);
   }
 
+  let backImage: ValidatedCropInput | undefined;
+  if (record.backImage !== undefined) {
+    if (!record.backImage || typeof record.backImage !== 'object') {
+      return {ok: false, status: 400, error: 'backImage must be an object with mimeType and base64Data.'};
+    }
+    const back = record.backImage as Record<string, unknown>;
+    const backRes = validateSingleImagePart('back', back.mimeType, back.base64Data ?? back.dataUrl);
+    if (!backRes.ok) {
+      return backRes;
+    }
+    totalBytes += backRes.crop.byteLength;
+    if (totalBytes > MAX_TOTAL_CROPS_BYTES) {
+      return {
+        ok: false,
+        status: 413,
+        error: `Combined crop payload (${totalBytes} bytes) exceeds maximum per-card limit of ${MAX_TOTAL_CROPS_BYTES} bytes.`,
+      };
+    }
+    backImage = backRes.crop;
+  }
+
+  let backRoiStrip: ValidatedCropInput | undefined;
+  if (record.backRoiStrip !== undefined) {
+    if (!record.backRoiStrip || typeof record.backRoiStrip !== 'object') {
+      return {ok: false, status: 400, error: 'backRoiStrip must be an object with mimeType and base64Data.'};
+    }
+    const strip = record.backRoiStrip as Record<string, unknown>;
+    const stripRes = validateSingleImagePart('backRoiStrip', strip.mimeType, strip.base64Data ?? strip.dataUrl);
+    if (!stripRes.ok) {
+      return stripRes;
+    }
+    totalBytes += stripRes.crop.byteLength;
+    if (totalBytes > MAX_TOTAL_CROPS_BYTES) {
+      return {
+        ok: false,
+        status: 413,
+        error: `Combined crop payload (${totalBytes} bytes) exceeds maximum per-card limit of ${MAX_TOTAL_CROPS_BYTES} bytes.`,
+      };
+    }
+    backRoiStrip = stripRes.crop;
+  }
+
   const isComposite =
     rawMode === 'composite' ||
     (validatedCrops.length === 1 && validatedCrops[0].region === 'composite');
@@ -206,6 +251,8 @@ export function validateScanPayload(body: unknown): ScanValidationResult {
     data: {
       mode: rawMode,
       crops: validatedCrops,
+      backImage,
+      backRoiStrip,
       isComposite,
       includedRegions,
       catalogFinishes,
