@@ -7764,7 +7764,7 @@ function upsertInMemoryBatchScanItem(batchId, item) {
 }
 async function listBatchScanItems(params) {
   if (params.supabase) {
-    const { data, error } = await params.supabase.from("scan_items").select("*").eq("batch_id", params.batchId).order("created_at", { ascending: false });
+    const { data, error } = await params.supabase.from("scan_items").select("*").or(`batch_id.eq.${params.batchId},session_id.eq.${params.batchId}`).order("created_at", { ascending: false });
     if (error) {
       throw new Error(`Could not load batch scan items: ${error.message}`);
     }
@@ -8073,12 +8073,24 @@ async function handler19(req, res) {
       image_url: processingRow.image_url
     });
     if (insertErr) {
+      console.error("[DeckLedger:ScanUpload] scan_items insert failed", {
+        scanItemId: processingRow.id,
+        session_id: processingRow.session_id,
+        batch_id: processingRow.batch_id,
+        status: processingRow.status,
+        error: insertErr.message
+      });
       await refundOrgScanQuota({ orgId, source: quota.source, supabase });
       res.status(500).json({
         error: `Could not stage scan row in database: ${insertErr.message}`
       });
       return;
     }
+    console.info("[DeckLedger:ScanUpload] staged scan_items row", {
+      scanItemId: processingRow.id,
+      session_id: processingRow.session_id,
+      status: processingRow.status
+    });
   } else {
     upsertInMemoryBatchScanItem(batchId, processingRow);
   }
@@ -8219,11 +8231,22 @@ async function handler19(req, res) {
         updated_at: updatedPayload.updated_at
       }).eq("id", scanItemId);
       if (updateErr) {
+        console.error("[DeckLedger:ScanUpload] scan_items update failed", {
+          scanItemId,
+          session_id: batchId,
+          status: updatedPayload.status,
+          error: updateErr.message
+        });
         res.status(500).json({
           error: `Could not save scan result to database: ${updateErr.message}`
         });
         return;
       }
+      console.info("[DeckLedger:ScanUpload] updated scan_items row", {
+        scanItemId,
+        session_id: batchId,
+        status: updatedPayload.status
+      });
     } else {
       upsertInMemoryBatchScanItem(batchId, updatedPayload);
     }

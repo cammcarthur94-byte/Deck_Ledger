@@ -165,7 +165,7 @@ export async function listBatchScanItems(params: {
     const {data, error} = await params.supabase
       .from('scan_items')
       .select('*')
-      .eq('batch_id', params.batchId)
+      .or(`batch_id.eq.${params.batchId},session_id.eq.${params.batchId}`)
       .order('created_at', {ascending: false});
     if (error) {
       throw new Error(`Could not load batch scan items: ${error.message}`);

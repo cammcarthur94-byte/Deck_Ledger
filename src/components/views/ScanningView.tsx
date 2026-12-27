@@ -596,14 +596,28 @@ export function ScanningView({
     const sessionItems = workspace.scanItems
       .filter(
         (s) =>
-          s.session_id === activeSession.id &&
+          (s.session_id === activeSession.id || s.batch_id === activeSession.id) &&
           s.status !== 'committed' &&
           s.status !== 'dismissed',
       )
       .map(scanItemToQueueItem);
-    setQueue(sessionItems);
+    setQueue((prev) => {
+      if (prev.length === 0) {
+        return sessionItems;
+      }
+      const byId = new Map(prev.map((q) => [q.scanItemId ?? q.id, q]));
+      let changed = false;
+      for (const item of sessionItems) {
+        const key = item.scanItemId ?? item.id;
+        if (!byId.has(key)) {
+          byId.set(key, item);
+          changed = true;
+        }
+      }
+      return changed ? Array.from(byId.values()) : prev;
+    });
     setCardReviewIndex(0);
-  }, [activeSession?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [activeSession?.id, workspace.scanItems]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const openSession = useCallback(
     (sessionId: string, method?: 'computer' | 'mobile') => {
@@ -783,8 +797,11 @@ export function ScanningView({
     let cancelled = false;
 
     const mergeQueueItems = (incoming: ScanItem[]) => {
-      if (incoming.length === 0 || cancelled) return;
-      const mapped = incoming.map((r) => scanItemToQueueItem(r));
+      const activeIncoming = incoming.filter(
+        (r) => r.status !== 'committed' && r.status !== 'dismissed',
+      );
+      if (activeIncoming.length === 0 || cancelled) return;
+      const mapped = activeIncoming.map((r) => scanItemToQueueItem(r));
       setQueue((prev) => {
         let changed = false;
         const next = [...prev];
@@ -975,6 +992,7 @@ export function ScanningView({
           id: row.scanItemId ?? row.id,
           org_id: workspace.organization.id,
           session_id: activeSession.id,
+          batch_id: activeSession.id,
           inventory_item_id: null,
           assigned_bin_id: null,
           category: row.result.game,
@@ -1016,8 +1034,14 @@ export function ScanningView({
         description: 'Verify card finishes and click Add Selected to Stock when ready.',
       });
     } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Card recognition failed';
       setStatusMessage(null);
-      setScanError(err instanceof Error ? err.message : 'Card recognition failed');
+      setScanError(msg);
+      pushToast({
+        tone: 'error',
+        title: 'Card scan failed',
+        description: msg,
+      });
     } finally {
       setBusy(false);
     }
