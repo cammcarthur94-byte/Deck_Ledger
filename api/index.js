@@ -1755,6 +1755,9 @@ function decryptToken(value, rawKey) {
 }
 
 // server-api/marketplaces/ebay/policies.ts
+function getEbayApiBase() {
+  return process.env.EBAY_SANDBOX === "true" ? "https://api.sandbox.ebay.com" : "https://api.ebay.com";
+}
 function fallbackPolicies(note) {
   const defaults = getDefaultMarketplaceSettings("ebay");
   const d = defaults;
@@ -1782,16 +1785,87 @@ async function fetchEbayPolicyList(url, accessToken, listKey, idKey) {
     }
   });
   if (!res.ok) {
-    return [];
+    return { items: [], status: res.status };
   }
   const json = await res.json();
   const rawList = Array.isArray(json[listKey]) ? json[listKey] : [];
-  return rawList.map((item) => {
+  const items = rawList.map((item) => {
     const rec = item;
     const id = String(rec[idKey] ?? "").trim();
-    const name = String(rec.name ?? id).trim();
-    return id ? { id, name } : null;
+    const baseName = String(rec.name ?? id).trim();
+    if (!id) return null;
+    if (listKey === "fulfillmentPolicies" && Array.isArray(rec.shippingOptions)) {
+      const firstOpt = rec.shippingOptions[0];
+      const costType = typeof firstOpt?.costType === "string" ? firstOpt.costType : "";
+      const services = Array.isArray(firstOpt?.shippingServices) ? firstOpt.shippingServices[0] : void 0;
+      const isFree = services?.freeShipping === true;
+      const suffix = isFree ? "Free shipping" : costType === "CALCULATED" ? "Calculated" : costType === "FLAT_RATE" ? "Flat rate" : "";
+      if (suffix && !baseName.toLowerCase().includes(suffix.toLowerCase())) {
+        return { id, name: `${baseName} (${suffix})` };
+      }
+    }
+    return { id, name: baseName };
   }).filter((v) => Boolean(v));
+  return { items, status: res.status };
+}
+async function refreshEbayAccessToken(refreshToken) {
+  const clientId = process.env.EBAY_CLIENT_ID;
+  const clientSecret = process.env.EBAY_CLIENT_SECRET;
+  if (!clientId || !clientSecret || !refreshToken) {
+    return null;
+  }
+  const basicAuth = Buffer.from(`${clientId}:${clientSecret}`).toString("base64");
+  const res = await fetch(`${getEbayApiBase()}/identity/v1/oauth2/token`, {
+    method: "POST",
+    headers: {
+      Authorization: `Basic ${basicAuth}`,
+      "Content-Type": "application/x-www-form-urlencoded"
+    },
+    body: new URLSearchParams({
+      grant_type: "refresh_token",
+      refresh_token: refreshToken,
+      scope: [
+        "https://api.ebay.com/oauth/api_scope",
+        "https://api.ebay.com/oauth/api_scope/sell.inventory",
+        "https://api.ebay.com/oauth/api_scope/sell.fulfillment",
+        "https://api.ebay.com/oauth/api_scope/sell.account.readonly"
+      ].join(" ")
+    }).toString()
+  });
+  if (!res.ok) {
+    return null;
+  }
+  const json = await res.json();
+  if (!json.access_token) {
+    return null;
+  }
+  return {
+    accessToken: json.access_token,
+    refreshToken: json.refresh_token
+  };
+}
+async function fetchAllPoliciesForMarketplace(baseUrl, marketplaceId, accessToken) {
+  const mp = encodeURIComponent(marketplaceId);
+  return Promise.all([
+    fetchEbayPolicyList(
+      `${baseUrl}/sell/account/v1/fulfillment_policy?marketplace_id=${mp}`,
+      accessToken,
+      "fulfillmentPolicies",
+      "fulfillmentPolicyId"
+    ),
+    fetchEbayPolicyList(
+      `${baseUrl}/sell/account/v1/payment_policy?marketplace_id=${mp}`,
+      accessToken,
+      "paymentPolicies",
+      "paymentPolicyId"
+    ),
+    fetchEbayPolicyList(
+      `${baseUrl}/sell/account/v1/return_policy?marketplace_id=${mp}`,
+      accessToken,
+      "returnPolicies",
+      "returnPolicyId"
+    )
+  ]);
 }
 async function handler7(req, res) {
   if (req.method !== "POST") {
@@ -1819,52 +1893,67 @@ async function handler7(req, res) {
     res.status(auth.status).json({ error: auth.error });
     return;
   }
-  const { data: conn } = await supabase.from("marketplace_connections").select("mode, encrypted_access_token").eq("org_id", orgId).eq("platform", "ebay").maybeSingle();
+  const { data: conn } = await supabase.from("marketplace_connections").select("id, mode, encrypted_access_token, encrypted_refresh_token").eq("org_id", orgId).eq("platform", "ebay").maybeSingle();
   const row = conn;
   if (!row || row.mode !== "live" || !row.encrypted_access_token) {
-    res.status(200).json(fallbackPolicies("Using default policy presets. Connect live eBay to refresh from your seller account."));
+    res.status(200).json(
+      fallbackPolicies(
+        "Using default policy presets. Connect live eBay to sync policies from your seller account."
+      )
+    );
     return;
   }
   try {
-    const accessToken = decryptToken(row.encrypted_access_token);
-    const [fulfillmentPolicies, paymentPolicies, returnPolicies] = await Promise.all([
-      fetchEbayPolicyList(
-        `https://api.ebay.com/sell/account/v1/fulfillment_policy?marketplace_id=${encodeURIComponent(marketplaceId)}`,
-        accessToken,
-        "fulfillmentPolicies",
-        "fulfillmentPolicyId"
-      ),
-      fetchEbayPolicyList(
-        `https://api.ebay.com/sell/account/v1/payment_policy?marketplace_id=${encodeURIComponent(marketplaceId)}`,
-        accessToken,
-        "paymentPolicies",
-        "paymentPolicyId"
-      ),
-      fetchEbayPolicyList(
-        `https://api.ebay.com/sell/account/v1/return_policy?marketplace_id=${encodeURIComponent(marketplaceId)}`,
-        accessToken,
-        "returnPolicies",
-        "returnPolicyId"
-      )
-    ]);
-    if (fulfillmentPolicies.length === 0 && paymentPolicies.length === 0 && returnPolicies.length === 0) {
-      res.status(200).json(
-        fallbackPolicies(
-          "Could not read eBay Business Policies (check Business Policies opt-in or reconnect eBay). Showing default presets."
-        )
-      );
+    const baseUrl = getEbayApiBase();
+    let accessToken = decryptToken(row.encrypted_access_token);
+    let [fulfillment, payment, ret] = await fetchAllPoliciesForMarketplace(
+      baseUrl,
+      marketplaceId,
+      accessToken
+    );
+    const has401 = fulfillment.status === 401 || payment.status === 401 || ret.status === 401;
+    if (has401 && row.encrypted_refresh_token) {
+      const refreshed = await refreshEbayAccessToken(decryptToken(row.encrypted_refresh_token));
+      if (refreshed) {
+        accessToken = refreshed.accessToken;
+        const updatePatch = {
+          encrypted_access_token: encryptToken(refreshed.accessToken),
+          updated_at: (/* @__PURE__ */ new Date()).toISOString()
+        };
+        if (refreshed.refreshToken) {
+          updatePatch.encrypted_refresh_token = encryptToken(refreshed.refreshToken);
+        }
+        if (row.id) {
+          await supabase.from("marketplace_connections").update(updatePatch).eq("id", row.id);
+        }
+        [fulfillment, payment, ret] = await fetchAllPoliciesForMarketplace(
+          baseUrl,
+          marketplaceId,
+          accessToken
+        );
+      }
+    }
+    const has403 = fulfillment.status === 403 || payment.status === 403 || ret.status === 403;
+    if (fulfillment.items.length === 0 && payment.items.length === 0 && ret.items.length === 0) {
+      const note = has403 ? "Your eBay connection needs updated permissions to read Business Policies. Click Reconnect eBay to grant policy access." : "No eBay Business Policies were returned (check Business Policies opt-in on eBay or reconnect eBay). Showing default presets.";
+      res.status(200).json(fallbackPolicies(note));
       return;
     }
     const fb = fallbackPolicies("");
     const payload = {
-      fulfillmentPolicies: fulfillmentPolicies.length > 0 ? fulfillmentPolicies : fb.fulfillmentPolicies,
-      paymentPolicies: paymentPolicies.length > 0 ? paymentPolicies : fb.paymentPolicies,
-      returnPolicies: returnPolicies.length > 0 ? returnPolicies : fb.returnPolicies,
-      source: "live_ebay"
+      fulfillmentPolicies: fulfillment.items.length > 0 ? fulfillment.items : fb.fulfillmentPolicies,
+      paymentPolicies: payment.items.length > 0 ? payment.items : fb.paymentPolicies,
+      returnPolicies: ret.items.length > 0 ? ret.items : fb.returnPolicies,
+      source: "live_ebay",
+      note: "Synced from your eBay seller account."
     };
     res.status(200).json(payload);
-  } catch {
-    res.status(200).json(fallbackPolicies("Could not reach eBay right now. Showing default policy presets."));
+  } catch (err) {
+    res.status(200).json(
+      fallbackPolicies(
+        err instanceof Error ? `Could not reach eBay (${err.message}). Showing default presets.` : "Could not reach eBay. Showing default presets."
+      )
+    );
   }
 }
 
@@ -2947,6 +3036,11 @@ var EbayAdapter = class {
     this.platform = "ebay";
     this.mode = "live";
     this.accessToken = creds.accessToken;
+    const defaults = getDefaultMarketplaceSettings("ebay");
+    this.settings = {
+      ...defaults,
+      ...creds.settings ?? {}
+    };
   }
   async verifyConnection() {
     const checkedAt = (/* @__PURE__ */ new Date()).toISOString();
@@ -2990,6 +3084,7 @@ var EbayAdapter = class {
     }
   }
   async createListing(input) {
+    const qty = Math.max(0, Math.round(input.quantity));
     const res = await fetch(
       `https://api.ebay.com/sell/inventory/v1/inventory_item/${encodeURIComponent(input.sku)}`,
       {
@@ -3007,7 +3102,7 @@ var EbayAdapter = class {
           condition: "USED_EXCELLENT",
           availability: {
             shipToLocationAvailability: {
-              quantity: Math.max(0, Math.round(input.quantity))
+              quantity: qty
             }
           }
         })
@@ -3015,6 +3110,80 @@ var EbayAdapter = class {
     );
     if (!res.ok) {
       throw new Error(`eBay inventory_item PUT failed (HTTP ${res.status})`);
+    }
+    const placeholderIds = /* @__PURE__ */ new Set([
+      "default-tracked-singles",
+      "default-managed-payments",
+      "default-30-day-returns",
+      "ebay-expedited-parcel",
+      "ebay-no-returns"
+    ]);
+    const hasLivePolicies = Boolean(this.settings.fulfillmentPolicyId) && Boolean(this.settings.paymentPolicyId) && Boolean(this.settings.returnPolicyId) && !placeholderIds.has(this.settings.fulfillmentPolicyId) && !placeholderIds.has(this.settings.paymentPolicyId) && !placeholderIds.has(this.settings.returnPolicyId);
+    if (hasLivePolicies) {
+      const siteToMarketplace = {
+        "ebay.ca": { id: "EBAY_CA", currency: "CAD" },
+        "ebay.com": { id: "EBAY_US", currency: "USD" },
+        "ebay.co.uk": { id: "EBAY_GB", currency: "GBP" },
+        "ebay.com.au": { id: "EBAY_AU", currency: "AUD" }
+      };
+      const mp = siteToMarketplace[this.settings.marketplaceSite] ?? { id: "EBAY_CA", currency: "CAD" };
+      const categoryId = this.settings.defaultCategory === "sports_cards" ? "261328" : "183454";
+      const offerRes = await fetch("https://api.ebay.com/sell/inventory/v1/offer", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${this.accessToken}`,
+          "Content-Type": "application/json",
+          "Content-Language": "en-US"
+        },
+        body: JSON.stringify({
+          sku: input.sku,
+          marketplaceId: mp.id,
+          format: "FIXED_PRICE",
+          availableQuantity: Math.max(1, qty),
+          categoryId,
+          listingDescription: input.description,
+          listingDuration: "GTC",
+          merchantLocationKey: this.settings.merchantLocationKey || void 0,
+          pricingSummary: {
+            price: {
+              value: input.price.toFixed(2),
+              currency: mp.currency
+            }
+          },
+          listingPolicies: {
+            fulfillmentPolicyId: this.settings.fulfillmentPolicyId,
+            paymentPolicyId: this.settings.paymentPolicyId,
+            returnPolicyId: this.settings.returnPolicyId,
+            ...this.settings.bestOfferEnabled ? { bestOfferTerms: { bestOfferEnabled: true } } : {}
+          }
+        })
+      });
+      if (offerRes.ok) {
+        const offerJson = await offerRes.json();
+        if (offerJson.offerId) {
+          const publishRes = await fetch(
+            `https://api.ebay.com/sell/inventory/v1/offer/${encodeURIComponent(offerJson.offerId)}/publish`,
+            {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${this.accessToken}`,
+                "Content-Type": "application/json"
+              }
+            }
+          );
+          if (publishRes.ok) {
+            const pubJson = await publishRes.json();
+            return {
+              externalListingId: pubJson.listingId || offerJson.offerId,
+              mode: "live"
+            };
+          }
+          return {
+            externalListingId: offerJson.offerId,
+            mode: "live"
+          };
+        }
+      }
     }
     return {
       externalListingId: `EBY-${input.sku}`,
@@ -3239,7 +3408,8 @@ function resolveMarketplaceAdapter(connection, encryptionKey) {
   }
   const creds = {
     accessToken,
-    externalStoreId: connection.external_store_id || connection.account_label || ""
+    externalStoreId: connection.external_store_id || connection.account_label || "",
+    settings: connection.settings ?? null
   };
   let adapter;
   if (platform === "shopify") {
@@ -3434,9 +3604,15 @@ async function handler10(req, res) {
     return;
   }
   const orgIds = Array.from(new Set(jobs.map((j) => j.org_id)));
-  const { data: connRows } = await supabase.from("marketplace_connections").select(
-    "id, org_id, platform, account_label, external_store_id, status, mode, encrypted_access_token, encrypted_refresh_token, encrypted_webhook_secret"
+  let { data: connRows, error: connErr } = await supabase.from("marketplace_connections").select(
+    "id, org_id, platform, account_label, external_store_id, status, mode, encrypted_access_token, encrypted_refresh_token, encrypted_webhook_secret, settings"
   ).in("org_id", orgIds);
+  if (connErr && /settings/i.test(connErr.message)) {
+    const fallbackRes = await supabase.from("marketplace_connections").select(
+      "id, org_id, platform, account_label, external_store_id, status, mode, encrypted_access_token, encrypted_refresh_token, encrypted_webhook_secret"
+    ).in("org_id", orgIds);
+    connRows = fallbackRes.data;
+  }
   const connections = connRows ?? [];
   let succeeded = 0;
   let retrying = 0;

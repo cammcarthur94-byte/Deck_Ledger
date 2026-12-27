@@ -102,12 +102,22 @@ export default async function handler(req: Request, res: Response) {
   }
 
   const orgIds = Array.from(new Set(jobs.map((j) => j.org_id)));
-  const {data: connRows} = await supabase
+  let {data: connRows, error: connErr} = await supabase
     .from('marketplace_connections')
     .select(
-      'id, org_id, platform, account_label, external_store_id, status, mode, encrypted_access_token, encrypted_refresh_token, encrypted_webhook_secret',
+      'id, org_id, platform, account_label, external_store_id, status, mode, encrypted_access_token, encrypted_refresh_token, encrypted_webhook_secret, settings',
     )
     .in('org_id', orgIds);
+
+  if (connErr && /settings/i.test(connErr.message)) {
+    const fallbackRes = await supabase
+      .from('marketplace_connections')
+      .select(
+        'id, org_id, platform, account_label, external_store_id, status, mode, encrypted_access_token, encrypted_refresh_token, encrypted_webhook_secret',
+      )
+      .in('org_id', orgIds);
+    connRows = fallbackRes.data as typeof connRows;
+  }
 
   const connections = (connRows ?? []) as ServerConnectionRecord[];
 

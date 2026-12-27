@@ -20,6 +20,7 @@ export interface ServerConnectionRecord {
   encrypted_access_token?: string | null;
   encrypted_refresh_token?: string | null;
   encrypted_webhook_secret?: string | null;
+  settings?: Record<string, unknown> | null;
 }
 
 export interface AdapterResolutionResult {
@@ -103,6 +104,7 @@ export function resolveMarketplaceAdapter(
   const creds = {
     accessToken,
     externalStoreId: connection.external_store_id || connection.account_label || '',
+    settings: connection.settings ?? null,
   };
 
   let adapter: MarketplaceAdapter;

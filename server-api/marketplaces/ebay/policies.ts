@@ -8,7 +8,13 @@ import {
   authorizeOrgAdminRequest,
   getServiceSupabase,
 } from '../../../src/lib/marketplaces/serverClient';
-import {decryptToken} from '../../../src/lib/security/marketplaceCrypto';
+import {decryptToken, encryptToken} from '../../../src/lib/security/marketplaceCrypto';
+
+function getEbayApiBase(): string {
+  return process.env.EBAY_SANDBOX === 'true'
+    ? 'https://api.sandbox.ebay.com'
+    : 'https://api.ebay.com';
+}
 
 function fallbackPolicies(note: string): EbayBusinessPoliciesPayload {
   const defaults = getDefaultMarketplaceSettings('ebay');
@@ -34,12 +40,17 @@ function fallbackPolicies(note: string): EbayBusinessPoliciesPayload {
   };
 }
 
+interface PolicyFetchResult {
+  items: EbayPolicyOption[];
+  status: number;
+}
+
 async function fetchEbayPolicyList(
   url: string,
   accessToken: string,
   listKey: string,
   idKey: string,
-): Promise<EbayPolicyOption[]> {
+): Promise<PolicyFetchResult> {
   const res = await fetch(url, {
     headers: {
       Authorization: `Bearer ${accessToken}`,
@@ -47,18 +58,112 @@ async function fetchEbayPolicyList(
     },
   });
   if (!res.ok) {
-    return [];
+    return {items: [], status: res.status};
   }
   const json = (await res.json()) as Record<string, unknown>;
   const rawList = Array.isArray(json[listKey]) ? json[listKey] : [];
-  return rawList
+  const items = rawList
     .map((item) => {
       const rec = item as Record<string, unknown>;
       const id = String(rec[idKey] ?? '').trim();
-      const name = String(rec.name ?? id).trim();
-      return id ? {id, name} : null;
+      const baseName = String(rec.name ?? id).trim();
+      if (!id) return null;
+
+      // Append a brief shipping summary for fulfillment policies when available
+      if (listKey === 'fulfillmentPolicies' && Array.isArray(rec.shippingOptions)) {
+        const firstOpt = rec.shippingOptions[0] as Record<string, unknown> | undefined;
+        const costType = typeof firstOpt?.costType === 'string' ? firstOpt.costType : '';
+        const services = Array.isArray(firstOpt?.shippingServices)
+          ? (firstOpt.shippingServices[0] as Record<string, unknown> | undefined)
+          : undefined;
+        const isFree = services?.freeShipping === true;
+        const suffix = isFree
+          ? 'Free shipping'
+          : costType === 'CALCULATED'
+            ? 'Calculated'
+            : costType === 'FLAT_RATE'
+              ? 'Flat rate'
+              : '';
+        if (suffix && !baseName.toLowerCase().includes(suffix.toLowerCase())) {
+          return {id, name: `${baseName} (${suffix})`};
+        }
+      }
+
+      return {id, name: baseName};
     })
     .filter((v): v is EbayPolicyOption => Boolean(v));
+
+  return {items, status: res.status};
+}
+
+async function refreshEbayAccessToken(refreshToken: string): Promise<{
+  accessToken: string;
+  refreshToken?: string;
+} | null> {
+  const clientId = process.env.EBAY_CLIENT_ID;
+  const clientSecret = process.env.EBAY_CLIENT_SECRET;
+  if (!clientId || !clientSecret || !refreshToken) {
+    return null;
+  }
+
+  const basicAuth = Buffer.from(`${clientId}:${clientSecret}`).toString('base64');
+  const res = await fetch(`${getEbayApiBase()}/identity/v1/oauth2/token`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Basic ${basicAuth}`,
+      'Content-Type': 'application/x-www-form-urlencoded',
+    },
+    body: new URLSearchParams({
+      grant_type: 'refresh_token',
+      refresh_token: refreshToken,
+      scope: [
+        'https://api.ebay.com/oauth/api_scope',
+        'https://api.ebay.com/oauth/api_scope/sell.inventory',
+        'https://api.ebay.com/oauth/api_scope/sell.fulfillment',
+        'https://api.ebay.com/oauth/api_scope/sell.account.readonly',
+      ].join(' '),
+    }).toString(),
+  });
+
+  if (!res.ok) {
+    return null;
+  }
+  const json = (await res.json()) as {access_token?: string; refresh_token?: string};
+  if (!json.access_token) {
+    return null;
+  }
+  return {
+    accessToken: json.access_token,
+    refreshToken: json.refresh_token,
+  };
+}
+
+async function fetchAllPoliciesForMarketplace(
+  baseUrl: string,
+  marketplaceId: string,
+  accessToken: string,
+) {
+  const mp = encodeURIComponent(marketplaceId);
+  return Promise.all([
+    fetchEbayPolicyList(
+      `${baseUrl}/sell/account/v1/fulfillment_policy?marketplace_id=${mp}`,
+      accessToken,
+      'fulfillmentPolicies',
+      'fulfillmentPolicyId',
+    ),
+    fetchEbayPolicyList(
+      `${baseUrl}/sell/account/v1/payment_policy?marketplace_id=${mp}`,
+      accessToken,
+      'paymentPolicies',
+      'paymentPolicyId',
+    ),
+    fetchEbayPolicyList(
+      `${baseUrl}/sell/account/v1/return_policy?marketplace_id=${mp}`,
+      accessToken,
+      'returnPolicies',
+      'returnPolicyId',
+    ),
+  ]);
 }
 
 export default async function handler(req: Request, res: Response) {
@@ -99,69 +204,101 @@ export default async function handler(req: Request, res: Response) {
 
   const {data: conn} = await supabase
     .from('marketplace_connections')
-    .select('mode, encrypted_access_token')
+    .select('id, mode, encrypted_access_token, encrypted_refresh_token')
     .eq('org_id', orgId)
     .eq('platform', 'ebay')
     .maybeSingle();
 
-  const row = conn as {mode?: string; encrypted_access_token?: string | null} | null;
+  const row = conn as {
+    id?: string;
+    mode?: string;
+    encrypted_access_token?: string | null;
+    encrypted_refresh_token?: string | null;
+  } | null;
+
   if (!row || row.mode !== 'live' || !row.encrypted_access_token) {
     res
       .status(200)
-      .json(fallbackPolicies('Using default policy presets. Connect live eBay to refresh from your seller account.'));
+      .json(
+        fallbackPolicies(
+          'Using default policy presets. Connect live eBay to sync policies from your seller account.',
+        ),
+      );
     return;
   }
 
   try {
-    const accessToken = decryptToken(row.encrypted_access_token);
-    const [fulfillmentPolicies, paymentPolicies, returnPolicies] = await Promise.all([
-      fetchEbayPolicyList(
-        `https://api.ebay.com/sell/account/v1/fulfillment_policy?marketplace_id=${encodeURIComponent(marketplaceId)}`,
-        accessToken,
-        'fulfillmentPolicies',
-        'fulfillmentPolicyId',
-      ),
-      fetchEbayPolicyList(
-        `https://api.ebay.com/sell/account/v1/payment_policy?marketplace_id=${encodeURIComponent(marketplaceId)}`,
-        accessToken,
-        'paymentPolicies',
-        'paymentPolicyId',
-      ),
-      fetchEbayPolicyList(
-        `https://api.ebay.com/sell/account/v1/return_policy?marketplace_id=${encodeURIComponent(marketplaceId)}`,
-        accessToken,
-        'returnPolicies',
-        'returnPolicyId',
-      ),
-    ]);
+    const baseUrl = getEbayApiBase();
+    let accessToken = decryptToken(row.encrypted_access_token);
+    let [fulfillment, payment, ret] = await fetchAllPoliciesForMarketplace(
+      baseUrl,
+      marketplaceId,
+      accessToken,
+    );
+
+    // Refresh expired OAuth access token automatically if eBay returned 401
+    const has401 =
+      fulfillment.status === 401 || payment.status === 401 || ret.status === 401;
+    if (has401 && row.encrypted_refresh_token) {
+      const refreshed = await refreshEbayAccessToken(decryptToken(row.encrypted_refresh_token));
+      if (refreshed) {
+        accessToken = refreshed.accessToken;
+        const updatePatch: Record<string, string> = {
+          encrypted_access_token: encryptToken(refreshed.accessToken),
+          updated_at: new Date().toISOString(),
+        };
+        if (refreshed.refreshToken) {
+          updatePatch.encrypted_refresh_token = encryptToken(refreshed.refreshToken);
+        }
+        if (row.id) {
+          await supabase
+            .from('marketplace_connections')
+            .update(updatePatch)
+            .eq('id', row.id);
+        }
+        [fulfillment, payment, ret] = await fetchAllPoliciesForMarketplace(
+          baseUrl,
+          marketplaceId,
+          accessToken,
+        );
+      }
+    }
+
+    const has403 =
+      fulfillment.status === 403 || payment.status === 403 || ret.status === 403;
 
     if (
-      fulfillmentPolicies.length === 0 &&
-      paymentPolicies.length === 0 &&
-      returnPolicies.length === 0
+      fulfillment.items.length === 0 &&
+      payment.items.length === 0 &&
+      ret.items.length === 0
     ) {
-      res
-        .status(200)
-        .json(
-          fallbackPolicies(
-            'Could not read eBay Business Policies (check Business Policies opt-in or reconnect eBay). Showing default presets.',
-          ),
-        );
+      const note = has403
+        ? 'Your eBay connection needs updated permissions to read Business Policies. Click Reconnect eBay to grant policy access.'
+        : 'No eBay Business Policies were returned (check Business Policies opt-in on eBay or reconnect eBay). Showing default presets.';
+      res.status(200).json(fallbackPolicies(note));
       return;
     }
 
     const fb = fallbackPolicies('');
     const payload: EbayBusinessPoliciesPayload = {
       fulfillmentPolicies:
-        fulfillmentPolicies.length > 0 ? fulfillmentPolicies : fb.fulfillmentPolicies,
-      paymentPolicies: paymentPolicies.length > 0 ? paymentPolicies : fb.paymentPolicies,
-      returnPolicies: returnPolicies.length > 0 ? returnPolicies : fb.returnPolicies,
+        fulfillment.items.length > 0 ? fulfillment.items : fb.fulfillmentPolicies,
+      paymentPolicies: payment.items.length > 0 ? payment.items : fb.paymentPolicies,
+      returnPolicies: ret.items.length > 0 ? ret.items : fb.returnPolicies,
       source: 'live_ebay',
+      note: 'Synced from your eBay seller account.',
     };
+
     res.status(200).json(payload);
-  } catch {
+  } catch (err) {
     res
       .status(200)
-      .json(fallbackPolicies('Could not reach eBay right now. Showing default policy presets.'));
+      .json(
+        fallbackPolicies(
+          err instanceof Error
+            ? `Could not reach eBay (${err.message}). Showing default presets.`
+            : 'Could not reach eBay. Showing default presets.',
+        ),
+      );
   }
 }

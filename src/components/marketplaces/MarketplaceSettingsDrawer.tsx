@@ -168,33 +168,62 @@ export function MarketplaceSettingsDrawer({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, onClose]);
 
-  if (!open || !connection || !draft) {
-    return null;
-  }
-
-  const handleRefreshEbayPolicies = async () => {
-    if (connection.platform !== 'ebay') return;
+  const syncEbayPolicies = async (site: EbayChannelSettings['marketplaceSite']) => {
     setPoliciesLoading(true);
     setPoliciesNote(null);
     try {
-      const ebayDraft = draft as EbayChannelSettings;
       const authHeaders = await getSupabaseAuthHeaders();
       const res = await fetch('/api/marketplaces/ebay/policies', {
         method: 'POST',
         headers: {'Content-Type': 'application/json', ...authHeaders},
         body: JSON.stringify({
           orgId,
-          marketplaceId: EBAY_SITE_TO_MARKETPLACE_ID[ebayDraft.marketplaceSite] ?? 'EBAY_CA',
+          marketplaceId: EBAY_SITE_TO_MARKETPLACE_ID[site] ?? 'EBAY_CA',
         }),
       });
       const data = (await res.json()) as EbayBusinessPoliciesPayload;
       if (res.ok && data.fulfillmentPolicies) {
         setEbayPolicies(data);
-        setPoliciesNote(
-          data.source === 'live_ebay'
-            ? 'Refreshed policies from your eBay seller account.'
-            : (data.note ?? 'Loaded default eBay policy presets.'),
-        );
+        if (data.source === 'live_ebay') {
+          setDraft((prev) => {
+            if (!prev) return prev;
+            const current = prev as EbayChannelSettings;
+            const hasFulfillment = data.fulfillmentPolicies.some(
+              (p) => p.id === current.fulfillmentPolicyId,
+            );
+            const hasPayment = data.paymentPolicies.some(
+              (p) => p.id === current.paymentPolicyId,
+            );
+            const hasReturn = data.returnPolicies.some(
+              (p) => p.id === current.returnPolicyId,
+            );
+            const nextFulfillment = hasFulfillment
+              ? current.fulfillmentPolicyId
+              : (data.fulfillmentPolicies[0]?.id ?? current.fulfillmentPolicyId);
+            const nextPayment = hasPayment
+              ? current.paymentPolicyId
+              : (data.paymentPolicies[0]?.id ?? current.paymentPolicyId);
+            const nextReturn = hasReturn
+              ? current.returnPolicyId
+              : (data.returnPolicies[0]?.id ?? current.returnPolicyId);
+            if (
+              nextFulfillment === current.fulfillmentPolicyId &&
+              nextPayment === current.paymentPolicyId &&
+              nextReturn === current.returnPolicyId
+            ) {
+              return prev;
+            }
+            return {
+              ...current,
+              fulfillmentPolicyId: nextFulfillment,
+              paymentPolicyId: nextPayment,
+              returnPolicyId: nextReturn,
+            };
+          });
+          setPoliciesNote('Synced live policies from your eBay seller account.');
+        } else {
+          setPoliciesNote(data.note ?? 'Loaded default eBay policy presets.');
+        }
       } else {
         setPoliciesNote('Could not refresh policies right now. Using saved presets.');
       }
@@ -203,6 +232,31 @@ export function MarketplaceSettingsDrawer({
     } finally {
       setPoliciesLoading(false);
     }
+  };
+
+  useEffect(() => {
+    if (!open || !connection || connection.platform !== 'ebay' || connection.mode !== 'live') {
+      setEbayPolicies(null);
+      return;
+    }
+    const base = getDefaultMarketplaceSettings('ebay') as EbayChannelSettings;
+    const local = readLocalMarketplaceSettings(orgId, 'ebay') as EbayChannelSettings;
+    const initialSite =
+      ((connection.settings as Partial<EbayChannelSettings> | null | undefined)?.marketplaceSite ??
+        local.marketplaceSite ??
+        base.marketplaceSite);
+    void syncEbayPolicies(initialSite);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, orgId, connection]);
+
+  if (!open || !connection || !draft) {
+    return null;
+  }
+
+  const handleRefreshEbayPolicies = async () => {
+    if (connection.platform !== 'ebay') return;
+    const ebayDraft = draft as EbayChannelSettings;
+    await syncEbayPolicies(ebayDraft.marketplaceSite);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -436,9 +490,16 @@ export function MarketplaceSettingsDrawer({
                 <>
                   <section className="space-y-3">
                     <div className="flex items-center justify-between gap-2">
-                      <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                        Business Policies
-                      </h3>
+                      <div className="flex items-center gap-2">
+                        <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                          Business Policies
+                        </h3>
+                        {ebayPolicies?.source === 'live_ebay' && (
+                          <span className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
+                            Synced from eBay
+                          </span>
+                        )}
+                      </div>
                       <button
                         type="button"
                         disabled={policiesLoading}
@@ -446,7 +507,7 @@ export function MarketplaceSettingsDrawer({
                         className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
                       >
                         <RefreshCw className={`h-3.5 w-3.5 ${policiesLoading ? 'animate-spin' : ''}`} />
-                        <span>{policiesLoading ? 'Refreshing...' : 'Refresh from eBay'}</span>
+                        <span>{policiesLoading ? 'Syncing...' : 'Refresh from eBay'}</span>
                       </button>
                     </div>
                     {policiesNote && (
@@ -503,12 +564,16 @@ export function MarketplaceSettingsDrawer({
                         Marketplace Site
                         <select
                           value={d.marketplaceSite}
-                          onChange={(e) =>
+                          onChange={(e) => {
+                            const nextSite = e.target.value as EbayChannelSettings['marketplaceSite'];
                             setDraft({
                               ...d,
-                              marketplaceSite: e.target.value as EbayChannelSettings['marketplaceSite'],
-                            })
-                          }
+                              marketplaceSite: nextSite,
+                            });
+                            if (connection.mode === 'live') {
+                              void syncEbayPolicies(nextSite);
+                            }
+                          }}
                           className="mt-1 w-full min-h-[44px] sm:min-h-[38px] rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-800 focus:border-emerald-600 focus:outline-none"
                         >
                           <option value="ebay.ca">eBay Canada (ebay.ca)</option>

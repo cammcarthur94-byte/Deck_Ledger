@@ -1,3 +1,7 @@
+import {
+  getDefaultMarketplaceSettings,
+  type EbayChannelSettings,
+} from '@/src/lib/marketplaces/settings';
 import type {
   AdapterCreateListingInput,
   AdapterCreateListingResult,
@@ -122,6 +126,7 @@ export interface LiveAdapterCredentials {
   accessToken: string;
   externalStoreId: string;
   apiVersion?: string;
+  settings?: Record<string, unknown> | null;
 }
 
 export class ShopifyAdapter implements MarketplaceAdapter {
@@ -798,9 +803,15 @@ export class EbayAdapter implements MarketplaceAdapter {
   public readonly platform = 'ebay' as const;
   public readonly mode = 'live' as const;
   private readonly accessToken: string;
+  private readonly settings: EbayChannelSettings;
 
   constructor(creds: LiveAdapterCredentials) {
     this.accessToken = creds.accessToken;
+    const defaults = getDefaultMarketplaceSettings('ebay') as EbayChannelSettings;
+    this.settings = {
+      ...defaults,
+      ...((creds.settings as Partial<EbayChannelSettings> | null | undefined) ?? {}),
+    };
   }
 
   async verifyConnection(): Promise<ConnectionHealthCheck> {
@@ -846,6 +857,7 @@ export class EbayAdapter implements MarketplaceAdapter {
   }
 
   async createListing(input: AdapterCreateListingInput): Promise<AdapterCreateListingResult> {
+    const qty = Math.max(0, Math.round(input.quantity));
     const res = await fetch(
       `https://api.ebay.com/sell/inventory/v1/inventory_item/${encodeURIComponent(input.sku)}`,
       {
@@ -863,7 +875,7 @@ export class EbayAdapter implements MarketplaceAdapter {
           condition: 'USED_EXCELLENT',
           availability: {
             shipToLocationAvailability: {
-              quantity: Math.max(0, Math.round(input.quantity)),
+              quantity: qty,
             },
           },
         }),
@@ -872,6 +884,94 @@ export class EbayAdapter implements MarketplaceAdapter {
     if (!res.ok) {
       throw new Error(`eBay inventory_item PUT failed (HTTP ${res.status})`);
     }
+
+    const placeholderIds = new Set([
+      'default-tracked-singles',
+      'default-managed-payments',
+      'default-30-day-returns',
+      'ebay-expedited-parcel',
+      'ebay-no-returns',
+    ]);
+    const hasLivePolicies =
+      Boolean(this.settings.fulfillmentPolicyId) &&
+      Boolean(this.settings.paymentPolicyId) &&
+      Boolean(this.settings.returnPolicyId) &&
+      !placeholderIds.has(this.settings.fulfillmentPolicyId) &&
+      !placeholderIds.has(this.settings.paymentPolicyId) &&
+      !placeholderIds.has(this.settings.returnPolicyId);
+
+    if (hasLivePolicies) {
+      const siteToMarketplace: Record<EbayChannelSettings['marketplaceSite'], {id: string; currency: string}> = {
+        'ebay.ca': {id: 'EBAY_CA', currency: 'CAD'},
+        'ebay.com': {id: 'EBAY_US', currency: 'USD'},
+        'ebay.co.uk': {id: 'EBAY_GB', currency: 'GBP'},
+        'ebay.com.au': {id: 'EBAY_AU', currency: 'AUD'},
+      };
+      const mp = siteToMarketplace[this.settings.marketplaceSite] ?? {id: 'EBAY_CA', currency: 'CAD'};
+      const categoryId =
+        this.settings.defaultCategory === 'sports_cards' ? '261328' : '183454';
+
+      const offerRes = await fetch('https://api.ebay.com/sell/inventory/v1/offer', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${this.accessToken}`,
+          'Content-Type': 'application/json',
+          'Content-Language': 'en-US',
+        },
+        body: JSON.stringify({
+          sku: input.sku,
+          marketplaceId: mp.id,
+          format: 'FIXED_PRICE',
+          availableQuantity: Math.max(1, qty),
+          categoryId,
+          listingDescription: input.description,
+          listingDuration: 'GTC',
+          merchantLocationKey: this.settings.merchantLocationKey || undefined,
+          pricingSummary: {
+            price: {
+              value: input.price.toFixed(2),
+              currency: mp.currency,
+            },
+          },
+          listingPolicies: {
+            fulfillmentPolicyId: this.settings.fulfillmentPolicyId,
+            paymentPolicyId: this.settings.paymentPolicyId,
+            returnPolicyId: this.settings.returnPolicyId,
+            ...(this.settings.bestOfferEnabled
+              ? {bestOfferTerms: {bestOfferEnabled: true}}
+              : {}),
+          },
+        }),
+      });
+
+      if (offerRes.ok) {
+        const offerJson = (await offerRes.json()) as {offerId?: string};
+        if (offerJson.offerId) {
+          const publishRes = await fetch(
+            `https://api.ebay.com/sell/inventory/v1/offer/${encodeURIComponent(offerJson.offerId)}/publish`,
+            {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${this.accessToken}`,
+                'Content-Type': 'application/json',
+              },
+            },
+          );
+          if (publishRes.ok) {
+            const pubJson = (await publishRes.json()) as {listingId?: string};
+            return {
+              externalListingId: pubJson.listingId || offerJson.offerId,
+              mode: 'live',
+            };
+          }
+          return {
+            externalListingId: offerJson.offerId,
+            mode: 'live',
+          };
+        }
+      }
+    }
+
     return {
       externalListingId: `EBY-${input.sku}`,
       mode: 'live',
