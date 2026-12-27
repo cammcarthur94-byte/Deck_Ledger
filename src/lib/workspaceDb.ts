@@ -661,9 +661,21 @@ function normalizeInventoryCondition(
   }
 
   if (diff.scanSessions?.upserts?.length) {
-    const res = await supabase
+    const payload = diff.scanSessions.upserts.map((r) => ({...r, org_id: orgId}));
+    let res = await supabase
       .from('scan_sessions')
-      .upsert(diff.scanSessions.upserts.map((r) => ({...r, org_id: orgId})), {onConflict: 'id'});
+      .upsert(payload, {onConflict: 'id'});
+    if (res.error && /close_reason|closed_at|schema cache/i.test(res.error.message)) {
+      const legacyPayload = payload.map((row) => {
+        const clone = {...row} as Record<string, unknown>;
+        delete clone.close_reason;
+        delete clone.closed_at;
+        return clone;
+      });
+      res = await supabase
+        .from('scan_sessions')
+        .upsert(legacyPayload, {onConflict: 'id'});
+    }
     assertOk(res, 'Failed to upsert scan_sessions');
   }
 

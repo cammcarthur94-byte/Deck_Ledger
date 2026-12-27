@@ -2481,15 +2481,15 @@ export function ScanningView({
 
             <div className="flex items-center gap-2">
               <span className="text-xs font-medium text-slate-500 whitespace-nowrap">
-                Destination Box:
+                Inventory Location:
               </span>
               <PortalSelect
                 value={defaultDestinationId}
                 options={locationSelectOptions}
-                ariaLabel="Session default destination box"
-                placeholder="Select Box"
+                ariaLabel="Session default inventory location"
+                placeholder={locationSelectOptions.length > 0 ? 'Select Location' : 'No locations yet'}
                 onChange={setDefaultDestinationId}
-                className="min-w-[160px]"
+                className="min-w-[170px]"
               />
             </div>
 
@@ -2849,6 +2849,31 @@ export function ScanningView({
               Ending the session moves it to <strong>Scan History</strong> and expires any active mobile QR link. Unadded cards are kept safely in history if you ever want to reopen this stack.
             </div>
 
+            {closeModalSession.readyItems.length > 0 && (
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold text-slate-700">
+                  Inventory Location
+                </label>
+                <PortalSelect
+                  value={defaultDestinationId}
+                  options={locationSelectOptions}
+                  ariaLabel="Inventory location for added cards"
+                  placeholder={
+                    locationSelectOptions.length > 0
+                      ? 'Select Inventory Location'
+                      : 'No locations created yet'
+                  }
+                  onChange={setDefaultDestinationId}
+                  className="w-full"
+                />
+                {locationSelectOptions.length === 0 && (
+                  <p className="text-[11px] text-slate-500">
+                    No storage locations found. Cards will be added unassigned — you can create boxes in <strong>Locations</strong>.
+                  </p>
+                )}
+              </div>
+            )}
+
             <div className="flex flex-col gap-2 pt-1">
               <button
                 type="button"
@@ -2856,7 +2881,7 @@ export function ScanningView({
                 onClick={async () => {
                   const ready = closeModalSession.readyItems.map((q) => ({
                     ...q,
-                    destinationLocationId: q.destinationLocationId || defaultDestinationId || null,
+                    destinationLocationId: defaultDestinationId || q.destinationLocationId || null,
                   }));
                   if (ready.length === 0) {
                     return;
