@@ -1,0 +1,155 @@
+import type {Request, Response} from 'express';
+import {
+  resolveMarketplaceAdapter,
+  type ServerConnectionRecord,
+} from '../../src/lib/marketplaces/factory';
+import {
+  authorizeOrgAdminRequest,
+  getServiceSupabase,
+} from '../../src/lib/marketplaces/serverClient';
+import {processSyncQueueItem} from '../../src/lib/marketplaces/syncQueue';
+import type {MarketplaceSyncQueueItem} from '../../src/types/domain';
+
+export default async function handler(req: Request, res: Response) {
+  if (req.method !== 'POST') {
+    res.status(405).json({error: 'Method not allowed'});
+    return;
+  }
+
+  const body = (req.body ?? {}) as {
+    orgId?: string;
+    retryJobId?: string;
+  };
+  const orgId = typeof body.orgId === 'string' ? body.orgId.trim() : '';
+  const retryJobId = typeof body.retryJobId === 'string' ? body.retryJobId.trim() : '';
+
+  const cronSecret = process.env.CRON_SECRET?.trim();
+  const authHeader = req.headers.authorization;
+  const bearerToken = authHeader?.replace(/^Bearer\s+/i, '').trim() || '';
+  const isCronAuthorized = Boolean(cronSecret && bearerToken && bearerToken === cronSecret);
+
+  const supabase = getServiceSupabase();
+
+  // Demo mode fallback
+  if (!supabase) {
+    res.status(200).json({
+      ok: true,
+      mode: 'simulated',
+      processed: retryJobId ? 1 : 0,
+      succeeded: retryJobId ? 1 : 0,
+      retrying: 0,
+      deadLettered: 0,
+      retryJobId: retryJobId || null,
+    });
+    return;
+  }
+
+  if (!isCronAuthorized) {
+    if (!orgId) {
+      res.status(401).json({error: 'Missing CRON_SECRET or orgId + admin Bearer token.'});
+      return;
+    }
+    const auth = await authorizeOrgAdminRequest({
+      supabase,
+      authHeader,
+      orgId,
+    });
+    if (!auth.ok) {
+      res.status(auth.status).json({error: auth.error});
+      return;
+    }
+  }
+
+  const now = new Date();
+  const nowIso = now.toISOString();
+
+  // If user requested explicit manual retry of a dead_letter or retrying job, reset it first
+  if (retryJobId && orgId) {
+    await supabase
+      .from('marketplace_sync_queue')
+      .update({
+        status: 'queued',
+        attempts: 0,
+        next_attempt_at: nowIso,
+        last_error: null,
+      })
+      .eq('id', retryJobId)
+      .eq('org_id', orgId);
+  }
+
+  let query = supabase
+    .from('marketplace_sync_queue')
+    .select('*')
+    .in('status', ['queued', 'retrying'])
+    .lte('next_attempt_at', nowIso)
+    .order('created_at', {ascending: true})
+    .limit(25);
+
+  if (orgId) {
+    query = query.eq('org_id', orgId);
+  }
+
+  const {data: jobsData, error: jobsErr} = await query;
+  if (jobsErr) {
+    res.status(500).json({error: jobsErr.message});
+    return;
+  }
+
+  const jobs = (jobsData ?? []) as MarketplaceSyncQueueItem[];
+  if (jobs.length === 0) {
+    res.status(200).json({ok: true, processed: 0, succeeded: 0, retrying: 0, deadLettered: 0});
+    return;
+  }
+
+  const orgIds = Array.from(new Set(jobs.map((j) => j.org_id)));
+  const {data: connRows} = await supabase
+    .from('marketplace_connections')
+    .select(
+      'id, org_id, platform, account_label, external_store_id, status, mode, encrypted_access_token, encrypted_refresh_token, encrypted_webhook_secret',
+    )
+    .in('org_id', orgIds);
+
+  const connections = (connRows ?? []) as ServerConnectionRecord[];
+
+  let succeeded = 0;
+  let retrying = 0;
+  let deadLettered = 0;
+
+  for (const job of jobs) {
+    await supabase
+      .from('marketplace_sync_queue')
+      .update({status: 'processing'})
+      .eq('id', job.id);
+
+    const conn =
+      connections.find((c) => c.org_id === job.org_id && c.platform === job.platform) ?? null;
+    const {adapter} = resolveMarketplaceAdapter(conn);
+    const updated = await processSyncQueueItem(job, adapter, new Date());
+
+    await supabase
+      .from('marketplace_sync_queue')
+      .update({
+        status: updated.status,
+        attempts: updated.attempts,
+        next_attempt_at: updated.next_attempt_at,
+        last_error: updated.last_error,
+      })
+      .eq('id', job.id);
+
+    if (updated.status === 'succeeded') {
+      succeeded += 1;
+    } else if (updated.status === 'dead_letter') {
+      deadLettered += 1;
+    } else {
+      retrying += 1;
+    }
+  }
+
+  res.status(200).json({
+    ok: true,
+    processed: jobs.length,
+    succeeded,
+    retrying,
+    deadLettered,
+  });
+}

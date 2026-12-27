@@ -1,0 +1,54 @@
+# Supabase project configuration for DeckLedger ("Deck_Ledger")
+# Push settings to your hosted project after review with:
+#   npx supabase config push --yes
+
+project_id = "omuufuvriipyabhtfihu"
+
+[api]
+enabled = true
+port = 54321
+schemas = ["public", "graphql_public"]
+extra_search_path = ["public", "extensions"]
+max_rows = 1000
+
+[db]
+port = 54322
+major_version = 15
+
+[realtime]
+enabled = true
+
+[storage]
+enabled = true
+file_size_limit = "10MiB"
+
+[storage.buckets.card-photos]
+public = false
+file_size_limit = "10MiB"
+allowed_mime_types = ["image/webp", "image/jpeg", "image/png"]
+
+[auth]
+enabled = true
+site_url = "http://localhost:3000"
+additional_redirect_urls = [
+  "http://localhost:3000/**",
+  "https://*.vercel.app/**",
+  "https://*.run.app/**"
+]
+jwt_expiry = 3600
+enable_refresh_token_rotation = true
+enable_signup = true
+
+[auth.email]
+enable_signup = true
+double_confirm_changes = true
+enable_confirmations = false
+
+[auth.external.google]
+enabled = true
+client_id = "env(SUPABASE_AUTH_EXTERNAL_GOOGLE_CLIENT_ID)"
+secret = "env(SUPABASE_AUTH_EXTERNAL_GOOGLE_CLIENT_SECRET)"
+skip_nonce_check = false
+
+[functions.deckledger-health]
+verify_jwt = true

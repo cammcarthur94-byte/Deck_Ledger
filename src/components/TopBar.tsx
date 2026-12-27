@@ -1,0 +1,92 @@
+import {Menu, Plus, ScanLine, UserCircle2} from 'lucide-react';
+import {SETTINGS_NAV_ITEM, SIDEBAR_SECTIONS, type NavViewId} from '@/src/types/domain';
+
+interface TopBarProps {
+  activeView: NavViewId;
+  runtimeMode: 'demo' | 'supabase';
+  userEmail: string;
+  onOpenMobileMenu: () => void;
+  onOpenAddInventory: () => void;
+  onQuickScan?: () => void;
+  onOpenAccountModal: () => void;
+}
+
+export function TopBar({
+  activeView,
+  runtimeMode,
+  userEmail,
+  onOpenMobileMenu,
+  onOpenAddInventory,
+  onQuickScan,
+  onOpenAccountModal,
+}: TopBarProps) {
+  let sectionLabel = 'Overview';
+  let viewLabel = 'Dashboard';
+  if (activeView === SETTINGS_NAV_ITEM.id) {
+    sectionLabel = 'Workspace';
+    viewLabel = SETTINGS_NAV_ITEM.label;
+  } else {
+    for (const sec of SIDEBAR_SECTIONS) {
+      const found = sec.items.find((i) => i.id === activeView);
+      if (found) {
+        sectionLabel = sec.label;
+        viewLabel = found.label;
+        break;
+      }
+    }
+  }
+
+  return (
+    <header className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-2 sm:gap-4 bg-white/95 backdrop-blur-md border-b border-slate-200 pt-safe px-3 sm:px-6 py-2.5 sm:py-3 print:hidden">
+      <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+        <button
+          type="button"
+          onClick={onOpenMobileMenu}
+          className="md:hidden inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 hover:text-slate-900 motion-safe:transition-colors motion-safe:duration-150"
+          aria-label="Open navigation"
+        >
+          <Menu className="h-5 w-5" />
+        </button>
+        <div className="flex items-center gap-2 text-sm min-w-0">
+          <span className="hidden sm:inline text-slate-500 whitespace-nowrap">{sectionLabel}</span>
+          <span className="hidden sm:inline text-slate-300" aria-hidden="true">/</span>
+          <h1 className="text-base font-semibold text-slate-900 whitespace-nowrap">{viewLabel}</h1>
+        </div>
+      </div>
+
+      <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+        <button
+          type="button"
+          onClick={onOpenAccountModal}
+          aria-label={runtimeMode === 'demo' ? 'Demo Workspace account' : `Account ${userEmail}`}
+          className="inline-flex min-h-[44px] min-w-[44px] lg:min-h-[40px] items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-2.5 sm:px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 hover:text-slate-900 motion-safe:transition-colors motion-safe:duration-150 whitespace-nowrap shrink-0"
+        >
+          <UserCircle2 className="h-5 w-5 sm:h-4 sm:w-4 text-slate-500 shrink-0" />
+          <span className="hidden md:inline">
+            {runtimeMode === 'demo' ? 'Demo Workspace' : userEmail}
+          </span>
+        </button>
+
+        {onQuickScan && (
+          <button
+            type="button"
+            onClick={onQuickScan}
+            className="inline-flex min-h-[44px] lg:min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 sm:px-3.5 py-2 text-xs font-semibold text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/70 hover:text-emerald-800 motion-safe:transition-colors motion-safe:duration-200 whitespace-nowrap shrink-0"
+          >
+            <ScanLine className="h-4 w-4 sm:h-3.5 sm:w-3.5 text-emerald-600 shrink-0" />
+            <span>Quick Scan</span>
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={onOpenAddInventory}
+          className="inline-flex min-h-[44px] lg:min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 sm:px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-emerald-700 hover:shadow-sm motion-safe:transition-all motion-safe:duration-200 whitespace-nowrap shrink-0"
+        >
+          <Plus className="h-4 w-4 sm:h-3.5 sm:w-3.5 shrink-0" />
+          <span>Add Card</span>
+        </button>
+      </div>
+    </header>
+  );
+}

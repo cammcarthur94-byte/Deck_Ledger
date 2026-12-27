@@ -1,0 +1,3089 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import {useCallback, useEffect, useMemo, useState} from 'react';
+import {AddInventoryModal} from '@/src/components/AddInventoryModal';
+import {AuthPlanModal} from '@/src/components/AuthPlanModal';
+import {
+  CreateListingModal,
+  type MultiChannelCreatePayload,
+} from '@/src/components/CreateListingModal';
+import {LocationTransferModal} from '@/src/components/growth/LocationTransferModal';
+import {PhotoWatermarkStudioModal} from '@/src/components/growth/PhotoWatermarkStudioModal';
+import {PublicBinderModal, PublicBinderView} from '@/src/components/growth/PublicBinderModal';
+import {Sidebar} from '@/src/components/Sidebar';
+import {TopBar} from '@/src/components/TopBar';
+import {ErrorBoundary} from '@/src/components/ui/ErrorBoundary';
+import {useToast} from '@/src/components/ui/ToastProvider';
+import type {NavigationPresetFilter} from '@/src/components/views/AnalyticsView';
+import {BuylistView} from '@/src/components/views/BuylistView';
+import {InventoryViews} from '@/src/components/views/InventoryViews';
+import {
+  OverviewViews,
+  type ActionCenterTab,
+  type AgingStockActionType,
+} from '@/src/components/views/OverviewViews';
+import {PricingView} from '@/src/components/views/PricingView';
+import {MobilePairPage} from '@/src/components/scanning/MobilePairPage';
+import {
+  ScanAndWorkspaceViews,
+  type SettingsHubTab,
+} from '@/src/components/views/ScanAndWorkspaceViews';
+import {
+  ScanningHub,
+  type ScanningHubTab,
+} from '@/src/components/views/ScanningHub';
+import {
+  createDefaultOrgBilling,
+  SCAN_PACK_ADDON,
+  toBillingPlanId,
+  toLegacyPlanTier,
+  type BillingInterval,
+  type BillingPlanId,
+} from '@/src/lib/billing/plans';
+import {
+  ScanSiftView,
+  type BinItemActionType,
+  type BinListChannelSelection,
+} from '@/src/components/views/ScanSiftView';
+import {ScanningView, type ScanQueueItem} from '@/src/components/views/ScanningView';
+import {SellingViews} from '@/src/components/views/SellingViews';
+import {
+  commitBuylistSessionToInventory,
+  type BuylistLocationAssignmentMode,
+} from '@/src/lib/buylist/payouts';
+import {useDismissedAlerts} from '@/src/lib/alerts/dismissedAlerts';
+import {
+  decodeBinderConfig,
+  DEFAULT_AGING_DAYS_THRESHOLD,
+  DEFAULT_PRICE_VARIANCE_THRESHOLD,
+  findAgingDeadStock,
+  scanCatalogPriceOutliers,
+  type TransferManifest,
+} from '@/src/lib/catalog/intelligence';
+import {
+  convertAmount,
+  getChannelCurrency,
+  getOrgCurrencyContext,
+} from '@/src/lib/currency';
+import type {ParsedCsvImportRow} from '@/src/lib/exports/marketplaceCsv';
+import {calculatePlatformFees} from '@/src/lib/formatters';
+import {
+  findDuplicateGroups,
+  findMissingCostItems,
+  findMissingLocationItems,
+  findUnpricedItems,
+  mergeDuplicateGroup,
+} from '@/src/lib/inventory/cleanup';
+import {planDeleteLocationWithReassignment} from '@/src/lib/locations/helpers';
+import {buildCrossChannelSyncJobs} from '@/src/lib/marketplaces/syncQueue';
+import {generateRepricingProposals} from '@/src/lib/repricing/engine';
+import {normalizeLanguage} from '@/src/lib/scanning/language';
+import {
+  closeSessionModel,
+  dismissUnaddedSessionItems,
+  reopenSessionModel,
+} from '@/src/lib/scanning/sessions';
+import type {SorterScanHardwareResponse} from '@/src/lib/sorter/bridge';
+import {getRuntimeMode, getSupabaseClient, signInWithGoogle} from '@/src/lib/supabaseClient';
+import {
+  inventoryItemToTemplateInput,
+  renderListingTemplate,
+} from '@/src/lib/templates/renderer';
+import {
+  allocateLocationSlot,
+  createOrganizationForCurrentUser,
+  ensureOrganizationDefaults,
+  loadTenantWorkspace,
+  persistWorkspaceDiff,
+  processMarketplaceOrder,
+  resetDemoStore,
+} from '@/src/lib/workspaceDb';
+import {
+  DEFAULT_CARD_CATEGORIES,
+  type BuylistItem,
+  type BuylistPayoutRule,
+  type BuylistSession,
+  type FxRatesMap,
+  type InventoryItem,
+  type ListingTemplate,
+  type MarketplaceConnectionHealth,
+  type MarketplaceConnectionSafe,
+  type MarketplaceListing,
+  type MarketplacePlatform,
+  type MarketplaceSyncQueueItem,
+  type NavViewId,
+  type Order,
+  type OrderPlatform,
+  type PlanTier,
+  type PlatformFeeConfig,
+  type RepricingRule,
+  type ScanItem,
+  type ScanSession,
+  type ScanSessionCloseReason,
+  type SiftBin,
+  type SiftRule,
+  type SorterDevice,
+  type StorageLocation,
+  type SupportedCurrency,
+  type TenantWorkspace,
+} from '@/src/types/domain';
+
+const PATH_TO_VIEW: Record<string, NavViewId> = {
+  '/dashboard': 'dashboard',
+  '/action-center': 'action_center',
+  '/scanning': 'scanning',
+  '/locations': 'locations',
+  '/inventory': 'inventory',
+  '/listings': 'listings',
+  '/orders': 'orders',
+  '/buylist': 'buylist',
+  '/price-rules': 'price_rules',
+  '/marketplaces': 'marketplaces',
+  '/analytics': 'analytics',
+  '/settings': 'settings',
+  '/pricing': 'pricing',
+};
+
+const VIEW_TO_PATH: Partial<Record<NavViewId, string>> = {
+  dashboard: '/dashboard',
+  action_center: '/action-center',
+  scanning: '/scanning',
+  locations: '/locations',
+  inventory: '/inventory',
+  listings: '/listings',
+  orders: '/orders',
+  buylist: '/buylist',
+  price_rules: '/price-rules',
+  marketplaces: '/marketplaces',
+  analytics: '/analytics',
+  settings: '/settings',
+  pricing: '/pricing',
+};
+
+const LEGACY_ROUTE_MAP: Record<string, {view: NavViewId; tab: string}> = {
+  '/cleanup': {view: 'action_center', tab: 'cleanup'},
+  '/scan-sift': {view: 'scanning', tab: 'sift'},
+  '/scan-history': {view: 'scanning', tab: 'history'},
+  '/activity': {view: 'settings', tab: 'activity'},
+  '/activity-log': {view: 'settings', tab: 'activity'},
+  '/help': {view: 'settings', tab: 'help'},
+};
+
+const LEGACY_VIEW_MAP: Partial<Record<NavViewId, {view: NavViewId; tab: string}>> = {
+  inventory_cleanup: {view: 'action_center', tab: 'cleanup'},
+  scan_sift: {view: 'scanning', tab: 'sift'},
+  scan_history: {view: 'scanning', tab: 'history'},
+  activity_log: {view: 'settings', tab: 'activity'},
+  help_support: {view: 'settings', tab: 'help'},
+};
+
+function getInitialRouteState(): {
+  view: NavViewId;
+  tab: string | null;
+  sessionId: string | null;
+} {
+  if (typeof window === 'undefined') {
+    return {view: 'dashboard', tab: null, sessionId: null};
+  }
+  const pathname = window.location.pathname;
+  const params = new URLSearchParams(window.location.search);
+  const queryTab = params.get('tab');
+  const querySession = params.get('session');
+
+  if (pathname.startsWith('/scanning/session/')) {
+    const seg = pathname.replace('/scanning/session/', '').split('/')[0];
+    if (seg) {
+      if (window.history?.replaceState) {
+        window.history.replaceState(null, '', `/scanning?session=${encodeURIComponent(seg)}`);
+      }
+      return {view: 'scanning', tab: null, sessionId: seg};
+    }
+  }
+
+  const legacy = LEGACY_ROUTE_MAP[pathname];
+  if (legacy) {
+    const targetPath = VIEW_TO_PATH[legacy.view] ?? '/dashboard';
+    if (!params.get('binder') && window.history?.replaceState) {
+      window.history.replaceState(null, '', `${targetPath}?tab=${legacy.tab}`);
+    }
+    return {view: legacy.view, tab: legacy.tab, sessionId: querySession};
+  }
+
+  return {
+    view: PATH_TO_VIEW[pathname] ?? 'dashboard',
+    tab: queryTab,
+    sessionId: querySession,
+  };
+}
+
+function getPairRouteState(): {isPairRoute: boolean; token: string | null} {
+  if (typeof window === 'undefined') {
+    return {isPairRoute: false, token: null};
+  }
+  const pathname = window.location.pathname.replace(/\/+$/, '');
+  if (pathname === '/pair') {
+    return {isPairRoute: true, token: null};
+  }
+  if (pathname.startsWith('/pair/')) {
+    const rawToken = pathname.slice('/pair/'.length).trim();
+    return {
+      isPairRoute: true,
+      token: rawToken ? decodeURIComponent(rawToken) : null,
+    };
+  }
+  return {isPairRoute: false, token: null};
+}
+
+function getInitialPublicBinderToken(): string | null {
+  if (typeof window === 'undefined') {
+    return null;
+  }
+  const params = new URLSearchParams(window.location.search);
+  return params.get('binder');
+}
+
+export default function App() {
+  const {pushToast} = useToast();
+  const runtimeMode = getRuntimeMode();
+  const pairRoute = useMemo(() => getPairRouteState(), []);
+  const initialRoute = useMemo(() => getInitialRouteState(), []);
+  const [activeView, setActiveView] = useState<NavViewId>(initialRoute.view);
+  const [hubTab, setHubTab] = useState<string | null>(initialRoute.tab);
+  const [scanSessionId, setScanSessionId] = useState<string | null>(initialRoute.sessionId);
+  const [navPreset, setNavPreset] = useState<NavigationPresetFilter>({});
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [addModalOpen, setAddModalOpen] = useState(false);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [publicBinderOpen, setPublicBinderOpen] = useState(false);
+  const [locationTransferOpen, setLocationTransferOpen] = useState(false);
+  const [photoStudioItem, setPhotoStudioItem] = useState<InventoryItem | null>(null);
+  const [createListingItem, setCreateListingItem] = useState<InventoryItem | null>(null);
+  const [publicBinderToken, setPublicBinderToken] = useState<string | null>(
+    getInitialPublicBinderToken,
+  );
+  const [initialListingsTab, setInitialListingsTab] = useState<'active' | 'templates' | undefined>(
+    undefined,
+  );
+
+  const [isAuthenticated, setIsAuthenticated] = useState(runtimeMode === 'demo');
+  const [userEmail, setUserEmail] = useState(runtimeMode === 'demo' ? 'demo-owner@cobaltcrowncards.com' : '');
+  const [workspace, setWorkspace] = useState<TenantWorkspace | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [customCategories, setCustomCategories] = useState<string[]>([]);
+
+  const hydrateWorkspace = useCallback(async () => {
+    if (pairRoute.isPairRoute) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setLoadError(null);
+    try {
+      if (runtimeMode === 'demo') {
+        const demo = await loadTenantWorkspace('11111111-1111-4111-8111-111111111111');
+        setWorkspace(demo);
+        setIsAuthenticated(true);
+        setLoading(false);
+        return;
+      }
+
+      const supabase = getSupabaseClient();
+      if (!supabase) {
+        throw new Error('Supabase client unavailable');
+      }
+
+      const {data: sessionData, error: sessionErr} = await supabase.auth.getSession();
+      if (sessionErr) {
+        throw sessionErr;
+      }
+
+      const user = sessionData.session?.user;
+      if (!user) {
+        setIsAuthenticated(false);
+        setUserEmail('');
+        setWorkspace(null);
+        setAuthModalOpen(true);
+        setLoading(false);
+        return;
+      }
+
+      setIsAuthenticated(true);
+      setUserEmail(user.email ?? '');
+
+      const {data: memberships, error: memErr} = await supabase
+        .from('org_members')
+        .select('org_id')
+        .eq('user_id', user.id)
+        .order('created_at', {ascending: true})
+        .limit(1);
+
+      if (memErr) {
+        throw memErr;
+      }
+
+      const orgId = memberships?.[0]?.org_id as string | undefined;
+      if (!orgId) {
+        setWorkspace(null);
+        setAuthModalOpen(true);
+        setLoading(false);
+        return;
+      }
+
+      await ensureOrganizationDefaults(orgId, supabase);
+      const loaded = await loadTenantWorkspace(orgId, supabase);
+      setWorkspace(loaded);
+      setAuthModalOpen(false);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Failed to load workspace');
+    } finally {
+      setLoading(false);
+    }
+  }, [runtimeMode]);
+
+  useEffect(() => {
+    void hydrateWorkspace();
+
+    const supabase = getSupabaseClient();
+    if (!supabase) {
+      return;
+    }
+    const {data: listener} = supabase.auth.onAuthStateChange((event) => {
+      if (event === 'SIGNED_IN' && typeof window !== 'undefined' && window.location.search.includes('code=')) {
+        const cleanUrl = `${window.location.pathname}${window.location.hash}`;
+        window.history.replaceState({}, '', cleanUrl);
+      }
+      void hydrateWorkspace();
+    });
+    return () => {
+      listener.subscription.unsubscribe();
+    };
+  }, [hydrateWorkspace]);
+
+  const categories = useMemo(
+    () => Array.from(new Set([...DEFAULT_CARD_CATEGORIES, ...customCategories])),
+    [customCategories],
+  );
+
+  const {dismissedIds} = useDismissedAlerts(workspace?.organization.id ?? '');
+
+  const actionCount = useMemo(() => {
+    if (!workspace) {
+      return 0;
+    }
+    const manualCount = workspace.scanItems.filter(
+      (s) => s.status === 'manual_review' && !dismissedIds.has(`scan_review:${s.id}`),
+    ).length;
+    const proposalCount = workspace.repricingProposals.filter((p) => p.status === 'pending').length;
+    const deadLetterCount = workspace.syncQueue.filter(
+      (q) => q.status === 'dead_letter' && !dismissedIds.has(`sync_job:${q.id}`),
+    ).length;
+    const agingCount = findAgingDeadStock(
+      workspace.inventoryItems,
+      DEFAULT_AGING_DAYS_THRESHOLD,
+    ).length;
+    const priceGuardCount = Object.keys(
+      scanCatalogPriceOutliers(
+        workspace.inventoryItems,
+        DEFAULT_PRICE_VARIANCE_THRESHOLD,
+      ),
+    ).filter((id) => !dismissedIds.has(`price_guard:${id}`)).length;
+    const rawOpenOrders = workspace.orders.filter(
+      (o) => o.status === 'pending' || o.status === 'paid',
+    );
+    const openOrdersKey =
+      rawOpenOrders.length > 0
+        ? `open_orders:${rawOpenOrders
+            .map((o) => o.id)
+            .sort()
+            .join(',')}`
+        : '';
+    const openOrdersCount =
+      openOrdersKey && !dismissedIds.has(openOrdersKey) ? rawOpenOrders.length : 0;
+    const cleanupCount =
+      findMissingCostItems(workspace.inventoryItems).length +
+      findMissingLocationItems(workspace.inventoryItems).length +
+      findUnpricedItems(workspace.inventoryItems).length +
+      findDuplicateGroups(workspace.inventoryItems).length;
+    return (
+      manualCount +
+      proposalCount +
+      deadLetterCount +
+      agingCount +
+      priceGuardCount +
+      openOrdersCount +
+      cleanupCount
+    );
+  }, [workspace, dismissedIds]);
+
+  const reloadCurrentOrg = useCallback(async () => {
+    if (!workspace) {
+      await hydrateWorkspace();
+      return;
+    }
+    const loaded = await loadTenantWorkspace(workspace.organization.id);
+    setWorkspace(loaded);
+  }, [workspace, hydrateWorkspace]);
+
+  const handleSignIn = async (email: string, password: string) => {
+    const supabase = getSupabaseClient();
+    if (!supabase) {
+      return;
+    }
+    const {error} = await supabase.auth.signInWithPassword({email, password});
+    if (error) {
+      throw error;
+    }
+    setAuthModalOpen(false);
+    await hydrateWorkspace();
+  };
+
+  const handleSignUp = async (email: string, password: string) => {
+    const supabase = getSupabaseClient();
+    if (!supabase) {
+      return;
+    }
+    const {error} = await supabase.auth.signUp({email, password});
+    if (error) {
+      throw error;
+    }
+  };
+
+  const handleSignInWithGoogle = async () => {
+    return signInWithGoogle();
+  };
+
+  const handleSignOut = async () => {
+    const supabase = getSupabaseClient();
+    if (!supabase) {
+      return;
+    }
+    await supabase.auth.signOut();
+    setWorkspace(null);
+    setIsAuthenticated(false);
+    setAuthModalOpen(true);
+  };
+
+  const handleCreateOrg = async (name: string, slug: string, planTier: PlanTier) => {
+    const org = await createOrganizationForCurrentUser(name, slug, planTier);
+    const loaded = await loadTenantWorkspace(org.id);
+    setWorkspace(loaded);
+    setAuthModalOpen(false);
+  };
+
+  const handleChangePlan = async (planTier: PlanTier) => {
+    if (!workspace) {
+      return;
+    }
+    const updatedOrg = {
+      ...workspace.organization,
+      plan_tier: planTier,
+      updated_at: new Date().toISOString(),
+    };
+    await persistWorkspaceDiff(workspace.organization.id, {
+      organization: updatedOrg,
+      activityLog: {
+        inserts: [
+          {
+            id: crypto.randomUUID(),
+            org_id: workspace.organization.id,
+            actor_user_id: null,
+            actor_label: userEmail || 'Owner',
+            action: 'billing.plan_changed',
+            entity_type: 'organization',
+            entity_id: workspace.organization.id,
+            summary: `Updated workspace subscription to ${planTier.toUpperCase()} plan.`,
+            metadata: {plan_tier: planTier},
+            created_at: new Date().toISOString(),
+          },
+        ],
+      },
+    });
+    await reloadCurrentOrg();
+  };
+
+  const getCurrentBillingRecord = () => {
+    if (!workspace) {
+      return createDefaultOrgBilling('demo-org', 'shop_pro', 0, 0);
+    }
+    return (
+      workspace.billing ??
+      createDefaultOrgBilling(
+        workspace.organization.id,
+        toBillingPlanId(workspace.organization.plan_tier),
+        workspace.scanItems.length,
+        0,
+      )
+    );
+  };
+
+  const handleStartBillingCheckout = async (params: {
+    purchaseType: 'subscription' | 'scan_pack_250';
+    planId?: BillingPlanId;
+    interval?: BillingInterval;
+  }) => {
+    if (!workspace) return;
+    if (runtimeMode === 'supabase') {
+      const supabase = getSupabaseClient();
+      const sessionRes = supabase ? await supabase.auth.getSession() : null;
+      const accessToken = sessionRes?.data.session?.access_token;
+      const resp = await fetch('/api/billing/checkout', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(accessToken ? {Authorization: `Bearer ${accessToken}`} : {}),
+        },
+        body: JSON.stringify({
+          orgId: workspace.organization.id,
+          purchaseType: params.purchaseType,
+          planId: params.planId,
+          interval: params.interval ?? 'monthly',
+        }),
+      });
+      const json = (await resp.json().catch(() => ({}))) as {url?: string; error?: string};
+      if (!resp.ok || !json.url) {
+        throw new Error(json.error || 'Could not start Stripe checkout.');
+      }
+      window.location.href = json.url;
+      return;
+    }
+
+    const cur = getCurrentBillingRecord();
+    if (params.purchaseType === 'scan_pack_250') {
+      setWorkspace((prev) =>
+        prev
+          ? {
+              ...prev,
+              billing: {
+                ...cur,
+                bonus_scans_balance: cur.bonus_scans_balance + SCAN_PACK_ADDON.bonusScans,
+                updated_at: new Date().toISOString(),
+              },
+            }
+          : prev,
+      );
+      pushToast({
+        tone: 'success',
+        title: `Added +${SCAN_PACK_ADDON.bonusScans} bonus scans to your demo workspace.`,
+      });
+      return;
+    }
+    const nextPlanId = params.planId ?? 'shop_pro';
+    await handleChangePlan(toLegacyPlanTier(nextPlanId));
+    setWorkspace((prev) =>
+      prev
+        ? {
+            ...prev,
+            billing: {
+              ...cur,
+              plan_id: nextPlanId,
+              status: 'active',
+              updated_at: new Date().toISOString(),
+            },
+          }
+        : prev,
+    );
+    pushToast({
+      tone: 'success',
+      title: `Switched demo workspace to ${nextPlanId.replace('_', ' ')} plan.`,
+    });
+  };
+
+  const handleOpenBillingPortal = async () => {
+    if (!workspace) return;
+    if (runtimeMode === 'supabase') {
+      const supabase = getSupabaseClient();
+      const sessionRes = supabase ? await supabase.auth.getSession() : null;
+      const accessToken = sessionRes?.data.session?.access_token;
+      const resp = await fetch('/api/billing/portal', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(accessToken ? {Authorization: `Bearer ${accessToken}`} : {}),
+        },
+        body: JSON.stringify({orgId: workspace.organization.id}),
+      });
+      const json = (await resp.json().catch(() => ({}))) as {url?: string; error?: string};
+      if (!resp.ok || !json.url) {
+        pushToast({
+          tone: 'error',
+          title: json.error || 'Could not open billing portal.',
+        });
+        return;
+      }
+      window.location.href = json.url;
+      return;
+    }
+    pushToast({
+      tone: 'info',
+      title: 'Billing portal opens Stripe Customer Portal in live mode.',
+    });
+  };
+
+  const handleBuyScanPack = async () => {
+    await handleStartBillingCheckout({purchaseType: 'scan_pack_250'});
+  };
+
+  const handleResetDemo = () => {
+    const fresh = resetDemoStore();
+    setWorkspace(fresh);
+  };
+
+  const handleAddInventory = async (payload: {
+    item: Omit<InventoryItem, 'id' | 'org_id' | 'created_at' | 'updated_at' | 'location_id' | 'location_slot'>;
+    locationId: string | null;
+  }) => {
+    if (!workspace) {
+      return;
+    }
+    const orgId = workspace.organization.id;
+    let assignedLocationId = payload.locationId;
+    let assignedSlot: string | null = null;
+
+    if (payload.locationId) {
+      const alloc = await allocateLocationSlot(orgId, payload.locationId);
+      assignedLocationId = alloc.locationId;
+      assignedSlot = alloc.slotCode;
+    }
+
+    const now = new Date().toISOString();
+    const newItem: InventoryItem = {
+      ...payload.item,
+      source_currency: payload.item.source_currency ?? 'USD',
+      market_price_usd:
+        payload.item.market_price_usd !== undefined
+          ? payload.item.market_price_usd
+          : payload.item.market_price,
+      id: crypto.randomUUID(),
+      org_id: orgId,
+      location_id: assignedLocationId,
+      location_slot: assignedSlot,
+      created_at: now,
+      updated_at: now,
+    };
+
+    await persistWorkspaceDiff(orgId, {
+      inventoryItems: {upserts: [newItem]},
+      activityLog: {
+        inserts: [
+          {
+            id: crypto.randomUUID(),
+            org_id: orgId,
+            actor_user_id: null,
+            actor_label: userEmail || 'Staff',
+            action: 'inventory.created',
+            entity_type: 'inventory_item',
+            entity_id: newItem.id,
+            summary: `Added ${newItem.title} (${newItem.sku}) to ${assignedSlot || 'unassigned'}.`,
+            metadata: {sku: newItem.sku, slot: assignedSlot},
+            created_at: now,
+          },
+        ],
+      },
+    });
+
+    await reloadCurrentOrg();
+  };
+
+  const handleUpdateInventoryItem = async (item: InventoryItem) => {
+    if (!workspace) {
+      return;
+    }
+    const orgId = workspace.organization.id;
+    const previous = workspace.inventoryItems.find((i) => i.id === item.id);
+    const now = new Date().toISOString();
+    const qtyChanged = previous && previous.quantity !== item.quantity;
+    const updatedListings = qtyChanged
+      ? workspace.marketplaceListings
+          .filter((l) => l.inventory_item_id === item.id)
+          .map((l) => ({
+            ...l,
+            listed_quantity: Math.min(l.listed_quantity, item.quantity),
+            status: item.quantity <= 0 ? ('sold_out' as const) : l.status,
+            updated_at: now,
+          }))
+      : [];
+    const syncJobs = qtyChanged
+      ? buildCrossChannelSyncJobs({
+          orgId,
+          inventoryItemId: item.id,
+          sku: item.sku,
+          newQuantity: item.quantity,
+          connections: workspace.marketplaceConnections,
+          listings: workspace.marketplaceListings,
+        })
+      : [];
+
+    await persistWorkspaceDiff(orgId, {
+      inventoryItems: {upserts: [{...item, updated_at: now}]},
+      marketplaceListings: updatedListings.length > 0 ? {upserts: updatedListings} : undefined,
+      syncQueue: syncJobs.length > 0 ? {upserts: syncJobs} : undefined,
+    });
+    await reloadCurrentOrg();
+  };
+
+  const handleDeleteInventoryItem = async (itemId: string) => {
+    if (!workspace) {
+      return;
+    }
+    await persistWorkspaceDiff(workspace.organization.id, {
+      inventoryItems: {deleteIds: [itemId]},
+    });
+    await reloadCurrentOrg();
+  };
+
+  const handleAllocateNextSlot = async (locationId: string) => {
+    if (!workspace) {
+      return '';
+    }
+    const alloc = await allocateLocationSlot(workspace.organization.id, locationId);
+    await reloadCurrentOrg();
+    return alloc.slotCode;
+  };
+
+  const handleCreateLocation = async (payload: {
+    name: string;
+    prefix: string;
+    zone: string;
+    maxCapacity: number;
+    nextPrefix: string | null;
+  }) => {
+    if (!workspace) {
+      return;
+    }
+    const now = new Date().toISOString();
+    await persistWorkspaceDiff(workspace.organization.id, {
+      storageLocations: {
+        upserts: [
+          {
+            id: crypto.randomUUID(),
+            org_id: workspace.organization.id,
+            name: payload.name,
+            prefix: payload.prefix,
+            zone: payload.zone,
+            max_capacity: payload.maxCapacity,
+            last_sequence_num: 0,
+            next_prefix: payload.nextPrefix,
+            is_active: true,
+            created_at: now,
+            updated_at: now,
+          },
+        ],
+      },
+    });
+    await reloadCurrentOrg();
+  };
+
+  const handleUpdateLocation = async (location: StorageLocation) => {
+    if (!workspace) {
+      return;
+    }
+    await persistWorkspaceDiff(workspace.organization.id, {
+      storageLocations: {upserts: [location]},
+    });
+    await reloadCurrentOrg();
+  };
+
+  const handleDeleteLocation = async (
+    locationId: string,
+    destinationLocationId?: string | null,
+  ) => {
+    if (!workspace) {
+      return;
+    }
+    const sourceLocation = workspace.storageLocations.find((l) => l.id === locationId);
+    if (!sourceLocation) {
+      return;
+    }
+
+    const plan = planDeleteLocationWithReassignment({
+      sourceLocation,
+      destinationLocationId: destinationLocationId ?? null,
+      locations: workspace.storageLocations,
+      inventoryItems: workspace.inventoryItems,
+    });
+
+    const now = new Date().toISOString();
+    await persistWorkspaceDiff(workspace.organization.id, {
+      ...(plan.updatedItems.length > 0
+        ? {inventoryItems: {upserts: plan.updatedItems}}
+        : {}),
+      storageLocations: {
+        ...(plan.updatedLocations.length > 0 ? {upserts: plan.updatedLocations} : {}),
+        deleteIds: [locationId],
+      },
+      activityLog: {
+        inserts: [
+          {
+            id: crypto.randomUUID(),
+            org_id: workspace.organization.id,
+            actor_user_id: null,
+            actor_label: userEmail || 'Owner',
+            action: 'storage.location_deleted',
+            entity_type: 'storage_location',
+            entity_id: locationId,
+            summary:
+              plan.movedCount > 0 && plan.destinationName
+                ? `Deleted ${sourceLocation.name} and reassigned ${plan.movedCount} card(s) to sequential slots in ${plan.destinationName}.`
+                : plan.movedCount > 0
+                  ? `Deleted ${sourceLocation.name} and unassigned ${plan.movedCount} card(s).`
+                  : `Deleted empty storage box ${sourceLocation.name}.`,
+            metadata: {
+              source_location_id: locationId,
+              destination_location_id: destinationLocationId ?? null,
+              moved_count: plan.movedCount,
+            },
+            created_at: now,
+          },
+        ],
+      },
+    });
+    await reloadCurrentOrg();
+  };
+
+  const handleMergeDuplicateGroup = async (items: InventoryItem[]) => {
+    if (!workspace || items.length < 2) {
+      return;
+    }
+    const {mergedItem, deleteIds} = mergeDuplicateGroup(items);
+    const now = new Date().toISOString();
+    await persistWorkspaceDiff(workspace.organization.id, {
+      inventoryItems: {
+        upserts: [mergedItem],
+        deleteIds,
+      },
+      activityLog: {
+        inserts: [
+          {
+            id: crypto.randomUUID(),
+            org_id: workspace.organization.id,
+            actor_user_id: null,
+            actor_label: userEmail || 'Cleanup',
+            action: 'inventory.merged_duplicates',
+            entity_type: 'inventory_item',
+            entity_id: mergedItem.id,
+            summary: `Merged ${items.length} duplicate entries of ${mergedItem.title} (Qty ${mergedItem.quantity}).`,
+            metadata: {deleted_ids: deleteIds},
+            created_at: now,
+          },
+        ],
+      },
+    });
+    await reloadCurrentOrg();
+  };
+
+  const handleImportCsvRows = async (
+    rows: ParsedCsvImportRow[],
+    locationId: string | null,
+  ) => {
+    if (!workspace || rows.length === 0) {
+      return;
+    }
+    const orgId = workspace.organization.id;
+    const now = new Date().toISOString();
+    const newItems: InventoryItem[] = [];
+
+    for (const row of rows) {
+      const alloc = locationId ? await allocateLocationSlot(orgId, locationId) : null;
+      newItems.push({
+        id: crypto.randomUUID(),
+        org_id: orgId,
+        sku: row.sku,
+        category: row.category,
+        title: row.title,
+        set_name: row.setName,
+        card_number: row.cardNumber,
+        condition: row.condition,
+        finish: row.finish,
+        language: row.language,
+        grading_company: null,
+        grade_value: null,
+        quantity: row.quantity,
+        is_bulk: false,
+        cost_basis: row.costBasis,
+        market_price: row.listPrice,
+        market_price_usd: row.listPrice,
+        list_price: row.listPrice ?? 0,
+        location_id: alloc?.locationId ?? null,
+        location_slot: alloc?.slotCode ?? null,
+        image_url: null,
+        status: row.quantity === 0 ? 'sold_out' : 'in_stock',
+        notes: row.tcgplayerId ? `TCGPLAYER:${row.tcgplayerId}` : 'Imported via CSV wizard.',
+        tcgplayer_id: row.tcgplayerId,
+        created_at: now,
+        updated_at: now,
+      });
+    }
+
+    await persistWorkspaceDiff(orgId, {
+      inventoryItems: {upserts: newItems},
+      activityLog: {
+        inserts: [
+          {
+            id: crypto.randomUUID(),
+            org_id: orgId,
+            actor_user_id: null,
+            actor_label: userEmail || 'CSV Import',
+            action: 'inventory.csv_imported',
+            entity_type: 'inventory_item',
+            entity_id: newItems[0]?.id ?? null,
+            summary: `Imported ${newItems.length} item(s) via CSV Import Wizard.`,
+            metadata: {count: newItems.length},
+            created_at: now,
+          },
+        ],
+      },
+    });
+    await reloadCurrentOrg();
+  };
+
+  const handleSaveSiftRule = async (rule: SiftRule) => {
+    if (!workspace) {
+      return;
+    }
+    await persistWorkspaceDiff(workspace.organization.id, {
+      siftRules: {upserts: [rule]},
+    });
+    await reloadCurrentOrg();
+  };
+
+  const handleDeleteSiftRule = async (ruleId: string) => {
+    if (!workspace) {
+      return;
+    }
+    await persistWorkspaceDiff(workspace.organization.id, {
+      siftRules: {deleteIds: [ruleId]},
+    });
+    await reloadCurrentOrg();
+  };
+
+  const handleUpdateSiftBin = async (bin: SiftBin) => {
+    if (!workspace) {
+      return;
+    }
+    await persistWorkspaceDiff(workspace.organization.id, {
+      siftBins: {upserts: [bin]},
+    });
+    await reloadCurrentOrg();
+  };
+
+  const handleBinItemAction = async (
+    scanItem: ScanItem,
+    action: BinItemActionType,
+    channelSelections?: BinListChannelSelection[],
+  ) => {
+    if (!workspace) {
+      return;
+    }
+    const orgId = workspace.organization.id;
+    const now = new Date().toISOString();
+
+    if (action === 'skip') {
+      await persistWorkspaceDiff(orgId, {
+        scanItems: {deleteIds: [scanItem.id]},
+      });
+      await reloadCurrentOrg();
+      return;
+    }
+
+    const isBulk = action === 'mark_bulk';
+    const assignedBin = workspace.siftBins.find((b) => b.id === scanItem.assigned_bin_id);
+    const bulkLocation = workspace.storageLocations.find((l) => l.prefix === 'BLK');
+    const targetLocationId = isBulk
+      ? (bulkLocation?.id ?? workspace.storageLocations[0]?.id ?? null)
+      : (assignedBin?.destination_location_id ?? workspace.storageLocations[0]?.id ?? null);
+
+    const alloc = targetLocationId ? await allocateLocationSlot(orgId, targetLocationId) : null;
+    const payload = scanItem.raw_ai_payload ?? {};
+    const finish = typeof payload.finish === 'string' && payload.finish ? payload.finish : 'normal';
+    const newInvId = crypto.randomUUID();
+
+    const newItem: InventoryItem = {
+      id: newInvId,
+      org_id: orgId,
+      sku: `SFT-${scanItem.card_number || scanItem.id.slice(0, 6).toUpperCase()}`,
+      category: scanItem.category,
+      title: scanItem.title,
+      set_name: scanItem.set_name,
+      card_number: scanItem.card_number,
+      condition: scanItem.condition,
+      finish,
+      grading_company: null,
+      grade_value: null,
+      quantity: 1,
+      is_bulk: isBulk,
+      cost_basis: 0,
+      market_price: scanItem.estimated_price,
+      list_price: scanItem.estimated_price,
+      location_id: alloc?.locationId ?? null,
+      location_slot: alloc?.slotCode ?? null,
+      image_url: scanItem.image_url,
+      status: action === 'add_and_list' ? 'listed' : 'in_stock',
+      notes: `Committed from Scan & Sift (${assignedBin?.name ?? 'Bin'}).`,
+      created_at: now,
+      updated_at: now,
+    };
+
+    const newListings: MarketplaceListing[] = [];
+    const syncJobs: MarketplaceSyncQueueItem[] = [];
+
+    if (action === 'add_and_list') {
+      const effectiveSelections: BinListChannelSelection[] =
+        channelSelections && channelSelections.length > 0
+          ? channelSelections
+          : workspace.marketplaceConnections
+              .filter((c) => c.status === 'connected')
+              .map((c) => ({platform: c.platform, templateId: ''}));
+
+      const fallbackSelections: BinListChannelSelection[] =
+        effectiveSelections.length > 0
+          ? effectiveSelections
+          : [{platform: 'ebay', templateId: ''}];
+
+      const currencyCtx = getOrgCurrencyContext(workspace.organization);
+      const baseUsdPrice = scanItem.estimated_price > 0 ? scanItem.estimated_price : 0.99;
+
+      for (const sel of fallbackSelections) {
+        const conn =
+          workspace.marketplaceConnections.find((c) => c.platform === sel.platform) ?? null;
+        const tpl =
+          workspace.listingTemplates.find((t) => t.id === sel.templateId) ??
+          workspace.listingTemplates.find((t) => t.platform === sel.platform && t.is_default) ??
+          workspace.listingTemplates.find((t) => t.platform === sel.platform) ??
+          null;
+        const channelCurrency = getChannelCurrency(
+          sel.platform,
+          workspace.platformFeeConfigs,
+          currencyCtx.baseCurrency,
+        );
+        const listPrice =
+          convertAmount(
+            baseUsdPrice,
+            'USD',
+            channelCurrency,
+            currencyCtx.fxRates,
+            currencyCtx.fxBufferPct,
+          ) ?? baseUsdPrice;
+
+        const rendered = tpl
+          ? renderListingTemplate(tpl, {
+              ...inventoryItemToTemplateInput(newItem),
+              rarity: typeof payload.rarity === 'string' ? payload.rarity : '',
+            })
+          : {
+              title: `${newItem.title} ${newItem.set_name} #${newItem.card_number} ${newItem.condition}`.trim(),
+              wasTruncated: false,
+              description: `Stored in slot ${alloc?.slotCode ?? 'Pending'}.`,
+              tags: [newItem.category],
+              condition: newItem.condition,
+              categoryConfig: {},
+              shippingConfig: {},
+              platformAttributes: {},
+              warnings: [],
+            };
+
+        const calc = calculatePlatformFees(
+          sel.platform,
+          listPrice,
+          workspace.platformFeeConfigs,
+        );
+        const listingId = crypto.randomUUID();
+        newListings.push({
+          id: listingId,
+          org_id: orgId,
+          inventory_item_id: newInvId,
+          connection_id: conn?.id ?? null,
+          platform: sel.platform,
+          currency: channelCurrency,
+          external_listing_id: `DL-${sel.platform.slice(0, 3).toUpperCase()}-${Math.floor(10000 + Math.random() * 90000)}`,
+          status: 'active',
+          listed_price: listPrice,
+          listed_quantity: 1,
+          estimated_fees: calc.estimatedFees,
+          estimated_earnings: calc.estimatedEarnings,
+          template_id: tpl?.id ?? null,
+          rendered_title: rendered.title,
+          rendered_description: rendered.description,
+          rendered_payload: {
+            tags: rendered.tags,
+            condition: rendered.condition,
+            categoryConfig: rendered.categoryConfig,
+            shippingConfig: rendered.shippingConfig,
+            platformAttributes: rendered.platformAttributes,
+          },
+          last_synced_at: now,
+          created_at: now,
+          updated_at: now,
+        });
+
+        syncJobs.push({
+          id: crypto.randomUUID(),
+          org_id: orgId,
+          connection_id: conn?.id ?? null,
+          listing_id: listingId,
+          platform: sel.platform,
+          operation: 'publish_listing',
+          payload: {
+            inventoryItemId: newInvId,
+            sku: newItem.sku,
+            title: rendered.title,
+            description: rendered.description,
+            price: listPrice,
+            quantity: 1,
+            condition: rendered.condition,
+            tags: rendered.tags,
+          },
+          status: 'succeeded',
+          attempts: 1,
+          max_attempts: 5,
+          next_attempt_at: now,
+          last_error: null,
+          created_at: now,
+          updated_at: now,
+        });
+      }
+    }
+
+    await persistWorkspaceDiff(orgId, {
+      inventoryItems: {upserts: [newItem]},
+      marketplaceListings: newListings.length > 0 ? {upserts: newListings} : undefined,
+      syncQueue: syncJobs.length > 0 ? {upserts: syncJobs} : undefined,
+      scanItems: {
+        upserts: [
+          {
+            ...scanItem,
+            inventory_item_id: newInvId,
+            status: 'committed',
+            updated_at: now,
+          },
+        ],
+      },
+      activityLog: {
+        inserts: [
+          {
+            id: crypto.randomUUID(),
+            org_id: orgId,
+            actor_user_id: null,
+            actor_label: userEmail || 'Scan & Sift',
+            action: `scan_sift.${action}`,
+            entity_type: 'inventory_item',
+            entity_id: newInvId,
+            summary: `Processed ${newItem.title} via Scan & Sift (${action.replace(/_/g, ' ')}).`,
+            metadata: {slot: alloc?.slotCode ?? null, channels: newListings.map((l) => l.platform)},
+            created_at: now,
+          },
+        ],
+      },
+    });
+    await reloadCurrentOrg();
+  };
+
+  const handleApproveProposal = async (proposalId: string) => {
+    if (!workspace) {
+      return;
+    }
+    const prop = workspace.repricingProposals.find((p) => p.id === proposalId);
+    const listing = workspace.marketplaceListings.find((l) => l.id === prop?.listing_id);
+    if (!prop || !listing) {
+      return;
+    }
+    const calc = calculatePlatformFees(
+      listing.platform,
+      prop.proposed_price,
+      workspace.platformFeeConfigs,
+    );
+    const now = new Date().toISOString();
+    await persistWorkspaceDiff(workspace.organization.id, {
+      marketplaceListings: {
+        upserts: [
+          {
+            ...listing,
+            listed_price: prop.proposed_price,
+            estimated_fees: calc.estimatedFees,
+            estimated_earnings: calc.estimatedEarnings,
+            updated_at: now,
+          },
+        ],
+      },
+      repricingProposals: {
+        upserts: [{...prop, status: 'applied', updated_at: now}],
+      },
+    });
+    await reloadCurrentOrg();
+  };
+
+  const handleRejectProposal = async (proposalId: string) => {
+    if (!workspace) {
+      return;
+    }
+    const prop = workspace.repricingProposals.find((p) => p.id === proposalId);
+    if (!prop) {
+      return;
+    }
+    await persistWorkspaceDiff(workspace.organization.id, {
+      repricingProposals: {
+        upserts: [{...prop, status: 'rejected', updated_at: new Date().toISOString()}],
+      },
+    });
+    await reloadCurrentOrg();
+  };
+
+  const handleConfirmScanItem = async (scanItemId: string) => {
+    if (!workspace) {
+      return;
+    }
+    const scanItem = workspace.scanItems.find((s) => s.id === scanItemId);
+    if (!scanItem) {
+      return;
+    }
+    const orgId = workspace.organization.id;
+    const defaultLoc = workspace.storageLocations[0];
+    const alloc = defaultLoc ? await allocateLocationSlot(orgId, defaultLoc.id) : null;
+    const now = new Date().toISOString();
+    const newInvId = crypto.randomUUID();
+
+    await persistWorkspaceDiff(orgId, {
+      inventoryItems: {
+        upserts: [
+          {
+            id: newInvId,
+            org_id: orgId,
+            sku: `SCN-${scanItem.card_number || scanItem.id.slice(0, 6).toUpperCase()}`,
+            category: scanItem.category,
+            title: scanItem.title,
+            set_name: scanItem.set_name,
+            card_number: scanItem.card_number,
+            condition: scanItem.condition,
+            finish: 'Regular',
+            grading_company: null,
+            grade_value: null,
+            quantity: 1,
+            is_bulk: false,
+            cost_basis: 0,
+            market_price: scanItem.estimated_price,
+            list_price: scanItem.estimated_price,
+            location_id: alloc?.locationId ?? null,
+            location_slot: alloc?.slotCode ?? null,
+            image_url: scanItem.image_url,
+            status: 'in_stock',
+            notes: 'Committed from scan session.',
+            created_at: now,
+            updated_at: now,
+          },
+        ],
+      },
+      scanItems: {
+        upserts: [
+          {
+            ...scanItem,
+            inventory_item_id: newInvId,
+            status: 'committed',
+            updated_at: now,
+          },
+        ],
+      },
+    });
+    await reloadCurrentOrg();
+  };
+
+  const handleUpdateListingPrice = async (listing: MarketplaceListing, newPrice: number) => {
+    if (!workspace) {
+      return;
+    }
+    const calc = calculatePlatformFees(
+      listing.platform,
+      newPrice,
+      workspace.platformFeeConfigs,
+    );
+    const inv = workspace.inventoryItems.find((i) => i.id === listing.inventory_item_id);
+    const now = new Date().toISOString();
+    await persistWorkspaceDiff(workspace.organization.id, {
+      marketplaceListings: {
+        upserts: [
+          {
+            ...listing,
+            listed_price: newPrice,
+            estimated_fees: calc.estimatedFees,
+            estimated_earnings: calc.estimatedEarnings,
+            manual_price_override: true,
+            updated_at: now,
+          },
+        ],
+      },
+      inventoryItems: inv
+        ? {upserts: [{...inv, manual_price_override: true, updated_at: now}]}
+        : undefined,
+    });
+    await reloadCurrentOrg();
+  };
+
+  const handleCreateMultiChannelListings = async (payload: MultiChannelCreatePayload) => {
+    if (!workspace) {
+      return;
+    }
+    const orgId = workspace.organization.id;
+    const inv = workspace.inventoryItems.find((i) => i.id === payload.inventoryItemId);
+    if (!inv) {
+      return;
+    }
+    const now = new Date().toISOString();
+    const upserts: MarketplaceListing[] = [];
+    const syncJobs: MarketplaceSyncQueueItem[] = [];
+
+    for (const ch of payload.channels) {
+      const existing = workspace.marketplaceListings.find(
+        (l) => l.inventory_item_id === inv.id && l.platform === ch.platform,
+      );
+      const calc = calculatePlatformFees(
+        ch.platform,
+        ch.listedPrice,
+        workspace.platformFeeConfigs,
+      );
+      const listingId = existing?.id ?? crypto.randomUUID();
+      upserts.push({
+        id: listingId,
+        org_id: orgId,
+        inventory_item_id: inv.id,
+        connection_id: ch.connectionId,
+        platform: ch.platform,
+        currency: ch.currency,
+        external_listing_id:
+          existing?.external_listing_id ??
+          `DL-${ch.platform.slice(0, 3).toUpperCase()}-${Math.floor(10000 + Math.random() * 90000)}`,
+        status: 'active',
+        listed_price: ch.listedPrice,
+        listed_quantity: ch.listedQuantity,
+        estimated_fees: calc.estimatedFees,
+        estimated_earnings: calc.estimatedEarnings,
+        template_id: ch.templateId,
+        rendered_title: ch.renderedTitle,
+        rendered_description: ch.renderedDescription,
+        rendered_payload: ch.renderedPayload,
+        last_synced_at: now,
+        created_at: existing?.created_at ?? now,
+        updated_at: now,
+      });
+
+      syncJobs.push({
+        id: crypto.randomUUID(),
+        org_id: orgId,
+        connection_id: ch.connectionId,
+        listing_id: listingId,
+        platform: ch.platform,
+        operation: 'publish_listing',
+        payload: {
+          inventoryItemId: inv.id,
+          sku: inv.sku,
+          title: ch.renderedTitle,
+          description: ch.renderedDescription,
+          price: ch.listedPrice,
+          quantity: ch.listedQuantity,
+        },
+        status: 'succeeded',
+        attempts: 1,
+        max_attempts: 5,
+        next_attempt_at: now,
+        last_error: null,
+        created_at: now,
+        updated_at: now,
+      });
+    }
+
+    const primaryChannel = payload.channels[0];
+    const orgCtx = getOrgCurrencyContext(workspace.organization);
+    const convertedBasePrice = primaryChannel
+      ? (convertAmount(
+          primaryChannel.listedPrice,
+          primaryChannel.currency,
+          orgCtx.baseCurrency,
+          orgCtx.fxRates,
+          0,
+        ) ?? primaryChannel.listedPrice)
+      : inv.list_price;
+    const nextListPrice =
+      inv.list_price <= 0 && convertedBasePrice > 0 ? convertedBasePrice : inv.list_price;
+    const nextManualOverride =
+      payload.setPriceLocked !== undefined
+        ? payload.setPriceLocked
+        : inv.manual_price_override;
+
+    await persistWorkspaceDiff(orgId, {
+      inventoryItems: {
+        upserts: [
+          {
+            ...inv,
+            status: 'listed',
+            list_price: nextListPrice,
+            manual_price_override: nextManualOverride,
+            updated_at: now,
+          },
+        ],
+      },
+      marketplaceListings: {upserts},
+      syncQueue: {upserts: syncJobs},
+      activityLog: {
+        inserts: [
+          {
+            id: crypto.randomUUID(),
+            org_id: orgId,
+            actor_user_id: null,
+            actor_label: userEmail || 'Listings',
+            action: 'listings.published',
+            entity_type: 'inventory_item',
+            entity_id: inv.id,
+            summary: `Published ${inv.title} to ${payload.channels.map((c) => c.platform.toUpperCase()).join(', ')}.`,
+            metadata: {platforms: payload.channels.map((c) => c.platform)},
+            created_at: now,
+          },
+        ],
+      },
+    });
+    await reloadCurrentOrg();
+  };
+
+  const handleSimulateOrder = async (params: {
+    platform: OrderPlatform;
+    inventoryItemId: string;
+    quantity: number;
+    buyerName: string;
+  }) => {
+    if (!workspace) {
+      return;
+    }
+    const orgId = workspace.organization.id;
+    const inv = workspace.inventoryItems.find((i) => i.id === params.inventoryItemId);
+    if (!inv) {
+      throw new Error('Selected inventory item not found');
+    }
+    const subtotal = inv.list_price * params.quantity;
+    const fee =
+      params.platform === 'manual'
+        ? 0
+        : calculatePlatformFees(params.platform, subtotal, workspace.platformFeeConfigs).estimatedFees;
+
+    await processMarketplaceOrder({
+      orgId,
+      platform: params.platform,
+      externalOrderId: `ORD-${Math.floor(10000 + Math.random() * 90000)}`,
+      buyerName: params.buyerName,
+      subtotal,
+      shippingAmount: 0,
+      feeAmount: fee,
+      totalAmount: subtotal,
+      items: [{inventoryItemId: inv.id, quantity: params.quantity, unitPrice: inv.list_price}],
+    });
+
+    const newQty = Math.max(0, inv.quantity - params.quantity);
+    const crossChannelJobs = buildCrossChannelSyncJobs({
+      orgId,
+      inventoryItemId: inv.id,
+      sku: inv.sku,
+      newQuantity: newQty,
+      connections: workspace.marketplaceConnections,
+      listings: workspace.marketplaceListings,
+      excludePlatform: params.platform,
+    });
+    if (crossChannelJobs.length > 0) {
+      await persistWorkspaceDiff(orgId, {
+        syncQueue: {upserts: crossChannelJobs},
+      });
+    }
+    await reloadCurrentOrg();
+  };
+
+  const handleUpdateOrderStatus = async (order: Order, nextStatus: Order['status']) => {
+    if (!workspace) {
+      return;
+    }
+    await persistWorkspaceDiff(workspace.organization.id, {
+      orders: {upserts: [{...order, status: nextStatus, updated_at: new Date().toISOString()}]},
+    });
+    await reloadCurrentOrg();
+  };
+
+  const handleUpdateFeeConfig = async (cfg: PlatformFeeConfig) => {
+    if (!workspace) {
+      return;
+    }
+    await persistWorkspaceDiff(workspace.organization.id, {
+      platformFeeConfigs: {upserts: [{...cfg, updated_at: new Date().toISOString()}]},
+    });
+    await reloadCurrentOrg();
+  };
+
+  const handleSaveRepricingRule = async (rule: RepricingRule) => {
+    if (!workspace) {
+      return;
+    }
+    await persistWorkspaceDiff(workspace.organization.id, {
+      repricingRules: {upserts: [rule]},
+    });
+    await reloadCurrentOrg();
+  };
+
+  const handleDeleteRepricingRule = async (ruleId: string) => {
+    if (!workspace) {
+      return;
+    }
+    await persistWorkspaceDiff(workspace.organization.id, {
+      repricingRules: {deleteIds: [ruleId]},
+    });
+    await reloadCurrentOrg();
+  };
+
+  const handleRunRepricing = async () => {
+    if (!workspace) {
+      return {generated: 0, skippedManual: 0, skippedNullMarket: 0};
+    }
+    const orgId = workspace.organization.id;
+    const currencyContext = getOrgCurrencyContext(workspace.organization);
+    const evalOut = generateRepricingProposals({
+      orgId,
+      rules: workspace.repricingRules,
+      listings: workspace.marketplaceListings,
+      inventoryItems: workspace.inventoryItems,
+      feeConfigs: workspace.platformFeeConfigs,
+      currencyContext,
+    });
+
+    const autoAppliedListings: MarketplaceListing[] = [];
+    for (const prop of evalOut.proposals) {
+      if (prop.status === 'applied') {
+        const lst = workspace.marketplaceListings.find((l) => l.id === prop.listing_id);
+        if (lst) {
+          autoAppliedListings.push({
+            ...lst,
+            listed_price: prop.proposed_price,
+            estimated_fees: prop.estimated_fees,
+            estimated_earnings: prop.estimated_earnings,
+            updated_at: new Date().toISOString(),
+          });
+        }
+      }
+    }
+
+    if (evalOut.proposals.length > 0 || autoAppliedListings.length > 0) {
+      await persistWorkspaceDiff(orgId, {
+        repricingProposals:
+          evalOut.proposals.length > 0 ? {upserts: evalOut.proposals} : undefined,
+        marketplaceListings:
+          autoAppliedListings.length > 0 ? {upserts: autoAppliedListings} : undefined,
+      });
+      await reloadCurrentOrg();
+    }
+
+    return {
+      generated: evalOut.proposals.length,
+      skippedManual: evalOut.skippedManualOverrideCount,
+      skippedNullMarket: evalOut.skippedNullMarketCount,
+    };
+  };
+
+  const handleClearManualOverride = async (itemId: string) => {
+    if (!workspace) {
+      return;
+    }
+    const item = workspace.inventoryItems.find((i) => i.id === itemId);
+    if (!item) {
+      return;
+    }
+    const now = new Date().toISOString();
+    const affectedListings = workspace.marketplaceListings
+      .filter((l) => l.inventory_item_id === itemId && l.manual_price_override)
+      .map((l) => ({...l, manual_price_override: false, updated_at: now}));
+    await persistWorkspaceDiff(workspace.organization.id, {
+      inventoryItems: {upserts: [{...item, manual_price_override: false, updated_at: now}]},
+      marketplaceListings:
+        affectedListings.length > 0 ? {upserts: affectedListings} : undefined,
+    });
+    await reloadCurrentOrg();
+  };
+
+  const handleToggleConnection = async (conn: MarketplaceConnectionSafe) => {
+    if (!workspace) {
+      return;
+    }
+    const nextStatus = conn.status === 'connected' ? 'disconnected' : 'connected';
+    await persistWorkspaceDiff(workspace.organization.id, {
+      marketplaceConnections: {
+        upserts: [
+          {
+            ...conn,
+            status: nextStatus,
+            account_label:
+              nextStatus === 'connected' && conn.account_label === 'Not connected'
+                ? `${workspace.organization.slug}-${conn.platform}`
+                : conn.account_label,
+            last_synced_at: nextStatus === 'connected' ? new Date().toISOString() : conn.last_synced_at,
+            updated_at: new Date().toISOString(),
+          },
+        ],
+      },
+    });
+    await reloadCurrentOrg();
+  };
+
+  const handleVerifyConnections = async (
+    platform?: MarketplacePlatform,
+  ): Promise<MarketplaceConnectionHealth[]> => {
+    if (!workspace) {
+      return [];
+    }
+    const supabase = getSupabaseClient();
+    const session = supabase ? await supabase.auth.getSession() : null;
+    const accessToken = session?.data.session?.access_token;
+
+    const res = await fetch('/api/marketplaces/verify', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(accessToken ? {Authorization: `Bearer ${accessToken}`} : {}),
+      },
+      body: JSON.stringify({
+        orgId: workspace.organization.id,
+        platform,
+        connections: runtimeMode === 'demo' ? workspace.marketplaceConnections : undefined,
+      }),
+    });
+    if (!res.ok) {
+      return [];
+    }
+    const data = (await res.json()) as {results?: MarketplaceConnectionHealth[]};
+    return data.results ?? [];
+  };
+
+  const handleConnectOAuth = async (
+    platform: MarketplacePlatform,
+    shopDomain?: string,
+  ) => {
+    if (!workspace) {
+      return;
+    }
+    const qs = new URLSearchParams({
+      platform,
+      orgId: workspace.organization.id,
+      ...(shopDomain ? {shopDomain} : {}),
+    });
+    const res = await fetch(`/api/marketplaces/oauth/connect?${qs.toString()}`, {
+      headers: {Accept: 'application/json'},
+    });
+    if (!res.ok) {
+      return;
+    }
+    const {authorizeUrl} = (await res.json()) as {authorizeUrl: string};
+    const popup = window.open(
+      authorizeUrl,
+      `deckledger_oauth_${platform}`,
+      'width=540,height=680',
+    );
+    const onMessage = async (ev: MessageEvent) => {
+      if (ev.data?.type === 'OAUTH_AUTH_SUCCESS' && ev.data?.platform === platform) {
+        window.removeEventListener('message', onMessage);
+        if (popup && !popup.closed) {
+          popup.close();
+        }
+        if (runtimeMode === 'demo') {
+          const existing = workspace.marketplaceConnections.find((c) => c.platform === platform);
+          if (existing) {
+            await persistWorkspaceDiff(workspace.organization.id, {
+              marketplaceConnections: {
+                upserts: [
+                  {
+                    ...existing,
+                    status: 'connected',
+                    account_label: shopDomain || `${workspace.organization.slug}-${platform}`,
+                    last_synced_at: new Date().toISOString(),
+                    updated_at: new Date().toISOString(),
+                  },
+                ],
+              },
+            });
+          }
+        }
+        await reloadCurrentOrg();
+      }
+    };
+    window.addEventListener('message', onMessage);
+  };
+
+  const handleRetrySyncJob = async (jobId: string) => {
+    if (!workspace) {
+      return;
+    }
+    const orgId = workspace.organization.id;
+    const supabase = getSupabaseClient();
+    const session = supabase ? await supabase.auth.getSession() : null;
+    const accessToken = session?.data.session?.access_token;
+
+    await fetch('/api/marketplaces/sync-worker', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(accessToken ? {Authorization: `Bearer ${accessToken}`} : {}),
+      },
+      body: JSON.stringify({orgId, retryJobId: jobId}),
+    }).catch(() => {});
+
+    if (runtimeMode === 'demo') {
+      const existing = workspace.syncQueue.find((j) => j.id === jobId);
+      if (existing) {
+        const now = new Date().toISOString();
+        await persistWorkspaceDiff(orgId, {
+          syncQueue: {
+            upserts: [
+              {
+                ...existing,
+                status: 'succeeded',
+                attempts: 1,
+                last_error: null,
+                updated_at: now,
+              },
+            ],
+          },
+          activityLog: {
+            inserts: [
+              {
+                id: crypto.randomUUID(),
+                org_id: orgId,
+                actor_user_id: null,
+                actor_label: userEmail || 'Sync Worker',
+                action: 'sync_queue.retried',
+                entity_type: 'marketplace_sync_queue',
+                entity_id: jobId,
+                summary: `Retried ${existing.platform.toUpperCase()} ${existing.operation} job (${String(existing.payload?.sku ?? '')}) successfully.`,
+                metadata: {platform: existing.platform},
+                created_at: now,
+              },
+            ],
+          },
+        });
+      }
+    }
+    await reloadCurrentOrg();
+  };
+
+  const handleSaveTemplate = async (template: ListingTemplate) => {
+    if (!workspace) {
+      return;
+    }
+    const orgId = workspace.organization.id;
+    const now = new Date().toISOString();
+    const existingForPlatform = workspace.listingTemplates.filter(
+      (t) => t.platform === template.platform && t.id !== template.id,
+    );
+    const demoted = template.is_default
+      ? existingForPlatform
+          .filter((t) => t.is_default)
+          .map((t) => ({...t, is_default: false, updated_at: now}))
+      : [];
+    await persistWorkspaceDiff(orgId, {
+      listingTemplates: {upserts: [...demoted, {...template, updated_at: now}]},
+    });
+    await reloadCurrentOrg();
+  };
+
+  const handleDeleteTemplate = async (templateId: string) => {
+    if (!workspace) {
+      return;
+    }
+    await persistWorkspaceDiff(workspace.organization.id, {
+      listingTemplates: {deleteIds: [templateId]},
+    });
+    await reloadCurrentOrg();
+  };
+
+  const handleSetDefaultTemplate = async (template: ListingTemplate) => {
+    if (!workspace) {
+      return;
+    }
+    const updates = workspace.listingTemplates
+      .filter((t) => t.platform === template.platform)
+      .map((t) => ({
+        ...t,
+        is_default: t.id === template.id,
+        updated_at: new Date().toISOString(),
+      }));
+    await persistWorkspaceDiff(workspace.organization.id, {
+      listingTemplates: {upserts: updates},
+    });
+    await reloadCurrentOrg();
+  };
+
+  const handleCreateScanSession = async (name: string, mode: 'scan' | 'scan_and_sift') => {
+    if (!workspace) {
+      return;
+    }
+    const now = new Date().toISOString();
+    await persistWorkspaceDiff(workspace.organization.id, {
+      scanSessions: {
+        upserts: [
+          {
+            id: crypto.randomUUID(),
+            org_id: workspace.organization.id,
+            created_by: null,
+            name,
+            mode,
+            rule_set_id: workspace.siftRuleSets[0]?.id ?? null,
+            mobile_token_hash: null,
+            mobile_token_expires_at: null,
+            is_active: true,
+            total_scanned: 0,
+            created_at: now,
+            updated_at: now,
+          },
+        ],
+      },
+    });
+    await reloadCurrentOrg();
+  };
+
+  const handleUpdateOrgName = async (name: string) => {
+    if (!workspace) {
+      return;
+    }
+    await persistWorkspaceDiff(workspace.organization.id, {
+      organization: {...workspace.organization, name, updated_at: new Date().toISOString()},
+    });
+    await reloadCurrentOrg();
+  };
+
+  const handleUpdateOrgCurrency = async (payload: {
+    baseCurrency: SupportedCurrency;
+    fxBufferPct: number;
+    fxRates: FxRatesMap;
+    fxUpdatedAt?: string | null;
+    syncChannelCurrencies?: boolean;
+  }) => {
+    if (!workspace) {
+      return;
+    }
+    const now = new Date().toISOString();
+    const updatedOrg = {
+      ...workspace.organization,
+      base_currency: payload.baseCurrency,
+      fx_buffer_pct: payload.fxBufferPct,
+      fx_rates_json: payload.fxRates,
+      fx_updated_at: payload.fxUpdatedAt ?? now,
+      updated_at: now,
+    };
+
+    const syncedFeeConfigs = payload.syncChannelCurrencies
+      ? workspace.platformFeeConfigs.map((cfg) => ({
+          ...cfg,
+          currency: payload.baseCurrency,
+          updated_at: now,
+        }))
+      : undefined;
+
+    await persistWorkspaceDiff(workspace.organization.id, {
+      organization: updatedOrg,
+      platformFeeConfigs: syncedFeeConfigs ? {upserts: syncedFeeConfigs} : undefined,
+      activityLog: {
+        inserts: [
+          {
+            id: crypto.randomUUID(),
+            org_id: workspace.organization.id,
+            actor_user_id: null,
+            actor_label: userEmail || 'Owner',
+            action: 'settings.currency_updated',
+            entity_type: 'organization',
+            entity_id: workspace.organization.id,
+            summary: `Updated base currency to ${payload.baseCurrency} (FX buffer ${payload.fxBufferPct.toFixed(2)}%; existing list prices preserved).`,
+            metadata: {
+              base_currency: payload.baseCurrency,
+              fx_buffer_pct: payload.fxBufferPct,
+            },
+            created_at: now,
+          },
+        ],
+      },
+    });
+    await reloadCurrentOrg();
+  };
+
+  const handleCreateSorterDevice = async (device: SorterDevice) => {
+    if (!workspace) {
+      return;
+    }
+    const now = new Date().toISOString();
+    await persistWorkspaceDiff(workspace.organization.id, {
+      sorterDevices: {upserts: [device]},
+      activityLog: {
+        inserts: [
+          {
+            id: crypto.randomUUID(),
+            org_id: workspace.organization.id,
+            actor_user_id: null,
+            actor_label: userEmail || 'Owner',
+            action: 'sorter_device.paired',
+            entity_type: 'sorter_device',
+            entity_id: device.id,
+            summary: `Paired tabletop sorter device "${device.name}".`,
+            metadata: {device_id: device.id},
+            created_at: now,
+          },
+        ],
+      },
+    });
+    await reloadCurrentOrg();
+  };
+
+  const handleToggleSorterDevice = async (device: SorterDevice) => {
+    if (!workspace) {
+      return;
+    }
+    await persistWorkspaceDiff(workspace.organization.id, {
+      sorterDevices: {
+        upserts: [{...device, is_active: !device.is_active}],
+      },
+    });
+    await reloadCurrentOrg();
+  };
+
+  const handleDeleteSorterDevice = async (deviceId: string) => {
+    if (!workspace) {
+      return;
+    }
+    await persistWorkspaceDiff(workspace.organization.id, {
+      sorterDevices: {deleteIds: [deviceId]},
+    });
+    await reloadCurrentOrg();
+  };
+
+  const handleStageHardwareScan = async (
+    item: ScanQueueItem,
+    hardware: SorterScanHardwareResponse,
+  ) => {
+    if (!workspace) {
+      return;
+    }
+    const orgId = workspace.organization.id;
+    const now = new Date().toISOString();
+    const activeSession =
+      workspace.scanSessions.find((s) => s.is_active) ?? workspace.scanSessions[0] ?? null;
+    if (!activeSession) {
+      return;
+    }
+    const matchedBin =
+      workspace.siftBins.find((b) => b.sorter_bin_code === hardware.binCode) ??
+      workspace.siftBins.find((b) => b.name === hardware.binName) ??
+      workspace.siftBins.find((b) => b.is_system_locked) ??
+      null;
+
+    // In live mode `/api/sorter/scan` already wrote the scan_item row; only persist locally in demo mode or when not present yet
+    const alreadyExists = workspace.scanItems.some((s) => s.id === hardware.scanItemId);
+    if (!alreadyExists && runtimeMode === 'demo') {
+      const scanItem: ScanItem = {
+        id: hardware.scanItemId,
+        org_id: orgId,
+        session_id: activeSession.id,
+        inventory_item_id: null,
+        title: item.result.cardName,
+        category: item.result.game,
+        set_name: item.result.setName ?? '',
+        card_number: item.result.collectorNumber ?? '',
+        condition: item.result.conditionEstimate || 'NM',
+        estimated_price: item.result.marketPrice ?? 0,
+        confidence: Math.max(0, Math.min(1, hardware.confidence / 100)),
+        assigned_bin_id: matchedBin?.id ?? null,
+        status: hardware.needsReview ? 'manual_review' : 'confirmed',
+        image_url: null,
+        raw_ai_payload: {
+          finish: item.result.finish,
+          rarity: item.result.rarity,
+          setCode: item.result.setCode,
+          sorter_bin_code: hardware.binCode,
+          sorter_bin_name: hardware.binName,
+          sorter_reason: item.result.diagnosticReason,
+        },
+        created_at: now,
+        updated_at: now,
+      };
+      await persistWorkspaceDiff(orgId, {
+        scanItems: {upserts: [scanItem]},
+        scanSessions: {
+          upserts: [
+            {
+              ...activeSession,
+              total_scanned: activeSession.total_scanned + 1,
+              updated_at: now,
+            },
+          ],
+        },
+      });
+      await reloadCurrentOrg();
+    } else if (runtimeMode !== 'demo') {
+      await reloadCurrentOrg();
+    }
+  };
+
+  const updateHubTab = useCallback(
+    (nextTab: string) => {
+      setHubTab(nextTab);
+      if (typeof window !== 'undefined' && window.history?.replaceState) {
+        const basePath = VIEW_TO_PATH[activeView] ?? '/dashboard';
+        window.history.replaceState(null, '', `${basePath}?tab=${encodeURIComponent(nextTab)}`);
+      }
+    },
+    [activeView],
+  );
+
+  const navigateToView = useCallback((view: NavViewId, preset?: NavigationPresetFilter) => {
+    const mapped = LEGACY_VIEW_MAP[view];
+    const targetView = mapped ? mapped.view : view;
+    const targetTab = preset?.tab ?? mapped?.tab ?? null;
+
+    setActiveView(targetView);
+    setHubTab(targetTab);
+    setNavPreset(preset ?? {});
+    if (typeof window !== 'undefined' && window.history?.replaceState) {
+      const targetPath = VIEW_TO_PATH[targetView] ?? '/dashboard';
+      const nextUrl = targetTab
+        ? `${targetPath}?tab=${encodeURIComponent(targetTab)}`
+        : targetPath;
+      if (`${window.location.pathname}${window.location.search}` !== nextUrl) {
+        window.history.replaceState(null, '', nextUrl);
+      }
+    }
+  }, []);
+
+  // --- Buylist & Trade-In Counter Intake Handlers ---
+  const handleCreateBuylistSession = async (
+    customerName = '',
+    customerEmail = '',
+  ): Promise<BuylistSession> => {
+    if (!workspace) {
+      throw new Error('Workspace not loaded.');
+    }
+    const orgId = workspace.organization.id;
+    const now = new Date().toISOString();
+    const maxNum = workspace.buylistSessions.reduce((max, s) => {
+      const match = s.reference_code.match(/(\d+)$/);
+      const parsed = match ? Number(match[1]) : 1040;
+      return Math.max(max, Number.isFinite(parsed) ? parsed : 1040);
+    }, 1041);
+    const nextCode = `BL-${maxNum + 1}`;
+    const newSession: BuylistSession = {
+      id: crypto.randomUUID(),
+      org_id: orgId,
+      reference_code: nextCode,
+      customer_name: customerName,
+      customer_email: customerEmail,
+      payout_type: 'cash',
+      status: 'draft',
+      total_market_value: 0,
+      total_cash_offer: 0,
+      total_credit_offer: 0,
+      final_payout_amount: 0,
+      split_cash_amount: null,
+      notes: '',
+      accepted_at: null,
+      created_at: now,
+      updated_at: now,
+    };
+    await persistWorkspaceDiff(orgId, {
+      buylistSessions: {upserts: [newSession]},
+    });
+    await reloadCurrentOrg();
+    return newSession;
+  };
+
+  const handleUpdateBuylistSession = async (session: BuylistSession) => {
+    if (!workspace) {
+      return;
+    }
+    const orgId = workspace.organization.id;
+    await persistWorkspaceDiff(orgId, {
+      buylistSessions: {
+        upserts: [{...session, updated_at: new Date().toISOString()}],
+      },
+    });
+    await reloadCurrentOrg();
+  };
+
+  const handleUpsertBuylistItem = async (item: BuylistItem) => {
+    if (!workspace) {
+      return;
+    }
+    const orgId = workspace.organization.id;
+    await persistWorkspaceDiff(orgId, {
+      buylistItems: {
+        upserts: [{...item, org_id: orgId, updated_at: new Date().toISOString()}],
+      },
+    });
+    await reloadCurrentOrg();
+  };
+
+  const handleUpsertBuylistItems = async (items: BuylistItem[]) => {
+    if (!workspace || items.length === 0) {
+      return;
+    }
+    const orgId = workspace.organization.id;
+    const now = new Date().toISOString();
+    await persistWorkspaceDiff(orgId, {
+      buylistItems: {
+        upserts: items.map((item) => ({...item, org_id: orgId, updated_at: now})),
+      },
+    });
+    await reloadCurrentOrg();
+  };
+
+  const handleDeleteBuylistItem = async (itemId: string) => {
+    if (!workspace) {
+      return;
+    }
+    await persistWorkspaceDiff(workspace.organization.id, {
+      buylistItems: {deleteIds: [itemId]},
+    });
+    await reloadCurrentOrg();
+  };
+
+  const handleSaveBuylistPayoutRule = async (rule: BuylistPayoutRule) => {
+    if (!workspace) {
+      return;
+    }
+    const orgId = workspace.organization.id;
+    await persistWorkspaceDiff(orgId, {
+      buylistPayoutRules: {
+        upserts: [{...rule, org_id: orgId, updated_at: new Date().toISOString()}],
+      },
+    });
+    await reloadCurrentOrg();
+  };
+
+  const handleDeleteBuylistPayoutRule = async (ruleId: string) => {
+    if (!workspace) {
+      return;
+    }
+    await persistWorkspaceDiff(workspace.organization.id, {
+      buylistPayoutRules: {deleteIds: [ruleId]},
+    });
+    await reloadCurrentOrg();
+  };
+
+  const handleCommitBuylistSession = async (params: {
+    sessionId: string;
+    locationMode: BuylistLocationAssignmentMode;
+    targetLocationId: string | null;
+  }) => {
+    if (!workspace) {
+      throw new Error('Workspace not loaded.');
+    }
+    const session = workspace.buylistSessions.find((s) => s.id === params.sessionId);
+    if (!session) {
+      throw new Error('Trade-in session not found.');
+    }
+    const sessionItems = workspace.buylistItems.filter((i) => i.session_id === session.id);
+    const result = commitBuylistSessionToInventory({
+      session,
+      sessionItems,
+      inventoryItems: workspace.inventoryItems,
+      storageLocations: workspace.storageLocations,
+      orgId: workspace.organization.id,
+      actorLabel: userEmail || 'Counter Staff',
+      locationMode: params.locationMode,
+      targetLocationId: params.targetLocationId,
+    });
+
+    await persistWorkspaceDiff(workspace.organization.id, {
+      buylistSessions: {upserts: [result.updatedSession]},
+      buylistItems: {upserts: result.updatedSessionItems},
+      inventoryItems: {upserts: result.upsertedInventoryItems},
+      storageLocations:
+        result.updatedLocations.length > 0 ? {upserts: result.updatedLocations} : undefined,
+      activityLog: {inserts: [result.activityEntry]},
+    });
+    await reloadCurrentOrg();
+    return {
+      committedLineCount: result.committedLineCount,
+      committedUnitCount: result.committedUnitCount,
+      finalPayout: result.updatedSession.final_payout_amount,
+    };
+  };
+
+  // --- Catalog Intelligence & Growth Tool Handlers ---
+  const handleAgingStockAction = async (item: InventoryItem, action: AgingStockActionType) => {
+    if (!workspace) {
+      return;
+    }
+    const orgId = workspace.organization.id;
+    const now = new Date().toISOString();
+    let updated: InventoryItem = {...item, updated_at: now};
+    let summary = '';
+
+    if (action === 'step_down_10') {
+      const nextPrice = Math.max(0.25, Math.round(item.list_price * 0.9 * 100) / 100);
+      updated = {...updated, list_price: nextPrice, manual_price_override: true};
+      summary = `Markdown -10% applied to aging card "${item.title}" → ${nextPrice.toFixed(2)}.`;
+    } else if (action === 'step_down_15') {
+      const nextPrice = Math.max(0.25, Math.round(item.list_price * 0.85 * 100) / 100);
+      updated = {...updated, list_price: nextPrice, manual_price_override: true};
+      summary = `Markdown -15% applied to aging card "${item.title}" → ${nextPrice.toFixed(2)}.`;
+    } else if (action === 'bundle_lot') {
+      updated = {
+        ...updated,
+        is_bulk: true,
+        notes: [item.notes, 'Marked for Bundle Lot'].filter(Boolean).join(' · '),
+      };
+      summary = `Moved aging card "${item.title}" into Bundle Lot prep.`;
+    } else {
+      updated = {
+        ...updated,
+        status: 'reserved',
+        notes: [item.notes, 'Moved to Trade-In / Clearance Binder'].filter(Boolean).join(' · '),
+      };
+      summary = `Moved aging card "${item.title}" to Trade-In / Clearance Binder.`;
+    }
+
+    await persistWorkspaceDiff(orgId, {
+      inventoryItems: {upserts: [updated]},
+      activityLog: {
+        inserts: [
+          {
+            id: crypto.randomUUID(),
+            org_id: orgId,
+            actor_user_id: null,
+            actor_label: userEmail || 'Shop Staff',
+            action: `catalog.aging_${action}`,
+            entity_type: 'inventory_item',
+            entity_id: item.id,
+            summary,
+            metadata: {action, previousPrice: item.list_price, newPrice: updated.list_price},
+            created_at: now,
+          },
+        ],
+      },
+    });
+    await reloadCurrentOrg();
+  };
+
+  const handleFixPriceGuardOutlier = async (item: InventoryItem, targetPrice: number) => {
+    if (!workspace) {
+      return;
+    }
+    const orgId = workspace.organization.id;
+    const now = new Date().toISOString();
+    const rounded = Math.round(targetPrice * 100) / 100;
+    const updated: InventoryItem = {
+      ...item,
+      list_price: rounded,
+      updated_at: now,
+    };
+    await persistWorkspaceDiff(orgId, {
+      inventoryItems: {upserts: [updated]},
+      activityLog: {
+        inserts: [
+          {
+            id: crypto.randomUUID(),
+            org_id: orgId,
+            actor_user_id: null,
+            actor_label: userEmail || 'Shop Staff',
+            action: 'catalog.price_guard_aligned',
+            entity_type: 'inventory_item',
+            entity_id: item.id,
+            summary: `Aligned "${item.title}" list price from ${item.list_price.toFixed(2)} to sibling median ${rounded.toFixed(2)}.`,
+            metadata: {previousPrice: item.list_price, newPrice: rounded},
+            created_at: now,
+          },
+        ],
+      },
+    });
+    await reloadCurrentOrg();
+  };
+
+  const handleExecuteLocationTransfer = async (payload: {
+    label: string;
+    fromLocationId: string;
+    toLocationId: string;
+    itemIds: string[];
+  }): Promise<TransferManifest> => {
+    if (!workspace) {
+      throw new Error('Workspace not loaded.');
+    }
+    const orgId = workspace.organization.id;
+    const now = new Date().toISOString();
+    const fromLoc = workspace.storageLocations.find((l) => l.id === payload.fromLocationId);
+    const toLoc = workspace.storageLocations.find((l) => l.id === payload.toLocationId);
+    if (!toLoc) {
+      throw new Error('Destination storage location not found.');
+    }
+
+    const updatedItems: InventoryItem[] = [];
+    const manifestItems: TransferManifest['items'] = [];
+
+    for (const id of payload.itemIds) {
+      const item = workspace.inventoryItems.find((i) => i.id === id);
+      if (!item) {
+        continue;
+      }
+      const alloc = await allocateLocationSlot(orgId, toLoc.id);
+      updatedItems.push({
+        ...item,
+        location_id: alloc.locationId,
+        location_slot: alloc.slotCode,
+        updated_at: now,
+      });
+      manifestItems.push({
+        inventoryItemId: item.id,
+        sku: item.sku,
+        title: item.title,
+        setName: item.set_name,
+        condition: item.condition,
+        quantity: item.quantity,
+        fromLocationName: fromLoc?.name ?? 'Unassigned',
+        fromSlot: item.location_slot ?? '—',
+        toLocationName: toLoc.name,
+        toSlot: alloc.slotCode,
+      });
+    }
+
+    const manifest: TransferManifest = {
+      id: `TRF-${Date.now().toString().slice(-6)}`,
+      createdAt: now,
+      label: payload.label,
+      fromLocationName: fromLoc?.name ?? 'Unassigned',
+      toLocationName: toLoc.name,
+      items: manifestItems,
+    };
+
+    await persistWorkspaceDiff(orgId, {
+      inventoryItems: {upserts: updatedItems},
+      activityLog: {
+        inserts: [
+          {
+            id: crypto.randomUUID(),
+            org_id: orgId,
+            actor_user_id: null,
+            actor_label: userEmail || 'Shop Staff',
+            action: 'location.transfer_manifest',
+            entity_type: 'storage_location',
+            entity_id: toLoc.id,
+            summary: `Transferred ${updatedItems.length} card line(s) from ${manifest.fromLocationName} to ${manifest.toLocationName} (${manifest.label}).`,
+            metadata: {manifestId: manifest.id, count: updatedItems.length},
+            created_at: now,
+          },
+        ],
+      },
+    });
+    await reloadCurrentOrg();
+    pushToast(`Transferred ${updatedItems.length} card(s) to ${toLoc.name}`, 'success');
+    return manifest;
+  };
+
+  const handleSaveCleanedPhoto = async (item: InventoryItem, cleanedDataUrl: string) => {
+    if (!workspace) {
+      return;
+    }
+    const orgId = workspace.organization.id;
+    const now = new Date().toISOString();
+    await persistWorkspaceDiff(orgId, {
+      inventoryItems: {
+        upserts: [{...item, image_url: cleanedDataUrl, updated_at: now}],
+      },
+      activityLog: {
+        inserts: [
+          {
+            id: crypto.randomUUID(),
+            org_id: orgId,
+            actor_user_id: null,
+            actor_label: userEmail || 'Shop Staff',
+            action: 'catalog.photo_cleaned',
+            entity_type: 'inventory_item',
+            entity_id: item.id,
+            summary: `Saved studio-cleaned watermarked photo for "${item.title}".`,
+            metadata: {},
+            created_at: now,
+          },
+        ],
+      },
+    });
+    await reloadCurrentOrg();
+    pushToast(`Saved studio photo for ${item.title}`, 'success');
+  };
+
+  const handleSubmitBinderHoldRequest = async (payload: {
+    buyerName: string;
+    buyerContact: string;
+    note: string;
+    itemIds: string[];
+  }) => {
+    if (!workspace) {
+      return;
+    }
+    const orgId = workspace.organization.id;
+    const now = new Date().toISOString();
+    const titles = payload.itemIds
+      .map((id) => workspace.inventoryItems.find((i) => i.id === id)?.title)
+      .filter(Boolean);
+    await persistWorkspaceDiff(orgId, {
+      activityLog: {
+        inserts: [
+          {
+            id: crypto.randomUUID(),
+            org_id: orgId,
+            actor_user_id: null,
+            actor_label: payload.buyerName || 'Public Buyer',
+            action: 'binder.hold_request',
+            entity_type: 'inventory_item',
+            entity_id: payload.itemIds[0] ?? null,
+            summary: `Trade Binder hold request from ${payload.buyerName} (${payload.buyerContact}) for ${payload.itemIds.length} card(s): ${titles.slice(0, 3).join(', ')}.`,
+            metadata: {
+              buyerName: payload.buyerName,
+              buyerContact: payload.buyerContact,
+              note: payload.note,
+              itemIds: payload.itemIds,
+            },
+            created_at: now,
+          },
+        ],
+      },
+    });
+    await reloadCurrentOrg();
+    pushToast(`Hold request logged for ${payload.buyerName}`, 'success');
+  };
+
+  const updateScanSessionUrl = useCallback((sessionId: string | null) => {
+    setScanSessionId(sessionId);
+    if (typeof window !== 'undefined' && window.history?.replaceState) {
+      const nextUrl = sessionId
+        ? `/scanning?session=${encodeURIComponent(sessionId)}`
+        : '/scanning';
+      window.history.replaceState(null, '', nextUrl);
+    }
+  }, []);
+
+  const handleCreateScanningSession = async (payload: {
+    name: string;
+    method: 'computer' | 'mobile';
+  }): Promise<ScanSession> => {
+    if (!workspace) {
+      throw new Error('Workspace not loaded.');
+    }
+    const now = new Date().toISOString();
+    const session: ScanSession = {
+      id: crypto.randomUUID(),
+      org_id: workspace.organization.id,
+      created_by: null,
+      name: payload.name,
+      mode: 'scan',
+      rule_set_id: workspace.siftRuleSets[0]?.id ?? null,
+      mobile_token_hash: payload.method === 'mobile' ? crypto.randomUUID() : null,
+      mobile_token_expires_at:
+        payload.method === 'mobile'
+          ? new Date(Date.now() + 24 * 3600 * 1000).toISOString()
+          : null,
+      is_active: true,
+      total_scanned: 0,
+      created_at: now,
+      updated_at: now,
+    };
+    await persistWorkspaceDiff(workspace.organization.id, {
+      scanSessions: {upserts: [session]},
+    });
+    await reloadCurrentOrg();
+    return session;
+  };
+
+  const handleUpdateScanningSession = async (session: ScanSession) => {
+    if (!workspace) {
+      return;
+    }
+    await persistWorkspaceDiff(workspace.organization.id, {
+      scanSessions: {upserts: [session]},
+    });
+    await reloadCurrentOrg();
+  };
+
+  const handleDeleteScanningSession = async (sessionId: string) => {
+    if (!workspace) {
+      return;
+    }
+    const existing = workspace.scanSessions.find((s) => s.id === sessionId);
+    if (!existing) {
+      return;
+    }
+    await persistWorkspaceDiff(workspace.organization.id, {
+      scanSessions: {
+        upserts: [{...existing, is_active: false, updated_at: new Date().toISOString()}],
+      },
+    });
+    await reloadCurrentOrg();
+  };
+
+  const handleCloseScanningSession = async (
+    sessionId: string,
+    reason: ScanSessionCloseReason,
+  ) => {
+    if (!workspace) {
+      return;
+    }
+    const existing = workspace.scanSessions.find((s) => s.id === sessionId);
+    if (!existing) {
+      return;
+    }
+    const now = new Date().toISOString();
+    const closedSession = closeSessionModel(existing, reason, now);
+    const dismissedItems =
+      reason === 'manual_end'
+        ? dismissUnaddedSessionItems(workspace.scanItems, sessionId, now)
+        : [];
+    await persistWorkspaceDiff(workspace.organization.id, {
+      scanSessions: {upserts: [closedSession]},
+      ...(dismissedItems.length > 0 ? {scanItems: {upserts: dismissedItems}} : {}),
+    });
+    if (scanSessionId === sessionId) {
+      updateScanSessionUrl(null);
+    }
+    await reloadCurrentOrg();
+  };
+
+  const handleReopenScanningSession = async (sessionId: string) => {
+    if (!workspace) {
+      return;
+    }
+    const existing = workspace.scanSessions.find((s) => s.id === sessionId);
+    if (!existing) {
+      return;
+    }
+    const now = new Date().toISOString();
+    const {updatedSession, restoredItems} = reopenSessionModel(
+      existing,
+      workspace.scanItems,
+      now,
+    );
+    await persistWorkspaceDiff(workspace.organization.id, {
+      scanSessions: {upserts: [updatedSession]},
+      ...(restoredItems.length > 0 ? {scanItems: {upserts: restoredItems}} : {}),
+    });
+    await reloadCurrentOrg();
+    pushToast(`Reopened "${existing.name}"`, 'success');
+  };
+
+  const handleSaveScanItems = async (items: ScanItem[]) => {
+    if (!workspace || items.length === 0) {
+      return;
+    }
+    await persistWorkspaceDiff(workspace.organization.id, {
+      scanItems: {upserts: items},
+    });
+    await reloadCurrentOrg();
+  };
+
+  const handleDeleteScanItem = async (scanItemId: string) => {
+    if (!workspace) {
+      return;
+    }
+    await persistWorkspaceDiff(workspace.organization.id, {
+      scanItems: {deleteIds: [scanItemId]},
+    });
+    await reloadCurrentOrg();
+  };
+
+  const handleCommitScanQueue = async (items: ScanQueueItem[]) => {
+    if (!workspace || items.length === 0) {
+      return;
+    }
+    const orgId = workspace.organization.id;
+    const defaultLoc = workspace.storageLocations[0];
+    const now = new Date().toISOString();
+    const newInventoryItems: InventoryItem[] = [];
+    const committedScanItems: ScanItem[] = [];
+
+    for (const entry of items) {
+      const targetLocId = entry.destinationLocationId || defaultLoc?.id || null;
+      const alloc = targetLocId ? await allocateLocationSlot(orgId, targetLocId) : null;
+      const res = entry.result;
+      const skuBase = (res.setCode || res.game.slice(0, 3)).toUpperCase().replace(/[^A-Z0-9]/g, '');
+      const cardNum = (res.collectorNumber || entry.id.slice(0, 4)).replace(/[^A-Za-z0-9]/g, '');
+      const newInvId = crypto.randomUUID();
+      const resolvedMarket =
+        typeof res.marketPrice === 'number' && res.marketPrice > 0 ? res.marketPrice : null;
+      newInventoryItems.push({
+        id: newInvId,
+        org_id: orgId,
+        sku: `${skuBase}-${cardNum}-${entry.id.slice(0, 4).toUpperCase()}`,
+        category: res.game,
+        title: res.cardName,
+        set_name: res.setName ?? '',
+        card_number: res.collectorNumber ?? '',
+        condition: res.conditionEstimate || 'NM',
+        finish: res.finish,
+        language: normalizeLanguage(res.language),
+        grading_company: null,
+        grade_value: null,
+        quantity: 1,
+        is_bulk: false,
+        cost_basis: 0,
+        market_price: resolvedMarket,
+        market_price_usd: resolvedMarket,
+        source_currency: 'USD',
+        list_price: 0,
+        manual_price_override: false,
+        location_id: alloc?.locationId ?? null,
+        location_slot: alloc?.slotCode ?? null,
+        image_url:
+          (
+            entry.cropPreviews.find((c) => c.region === 'full') ??
+            entry.cropPreviews.find((c) => c.region !== 'composite') ??
+            entry.cropPreviews[0]
+          )?.dataUrl ?? null,
+        status: 'in_stock',
+        notes: [
+          entry.sorterBinCode ? `Chute ${entry.sorterBinCode}` : null,
+          res.rarity,
+          res.year ? String(res.year) : null,
+          res.diagnosticReason,
+        ]
+          .filter(Boolean)
+          .join(' · '),
+        created_at: now,
+        updated_at: now,
+      });
+
+      if (entry.scanItemId) {
+        const existingScan = workspace.scanItems.find((s) => s.id === entry.scanItemId);
+        if (existingScan) {
+          committedScanItems.push({
+            ...existingScan,
+            inventory_item_id: newInvId,
+            status: 'committed',
+            updated_at: now,
+          });
+        }
+      }
+    }
+
+    await persistWorkspaceDiff(orgId, {
+      inventoryItems: {upserts: newInventoryItems},
+      scanItems: committedScanItems.length > 0 ? {upserts: committedScanItems} : undefined,
+      activityLog: {
+        inserts: [
+          {
+            id: crypto.randomUUID(),
+            org_id: orgId,
+            actor_user_id: null,
+            actor_label: userEmail || 'Scanner',
+            action: 'scanning.committed',
+            entity_type: 'inventory_item',
+            entity_id: newInventoryItems[0]?.id ?? null,
+            summary: `Committed ${newInventoryItems.length} scanned card(s) to inventory.`,
+            metadata: {count: newInventoryItems.length},
+            created_at: now,
+          },
+        ],
+      },
+    });
+    await reloadCurrentOrg();
+  };
+
+  const decodedPublicBinder = useMemo(() => {
+    if (!publicBinderToken) {
+      return null;
+    }
+    return decodeBinderConfig(publicBinderToken);
+  }, [publicBinderToken]);
+
+  if (pairRoute.isPairRoute) {
+    return <MobilePairPage initialToken={pairRoute.token} />;
+  }
+
+  if (decodedPublicBinder && workspace) {
+    const publicItems =
+      decodedPublicBinder.itemIds.length > 0
+        ? workspace.inventoryItems.filter((item) =>
+            decodedPublicBinder.itemIds.includes(item.id),
+          )
+        : workspace.inventoryItems.filter((item) => item.quantity > 0);
+    return (
+      <PublicBinderView
+        config={decodedPublicBinder}
+        items={publicItems}
+        onSubmitHoldRequest={handleSubmitBinderHoldRequest}
+        onExitPublicView={() => {
+          setPublicBinderToken(null);
+          if (typeof window !== 'undefined' && window.history?.replaceState) {
+            window.history.replaceState(null, '', '/');
+          }
+        }}
+      />
+    );
+  }
+
+  return (
+    <div className="min-h-screen flex bg-slate-50 text-slate-900">
+      <Sidebar
+        activeView={activeView}
+        onSelectView={navigateToView}
+        orgName={workspace?.organization.name ?? 'DeckLedger'}
+        planTier={workspace?.organization.plan_tier ?? 'pro'}
+        actionCount={actionCount}
+        mobileOpen={mobileMenuOpen}
+        onCloseMobile={() => setMobileMenuOpen(false)}
+      />
+
+      <div className="flex-1 flex flex-col min-w-0">
+        <TopBar
+          activeView={activeView}
+          runtimeMode={runtimeMode}
+          userEmail={userEmail}
+          onOpenMobileMenu={() => setMobileMenuOpen(true)}
+          onOpenAddInventory={() => setAddModalOpen(true)}
+          onQuickScan={() => navigateToView('scanning')}
+          onOpenAccountModal={() => setAuthModalOpen(true)}
+        />
+
+        <main className="flex-1 p-4 sm:p-6 max-w-[1440px] w-full mx-auto">
+          {loading ? (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+                {[1, 2, 3, 4].map((n) => (
+                  <div key={n} className="h-28 rounded-xl border border-slate-200 bg-white animate-pulse" />
+                ))}
+              </div>
+              <div className="h-64 rounded-xl border border-slate-200 bg-white animate-pulse" />
+            </div>
+          ) : loadError ? (
+            <div className="rounded-xl border border-red-200 bg-red-50 p-6 text-sm text-red-800">
+              {loadError}
+            </div>
+          ) : !workspace ? (
+            <div className="rounded-xl border border-slate-200 bg-white p-8 text-center">
+              <h2 className="text-base font-semibold text-slate-900">Shop Sign-In Required</h2>
+              <p className="mt-1 text-sm text-slate-500">
+                Sign in and choose a subscription plan to open your card shop workspace.
+              </p>
+              <button
+                type="button"
+                onClick={() => setAuthModalOpen(true)}
+                className="mt-4 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700"
+              >
+                Open Sign In &amp; Plans
+              </button>
+            </div>
+          ) : (
+            <ErrorBoundary key={activeView} sectionName={activeView}>
+            <div className="animate-page-enter">
+              {(activeView === 'dashboard' ||
+                activeView === 'action_center' ||
+                activeView === 'analytics') && (
+                <OverviewViews
+                  view={activeView}
+                  workspace={workspace}
+                  actionCenterTab={
+                    hubTab === 'cleanup' || hubTab === 'pricing'
+                      ? (hubTab as ActionCenterTab)
+                      : 'alerts'
+                  }
+                  onActionCenterTabChange={(tab) => updateHubTab(tab)}
+                  cleanupContent={
+                    <InventoryViews
+                      view="inventory_cleanup"
+                      workspace={workspace}
+                      categories={categories}
+                      onNavigate={navigateToView}
+                      onOpenAddModal={() => setAddModalOpen(true)}
+                      onUpdateInventoryItem={handleUpdateInventoryItem}
+                      onDeleteInventoryItem={handleDeleteInventoryItem}
+                      onAllocateNextSlot={handleAllocateNextSlot}
+                      onCreateLocation={handleCreateLocation}
+                      onUpdateLocation={handleUpdateLocation}
+                      onDeleteLocation={handleDeleteLocation}
+                      onMergeDuplicateGroup={handleMergeDuplicateGroup}
+                      onImportCsvRows={handleImportCsvRows}
+                    />
+                  }
+                  onNavigate={navigateToView}
+                  onOpenAddInventory={() => setAddModalOpen(true)}
+                  onApproveProposal={handleApproveProposal}
+                  onRejectProposal={handleRejectProposal}
+                  onConfirmScanItem={handleConfirmScanItem}
+                  onRetrySyncJob={handleRetrySyncJob}
+                  onAgingStockAction={handleAgingStockAction}
+                  onFixPriceGuardOutlier={handleFixPriceGuardOutlier}
+                />
+              )}
+
+              {(activeView === 'inventory' || activeView === 'locations') && (
+                <InventoryViews
+                  view={activeView}
+                  workspace={workspace}
+                  categories={categories}
+                  initialStatusFilter={navPreset.inventoryStatus}
+                  initialCategoryFilter={navPreset.inventoryCategory}
+                  initialOpenImportCsv={navPreset.openImportCsv}
+                  onImportCsvPresetConsumed={() =>
+                    setNavPreset((prev) => ({...prev, openImportCsv: undefined}))
+                  }
+                  initialOpenNewLocation={navPreset.openNewLocation}
+                  onNewLocationPresetConsumed={() =>
+                    setNavPreset((prev) => ({...prev, openNewLocation: undefined}))
+                  }
+                  onNavigate={navigateToView}
+                  onOpenCreateListing={(item) => setCreateListingItem(item)}
+                  onOpenAddModal={() => setAddModalOpen(true)}
+                  onOpenPublicBinder={() => setPublicBinderOpen(true)}
+                  onOpenPhotoStudio={(item) => setPhotoStudioItem(item)}
+                  onOpenLocationTransfer={() => setLocationTransferOpen(true)}
+                  onUpdateInventoryItem={handleUpdateInventoryItem}
+                  onDeleteInventoryItem={handleDeleteInventoryItem}
+                  onAllocateNextSlot={handleAllocateNextSlot}
+                  onCreateLocation={handleCreateLocation}
+                  onUpdateLocation={handleUpdateLocation}
+                  onDeleteLocation={handleDeleteLocation}
+                  onMergeDuplicateGroup={handleMergeDuplicateGroup}
+                  onImportCsvRows={handleImportCsvRows}
+                />
+              )}
+
+              {(activeView === 'listings' ||
+                activeView === 'orders' ||
+                activeView === 'price_rules' ||
+                activeView === 'marketplaces') && (
+                <SellingViews
+                  view={activeView}
+                  workspace={workspace}
+                  categories={categories}
+                  initialListingsTab={initialListingsTab}
+                  onListingsTabHandled={() => setInitialListingsTab(undefined)}
+                  initialOrderStatusFilter={navPreset.ordersStatus}
+                  onOrderStatusFilterConsumed={() =>
+                    setNavPreset((prev) => ({...prev, ordersStatus: undefined}))
+                  }
+                  onOpenTemplatesFromMarketplaces={() => {
+                    setInitialListingsTab('templates');
+                    navigateToView('listings');
+                  }}
+                  onNavigate={navigateToView}
+                  onOpenPhotoStudio={(item) => {
+                    const target = item ?? workspace.inventoryItems[0] ?? null;
+                    if (target) {
+                      setPhotoStudioItem(target);
+                    }
+                  }}
+                  onOpenPublicBinder={() => setPublicBinderOpen(true)}
+                  onUpdateListingPrice={handleUpdateListingPrice}
+                  onCreateMultiChannelListings={handleCreateMultiChannelListings}
+                  onSimulateOrder={handleSimulateOrder}
+                  onUpdateOrderStatus={handleUpdateOrderStatus}
+                  onUpdateFeeConfig={handleUpdateFeeConfig}
+                  onSaveRepricingRule={handleSaveRepricingRule}
+                  onDeleteRepricingRule={handleDeleteRepricingRule}
+                  onRunRepricing={handleRunRepricing}
+                  onApproveProposal={handleApproveProposal}
+                  onRejectProposal={handleRejectProposal}
+                  onClearManualOverride={handleClearManualOverride}
+                  onToggleConnection={handleToggleConnection}
+                  onConnectOAuth={handleConnectOAuth}
+                  onVerifyConnections={handleVerifyConnections}
+                  onRetrySyncJob={handleRetrySyncJob}
+                  onSaveTemplate={handleSaveTemplate}
+                  onDeleteTemplate={handleDeleteTemplate}
+                  onSetDefaultTemplate={handleSetDefaultTemplate}
+                />
+              )}
+
+              {activeView === 'buylist' && (
+                <BuylistView
+                  workspace={workspace}
+                  categories={categories}
+                  onCreateSession={handleCreateBuylistSession}
+                  onUpdateSession={handleUpdateBuylistSession}
+                  onUpsertBuylistItem={handleUpsertBuylistItem}
+                  onUpsertBuylistItems={handleUpsertBuylistItems}
+                  onDeleteBuylistItem={handleDeleteBuylistItem}
+                  onSavePayoutRule={handleSaveBuylistPayoutRule}
+                  onDeletePayoutRule={handleDeleteBuylistPayoutRule}
+                  onCommitSession={handleCommitBuylistSession}
+                />
+              )}
+
+              {activeView === 'scanning' && (
+                <ScanningHub
+                  activeTab={
+                    hubTab === 'sift' || hubTab === 'history'
+                      ? (hubTab as ScanningHubTab)
+                      : 'queue'
+                  }
+                  onTabChange={(tab) => updateHubTab(tab)}
+                  siftItemCount={workspace.scanItems.length}
+                  historyCount={workspace.scanSessions.length}
+                  queueContent={
+                    <ScanningView
+                      workspace={workspace}
+                      categories={categories}
+                      initialSessionId={scanSessionId}
+                      initialNeedsReviewFilter={navPreset.scanningNeedsReview}
+                      onSessionIdChange={updateScanSessionUrl}
+                      onCreateSession={handleCreateScanningSession}
+                      onUpdateSession={handleUpdateScanningSession}
+                      onDeleteSession={handleDeleteScanningSession}
+                      onCloseSession={handleCloseScanningSession}
+                      onReopenSession={handleReopenScanningSession}
+                      onViewHistory={() => updateHubTab('history')}
+                      onSaveScanItems={handleSaveScanItems}
+                      onDeleteScanItem={handleDeleteScanItem}
+                      onCommitScanQueue={handleCommitScanQueue}
+                      onCreateSorterDevice={handleCreateSorterDevice}
+                      onToggleSorterDevice={handleToggleSorterDevice}
+                      onDeleteSorterDevice={handleDeleteSorterDevice}
+                      onStageHardwareScan={handleStageHardwareScan}
+                      onOpenPricing={() => navigateToView('pricing')}
+                      onBuyScanPack={handleBuyScanPack}
+                    />
+                  }
+                  siftContent={
+                    <ScanSiftView
+                      workspace={workspace}
+                      categories={categories}
+                      onCreateScanSession={handleCreateScanSession}
+                      onSaveSiftRule={handleSaveSiftRule}
+                      onDeleteSiftRule={handleDeleteSiftRule}
+                      onUpdateSiftBin={handleUpdateSiftBin}
+                      onBinItemAction={handleBinItemAction}
+                    />
+                  }
+                  historyContent={
+                    <ScanAndWorkspaceViews
+                      view="scan_history"
+                      workspace={workspace}
+                      categories={categories}
+                      onCreateScanSession={handleCreateScanSession}
+                      onCommitScanItem={handleConfirmScanItem}
+                      onReopenSession={handleReopenScanningSession}
+                      onUpdateOrgName={handleUpdateOrgName}
+                      onUpdateOrgCurrency={handleUpdateOrgCurrency}
+                      onChangePlan={handleChangePlan}
+                      onAddCustomCategory={(cat) =>
+                        setCustomCategories((prev) =>
+                          prev.includes(cat) ? prev : [...prev, cat],
+                        )
+                      }
+                    />
+                  }
+                />
+              )}
+
+              {activeView === 'settings' && (
+                <ScanAndWorkspaceViews
+                  view="settings"
+                  workspace={workspace}
+                  categories={categories}
+                  settingsTab={
+                    hubTab === 'team' ||
+                    hubTab === 'billing' ||
+                    hubTab === 'activity' ||
+                    hubTab === 'help'
+                      ? (hubTab as SettingsHubTab)
+                      : 'general'
+                  }
+                  onSettingsTabChange={(tab) => updateHubTab(tab)}
+                  onCreateScanSession={handleCreateScanSession}
+                  onCommitScanItem={handleConfirmScanItem}
+                  onUpdateOrgName={handleUpdateOrgName}
+                  onUpdateOrgCurrency={handleUpdateOrgCurrency}
+                  onChangePlan={handleChangePlan}
+                  onAddCustomCategory={(cat) =>
+                    setCustomCategories((prev) => (prev.includes(cat) ? prev : [...prev, cat]))
+                  }
+                  onOpenPricing={() => navigateToView('pricing')}
+                  onBuyScanPack={handleBuyScanPack}
+                  onOpenBillingPortal={handleOpenBillingPortal}
+                />
+              )}
+
+              {activeView === 'pricing' && (
+                <PricingView
+                  billing={getCurrentBillingRecord()}
+                  onStartCheckout={handleStartBillingCheckout}
+                  onOpenPortal={handleOpenBillingPortal}
+                  onBackToSettings={() => {
+                    navigateToView('settings');
+                    updateHubTab('billing');
+                  }}
+                />
+              )}
+            </div>
+            </ErrorBoundary>
+          )}
+        </main>
+      </div>
+
+      {workspace && (
+        <AddInventoryModal
+          open={addModalOpen}
+          orgId={workspace.organization.id}
+          categories={categories}
+          locations={workspace.storageLocations}
+          onClose={() => setAddModalOpen(false)}
+          onAdd={handleAddInventory}
+        />
+      )}
+
+      {workspace && (
+        <PublicBinderModal
+          open={publicBinderOpen}
+          workspace={workspace}
+          onClose={() => setPublicBinderOpen(false)}
+          onSubmitHoldRequest={handleSubmitBinderHoldRequest}
+        />
+      )}
+
+      {workspace && (
+        <LocationTransferModal
+          open={locationTransferOpen}
+          workspace={workspace}
+          onClose={() => setLocationTransferOpen(false)}
+          onExecuteTransfer={handleExecuteLocationTransfer}
+        />
+      )}
+
+      {workspace && (
+        <PhotoWatermarkStudioModal
+          open={Boolean(photoStudioItem)}
+          item={photoStudioItem}
+          shopName={workspace.organization.name}
+          onClose={() => setPhotoStudioItem(null)}
+          onSaveCleanedPhoto={handleSaveCleanedPhoto}
+        />
+      )}
+
+      {workspace && (
+        <CreateListingModal
+          open={Boolean(createListingItem)}
+          inventoryItems={workspace.inventoryItems}
+          connections={workspace.marketplaceConnections}
+          templates={workspace.listingTemplates}
+          feeConfigs={workspace.platformFeeConfigs}
+          repricingRules={workspace.repricingRules}
+          currencyContext={getOrgCurrencyContext(workspace.organization)}
+          initialInventoryItemId={createListingItem?.id}
+          onClose={() => setCreateListingItem(null)}
+          onSubmit={async (payload) => {
+            await handleCreateMultiChannelListings(payload);
+            setCreateListingItem(null);
+          }}
+        />
+      )}
+
+      <AuthPlanModal
+        open={authModalOpen}
+        canClose={runtimeMode === 'demo' || Boolean(workspace)}
+        runtimeMode={runtimeMode}
+        isAuthenticated={isAuthenticated}
+        userEmail={userEmail}
+        organization={workspace?.organization ?? null}
+        onClose={() => setAuthModalOpen(false)}
+        onSignIn={handleSignIn}
+        onSignUp={handleSignUp}
+        onSignInWithGoogle={handleSignInWithGoogle}
+        onSignOut={handleSignOut}
+        onCreateOrg={handleCreateOrg}
+        onChangePlan={handleChangePlan}
+        onResetDemo={handleResetDemo}
+      />
+    </div>
+  );
+}

@@ -1,0 +1,59 @@
+name: Daily TCGCSV Catalog Sync
+
+on:
+  schedule:
+    # Runs daily at 09:00 UTC (after TCGCSV refreshes daily price archives)
+    - cron: '0 9 * * *'
+  workflow_dispatch:
+    inputs:
+      categories:
+        description: 'Comma-separated TCGCSV category IDs (default: Big 5 — 3,1,2,71,68)'
+        required: false
+        default: '3,1,2,71,68'
+      limit_groups:
+        description: 'Optional group limit per category for smoke tests (leave blank for full sync)'
+        required: false
+        default: ''
+      dry_run:
+        description: 'Run without writing to Supabase'
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: sync-tcgcsv-daily
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run TCGCSV catalog and market-price bulk sync
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          SYNC_CATEGORIES: ${{ github.event.inputs.categories || '3,1,2,71,68' }}
+          SYNC_LIMIT_GROUPS: ${{ github.event.inputs.limit_groups || '' }}
+          SYNC_DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
+        run: |
+          ARGS=("--categories=${SYNC_CATEGORIES}")
+          if [ -n "${SYNC_LIMIT_GROUPS}" ]; then
+            ARGS+=("--limit-groups=${SYNC_LIMIT_GROUPS}")
+          fi
+          if [ "${SYNC_DRY_RUN}" = "true" ]; then
+            ARGS+=("--dry-run")
+          fi
+          npx tsx scripts/sync-tcgcsv.ts "${ARGS[@]}"

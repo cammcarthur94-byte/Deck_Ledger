@@ -1,0 +1,733 @@
+export type PlanTier = 'starter' | 'pro' | 'business';
+
+export type SupportedCurrency = 'CAD' | 'USD' | 'EUR';
+
+export type FxRatesMap = Record<SupportedCurrency, number>;
+
+export type MarketplacePlatform = 'ebay' | 'shopify' | 'wix' | 'square';
+
+export type OrderPlatform = MarketplacePlatform | 'manual';
+
+export interface SubscriptionPlanDefinition {
+  tier: PlanTier;
+  name: string;
+  audience: string;
+  monthlyPrice: number;
+  annualMonthlyPrice: number;
+  limits: {
+    seats: string;
+    inventoryItems: string;
+    monthlyAiScans: string;
+    marketplaces: string;
+    siftRuleSets: string;
+  };
+  highlights: string[];
+}
+
+export const PAID_SAAS_PLANS: SubscriptionPlanDefinition[] = [
+  {
+    tier: 'starter',
+    name: 'Starter',
+    audience: 'For solo sellers & weekend show dealers',
+    monthlyPrice: 29,
+    annualMonthlyPrice: 24,
+    limits: {
+      seats: '1 team seat',
+      inventoryItems: 'Up to 2,500 SKUs',
+      monthlyAiScans: '1,000 AI card scans / mo',
+      marketplaces: '2 connected channels',
+      siftRuleSets: '1 Sift rule set',
+    },
+    highlights: [
+      'Sequential bin slot allocator & rollover',
+      'Atomic order sync across 2 channels',
+      'Fee-aware pricing calculator',
+    ],
+  },
+  {
+    tier: 'pro',
+    name: 'Pro',
+    audience: 'For local game stores & scaling card shops',
+    monthlyPrice: 79,
+    annualMonthlyPrice: 66,
+    limits: {
+      seats: '5 team seats',
+      inventoryItems: 'Up to 25,000 SKUs',
+      monthlyAiScans: '10,000 AI card scans / mo',
+      marketplaces: 'All 4 channels (eBay, Shopify, Wix, Square)',
+      siftRuleSets: '10 Sift rule sets + mobile scan links',
+    },
+    highlights: [
+      'Scan & Sift automated bin routing',
+      'Automated repricing proposals with margin floors',
+      'Custom listing templates per marketplace',
+    ],
+  },
+  {
+    tier: 'business',
+    name: 'Business',
+    audience: 'For multi-location shops & high-volume breakers',
+    monthlyPrice: 199,
+    annualMonthlyPrice: 165,
+    limits: {
+      seats: 'Unlimited team seats',
+      inventoryItems: 'Unlimited SKUs & bulk lots',
+      monthlyAiScans: '50,000 AI card scans / mo',
+      marketplaces: 'All channels + priority webhook queue',
+      siftRuleSets: 'Unlimited Sift rule sets',
+    },
+    highlights: [
+      'Dedicated multi-zone warehouse bin rollover',
+      'Auto-apply repricing rules & dead-letter recovery',
+      'Full audit log & priority onboarding',
+    ],
+  },
+];
+
+export const DEFAULT_CARD_CATEGORIES = [
+  'Pokémon',
+  'Magic: The Gathering',
+  'Yu-Gi-Oh!',
+  'Disney Lorcana',
+  'One Piece',
+  'Riftbound',
+  'Dragon Ball Super',
+  'Star Wars: Unlimited',
+  'Union Arena',
+  'Gundam',
+  'Naruto',
+  'Flesh and Blood',
+  'Digimon',
+  'Sports Cards',
+] as const;
+
+export type DefaultCardCategory = (typeof DEFAULT_CARD_CATEGORIES)[number];
+
+export type NavSectionKey =
+  | 'overview'
+  | 'scan_process'
+  | 'inventory'
+  | 'selling'
+  | 'workspace';
+
+export type NavViewId =
+  | 'dashboard'
+  | 'action_center'
+  | 'analytics'
+  | 'scanning'
+  | 'scan_sift'
+  | 'scan_history'
+  | 'inventory'
+  | 'locations'
+  | 'inventory_cleanup'
+  | 'listings'
+  | 'orders'
+  | 'buylist'
+  | 'price_rules'
+  | 'marketplaces'
+  | 'activity_log'
+  | 'settings'
+  | 'pricing'
+  | 'help_support';
+
+export interface SidebarNavItem {
+  id: NavViewId;
+  label: string;
+  section: NavSectionKey;
+  description: string;
+}
+
+export const SIDEBAR_SECTIONS: {
+  key: NavSectionKey;
+  label: string;
+  items: SidebarNavItem[];
+}[] = [
+  {
+    key: 'overview',
+    label: 'Overview',
+    items: [
+      {id: 'dashboard', label: 'Dashboard', section: 'overview', description: 'Live inventory value, active listings, and daily shop summary.'},
+      {id: 'action_center', label: 'Action Center', section: 'overview', description: 'Urgent alerts, inventory cleanup, and pending price changes.'},
+      {id: 'analytics', label: 'Analytics', section: 'overview', description: 'Sales, profit margins, inventory breakdown, and scan accuracy.'},
+    ],
+  },
+  {
+    key: 'inventory',
+    label: 'Inventory & Intake',
+    items: [
+      {id: 'scanning', label: 'Scanning', section: 'inventory', description: 'Scan queue, automated Scan & Sift sorting, and scan history.'},
+      {id: 'buylist', label: 'Buylist & Trade-In', section: 'inventory', description: 'Quote counter trade-ins, print receipts, and add accepted cards to stock.'},
+      {id: 'inventory', label: 'Inventory', section: 'inventory', description: 'Searchable catalog of singles, graded slabs, and bulk lots.'},
+      {id: 'locations', label: 'Locations', section: 'inventory', description: 'Binders, cabinets, shelf slots, and event kit transfers.'},
+    ],
+  },
+  {
+    key: 'selling',
+    label: 'Sales',
+    items: [
+      {id: 'orders', label: 'Orders', section: 'selling', description: 'Incoming orders, stock updates, and printable pull sheets.'},
+      {id: 'listings', label: 'Listings', section: 'selling', description: 'Live offers across your channels with fee and net payout estimates.'},
+    ],
+  },
+  {
+    key: 'workspace',
+    label: 'Setup',
+    items: [
+      {id: 'price_rules', label: 'Price Rules', section: 'workspace', description: 'Marketplace fees, pricing rules, and suggested price updates.'},
+      {id: 'marketplaces', label: 'Marketplaces', section: 'workspace', description: 'Connected storefronts, listing templates, and sync queue.'},
+    ],
+  },
+];
+
+export const SETTINGS_NAV_ITEM: SidebarNavItem = {
+  id: 'settings',
+  label: 'Settings',
+  section: 'workspace',
+  description: 'Shop profile, currency, billing, activity log, and help.',
+};
+
+export interface Organization {
+  id: string;
+  name: string;
+  slug: string;
+  plan_tier: PlanTier;
+  billing_status: 'active' | 'past_due' | 'canceled' | 'trialing';
+  currency: string;
+  base_currency?: SupportedCurrency;
+  fx_buffer_pct?: number;
+  fx_rates_json?: FxRatesMap;
+  fx_updated_at?: string | null;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface OrgMember {
+  id: string;
+  org_id: string;
+  user_id: string;
+  role: 'owner' | 'admin' | 'member';
+  email?: string;
+  display_name?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface StorageLocation {
+  id: string;
+  org_id: string;
+  name: string;
+  prefix: string;
+  zone: string;
+  max_capacity: number;
+  last_sequence_num: number;
+  next_prefix: string | null;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export type InventoryStatus = 'in_stock' | 'listed' | 'reserved' | 'sold_out' | 'archived';
+
+export interface InventoryItem {
+  id: string;
+  org_id: string;
+  sku: string;
+  category: string;
+  title: string;
+  set_name: string;
+  card_number: string;
+  condition: string;
+  finish: string;
+  language?: string | null;
+  grading_company: string | null;
+  grade_value: string | null;
+  quantity: number;
+  is_bulk: boolean;
+  cost_basis: number;
+  purchase_cost?: number | null;
+  market_price: number | null;
+  market_price_usd?: number | null;
+  price_updated_at?: string | null;
+  source_currency?: SupportedCurrency;
+  list_price: number;
+  location_id: string | null;
+  location_slot: string | null;
+  image_url: string | null;
+  status: InventoryStatus;
+  notes: string;
+  tcgplayer_id?: string | null;
+  manual_price_override?: boolean;
+  deleted_at?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MarketplaceConnectionSafe {
+  id: string;
+  org_id: string;
+  platform: MarketplacePlatform;
+  account_label: string;
+  external_store_id: string | null;
+  status: 'connected' | 'disconnected' | 'error' | 'syncing';
+  mode: 'live' | 'simulated';
+  token_expires_at: string | null;
+  last_synced_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MarketplaceListing {
+  id: string;
+  org_id: string;
+  inventory_item_id: string;
+  connection_id: string | null;
+  platform: MarketplacePlatform;
+  external_listing_id: string | null;
+  status: 'draft' | 'active' | 'paused' | 'ended' | 'error' | 'sold_out';
+  currency?: SupportedCurrency;
+  listed_price: number;
+  listed_quantity: number;
+  estimated_fees: number;
+  estimated_earnings: number;
+  template_id: string | null;
+  rendered_title: string | null;
+  rendered_description: string | null;
+  rendered_payload: Record<string, unknown> | null;
+  manual_price_override?: boolean;
+  last_synced_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Order {
+  id: string;
+  org_id: string;
+  platform: OrderPlatform;
+  external_order_id: string;
+  buyer_name: string;
+  status: 'pending' | 'paid' | 'packed' | 'shipped' | 'canceled' | 'refunded';
+  subtotal: number;
+  shipping_amount: number;
+  shipping_collected?: number;
+  shipping_label_cost?: number;
+  packaging_cost?: number;
+  sales_tax?: number;
+  fee_amount: number;
+  total_amount: number;
+  currency?: SupportedCurrency;
+  fx_rate_snapshot?: number | null;
+  ordered_at: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface OrderItem {
+  id: string;
+  org_id: string;
+  order_id: string;
+  inventory_item_id: string | null;
+  sku: string;
+  title: string;
+  quantity: number;
+  unit_price: number;
+  created_at: string;
+}
+
+export interface ActivityLogEntry {
+  id: string;
+  org_id: string;
+  actor_user_id: string | null;
+  actor_label: string;
+  action: string;
+  entity_type: string;
+  entity_id: string | null;
+  summary: string;
+  metadata: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface PlatformFeeConfig {
+  id: string;
+  org_id: string;
+  platform: MarketplacePlatform;
+  currency?: SupportedCurrency;
+  percent_fee: number;
+  fixed_fee: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export type RepricingStrategy =
+  | 'match_market'
+  | 'undercut_percent'
+  | 'markup_percent'
+  | 'margin_floor'
+  | 'pct_above'
+  | 'pct_below'
+  | 'flat_above'
+  | 'flat_below'
+  | 'fee_offset';
+
+export type RepricingRoundingMode = 'charm' | 'quarter' | 'nearest_dollar' | 'exact';
+
+export interface RepricingRule {
+  id: string;
+  org_id: string;
+  name: string;
+  platform: MarketplacePlatform | null;
+  platforms?: Array<MarketplacePlatform | 'manual'> | null;
+  category: string | null;
+  set_filter?: string | null;
+  condition_filter?: string | null;
+  language_filter?: string | null;
+  min_market_price?: number | null;
+  max_market_price?: number | null;
+  skip_non_english?: boolean;
+  strategy: RepricingStrategy;
+  adjustment_value: number;
+  fee_percent_override?: number | null;
+  fixed_fee_override?: number | null;
+  min_margin_percent: number;
+  floor_price: number;
+  ceiling_price?: number | null;
+  rounding_mode?: RepricingRoundingMode;
+  priority?: number;
+  auto_apply: boolean;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RepricingProposal {
+  id: string;
+  org_id: string;
+  rule_id: string | null;
+  listing_id: string;
+  inventory_item_id: string;
+  platform: MarketplacePlatform;
+  current_price: number;
+  proposed_price: number;
+  estimated_fees: number;
+  estimated_earnings: number;
+  status: 'pending' | 'approved' | 'rejected' | 'applied';
+  reason: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SiftRuleSet {
+  id: string;
+  org_id: string;
+  name: string;
+  description: string;
+  is_default: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SiftBin {
+  id: string;
+  org_id: string;
+  rule_set_id: string | null;
+  name: string;
+  bin_code: string;
+  sorter_bin_code?: string | null;
+  destination_location_id: string | null;
+  is_system_locked: boolean;
+  sort_order: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SorterDevice {
+  id: string;
+  org_id: string;
+  name: string;
+  token_hash: string;
+  is_active: boolean;
+  default_session_id: string | null;
+  last_seen_at: string | null;
+  created_at: string;
+}
+
+export type SiftMatchMode = 'all' | 'any';
+
+export type SiftConditionField =
+  | 'category'
+  | 'market_price'
+  | 'rarity'
+  | 'condition'
+  | 'finish'
+  | 'set_name'
+  | 'is_foil';
+
+export type SiftConditionOperator =
+  | 'equals'
+  | 'not_equals'
+  | 'contains'
+  | 'gte'
+  | 'lte'
+  | 'gt'
+  | 'lt'
+  | 'in';
+
+export interface SiftCondition {
+  field: SiftConditionField;
+  operator: SiftConditionOperator;
+  value: string | number | boolean | string[];
+}
+
+export type SiftCumulativeAction =
+  | 'route_to_bin'
+  | 'mark_bulk'
+  | 'list_immediately'
+  | 'tag_high_value'
+  | 'tag_needs_sleeve';
+
+export interface SiftRule {
+  id: string;
+  org_id: string;
+  rule_set_id: string;
+  target_bin_id: string;
+  priority: number;
+  name?: string;
+  match_mode?: SiftMatchMode;
+  conditions?: SiftCondition[];
+  cumulative_actions?: SiftCumulativeAction[];
+  category: string | null;
+  min_market_price: number | null;
+  max_market_price: number | null;
+  condition_in: string[] | null;
+  is_foil: boolean | null;
+  action: 'route_to_bin' | 'list_immediately' | 'bulk_box' | 'manual_review';
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export type ScanSessionStatus = 'open' | 'closed';
+export type ScanSessionCloseReason = 'completed' | 'manual_end';
+
+export interface ScanSession {
+  id: string;
+  org_id: string;
+  created_by: string | null;
+  name: string;
+  mode: 'scan' | 'scan_and_sift';
+  rule_set_id: string | null;
+  mobile_token_hash: string | null;
+  mobile_token_expires_at: string | null;
+  is_active: boolean;
+  status?: ScanSessionStatus;
+  closed_at?: string | null;
+  close_reason?: ScanSessionCloseReason | null;
+  deleted_at?: string | null;
+  total_scanned: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ScanItem {
+  id: string;
+  org_id: string;
+  session_id: string;
+  batch_id?: string | null;
+  inventory_item_id: string | null;
+  assigned_bin_id: string | null;
+  category: string;
+  title: string;
+  set_name: string;
+  card_number: string;
+  condition: string;
+  confidence: number;
+  estimated_price: number;
+  status:
+    | 'pending'
+    | 'confirmed'
+    | 'manual_review'
+    | 'committed'
+    | 'dismissed'
+    | 'processing'
+    | 'matched'
+    | 'needs_review'
+    | 'failed';
+  diagnostic_reason?: string | null;
+  raw_ai_payload: Record<string, unknown>;
+  image_url: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ListingTemplate {
+  id: string;
+  org_id: string;
+  platform: MarketplacePlatform;
+  name: string;
+  is_default: boolean;
+  title_template: string;
+  description_template: string;
+  tags_template: string;
+  category_config: Record<string, unknown>;
+  condition_mapping: Record<string, string>;
+  shipping_config: Record<string, unknown>;
+  platform_attributes: Record<string, unknown>;
+  payload_template: Record<string, unknown>;
+  max_title_length: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export type ConnectionHealthLabel =
+  | 'Live Connected'
+  | 'Simulated'
+  | 'Missing Key'
+  | 'Auth Error';
+
+export interface MarketplaceConnectionHealth {
+  platform: MarketplacePlatform;
+  badge: ConnectionHealthLabel;
+  mode: 'live' | 'simulated';
+  message: string;
+  checkedAt: string;
+}
+
+export interface MarketplaceSyncQueueItem {
+  id: string;
+  org_id: string;
+  connection_id: string | null;
+  listing_id: string | null;
+  platform: MarketplacePlatform;
+  operation: 'publish_listing' | 'update_price' | 'sync_quantity' | 'end_listing' | 'pull_orders';
+  payload: Record<string, unknown>;
+  status: 'queued' | 'processing' | 'succeeded' | 'retrying' | 'dead_letter';
+  attempts: number;
+  max_attempts: number;
+  next_attempt_at: string;
+  last_error: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export type BuylistCondition = 'NM' | 'LP' | 'MP' | 'HP' | 'DMG';
+
+export type BuylistConditionMultipliers = Record<BuylistCondition, number>;
+
+export type BuylistPayoutType = 'cash' | 'store_credit' | 'split';
+
+export type BuylistSessionStatus = 'draft' | 'quoted' | 'accepted' | 'cancelled';
+
+export type BuylistItemStatus = 'pending' | 'accepted' | 'declined';
+
+export interface BuylistPayoutRule {
+  id: string;
+  org_id: string;
+  name: string;
+  priority: number;
+  game: string | null;
+  min_market_price: number | null;
+  max_market_price: number | null;
+  cash_pct: number;
+  credit_pct: number;
+  condition_multipliers: BuylistConditionMultipliers;
+  min_payout: number;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BuylistSession {
+  id: string;
+  org_id: string;
+  reference_code: string;
+  customer_name: string;
+  customer_email: string;
+  payout_type: BuylistPayoutType;
+  status: BuylistSessionStatus;
+  total_market_value: number;
+  total_cash_offer: number;
+  total_credit_offer: number;
+  final_payout_amount: number;
+  split_cash_amount?: number | null;
+  notes: string;
+  accepted_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BuylistItem {
+  id: string;
+  org_id: string;
+  session_id: string;
+  game: string;
+  card_name: string;
+  set_name: string;
+  set_code: string;
+  collector_number: string;
+  rarity: string;
+  finish: string;
+  condition: BuylistCondition;
+  quantity: number;
+  market_price: number | null;
+  cash_offer: number | null;
+  credit_offer: number | null;
+  manual_offer_override: boolean;
+  status: BuylistItemStatus;
+  inventory_item_id: string | null;
+  scan_item_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TenantWorkspace {
+  organization: Organization;
+  members: OrgMember[];
+  storageLocations: StorageLocation[];
+  inventoryItems: InventoryItem[];
+  marketplaceConnections: MarketplaceConnectionSafe[];
+  marketplaceListings: MarketplaceListing[];
+  orders: Order[];
+  orderItems: OrderItem[];
+  activityLog: ActivityLogEntry[];
+  platformFeeConfigs: PlatformFeeConfig[];
+  repricingRules: RepricingRule[];
+  repricingProposals: RepricingProposal[];
+  siftRuleSets: SiftRuleSet[];
+  siftBins: SiftBin[];
+  siftRules: SiftRule[];
+  scanSessions: ScanSession[];
+  scanItems: ScanItem[];
+  listingTemplates: ListingTemplate[];
+  syncQueue: MarketplaceSyncQueueItem[];
+  sorterDevices: SorterDevice[];
+  buylistPayoutRules: BuylistPayoutRule[];
+  buylistSessions: BuylistSession[];
+  buylistItems: BuylistItem[];
+  customCategories: string[];
+  billing?: import('@/src/lib/billing/plans').OrgBillingRecord;
+}
+
+export interface WorkspaceDiff {
+  organization?: Organization;
+  storageLocations?: {upserts?: StorageLocation[]; deleteIds?: string[]};
+  siftRuleSets?: {upserts?: SiftRuleSet[]; deleteIds?: string[]};
+  siftBins?: {upserts?: SiftBin[]; deleteIds?: string[]};
+  siftRules?: {upserts?: SiftRule[]; deleteIds?: string[]};
+  platformFeeConfigs?: {upserts?: PlatformFeeConfig[]};
+  listingTemplates?: {upserts?: ListingTemplate[]; deleteIds?: string[]};
+  inventoryItems?: {upserts?: InventoryItem[]; deleteIds?: string[]};
+  marketplaceConnections?: {upserts?: MarketplaceConnectionSafe[]};
+  marketplaceListings?: {upserts?: MarketplaceListing[]; deleteIds?: string[]};
+  repricingRules?: {upserts?: RepricingRule[]; deleteIds?: string[]};
+  repricingProposals?: {upserts?: RepricingProposal[]; deleteIds?: string[]};
+  scanSessions?: {upserts?: ScanSession[]; deleteIds?: string[]};
+  scanItems?: {upserts?: ScanItem[]; deleteIds?: string[]};
+  orders?: {upserts?: Order[]};
+  orderItems?: {upserts?: OrderItem[]};
+  syncQueue?: {upserts?: MarketplaceSyncQueueItem[]; deleteIds?: string[]};
+  sorterDevices?: {upserts?: SorterDevice[]; deleteIds?: string[]};
+  buylistPayoutRules?: {upserts?: BuylistPayoutRule[]; deleteIds?: string[]};
+  buylistSessions?: {upserts?: BuylistSession[]; deleteIds?: string[]};
+  buylistItems?: {upserts?: BuylistItem[]; deleteIds?: string[]};
+  activityLog?: {inserts?: ActivityLogEntry[]};
+}

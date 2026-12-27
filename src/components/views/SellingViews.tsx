@@ -1,0 +1,1046 @@
+import {
+  AlertTriangle,
+  CheckCircle2,
+  ExternalLink,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Share2,
+  ShieldAlert,
+} from 'lucide-react';
+import {useEffect, useMemo, useState} from 'react';
+import {
+  CreateListingModal,
+  type MultiChannelCreatePayload,
+} from '@/src/components/CreateListingModal';
+import {
+  CardImageLightboxModal,
+  CardThumbnailCell,
+  MarketplaceBrandIcon,
+  MarketplaceChannelBadge,
+  type LightboxImageTarget,
+} from '@/src/components/ui/CardTableCells';
+import {CommitNumberInput} from '@/src/components/ui/CommitNumberInput';
+import {
+  DataTable,
+  type DataTableColumn,
+  type DataTableFilterDef,
+  type TableDensity,
+} from '@/src/components/ui/DataTable';
+import {InlineSavedCheck, useToast} from '@/src/components/ui/ToastProvider';
+import {ListingTemplatesTab} from '@/src/components/views/ListingTemplatesTab';
+import {OrdersPickListView} from '@/src/components/views/OrdersPickListView';
+import {PriceRulesView} from '@/src/components/views/PriceRulesView';
+import {evaluatePriceGuard} from '@/src/lib/catalog/intelligence';
+import {
+  CARD_LANGUAGE_OPTIONS,
+  getLanguageLabel,
+  getLanguageShortBadge,
+  normalizeLanguage,
+} from '@/src/lib/scanning/language';
+import {
+  formatMoneyOrDash,
+  getDisplayMarketPrice,
+  getOrgCurrencyContext,
+  normalizeCurrency,
+} from '@/src/lib/currency';
+import {calculatePlatformFees} from '@/src/lib/formatters';
+import type {
+  InventoryItem,
+  ListingTemplate,
+  MarketplaceConnectionHealth,
+  MarketplaceConnectionSafe,
+  MarketplaceListing,
+  MarketplacePlatform,
+  MarketplaceSyncQueueItem,
+  NavViewId,
+  Order,
+  OrderPlatform,
+  PlatformFeeConfig,
+  RepricingRule,
+  TenantWorkspace,
+} from '@/src/types/domain';
+
+interface SellingViewsProps {
+  view: 'listings' | 'orders' | 'price_rules' | 'marketplaces';
+  workspace: TenantWorkspace;
+  categories: string[];
+  initialListingsTab?: 'active' | 'templates';
+  onListingsTabHandled?: () => void;
+  initialOrderStatusFilter?: string;
+  onOrderStatusFilterConsumed?: () => void;
+  onOpenTemplatesFromMarketplaces: () => void;
+  onNavigate?: (view: NavViewId) => void;
+  onOpenPhotoStudio?: (item?: InventoryItem) => void;
+  onOpenPublicBinder?: () => void;
+  onUpdateListingPrice: (listing: MarketplaceListing, newPrice: number) => Promise<void>;
+  onCreateMultiChannelListings: (payload: MultiChannelCreatePayload) => Promise<void>;
+  onSimulateOrder: (params: {
+    platform: OrderPlatform;
+    inventoryItemId: string;
+    quantity: number;
+    buyerName: string;
+  }) => Promise<void>;
+  onUpdateOrderStatus: (order: Order, nextStatus: Order['status']) => Promise<void>;
+  onUpdateFeeConfig: (config: PlatformFeeConfig) => Promise<void>;
+  onSaveRepricingRule: (rule: RepricingRule) => Promise<void>;
+  onDeleteRepricingRule: (ruleId: string) => Promise<void>;
+  onRunRepricing: () => Promise<{
+    generated: number;
+    skippedManual: number;
+    skippedNullMarket: number;
+  }>;
+  onApproveProposal: (proposalId: string) => Promise<void>;
+  onRejectProposal: (proposalId: string) => Promise<void>;
+  onClearManualOverride: (itemId: string) => Promise<void>;
+  onToggleConnection: (conn: MarketplaceConnectionSafe) => Promise<void>;
+  onConnectOAuth: (platform: MarketplacePlatform, shopDomain?: string) => Promise<void>;
+  onVerifyConnections: (
+    platform?: MarketplacePlatform,
+  ) => Promise<MarketplaceConnectionHealth[]>;
+  onRetrySyncJob: (jobId: string) => Promise<void>;
+  onSaveTemplate: (template: ListingTemplate) => Promise<void>;
+  onDeleteTemplate: (templateId: string) => Promise<void>;
+  onSetDefaultTemplate: (template: ListingTemplate) => Promise<void>;
+}
+
+const PLATFORM_NAMES: Record<MarketplacePlatform, string> = {
+  ebay: 'eBay',
+  shopify: 'Shopify',
+  wix: 'Wix',
+  square: 'Square',
+};
+
+const SYNC_STATUS_LABELS: Record<MarketplaceSyncQueueItem['status'], string> = {
+  queued: 'Waiting',
+  processing: 'Updating',
+  succeeded: 'Synced',
+  retrying: 'Retrying',
+  dead_letter: 'Needs Attention (Retry Failed)',
+};
+
+const OPERATION_LABELS: Record<MarketplaceSyncQueueItem['operation'], string> = {
+  publish_listing: 'Publish Listing',
+  update_price: 'Update Price',
+  sync_quantity: 'Sync Quantity',
+  end_listing: 'End Listing',
+  pull_orders: 'Check New Orders',
+};
+
+function badgeClass(badge: MarketplaceConnectionHealth['badge']): string {
+  if (badge === 'Live Connected') {
+    return 'bg-emerald-50 text-emerald-700 border-emerald-200';
+  }
+  if (badge === 'Simulated') {
+    return 'bg-blue-50 text-blue-700 border-blue-200';
+  }
+  if (badge === 'Missing Key') {
+    return 'bg-amber-50 text-amber-800 border-amber-200';
+  }
+  return 'bg-red-50 text-red-700 border-red-200';
+}
+
+function humanizeSyncError(platform: MarketplacePlatform, rawError: string | null): string {
+  if (!rawError) {
+    return '';
+  }
+  const name = PLATFORM_NAMES[platform];
+  if (/rate limit|429/i.test(rawError)) {
+    return `${name} is busy right now — retrying automatically in 5m.`;
+  }
+  if (/exhausted|backoff/i.test(rawError)) {
+    return `Couldn't reach ${name} after 5 tries — listing or variation may be locked in ${name}.`;
+  }
+  if (/auth|token|unauthorized|401|403/i.test(rawError)) {
+    return `${name} connection expired — click Secure Connect to refresh access.`;
+  }
+  return `${name} update paused — click Retry Sync to send again.`;
+}
+
+export function SellingViews({
+  view,
+  workspace,
+  categories,
+  initialListingsTab,
+  onListingsTabHandled,
+  initialOrderStatusFilter,
+  onOrderStatusFilterConsumed,
+  onOpenTemplatesFromMarketplaces,
+  onOpenPhotoStudio,
+  onOpenPublicBinder,
+  onUpdateListingPrice,
+  onCreateMultiChannelListings,
+  onSimulateOrder,
+  onUpdateOrderStatus,
+  onUpdateFeeConfig,
+  onSaveRepricingRule,
+  onDeleteRepricingRule,
+  onRunRepricing,
+  onApproveProposal,
+  onRejectProposal,
+  onClearManualOverride,
+  onToggleConnection,
+  onConnectOAuth,
+  onVerifyConnections,
+  onRetrySyncJob,
+  onSaveTemplate,
+  onDeleteTemplate,
+  onSetDefaultTemplate,
+}: SellingViewsProps) {
+  const {showToast} = useToast();
+  const [listingsTab, setListingsTab] = useState<'active' | 'templates'>(
+    initialListingsTab ?? 'active',
+  );
+  const [createListingOpen, setCreateListingOpen] = useState(false);
+  const [healthByPlatform, setHealthByPlatform] = useState<
+    Partial<Record<MarketplacePlatform, MarketplaceConnectionHealth>>
+  >({});
+  const [verifying, setVerifying] = useState(false);
+  const [retryingJobId, setRetryingJobId] = useState<string | null>(null);
+  const [shopifyDomainInput, setShopifyDomainInput] = useState('');
+  const [savedListingId, setSavedListingId] = useState<string | null>(null);
+  const [listingDensity, setListingDensity] = useState<TableDensity>('comfortable');
+  const [lightboxTarget, setLightboxTarget] = useState<LightboxImageTarget | null>(null);
+
+  useEffect(() => {
+    if (initialListingsTab) {
+      setListingsTab(initialListingsTab);
+      onListingsTabHandled?.();
+    }
+  }, [initialListingsTab, onListingsTabHandled]);
+
+  const handleVerifyAll = async (platform?: MarketplacePlatform) => {
+    setVerifying(true);
+    try {
+      const results = await onVerifyConnections(platform);
+      setHealthByPlatform((prev) => {
+        const next = {...prev};
+        for (const r of results) {
+          next[r.platform] = r;
+        }
+        return next;
+      });
+      if (platform) {
+        showToast(`Checked connection status for ${PLATFORM_NAMES[platform]}.`, 'info');
+      }
+    } finally {
+      setVerifying(false);
+    }
+  };
+
+  useEffect(() => {
+    if (view === 'marketplaces' && Object.keys(healthByPlatform).length === 0) {
+      void handleVerifyAll();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view]);
+
+  const currencyCtx = useMemo(
+    () => getOrgCurrencyContext(workspace.organization),
+    [workspace.organization],
+  );
+
+  if (view === 'listings') {
+    const handleInlinePriceChange = async (lst: MarketplaceListing, val: number) => {
+      await onUpdateListingPrice(lst, val);
+      setSavedListingId(lst.id);
+      window.setTimeout(() => {
+        setSavedListingId((prev) => (prev === lst.id ? null : prev));
+      }, 1800);
+
+      const inv = workspace.inventoryItems.find((i) => i.id === lst.inventory_item_id);
+      const feeCfg = workspace.platformFeeConfigs.find((f) => f.platform === lst.platform);
+      const listingCurrency = normalizeCurrency(
+        lst.currency ?? feeCfg?.currency,
+        currencyCtx.baseCurrency,
+      );
+
+      if (inv) {
+        const guard = evaluatePriceGuard(
+          {
+            id: inv.id,
+            category: inv.category,
+            title: inv.title,
+            set_name: inv.set_name,
+            card_number: inv.card_number,
+            price: val,
+            market_price: inv.market_price,
+          },
+          workspace.inventoryItems,
+          0.4,
+        );
+        if (guard) {
+          showToast(
+            `Price Locked at ${formatMoneyOrDash(val, listingCurrency)}. Heads up: ${guard.variancePct}% ${guard.direction} your other ${inv.title} copies.`,
+            'warning',
+          );
+          return;
+        }
+      }
+
+      showToast(
+        `Listing updated to ${formatMoneyOrDash(val, listingCurrency)} (Price Locked).`,
+        'success',
+      );
+    };
+
+    const listingColumns: DataTableColumn<MarketplaceListing>[] = [
+      {
+        id: 'image',
+        header: 'Image',
+        sortable: false,
+        render: (lst) => {
+          const inv = workspace.inventoryItems.find((i) => i.id === lst.inventory_item_id);
+          return (
+            <CardThumbnailCell
+              src={inv?.image_url ?? null}
+              title={lst.rendered_title || inv?.title || 'Listing'}
+              subtitle={inv ? `${inv.set_name || 'Standard'} · #${inv.card_number || '—'}` : undefined}
+              density={listingDensity}
+              onOpenLightbox={setLightboxTarget}
+            />
+          );
+        },
+      },
+      {
+        id: 'title',
+        header: 'Listing',
+        accessor: (lst) => {
+          const inv = workspace.inventoryItems.find((i) => i.id === lst.inventory_item_id);
+          return lst.rendered_title || inv?.title || 'Listing';
+        },
+        sortable: true,
+        hideable: false,
+        render: (lst) => {
+          const inv = workspace.inventoryItems.find((i) => i.id === lst.inventory_item_id);
+          const tpl = workspace.listingTemplates.find((t) => t.id === lst.template_id);
+          const feeCfg = workspace.platformFeeConfigs.find((f) => f.platform === lst.platform);
+          const listingCurrency = normalizeCurrency(
+            lst.currency ?? feeCfg?.currency,
+            currencyCtx.baseCurrency,
+          );
+          const market = inv ? getDisplayMarketPrice(inv, currencyCtx, listingCurrency) : null;
+          const guard = inv
+            ? evaluatePriceGuard(
+                {
+                  id: inv.id,
+                  category: inv.category,
+                  title: inv.title,
+                  set_name: inv.set_name,
+                  card_number: inv.card_number,
+                  price: lst.listed_price,
+                  market_price: inv.market_price,
+                },
+                workspace.inventoryItems,
+                0.4,
+              )
+            : null;
+          return (
+            <div className="min-w-[220px]">
+              <div className="font-semibold text-slate-900">
+                {lst.rendered_title || inv?.title || 'Listing'}
+              </div>
+              <div className="text-xs text-slate-500 mt-0.5 tabular-nums flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                <span>{lst.external_listing_id ?? 'Draft'}</span>
+                {tpl && <span>· {tpl.name}</span>}
+                {market?.formatted && (
+                  <span>
+                    · Market {market.formatted}
+                    {market.showUsdSubLabel && market.usdFormatted
+                      ? ` (USD ${market.usdFormatted})`
+                      : ''}
+                  </span>
+                )}
+                {(lst.manual_price_override || inv?.manual_price_override) && (
+                  <span className="font-semibold text-emerald-700">· Price Locked</span>
+                )}
+              </div>
+              {guard && (
+                <div className="mt-1 inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+                  <AlertTriangle className="h-3 w-3 shrink-0" />
+                  <span>
+                    {guard.variancePct}% {guard.direction} your other copies ({formatMoneyOrDash(guard.siblingMedian, listingCurrency)})
+                  </span>
+                </div>
+              )}
+            </div>
+          );
+        },
+      },
+      {
+        id: 'platform',
+        header: 'Channel',
+        accessor: (lst) => PLATFORM_NAMES[lst.platform],
+        sortable: true,
+        render: (lst) => {
+          const feeCfg = workspace.platformFeeConfigs.find((f) => f.platform === lst.platform);
+          const listingCurrency = normalizeCurrency(
+            lst.currency ?? feeCfg?.currency,
+            currencyCtx.baseCurrency,
+          );
+          return (
+            <div className="inline-flex items-center gap-1.5 whitespace-nowrap">
+              <MarketplaceChannelBadge platform={lst.platform} />
+              <span className="text-xs tabular-nums text-slate-400">({listingCurrency})</span>
+            </div>
+          );
+        },
+      },
+      {
+        id: 'language',
+        header: 'Language',
+        accessor: (lst) => {
+          const inv = workspace.inventoryItems.find((i) => i.id === lst.inventory_item_id);
+          return normalizeLanguage(inv?.language ?? 'EN');
+        },
+        sortValue: (lst) => {
+          const inv = workspace.inventoryItems.find((i) => i.id === lst.inventory_item_id);
+          return normalizeLanguage(inv?.language ?? 'EN');
+        },
+        render: (lst) => {
+          const inv = workspace.inventoryItems.find((i) => i.id === lst.inventory_item_id);
+          const lang = normalizeLanguage(inv?.language ?? 'EN');
+          const uncertain = lang === 'UNKNOWN';
+          return (
+            <span
+              title={getLanguageLabel(lang)}
+              className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold whitespace-nowrap ${
+                uncertain
+                  ? 'border-amber-200 bg-amber-50 text-amber-800'
+                  : 'border-slate-200 bg-slate-50 text-slate-700'
+              }`}
+            >
+              {getLanguageShortBadge(lang)}
+            </span>
+          );
+        },
+      },
+      {
+        id: 'status',
+        header: 'Status',
+        accessor: (lst) => lst.status,
+        sortable: true,
+        render: (lst) => (
+          <span
+            className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-semibold capitalize whitespace-nowrap ${
+              lst.status === 'active'
+                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                : lst.status === 'error'
+                  ? 'bg-red-50 text-red-700 border border-red-200'
+                  : 'bg-slate-100 text-slate-700 border border-slate-200'
+            }`}
+          >
+            {lst.status.replace('_', ' ')}
+          </span>
+        ),
+      },
+      {
+        id: 'qty',
+        header: 'Qty',
+        accessor: (lst) => lst.listed_quantity,
+        sortable: true,
+        align: 'right',
+        render: (lst) => (
+          <span className="tabular-nums font-medium text-slate-900">{lst.listed_quantity}</span>
+        ),
+      },
+      {
+        id: 'price',
+        header: 'Listed Price',
+        accessor: (lst) => lst.listed_price,
+        sortable: true,
+        align: 'right',
+        render: (lst) => (
+          <div className="inline-flex items-center justify-end gap-1.5">
+            <CommitNumberInput
+              step="0.01"
+              min={0}
+              value={lst.listed_price}
+              aria-label={`Listed price for ${lst.rendered_title ?? 'listing'}`}
+              onCommit={(val) => {
+                void handleInlinePriceChange(lst, val);
+              }}
+              className="w-24 rounded-xl border border-slate-200 px-2.5 py-1.5 text-right tabular-nums text-sm font-semibold text-slate-900 focus:border-emerald-600 focus:outline-none"
+            />
+            <InlineSavedCheck visible={savedListingId === lst.id} />
+          </div>
+        ),
+      },
+      {
+        id: 'fees',
+        header: 'Est. Fees',
+        accessor: (lst) =>
+          calculatePlatformFees(lst.platform, lst.listed_price, workspace.platformFeeConfigs)
+            .estimatedFees,
+        sortable: true,
+        align: 'right',
+        render: (lst) => {
+          const feeCfg = workspace.platformFeeConfigs.find((f) => f.platform === lst.platform);
+          const listingCurrency = normalizeCurrency(
+            lst.currency ?? feeCfg?.currency,
+            currencyCtx.baseCurrency,
+          );
+          const calc = calculatePlatformFees(
+            lst.platform,
+            lst.listed_price,
+            workspace.platformFeeConfigs,
+          );
+          return (
+            <span className="tabular-nums text-xs text-slate-600 whitespace-nowrap">
+              {formatMoneyOrDash(calc.estimatedFees, listingCurrency)}
+            </span>
+          );
+        },
+      },
+      {
+        id: 'earnings',
+        header: 'Est. Payout',
+        accessor: (lst) =>
+          calculatePlatformFees(lst.platform, lst.listed_price, workspace.platformFeeConfigs)
+            .estimatedEarnings,
+        sortable: true,
+        align: 'right',
+        render: (lst) => {
+          const feeCfg = workspace.platformFeeConfigs.find((f) => f.platform === lst.platform);
+          const listingCurrency = normalizeCurrency(
+            lst.currency ?? feeCfg?.currency,
+            currencyCtx.baseCurrency,
+          );
+          const calc = calculatePlatformFees(
+            lst.platform,
+            lst.listed_price,
+            workspace.platformFeeConfigs,
+          );
+          return (
+            <span className="tabular-nums font-semibold text-emerald-700 whitespace-nowrap">
+              {formatMoneyOrDash(calc.estimatedEarnings, listingCurrency)}
+            </span>
+          );
+        },
+      },
+    ];
+
+    const listingFilters: DataTableFilterDef<MarketplaceListing>[] = [
+      {
+        id: 'platform',
+        label: 'Channel',
+        options: [
+          {value: 'ebay', label: 'eBay'},
+          {value: 'shopify', label: 'Shopify'},
+          {value: 'wix', label: 'Wix'},
+          {value: 'square', label: 'Square'},
+        ],
+        predicate: (row, val) => row.platform === val,
+      },
+      {
+        id: 'status',
+        label: 'Status',
+        options: [
+          {value: 'active', label: 'Active'},
+          {value: 'draft', label: 'Draft'},
+          {value: 'paused', label: 'Paused'},
+          {value: 'sold_out', label: 'Sold Out'},
+          {value: 'error', label: 'Error'},
+        ],
+        predicate: (row, val) => row.status === val,
+      },
+      {
+        id: 'language',
+        label: 'Languages',
+        options: CARD_LANGUAGE_OPTIONS,
+        predicate: (row, val) => {
+          const inv = workspace.inventoryItems.find((i) => i.id === row.inventory_item_id);
+          return normalizeLanguage(inv?.language ?? 'EN') === val;
+        },
+      },
+    ];
+
+    return (
+      <div className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white px-5 py-4 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
+          <div className="flex flex-wrap items-center gap-3">
+            <div
+              role="tablist"
+              aria-label="Listings view"
+              className="relative grid grid-cols-2 rounded-full bg-slate-100 p-1"
+            >
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute top-1 bottom-1 left-1 w-[calc((100%-0.5rem)/2)] rounded-full bg-white shadow-xs motion-safe:transition-transform motion-safe:duration-200"
+                style={{transform: `translateX(${listingsTab === 'active' ? 0 : 100}%)`}}
+              />
+              <button
+                type="button"
+                role="tab"
+                aria-selected={listingsTab === 'active'}
+                onClick={() => setListingsTab('active')}
+                className={`relative z-10 min-h-[38px] sm:min-h-[34px] px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap motion-safe:transition-colors ${
+                  listingsTab === 'active'
+                    ? 'text-slate-900'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Active Listings ({workspace.marketplaceListings.length})
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={listingsTab === 'templates'}
+                onClick={() => setListingsTab('templates')}
+                className={`relative z-10 min-h-[38px] sm:min-h-[34px] px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap motion-safe:transition-colors ${
+                  listingsTab === 'templates'
+                    ? 'text-slate-900'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Templates ({workspace.listingTemplates.length})
+              </button>
+            </div>
+            <p className="text-xs text-slate-500 hidden md:block">
+              Editing a price here sets Price Locked so automated rules never overwrite your hand-picked price.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {listingsTab === 'active' && (
+              <>
+                {onOpenPublicBinder && (
+                  <button
+                    type="button"
+                    onClick={onOpenPublicBinder}
+                    className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap motion-safe:transition-colors"
+                  >
+                    <Share2 className="h-3.5 w-3.5" />
+                    <span>Share Trade Binder</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setCreateListingOpen(true)}
+                  disabled={workspace.inventoryItems.every((i) => i.quantity <= 0)}
+                  className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 whitespace-nowrap motion-safe:transition-colors"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>Create Listing</span>
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+
+        {listingsTab === 'templates' ? (
+          <ListingTemplatesTab
+            orgId={workspace.organization.id}
+            templates={workspace.listingTemplates}
+            inventoryItems={workspace.inventoryItems}
+            feeConfigs={workspace.platformFeeConfigs}
+            onSaveTemplate={onSaveTemplate}
+            onDeleteTemplate={onDeleteTemplate}
+            onSetDefaultTemplate={onSetDefaultTemplate}
+          />
+        ) : (
+          <DataTable
+            rows={workspace.marketplaceListings}
+            rowKey={(l) => l.id}
+            columns={listingColumns}
+            storageKey="deckledger_listings_table_v1"
+            onDensityChange={setListingDensity}
+            filters={listingFilters}
+            searchPlaceholder="Search listings by card name, listing ID, or channel..."
+            searchAccessor={(lst) => {
+              const inv = workspace.inventoryItems.find((i) => i.id === lst.inventory_item_id);
+              return `${lst.rendered_title ?? ''} ${inv?.title ?? ''} ${inv?.sku ?? ''} ${lst.external_listing_id ?? ''} ${PLATFORM_NAMES[lst.platform]}`;
+            }}
+            defaultSort={{columnId: 'price', direction: 'desc'}}
+            emptyTitle="No live listings yet"
+            emptyDescription="Click Create Listing to publish in-stock singles to eBay, Shopify, Wix, or Square."
+          />
+        )}
+
+        <CardImageLightboxModal
+          target={lightboxTarget}
+          onClose={() => setLightboxTarget(null)}
+        />
+
+        <CreateListingModal
+          open={createListingOpen}
+          inventoryItems={workspace.inventoryItems}
+          connections={workspace.marketplaceConnections}
+          templates={workspace.listingTemplates}
+          feeConfigs={workspace.platformFeeConfigs}
+          currencyContext={currencyCtx}
+          onClose={() => setCreateListingOpen(false)}
+          onSubmit={onCreateMultiChannelListings}
+        />
+      </div>
+    );
+  }
+
+  if (view === 'orders') {
+    return (
+      <OrdersPickListView
+        workspace={workspace}
+        initialStatusFilter={initialOrderStatusFilter}
+        onStatusFilterConsumed={onOrderStatusFilterConsumed}
+        onSimulateOrder={onSimulateOrder}
+        onUpdateOrderStatus={onUpdateOrderStatus}
+      />
+    );
+  }
+
+  if (view === 'price_rules') {
+    return (
+      <PriceRulesView
+        workspace={workspace}
+        categories={categories}
+        onUpdateFeeConfig={onUpdateFeeConfig}
+        onSaveRepricingRule={onSaveRepricingRule}
+        onDeleteRepricingRule={onDeleteRepricingRule}
+        onRunRepricing={onRunRepricing}
+        onApproveProposal={onApproveProposal}
+        onRejectProposal={onRejectProposal}
+        onClearManualOverride={onClearManualOverride}
+      />
+    );
+  }
+
+  // Marketplaces View
+  const failedSyncJobs = workspace.syncQueue.filter((q) => q.status === 'dead_letter');
+
+  const syncColumns: DataTableColumn<MarketplaceSyncQueueItem>[] = [
+    {
+      id: 'channel',
+      header: 'Channel & Update',
+      accessor: (j) => `${PLATFORM_NAMES[j.platform]} ${OPERATION_LABELS[j.operation]}`,
+      sortable: true,
+      render: (j) => {
+        const plainError = humanizeSyncError(j.platform, j.last_error);
+        return (
+          <div>
+            <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+              <MarketplaceBrandIcon platform={j.platform} className="h-4 w-4 shrink-0" />
+              <span>
+                {PLATFORM_NAMES[j.platform]} · {OPERATION_LABELS[j.operation]}
+              </span>
+            </div>
+            <div className="text-xs text-slate-500 mt-0.5 tabular-nums">
+              <span>Item Ref: {String(j.payload?.sku ?? 'N/A')}</span>
+              {plainError && (
+                <span className="text-red-700">
+                  {' '}
+                  · {plainError}
+                  {j.last_error && (
+                    <span
+                      title={j.last_error}
+                      className="ml-1.5 inline-block cursor-help underline decoration-dotted text-slate-500"
+                    >
+                      Details
+                    </span>
+                  )}
+                </span>
+              )}
+            </div>
+          </div>
+        );
+      },
+    },
+    {
+      id: 'status',
+      header: 'Status',
+      accessor: (j) => SYNC_STATUS_LABELS[j.status],
+      sortable: true,
+      render: (j) => {
+        const isFailed = j.status === 'dead_letter';
+        return (
+          <span
+            className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold whitespace-nowrap ${
+              isFailed
+                ? 'bg-red-50 text-red-700 border border-red-200'
+                : j.status === 'succeeded'
+                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                  : 'bg-amber-50 text-amber-800 border border-amber-200'
+            }`}
+          >
+            {SYNC_STATUS_LABELS[j.status]}
+          </span>
+        );
+      },
+    },
+    {
+      id: 'attempts',
+      header: 'Attempts',
+      accessor: (j) => j.attempts,
+      sortable: true,
+      align: 'right',
+      render: (j) => (
+        <span className="tabular-nums text-xs text-slate-600 whitespace-nowrap">
+          {j.attempts} / {j.max_attempts}
+        </span>
+      ),
+    },
+    {
+      id: 'action',
+      header: 'Action',
+      align: 'right',
+      render: (j) => {
+        const canRetry = j.status === 'dead_letter' || j.status === 'retrying';
+        if (!canRetry) {
+          return <span className="text-xs text-slate-400">—</span>;
+        }
+        return (
+          <button
+            type="button"
+            disabled={retryingJobId === j.id}
+            onClick={() => {
+              setRetryingJobId(j.id);
+              void onRetrySyncJob(j.id)
+                .then(() => {
+                  showToast(
+                    `Queued a fresh sync retry for ${PLATFORM_NAMES[j.platform]}.`,
+                    'success',
+                  );
+                })
+                .finally(() => setRetryingJobId(null));
+            }}
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap motion-safe:transition-colors"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            <span>{retryingJobId === j.id ? 'Retrying...' : 'Retry Sync'}</span>
+          </button>
+        );
+      },
+    },
+  ];
+
+  const syncFilters: DataTableFilterDef<MarketplaceSyncQueueItem>[] = [
+    {
+      id: 'platform',
+      label: 'Channel',
+      options: [
+        {value: 'ebay', label: 'eBay'},
+        {value: 'shopify', label: 'Shopify'},
+        {value: 'wix', label: 'Wix'},
+        {value: 'square', label: 'Square'},
+      ],
+      predicate: (row, val) => row.platform === val,
+    },
+    {
+      id: 'status',
+      label: 'Status',
+      options: [
+        {value: 'dead_letter', label: 'Needs Attention (Retry Failed)'},
+        {value: 'retrying', label: 'Retrying'},
+        {value: 'queued', label: 'Waiting'},
+        {value: 'succeeded', label: 'Synced'},
+      ],
+      predicate: (row, val) => row.status === val,
+    },
+  ];
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white px-5 py-4 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
+        <div>
+          <h2 className="text-sm font-semibold text-slate-900">
+            Sales Channels &amp; Secure Connections
+          </h2>
+          <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
+            Connect your eBay, Shopify, Wix, and Square storefronts with a Secure Connection. Channels without live keys run safely in Practice Mode.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={onOpenTemplatesFromMarketplaces}
+            className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap motion-safe:transition-colors"
+          >
+            <ExternalLink className="h-3.5 w-3.5" />
+            <span>Listing Templates</span>
+          </button>
+          <button
+            type="button"
+            disabled={verifying}
+            onClick={() => void handleVerifyAll()}
+            className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 whitespace-nowrap motion-safe:transition-colors"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${verifying ? 'animate-spin' : ''}`} />
+            <span>{verifying ? 'Checking...' : 'Check Connections'}</span>
+          </button>
+        </div>
+      </div>
+
+      {failedSyncJobs.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-red-200 bg-red-50 px-5 py-3.5">
+          <div className="flex items-center gap-2.5 text-xs text-red-900 leading-relaxed">
+            <ShieldAlert className="h-4 w-4 text-red-600 shrink-0" />
+            <span>
+              <strong className="font-semibold">
+                {failedSyncJobs.length} channel sync update(s) need attention
+              </strong>{' '}
+              after 5 automatic retry attempts. Click Retry Sync to send the stock update again.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              if (failedSyncJobs[0]) {
+                setRetryingJobId(failedSyncJobs[0].id);
+                void onRetrySyncJob(failedSyncJobs[0].id)
+                  .then(() => {
+                    showToast('Queued sync retry for failed channel update.', 'success');
+                  })
+                  .finally(() => setRetryingJobId(null));
+              }
+            }}
+            className="inline-flex min-h-[36px] items-center gap-1 rounded-xl bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 whitespace-nowrap"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            <span>Retry Sync</span>
+          </button>
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-stretch">
+        {workspace.marketplaceConnections.map((conn) => {
+          const connected = conn.status === 'connected';
+          const health = healthByPlatform[conn.platform];
+          const badge =
+            health?.badge ??
+            (conn.mode === 'live' ? 'Live Connected' : 'Simulated');
+
+          return (
+            <div
+              key={conn.id}
+              className="flex flex-col h-full rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]"
+            >
+              <div className="flex-1">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-slate-50">
+                      <MarketplaceBrandIcon platform={conn.platform} className="h-5 w-5" />
+                    </span>
+                    <h3 className="text-base font-semibold text-slate-900">
+                      {PLATFORM_NAMES[conn.platform]}
+                    </h3>
+                    <span
+                      className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold whitespace-nowrap ${badgeClass(badge)}`}
+                    >
+                      {badge === 'Simulated' ? 'Practice Mode' : badge}
+                    </span>
+                  </div>
+                  <span
+                    className={`inline-flex items-center gap-1 text-xs font-semibold ${
+                      connected ? 'text-emerald-700' : 'text-slate-500'
+                    }`}
+                  >
+                    {connected && <CheckCircle2 className="h-3.5 w-3.5" />}
+                    {connected ? 'Enabled' : 'Paused'}
+                  </span>
+                </div>
+
+                <div className="mt-3 text-xs text-slate-600">
+                  <span>Store Account: {conn.account_label}</span>
+                  <span className="mx-1.5" aria-hidden="true">·</span>
+                  <span>{conn.mode === 'live' ? 'Live Sync' : 'Practice Mode'}</span>
+                </div>
+
+                {health?.message && (
+                  <p className="mt-1.5 text-xs text-slate-500 leading-relaxed">{health.message}</p>
+                )}
+
+                {conn.platform === 'shopify' && (
+                  <div className="mt-3">
+                    <input
+                      type="text"
+                      value={shopifyDomainInput}
+                      onChange={(e) => setShopifyDomainInput(e.target.value)}
+                      placeholder="your-store.myshopify.com (for live connection)"
+                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-700 focus:border-emerald-600 focus:outline-none"
+                    />
+                  </div>
+                )}
+              </div>
+
+              <div className="mt-auto pt-4">
+                <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleVerifyAll(conn.platform)}
+                    className="inline-flex min-h-[38px] items-center rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap motion-safe:transition-colors"
+                  >
+                    Check Status
+                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void onConnectOAuth(
+                          conn.platform,
+                          conn.platform === 'shopify' ? shopifyDomainInput.trim() : undefined,
+                        )
+                      }
+                      className="inline-flex min-h-[38px] items-center rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/40 hover:text-emerald-800 whitespace-nowrap motion-safe:transition-colors"
+                    >
+                      Secure Connect
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void onToggleConnection(conn).then(() => {
+                          showToast(
+                            `${PLATFORM_NAMES[conn.platform]} ${connected ? 'paused' : 'enabled'}.`,
+                            'success',
+                          );
+                        });
+                      }}
+                      className={`inline-flex min-h-[38px] items-center rounded-xl px-3.5 py-1.5 text-xs font-semibold motion-safe:transition-colors whitespace-nowrap ${
+                        connected
+                          ? 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                          : 'bg-emerald-600 text-white hover:bg-emerald-700'
+                      }`}
+                    >
+                      {connected ? 'Pause Channel' : 'Enable Channel'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Channel Sync Queue */}
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900">
+              Channel Sync Queue ({workspace.syncQueue.length})
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Automatic stock updates across your storefronts with smart retries if a channel is busy.
+            </p>
+          </div>
+          {failedSyncJobs.length > 0 && (
+            <span className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-red-50 px-2.5 py-1 text-xs font-semibold text-red-700 whitespace-nowrap">
+              <AlertTriangle className="h-3.5 w-3.5" />
+              <span>{failedSyncJobs.length} Needs Attention</span>
+            </span>
+          )}
+        </div>
+
+        <DataTable
+          rows={workspace.syncQueue}
+          rowKey={(j) => j.id}
+          columns={syncColumns}
+          filters={syncFilters}
+          searchPlaceholder="Filter sync queue by channel, card ref, or error..."
+          searchAccessor={(j) =>
+            `${PLATFORM_NAMES[j.platform]} ${OPERATION_LABELS[j.operation]} ${String(j.payload?.sku ?? '')} ${j.last_error ?? ''} ${SYNC_STATUS_LABELS[j.status]}`
+          }
+          emptyTitle="All channels in sync"
+          emptyDescription="Every quantity and price update across your connected storefronts is up to date."
+        />
+      </div>
+    </div>
+  );
+}

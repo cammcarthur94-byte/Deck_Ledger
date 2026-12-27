@@ -1,0 +1,153 @@
+import type {MarketplaceAdapter} from '@/src/lib/marketplaces/types';
+import type {
+  MarketplaceConnectionSafe,
+  MarketplaceListing,
+  MarketplaceSyncQueueItem,
+} from '@/src/types/domain';
+
+export const BACKOFF_MINUTES = [1, 5, 15, 60, 240] as const;
+
+export interface SyncRetryTransition {
+  status: 'retrying' | 'dead_letter';
+  attempts: number;
+  nextAttemptAt: string;
+  lastError: string;
+}
+
+export function computeNextSyncRetry(
+  currentAttempts: number,
+  maxAttempts = 5,
+  errorMessage: string,
+  now: Date = new Date(),
+): SyncRetryTransition {
+  const nextAttempts = currentAttempts + 1;
+  if (nextAttempts >= maxAttempts) {
+    return {
+      status: 'dead_letter',
+      attempts: nextAttempts,
+      nextAttemptAt: now.toISOString(),
+      lastError: errorMessage,
+    };
+  }
+  const delayMinutes = BACKOFF_MINUTES[Math.min(nextAttempts - 1, BACKOFF_MINUTES.length - 1)];
+  const nextTime = new Date(now.getTime() + delayMinutes * 60 * 1000);
+  return {
+    status: 'retrying',
+    attempts: nextAttempts,
+    nextAttemptAt: nextTime.toISOString(),
+    lastError: `${errorMessage} (retry #${nextAttempts} in ${delayMinutes}m)`,
+  };
+}
+
+export async function processSyncQueueItem(
+  job: MarketplaceSyncQueueItem,
+  adapter: MarketplaceAdapter,
+  now: Date = new Date(),
+): Promise<MarketplaceSyncQueueItem> {
+  const nowIso = now.toISOString();
+  try {
+    const sku = String(job.payload.sku ?? '');
+    const externalListingId = job.payload.externalListingId
+      ? String(job.payload.externalListingId)
+      : undefined;
+
+    if (job.operation === 'publish_listing') {
+      await adapter.createListing({
+        listingId: job.listing_id ?? undefined,
+        inventoryItemId: String(job.payload.inventoryItemId ?? ''),
+        sku,
+        title: String(job.payload.title ?? sku),
+        description: String(job.payload.description ?? ''),
+        price: Number(job.payload.price ?? 0),
+        quantity: Number(job.payload.quantity ?? 0),
+        condition: String(job.payload.condition ?? 'NM'),
+        tags: Array.isArray(job.payload.tags) ? (job.payload.tags as string[]) : undefined,
+        categoryConfig: (job.payload.categoryConfig as Record<string, unknown>) ?? undefined,
+        shippingConfig: (job.payload.shippingConfig as Record<string, unknown>) ?? undefined,
+        platformAttributes: (job.payload.platformAttributes as Record<string, unknown>) ?? undefined,
+      });
+    } else if (job.operation === 'update_price') {
+      await adapter.updatePrice({
+        externalListingId: externalListingId || sku,
+        sku,
+        price: Number(job.payload.price ?? 0),
+      });
+    } else if (job.operation === 'end_listing') {
+      await adapter.endListing({
+        externalListingId: externalListingId || sku,
+        sku,
+      });
+    } else {
+      await adapter.syncQuantity({
+        externalListingId: externalListingId ?? null,
+        sku,
+        quantity: Number(job.payload.targetQuantity ?? job.payload.quantity ?? 0),
+      });
+    }
+
+    return {
+      ...job,
+      status: 'succeeded',
+      attempts: job.attempts + 1,
+      last_error: null,
+      updated_at: nowIso,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Marketplace sync failed';
+    const transition = computeNextSyncRetry(job.attempts, job.max_attempts || 5, msg, now);
+    return {
+      ...job,
+      status: transition.status,
+      attempts: transition.attempts,
+      next_attempt_at: transition.nextAttemptAt,
+      last_error: transition.lastError,
+      updated_at: nowIso,
+    };
+  }
+}
+
+export function buildCrossChannelSyncJobs(params: {
+  orgId: string;
+  inventoryItemId: string;
+  sku: string;
+  newQuantity: number;
+  connections: MarketplaceConnectionSafe[];
+  listings: MarketplaceListing[];
+  excludePlatform?: string;
+}): MarketplaceSyncQueueItem[] {
+  const now = new Date().toISOString();
+  const connectedPlatforms = new Set(
+    params.connections
+      .filter((c) => c.status === 'connected')
+      .map((c) => c.platform),
+  );
+
+  return params.listings
+    .filter(
+      (lst) =>
+        lst.inventory_item_id === params.inventoryItemId &&
+        lst.platform !== params.excludePlatform &&
+        connectedPlatforms.has(lst.platform),
+    )
+    .map((lst) => ({
+      id: crypto.randomUUID(),
+      org_id: params.orgId,
+      connection_id: lst.connection_id,
+      listing_id: lst.id,
+      platform: lst.platform,
+      operation: params.newQuantity <= 0 ? 'end_listing' : 'sync_quantity',
+      payload: {
+        inventoryItemId: params.inventoryItemId,
+        sku: params.sku,
+        externalListingId: lst.external_listing_id,
+        targetQuantity: Math.max(0, params.newQuantity),
+      },
+      status: 'queued',
+      attempts: 0,
+      max_attempts: 5,
+      next_attempt_at: now,
+      last_error: null,
+      created_at: now,
+      updated_at: now,
+    }));
+}

@@ -1,0 +1,6 @@
+{
+  "summary":  "Unified Stage 5 & Stage 6 implementation plan covering per-marketplace Listing Templates, encrypted marketplace adapters with Shopify GraphQL and raw-body HMAC webhooks, durable backoff sync queue, guardrailed Price Rules with manual_price_override, Order Management Pick List Generator, 5-tab Recharts Analytics, and README documentation.",
+  "updatedAt":  "2026-12-26T14:29:44.877034959Z",
+  "requestFeedback":  true,
+  "userFacing":  true
+}

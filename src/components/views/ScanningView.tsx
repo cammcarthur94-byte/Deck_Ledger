@@ -1,0 +1,2846 @@
+import {
+  AlertTriangle,
+  ArrowLeft,
+  Camera,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  History,
+  Keyboard,
+  LayoutGrid,
+  Lock,
+  MonitorUp,
+  Plus,
+  QrCode,
+  ScanLine,
+  Smartphone,
+  Table2,
+  Trash2,
+  TrendingUp,
+  Upload,
+  X,
+} from 'lucide-react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type DragEvent,
+} from 'react';
+import {createPortal} from 'react-dom';
+import {ScanQuotaBanner} from '@/src/components/billing/ScanQuotaBanner';
+import {DesktopPairingModal} from '@/src/components/scanning/DesktopPairingModal';
+import {ShortcutSheetModal} from '@/src/components/ShortcutSheetModal';
+import {
+  CardImageLightboxModal,
+  CardThumbnailCell,
+  MarketPriceCell,
+  type LightboxImageTarget,
+} from '@/src/components/ui/CardTableCells';
+import {CommitNumberInput} from '@/src/components/ui/CommitNumberInput';
+import {
+  DataTable,
+  type DataTableColumn,
+  type DataTableFilterDef,
+  type TableDensity,
+} from '@/src/components/ui/DataTable';
+import {PortalSelect, type PortalSelectOption} from '@/src/components/ui/PortalSelect';
+import {InlineSavedCheck, useToast} from '@/src/components/ui/ToastProvider';
+import {SingleCardReviewView} from '@/src/components/views/SingleCardReviewView';
+import {SorterBridgePanel} from '@/src/components/views/SorterBridgePanel';
+import {
+  isTypingTarget,
+  stepRowIndex,
+  useHotkeysEnabled,
+  useRowFlash,
+} from '@/src/hooks/useHotkeys';
+import {
+  createDefaultOrgBilling,
+  getBillingUsageSummary,
+  toBillingPlanId,
+} from '@/src/lib/billing/plans';
+import {type MobilePairingSessionRecord} from '@/src/lib/scanning/pairing';
+import {formatMoney, getOrgCurrencyContext} from '@/src/lib/currency';
+import type {
+  CandidatePrinting,
+  GeminiCardScanResult,
+  ScanApiResponse,
+  ScanEscalationReason,
+  ScanMeta,
+} from '@/src/lib/scanning/classification';
+import {
+  safePrepareScanImages,
+  type CroppedImagePayload,
+  type CropRegionKey,
+} from '@/src/lib/scanning/cropRegions';
+import {
+  FINISH_LABELS,
+  NORMALIZED_FINISH_OPTIONS,
+  type NormalizedFinish,
+} from '@/src/lib/scanning/foil-detection';
+import {
+  CARD_LANGUAGE_OPTIONS,
+  isLanguageUncertain,
+  normalizeLanguage,
+} from '@/src/lib/scanning/language';
+import {
+  MANUAL_REVIEW_CHUTE_CODE,
+  resolveBinChuteCode,
+  type SorterScanHardwareResponse,
+} from '@/src/lib/sorter/bridge';
+import {getRuntimeMode, getSupabaseClient} from '@/src/lib/supabaseClient';
+import {getOpenSessions} from '@/src/lib/scanning/sessions';
+import type {
+  ScanItem,
+  ScanSession,
+  ScanSessionCloseReason,
+  SorterDevice,
+  TenantWorkspace,
+} from '@/src/types/domain';
+
+export interface ScanQueueItem {
+  id: string;
+  scanItemId?: string;
+  sessionId?: string;
+  fileName: string;
+  selected: boolean;
+  cropsSent: CropRegionKey[];
+  cropPreviews: CroppedImagePayload[];
+  result: GeminiCardScanResult;
+  scanMeta?: ScanMeta;
+  destinationLocationId?: string | null;
+  sorterBinCode?: string;
+  sorterBinName?: string;
+}
+
+const ESCALATION_REASON_LABELS: Record<ScanEscalationReason, string> = {
+  low_confidence: 'Low confidence',
+  poor_image_quality: 'Glare or blur',
+  crossover_or_unknown_game: 'Special frame / game check',
+  catalog_mismatch: 'Catalog check',
+  finish_ambiguous: 'Foil / finish check',
+  language_uncertain: 'Language check',
+};
+
+const EDITABLE_COLS = [
+  'name',
+  'game',
+  'set',
+  'rarity',
+  'finish',
+  'language',
+  'year',
+] as const;
+type EditableColId = (typeof EDITABLE_COLS)[number];
+
+const DEFAULT_RARITIES = [
+  'Common',
+  'Uncommon',
+  'Rare',
+  'Holo Rare',
+  'Ultra Rare',
+  'Secret Rare',
+  'SIR',
+  'Mythic',
+  'Alt Art',
+  'Enchanted',
+  'Promo',
+];
+
+interface FinishPickerProps {
+  value: NormalizedFinish;
+  allowedFinishes: NormalizedFinish[];
+  autoLocked: boolean;
+  needsFinishReview: boolean;
+  onSelect: (finish: NormalizedFinish) => void;
+  usePortal?: boolean;
+  openSignal?: number;
+}
+
+export function FinishPicker({
+  value,
+  allowedFinishes,
+  autoLocked,
+  needsFinishReview,
+  onSelect,
+  usePortal = false,
+  openSignal,
+}: FinishPickerProps) {
+  const [open, setOpen] = useState(false);
+  const [coords, setCoords] = useState({top: 0, left: 0, width: 192, placeAbove: false});
+  const containerRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (openSignal && openSignal > 0) {
+      setOpen(true);
+    }
+  }, [openSignal]);
+
+  useEffect(() => {
+    if (!open || !usePortal || !triggerRef.current) {
+      return;
+    }
+    const update = () => {
+      if (!triggerRef.current) {
+        return;
+      }
+      const rect = triggerRef.current.getBoundingClientRect();
+      const placeAbove = window.innerHeight - rect.bottom < 220 && rect.top > 220;
+      setCoords({
+        top: placeAbove ? rect.top - 6 : rect.bottom + 6,
+        left: Math.min(Math.max(8, rect.left), Math.max(8, window.innerWidth - 208)),
+        width: Math.max(rect.width, 192),
+        placeAbove,
+      });
+    };
+    update();
+    window.addEventListener('scroll', update, true);
+    window.addEventListener('resize', update);
+    return () => {
+      window.removeEventListener('scroll', update, true);
+      window.removeEventListener('resize', update);
+    };
+  }, [open, usePortal]);
+
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    const handleDocClick = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (
+        containerRef.current?.contains(target) ||
+        menuRef.current?.contains(target)
+      ) {
+        return;
+      }
+      setOpen(false);
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleDocClick);
+    window.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handleDocClick);
+      window.removeEventListener('keydown', handleKey);
+    };
+  }, [open]);
+
+  const menuContent = (
+    <div
+      ref={menuRef}
+      role="listbox"
+      aria-label="Select card finish"
+      style={
+        usePortal
+          ? {
+              position: 'fixed',
+              top: coords.top,
+              left: coords.left,
+              minWidth: coords.width,
+              transform: coords.placeAbove ? 'translateY(-100%)' : undefined,
+            }
+          : undefined
+      }
+      className={`${
+        usePortal ? 'z-50' : 'absolute left-0 z-30 mt-1 w-48'
+      } animate-modal-in max-h-64 overflow-y-auto rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl`}
+    >
+      {NORMALIZED_FINISH_OPTIONS.map((option) => {
+        const isAllowed = allowedFinishes.includes(option);
+        const isCurrent = value === option;
+        return (
+          <button
+            key={option}
+            type="button"
+            role="option"
+            aria-selected={isCurrent}
+            onClick={(e) => {
+              e.stopPropagation();
+              onSelect(option);
+              setOpen(false);
+            }}
+            className={`w-full flex min-h-[34px] items-center justify-between rounded-xl px-2.5 py-1.5 text-xs text-left hover:bg-slate-50 ${
+              isCurrent
+                ? 'font-semibold text-emerald-800 bg-emerald-50/70'
+                : 'text-slate-700'
+            } ${!isAllowed && option !== 'unknown' ? 'opacity-60' : ''}`}
+          >
+            <span className="flex items-center gap-2">
+              {option === 'unknown' && (
+                <span className="h-2 w-2 rounded-full bg-amber-500 shrink-0" />
+              )}
+              <span>{FINISH_LABELS[option]}</span>
+            </span>
+            {isCurrent && <Check className="h-3.5 w-3.5 text-emerald-600" />}
+          </button>
+        );
+      })}
+    </div>
+  );
+
+  return (
+    <div ref={containerRef} className="relative">
+      <button
+        ref={triggerRef}
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          setOpen((prev) => !prev);
+        }}
+        className={`w-full flex items-center justify-between gap-2 rounded-xl border px-2.5 py-1.5 text-xs font-medium text-left motion-safe:transition-colors ${
+          needsFinishReview || value === 'unknown'
+            ? 'border-amber-300 bg-amber-50 text-amber-900'
+            : 'border-slate-200 bg-white text-slate-900 hover:border-slate-300'
+        }`}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+      >
+        <span className="flex items-center gap-1.5 whitespace-nowrap">
+          {(needsFinishReview || value === 'unknown') && (
+            <span className="h-2 w-2 rounded-full bg-amber-500 shrink-0" />
+          )}
+          <span>{FINISH_LABELS[value]}</span>
+        </span>
+        <span className="flex items-center gap-1 shrink-0">
+          {autoLocked && <Lock className="h-3 w-3 text-slate-400" />}
+          <ChevronDown
+            className={`h-3.5 w-3.5 text-slate-400 motion-safe:transition-transform motion-safe:duration-150 ${
+              open ? 'rotate-180' : ''
+            }`}
+          />
+        </span>
+      </button>
+
+      {needsFinishReview && !usePortal && (
+        <div className="mt-1 text-[11px] font-semibold text-amber-700">Needs review</div>
+      )}
+
+      {open &&
+        (usePortal && typeof document !== 'undefined'
+          ? createPortal(menuContent, document.body)
+          : menuContent)}
+    </div>
+  );
+}
+
+function scanItemToQueueItem(item: ScanItem): ScanQueueItem {
+  const raw = (item.raw_ai_payload ?? {}) as Record<string, unknown>;
+  const finishRaw =
+    typeof raw.finish === 'string' &&
+    NORMALIZED_FINISH_OPTIONS.includes(raw.finish as NormalizedFinish)
+      ? (raw.finish as NormalizedFinish)
+      : 'normal';
+  const allowedRaw = Array.isArray(raw.allowedFinishes)
+    ? (raw.allowedFinishes.filter((f): f is NormalizedFinish =>
+        NORMALIZED_FINISH_OPTIONS.includes(f as NormalizedFinish),
+      ) as NormalizedFinish[])
+    : (['normal', 'holo', 'reverse_holo'] as NormalizedFinish[]);
+  const confVal = Number(item.confidence ?? 0);
+  const confUnit = confVal > 1 ? confVal / 100 : confVal;
+  const imageUrl = item.image_url;
+
+  return {
+    id: item.id,
+    scanItemId: item.id,
+    sessionId: item.session_id,
+    fileName: `${item.title}.jpg`,
+    selected: item.status !== 'committed',
+    cropsSent: ['full'],
+    cropPreviews: imageUrl
+      ? [
+          {
+            region: 'full',
+            label: 'Card Photo',
+            mimeType: 'image/jpeg',
+            base64Data: '',
+            dataUrl: imageUrl,
+            width: 300,
+            height: 420,
+            byteLength: 0,
+          },
+        ]
+      : [],
+    destinationLocationId:
+      typeof raw.destinationLocationId === 'string' ? raw.destinationLocationId : null,
+    sorterBinCode: typeof raw.sorter_bin_code === 'string' ? raw.sorter_bin_code : undefined,
+    sorterBinName: typeof raw.sorter_bin_name === 'string' ? raw.sorter_bin_name : undefined,
+    result: {
+      game: item.category,
+      cardName: item.title,
+      setName: item.set_name || null,
+      setCode: typeof raw.setCode === 'string' ? raw.setCode : null,
+      collectorNumber: item.card_number || null,
+      rarity: typeof raw.rarity === 'string' ? raw.rarity : null,
+      year: typeof raw.year === 'number' ? raw.year : null,
+      language: normalizeLanguage(typeof raw.language === 'string' ? raw.language : 'EN'),
+      languageConfidence:
+        typeof raw.languageConfidence === 'number' ? raw.languageConfidence : undefined,
+      finish: finishRaw,
+      allowedFinishes: allowedRaw,
+      autoLocked: false,
+      needsFinishReview: item.status === 'manual_review' || finishRaw === 'unknown',
+      conditionEstimate: item.condition || 'NM',
+      marketPrice: item.estimated_price > 0 ? item.estimated_price : null,
+      confidence: confUnit,
+      imageQuality: 'good',
+      identifiersRead: {
+        setSymbolDescription: null,
+        setCodeLocation: null,
+        rarityIndicatorDescription: null,
+        copyrightLine: null,
+        foilCueDescription: null,
+      },
+      candidatePrintings: Array.isArray(raw.candidatePrintings)
+        ? (raw.candidatePrintings as CandidatePrinting[])
+        : undefined,
+      diagnosticReason:
+        typeof item.diagnostic_reason === 'string' && item.diagnostic_reason
+          ? item.diagnostic_reason
+          : typeof raw.diagnosticReason === 'string'
+            ? raw.diagnosticReason
+            : typeof raw.sorter_reason === 'string'
+              ? raw.sorter_reason
+              : 'Saved in scan session.',
+    },
+  };
+}
+
+interface ScanningViewProps {
+  workspace: TenantWorkspace;
+  categories: string[];
+  initialSessionId?: string | null;
+  initialNeedsReviewFilter?: boolean;
+  onSessionIdChange?: (sessionId: string | null) => void;
+  onCreateSession?: (payload: {
+    name: string;
+    method: 'computer' | 'mobile';
+  }) => Promise<ScanSession>;
+  onUpdateSession?: (session: ScanSession) => Promise<void>;
+  onDeleteSession?: (sessionId: string) => Promise<void>;
+  onCloseSession?: (sessionId: string, reason: ScanSessionCloseReason) => Promise<void>;
+  onReopenSession?: (sessionId: string) => Promise<void>;
+  onViewHistory?: () => void;
+  onSaveScanItems?: (items: ScanItem[]) => Promise<void>;
+  onDeleteScanItem?: (scanItemId: string) => Promise<void>;
+  onCommitScanQueue: (items: ScanQueueItem[]) => Promise<void>;
+  onCreateSorterDevice: (device: SorterDevice) => Promise<void>;
+  onToggleSorterDevice: (device: SorterDevice) => Promise<void>;
+  onDeleteSorterDevice: (deviceId: string) => Promise<void>;
+  onStageHardwareScan: (
+    item: ScanQueueItem,
+    hardware: SorterScanHardwareResponse,
+  ) => Promise<void>;
+  onOpenPricing?: () => void;
+  onBuyScanPack?: () => Promise<void>;
+}
+
+const CLIENT_SCAN_CONCURRENCY = 1;
+const SCAN_UPLOAD_TIMEOUT_MS = 45_000;
+
+export function ScanningView({
+  workspace,
+  categories,
+  initialSessionId = null,
+  initialNeedsReviewFilter = false,
+  onSessionIdChange,
+  onCreateSession,
+  onUpdateSession,
+  onDeleteSession,
+  onCloseSession,
+  onReopenSession,
+  onViewHistory,
+  onSaveScanItems,
+  onDeleteScanItem,
+  onCommitScanQueue,
+  onCreateSorterDevice,
+  onToggleSorterDevice,
+  onDeleteSorterDevice,
+  onStageHardwareScan,
+  onOpenPricing,
+  onBuyScanPack,
+}: ScanningViewProps) {
+  const {pushToast} = useToast();
+  const runtimeMode = getRuntimeMode();
+  const [hotkeysEnabled] = useHotkeysEnabled();
+  const [shortcutSheetOpen, setShortcutSheetOpen] = useState(false);
+
+  // Session Hub vs Active Session state
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(initialSessionId);
+  const [newSessionExpanded, setNewSessionExpanded] = useState(true);
+  const [resumeExpanded, setResumeExpanded] = useState(true);
+  const [showSorterPanel, setShowSorterPanel] = useState(false);
+  const [sessionMethodById, setSessionMethodById] = useState<
+    Record<string, 'computer' | 'mobile'>
+  >({});
+  const [pairingModalOpen, setPairingModalOpen] = useState(false);
+  const [pairingSession, setPairingSession] = useState<MobilePairingSessionRecord | null>(null);
+  const [pairingLoading, setPairingLoading] = useState(false);
+  const [realtimeStatus, setRealtimeStatus] = useState<'live' | 'reconnecting'>('reconnecting');
+  const [editingSessionName, setEditingSessionName] = useState('');
+  const [closeModalSession, setCloseModalSession] = useState<{
+    session: ScanSession;
+    unaddedItems: ScanQueueItem[];
+    readyItems: ScanQueueItem[];
+  } | null>(null);
+  const [closingBusy, setClosingBusy] = useState(false);
+
+  // Active Session Workspace state
+  const [viewMode, setViewMode] = useState<'table' | 'card'>('table');
+  const [cardReviewIndex, setCardReviewIndex] = useState(0);
+  const [tableDensity, setTableDensity] = useState<TableDensity>('comfortable');
+  const [defaultDestinationId, setDefaultDestinationId] = useState<string>(
+    workspace.storageLocations[0]?.id ?? '',
+  );
+  const [quickFilter, setQuickFilter] = useState<
+    'all' | 'needs_review' | 'needs_finish' | 'missing_price' | 'ready'
+  >(() => (initialNeedsReviewFilter ? 'needs_review' : 'all'));
+  const [lightboxTarget, setLightboxTarget] = useState<LightboxImageTarget | null>(null);
+  const [dragOver, setDragOver] = useState(false);
+
+  // Queue + Keyboard cell state
+  const [queue, setQueue] = useState<ScanQueueItem[]>([]);
+  const [visibleRowIds, setVisibleRowIds] = useState<string[]>([]);
+  const [activeRowId, setActiveRowId] = useState<string | null>(null);
+  const [activeCol, setActiveCol] = useState<EditableColId>('name');
+  const [editingCell, setEditingCell] = useState<{rowId: string; col: EditableColId} | null>(
+    null,
+  );
+  const [dropdownOpenSignal, setDropdownOpenSignal] = useState<Record<string, number>>({});
+  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+  const [savedRowIds, setSavedRowIds] = useState<Record<string, boolean>>({});
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [scanError, setScanError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [committing, setCommitting] = useState(false);
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const {flashedRowId, triggerRowFlash} = useRowFlash(650);
+  const currency = getOrgCurrencyContext(workspace.organization).baseCurrency;
+
+  useEffect(() => {
+    setActiveSessionId(initialSessionId ?? null);
+  }, [initialSessionId]);
+
+  const activeSession = useMemo(() => {
+    return workspace.scanSessions.find((s) => s.id === activeSessionId) ?? null;
+  }, [workspace.scanSessions, activeSessionId]);
+
+  const activeMethod: 'computer' | 'mobile' = useMemo(() => {
+    if (!activeSession) {
+      return 'computer';
+    }
+    return (
+      sessionMethodById[activeSession.id] ??
+      (activeSession.mobile_token_hash ? 'mobile' : 'computer')
+    );
+  }, [activeSession, sessionMethodById]);
+
+  const openPairingModal = useCallback(
+    async (batchId: string) => {
+      setPairingModalOpen(true);
+      setPairingLoading(true);
+      try {
+        const resp = await fetch('/api/scans/pair', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({
+            orgId: workspace.organization.id,
+            batchId,
+          }),
+        });
+        const data = (await resp.json()) as {
+          session?: MobilePairingSessionRecord;
+          error?: string;
+        };
+        if (!resp.ok || !data.session) {
+          throw new Error(data.error || 'Could not create pairing code');
+        }
+        setPairingSession(data.session);
+      } catch (err) {
+        pushToast({
+          tone: 'error',
+          title: 'Pairing unavailable',
+          description: err instanceof Error ? err.message : 'Could not create pairing code',
+        });
+      } finally {
+        setPairingLoading(false);
+      }
+    },
+    [workspace.organization.id, pushToast],
+  );
+
+  // Hydrate queue from persisted scanItems whenever activeSession changes
+  useEffect(() => {
+    if (!activeSession) {
+      setQueue([]);
+      return;
+    }
+    setEditingSessionName(activeSession.name);
+    if (activeMethod === 'mobile') {
+      void openPairingModal(activeSession.id);
+    }
+    const sessionItems = workspace.scanItems
+      .filter(
+        (s) =>
+          s.session_id === activeSession.id &&
+          s.status !== 'committed' &&
+          s.status !== 'dismissed',
+      )
+      .map(scanItemToQueueItem);
+    setQueue(sessionItems);
+    setCardReviewIndex(0);
+  }, [activeSession?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const openSession = useCallback(
+    (sessionId: string, method?: 'computer' | 'mobile') => {
+      if (method) {
+        setSessionMethodById((prev) => ({...prev, [sessionId]: method}));
+      }
+      setActiveSessionId(sessionId);
+      setShowSorterPanel(false);
+      onSessionIdChange?.(sessionId);
+    },
+    [onSessionIdChange],
+  );
+
+  const exitToHub = useCallback(() => {
+    setActiveSessionId(null);
+    setEditingCell(null);
+    onSessionIdChange?.(null);
+  }, [onSessionIdChange]);
+
+  const persistRowToScanItems = useCallback(
+    (row: ScanQueueItem) => {
+      if (!activeSession || !onSaveScanItems) {
+        return;
+      }
+      const now = new Date().toISOString();
+      const scanItem: ScanItem = {
+        id: row.scanItemId ?? row.id,
+        org_id: workspace.organization.id,
+        session_id: activeSession.id,
+        inventory_item_id: null,
+        assigned_bin_id: null,
+        category: row.result.game,
+        title: row.result.cardName,
+        set_name: row.result.setName ?? '',
+        card_number: row.result.collectorNumber ?? '',
+        condition: row.result.conditionEstimate || 'NM',
+        confidence: row.result.confidence,
+        estimated_price: row.result.marketPrice ?? 0,
+        status:
+          row.result.needsFinishReview || row.result.finish === 'unknown'
+            ? 'manual_review'
+            : 'confirmed',
+        raw_ai_payload: {
+          finish: row.result.finish,
+          allowedFinishes: row.result.allowedFinishes,
+          rarity: row.result.rarity,
+          year: row.result.year,
+          setCode: row.result.setCode,
+          language: row.result.language,
+          languageConfidence: row.result.languageConfidence,
+          destinationLocationId: row.destinationLocationId ?? null,
+          sorter_bin_code: row.sorterBinCode,
+          sorter_bin_name: row.sorterBinName,
+          sorter_reason: row.result.diagnosticReason,
+        },
+        image_url:
+          (
+            row.cropPreviews.find((c) => c.region === 'full') ??
+            row.cropPreviews.find((c) => c.region !== 'composite') ??
+            row.cropPreviews[0]
+          )?.dataUrl ?? null,
+        created_at: now,
+        updated_at: now,
+      };
+      void onSaveScanItems([scanItem]);
+    },
+    [activeSession, onSaveScanItems, workspace.organization.id],
+  );
+
+  const flashRowSaved = useCallback(
+    (rowId: string, label: string) => {
+      triggerRowFlash(rowId);
+      setSavedRowIds((prev) => ({...prev, [rowId]: true}));
+      pushToast({tone: 'success', title: label});
+      window.setTimeout(() => {
+        setSavedRowIds((prev) => {
+          const next = {...prev};
+          delete next[rowId];
+          return next;
+        });
+      }, 1500);
+    },
+    [pushToast, triggerRowFlash],
+  );
+
+  const handleVisibleRowIdsChange = useCallback((ids: string[]) => {
+    setVisibleRowIds((prev) => {
+      if (prev.length === ids.length && prev.every((id, idx) => id === ids[idx])) {
+        return prev;
+      }
+      return ids;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (visibleRowIds.length === 0) {
+      if (activeRowId !== null) {
+        setActiveRowId(null);
+      }
+      return;
+    }
+    if (!activeRowId || !visibleRowIds.includes(activeRowId)) {
+      setActiveRowId(visibleRowIds[0]);
+    }
+  }, [visibleRowIds, activeRowId]);
+
+  // Subscribe to live scan_items INSERT and UPDATE filtered strictly to activeSessionId (batch_id)
+  useEffect(() => {
+    const supabase = getSupabaseClient();
+    if (!activeSessionId) {
+      setRealtimeStatus('reconnecting');
+      return;
+    }
+    if (!supabase) {
+      setRealtimeStatus('live');
+      return;
+    }
+
+    const upsertStaged = (row: Partial<ScanItem> | null) => {
+      if (!row?.id) return;
+      const rowBatchId = row.batch_id ?? row.session_id;
+      if (rowBatchId !== activeSessionId) return;
+      const stagedItem = scanItemToQueueItem(row as ScanItem);
+      setQueue((prev) => {
+        const idx = prev.findIndex(
+          (q) =>
+            q.id === stagedItem.id ||
+            (stagedItem.scanItemId && q.scanItemId === stagedItem.scanItemId),
+        );
+        if (idx >= 0) {
+          const next = [...prev];
+          next[idx] = {...next[idx], ...stagedItem};
+          return next;
+        }
+        return [stagedItem, ...prev];
+      });
+    };
+
+    const channel = supabase
+      .channel(`batch-scan-items-${activeSessionId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'scan_items',
+          filter: `batch_id=eq.${activeSessionId}`,
+        },
+        (payload) => upsertStaged(payload.new as Partial<ScanItem> | null),
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'scan_items',
+          filter: `batch_id=eq.${activeSessionId}`,
+        },
+        (payload) => upsertStaged(payload.new as Partial<ScanItem> | null),
+      )
+      .subscribe((status) => {
+        if (status === 'SUBSCRIBED') {
+          setRealtimeStatus('live');
+        } else {
+          setRealtimeStatus('reconnecting');
+        }
+      });
+
+    return () => {
+      void supabase.removeChannel(channel);
+    };
+  }, [activeSessionId]);
+
+  // 2.5-second polling fallback on desktop while a live scan session is active
+  useEffect(() => {
+    if (!activeSessionId) return;
+    let cancelled = false;
+
+    const mergeQueueItems = (incoming: ScanItem[]) => {
+      if (incoming.length === 0 || cancelled) return;
+      const mapped = incoming.map((r) => scanItemToQueueItem(r));
+      setQueue((prev) => {
+        let changed = false;
+        const next = [...prev];
+        for (const item of mapped) {
+          if (!item?.id) continue;
+          const idx = next.findIndex((q) => q.id === item.id);
+          if (idx >= 0) {
+            if (
+              next[idx].result.cardName !== item.result.cardName ||
+              next[idx].result.confidence !== item.result.confidence ||
+              next[idx].result.diagnosticReason !== item.result.diagnosticReason
+            ) {
+              next[idx] = {...next[idx], ...item};
+              changed = true;
+            }
+          } else {
+            next.unshift(item);
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    };
+
+    const pollDesktop = async () => {
+      try {
+        const res = await fetch(
+          `/api/scans/batch?batchId=${encodeURIComponent(activeSessionId)}`,
+        );
+        if (!res.ok || cancelled) return;
+        const data = (await res.json()) as {items?: ScanItem[]};
+        if (Array.isArray(data.items)) {
+          mergeQueueItems(data.items);
+        }
+      } catch {
+        // Ignore transient polling errors
+      }
+    };
+
+    void pollDesktop();
+    const intervalId = window.setInterval(() => void pollDesktop(), 2500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+    };
+  }, [activeSessionId]);
+
+  const handleStartNewSession = async (method: 'computer' | 'mobile') => {
+    const datePrefix = new Date().toLocaleDateString('en-US', {
+      month: 'short',
+      day: 'numeric',
+    });
+    const defaultName =
+      method === 'mobile' ? `${datePrefix} Mobile Stack` : `${datePrefix} Counter Stack`;
+
+    if (onCreateSession) {
+      const created = await onCreateSession({name: defaultName, method});
+      openSession(created.id, method);
+      if (method === 'computer') {
+        pushToast({
+          tone: 'success',
+          title: 'Scan session started',
+          description: 'Drop card photos or click Upload Photos to begin.',
+        });
+      }
+      return;
+    }
+
+    const fallbackId = crypto.randomUUID();
+    openSession(fallbackId, method);
+  };
+
+  const handleStageFromBridge = async (
+    item: ScanQueueItem,
+    hardware: SorterScanHardwareResponse,
+  ) => {
+    setQueue((prev) => {
+      if (
+        prev.some((q) => q.id === item.id || (item.scanItemId && q.scanItemId === item.scanItemId))
+      ) {
+        return prev;
+      }
+      return [item, ...prev];
+    });
+    await onStageHardwareScan(item, hardware);
+    pushToast({
+      tone: hardware.needsReview ? 'warning' : 'success',
+      title: `Sorted to ${hardware.binCode} (${hardware.binName})`,
+      description: `${item.result.cardName} staged in the review queue.`,
+    });
+  };
+
+  const processSingleFile = async (file: File): Promise<ScanQueueItem> => {
+    setStatusMessage(`Preparing card scan… (${file.name})`);
+    const prepared = await safePrepareScanImages(file);
+    const {fullFrontPreview, compositePreview, includedRegions} = prepared;
+
+    setStatusMessage(`Identifying card details… (${file.name})`);
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), SCAN_UPLOAD_TIMEOUT_MS);
+    let response: Response;
+    try {
+      response = await fetch('/api/scan', {
+        method: 'POST',
+        signal: controller.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': `${activeSession?.id ?? 'default'}:${file.name}:${file.size}:${file.lastModified}`,
+        },
+        body: JSON.stringify({
+          orgId: workspace.organization.id,
+          sessionId: activeSession?.id ?? null,
+          planTier: workspace.organization.plan_tier,
+          mode: compositePreview.region === 'composite' ? 'composite' : 'full_only',
+          ...(compositePreview.region === 'composite'
+            ? {
+                composite: {
+                  mimeType: compositePreview.mimeType,
+                  base64Data: compositePreview.base64Data,
+                  includedRegions,
+                },
+              }
+            : {
+                crops: [fullFrontPreview ?? compositePreview],
+              }),
+        }),
+      });
+    } finally {
+      window.clearTimeout(timeoutId);
+    }
+
+    const data = (await response.json()) as ScanApiResponse & {
+      error?: string;
+      duplicate?: boolean;
+    };
+    if (!response.ok) {
+      throw new Error(data.error || `Scan failed with status ${response.status}`);
+    }
+    if (data.duplicate) {
+      pushToast({
+        tone: 'info',
+        title: 'Duplicate photo skipped — already in this session.',
+      });
+    }
+
+    const scanMeta = data.scanMeta ?? data.result.scanMeta;
+    const cropPreviews =
+      fullFrontPreview && fullFrontPreview !== compositePreview
+        ? [fullFrontPreview, compositePreview]
+        : [compositePreview];
+
+    const id = crypto.randomUUID();
+    return {
+      id,
+      scanItemId: id,
+      sessionId: activeSession?.id,
+      fileName: file.name,
+      selected: true,
+      cropsSent: data.cropsSent,
+      cropPreviews,
+      result: data.result,
+      scanMeta,
+      destinationLocationId: defaultDestinationId || null,
+    };
+  };
+
+  const handleFilesArray = async (files: File[]) => {
+    if (files.length === 0) {
+      return;
+    }
+    setBusy(true);
+    setScanError(null);
+    try {
+      const results: ScanQueueItem[] = [];
+      for (let i = 0; i < files.length; i += CLIENT_SCAN_CONCURRENCY) {
+        const batch = files.slice(i, i + CLIENT_SCAN_CONCURRENCY);
+        const batchResults = await Promise.all(batch.map((file) => processSingleFile(file)));
+        results.push(...batchResults);
+      }
+      setQueue((prev) => [...results, ...prev]);
+      if (activeSession && onSaveScanItems) {
+        const now = new Date().toISOString();
+        const scanItems: ScanItem[] = results.map((row) => ({
+          id: row.scanItemId ?? row.id,
+          org_id: workspace.organization.id,
+          session_id: activeSession.id,
+          inventory_item_id: null,
+          assigned_bin_id: null,
+          category: row.result.game,
+          title: row.result.cardName,
+          set_name: row.result.setName ?? '',
+          card_number: row.result.collectorNumber ?? '',
+          condition: row.result.conditionEstimate || 'NM',
+          confidence: row.result.confidence,
+          estimated_price: row.result.marketPrice ?? 0,
+          status:
+            row.result.needsFinishReview || row.result.finish === 'unknown'
+              ? 'manual_review'
+              : 'confirmed',
+          raw_ai_payload: {
+            finish: row.result.finish,
+            allowedFinishes: row.result.allowedFinishes,
+            rarity: row.result.rarity,
+            year: row.result.year,
+            setCode: row.result.setCode,
+            language: row.result.language,
+            languageConfidence: row.result.languageConfidence,
+            destinationLocationId: row.destinationLocationId ?? null,
+          },
+          image_url:
+            (
+              row.cropPreviews.find((c) => c.region === 'full') ??
+              row.cropPreviews.find((c) => c.region !== 'composite') ??
+              row.cropPreviews[0]
+            )?.dataUrl ?? null,
+          created_at: now,
+          updated_at: now,
+        }));
+        await onSaveScanItems(scanItems);
+      }
+      setStatusMessage(null);
+      pushToast({
+        tone: 'success',
+        title: `Scanned ${results.length} ${results.length === 1 ? 'card' : 'cards'}`,
+        description: 'Verify card finishes and click Add Selected to Stock when ready.',
+      });
+    } catch (err) {
+      setStatusMessage(null);
+      setScanError(err instanceof Error ? err.message : 'Card recognition failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleFilesSelected = async (e: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files ?? []);
+    e.target.value = '';
+    await handleFilesArray(files);
+  };
+
+  const handleDropFiles = async (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setDragOver(false);
+    const files = Array.from(e.dataTransfer.files).filter((f) => f.type.startsWith('image/'));
+    await handleFilesArray(files);
+  };
+
+  const updateRow = useCallback(
+    (id: string, updater: (row: ScanQueueItem) => ScanQueueItem, toastLabel?: string) => {
+      let updatedRow: ScanQueueItem | null = null;
+      setQueue((prev) =>
+        prev.map((row) => {
+          if (row.id !== id) {
+            return row;
+          }
+          updatedRow = updater(row);
+          return updatedRow;
+        }),
+      );
+      if (updatedRow) {
+        persistRowToScanItems(updatedRow);
+        if (toastLabel) {
+          flashRowSaved(id, toastLabel);
+        } else {
+          triggerRowFlash(id);
+        }
+      }
+    },
+    [persistRowToScanItems, flashRowSaved, triggerRowFlash],
+  );
+
+  const handleSelectFinish = useCallback(
+    (id: string, finish: NormalizedFinish) => {
+      updateRow(
+        id,
+        (row) => {
+          const cleared = finish !== 'unknown';
+          return {
+            ...row,
+            result: {
+              ...row.result,
+              finish,
+              needsFinishReview: !cleared,
+              diagnosticReason:
+                cleared && !row.result.candidatePrintings?.length
+                  ? ''
+                  : row.result.diagnosticReason,
+            },
+          };
+        },
+        `Finish → ${FINISH_LABELS[finish]}`,
+      );
+    },
+    [updateRow],
+  );
+
+  const isRowNeedsReview = useCallback(
+    (row: ScanQueueItem) =>
+      row.result.needsFinishReview ||
+      row.result.finish === 'unknown' ||
+      isLanguageUncertain(row.result.language, row.result.languageConfidence) ||
+      row.sorterBinCode === MANUAL_REVIEW_CHUTE_CODE ||
+      row.result.confidence < 0.75,
+    [],
+  );
+
+  const handleConfirmRowAndAdvance = useCallback(
+    (id: string) => {
+      const target = queue.find((r) => r.id === id);
+      if (!target) {
+        return;
+      }
+      updateRow(
+        id,
+        (row) => ({
+          ...row,
+          selected: true,
+          result: {
+            ...row.result,
+            needsFinishReview: false,
+            finish: row.result.finish === 'unknown' ? 'normal' : row.result.finish,
+          },
+        }),
+        `Confirmed · ${target.result.cardName}`,
+      );
+
+      if (viewMode === 'card') {
+        const nextUnreviewedIdx = queue.findIndex(
+          (r, idx) => idx > cardReviewIndex && r.id !== id && isRowNeedsReview(r),
+        );
+        if (nextUnreviewedIdx >= 0) {
+          setCardReviewIndex(nextUnreviewedIdx);
+        } else if (cardReviewIndex + 1 < queue.length) {
+          setCardReviewIndex(cardReviewIndex + 1);
+        }
+        return;
+      }
+
+      const currentVisibleIdx = visibleRowIds.indexOf(id);
+      const nextUnreviewed =
+        visibleRowIds
+          .slice(currentVisibleIdx + 1)
+          .find((vid) => {
+            const r = queue.find((q) => q.id === vid);
+            return r ? isRowNeedsReview(r) : false;
+          }) ??
+        visibleRowIds[stepRowIndex(currentVisibleIdx, 1, visibleRowIds.length)];
+      if (nextUnreviewed) {
+        setActiveRowId(nextUnreviewed);
+      }
+    },
+    [queue, updateRow, viewMode, cardReviewIndex, visibleRowIds, isRowNeedsReview],
+  );
+
+  const handleRemoveRowWithUndo = useCallback(
+    (id: string) => {
+      const removedIndex = queue.findIndex((item) => item.id === id);
+      if (removedIndex < 0) {
+        return;
+      }
+      const removedItem = queue[removedIndex];
+      setQueue((prev) => prev.filter((item) => item.id !== id));
+      if (removedItem.scanItemId && onDeleteScanItem) {
+        void onDeleteScanItem(removedItem.scanItemId);
+      }
+
+      if (viewMode === 'card') {
+        setCardReviewIndex((idx) => Math.max(0, Math.min(idx, queue.length - 2)));
+      } else {
+        const currentVisibleIdx = visibleRowIds.indexOf(id);
+        const remainingVisible = visibleRowIds.filter((vid) => vid !== id);
+        const nextIdx = Math.min(
+          Math.max(0, currentVisibleIdx),
+          Math.max(0, remainingVisible.length - 1),
+        );
+        setActiveRowId(remainingVisible[nextIdx] ?? null);
+      }
+
+      pushToast({
+        tone: 'info',
+        title: `Removed "${removedItem.result.cardName}"`,
+        action: {
+          label: 'Undo',
+          onClick: () => {
+            setQueue((prev) => {
+              if (prev.some((i) => i.id === removedItem.id)) {
+                return prev;
+              }
+              const copy = [...prev];
+              copy.splice(Math.min(removedIndex, copy.length), 0, removedItem);
+              return copy;
+            });
+            persistRowToScanItems(removedItem);
+            setActiveRowId(removedItem.id);
+            triggerRowFlash(removedItem.id);
+          },
+        },
+      });
+    },
+    [
+      queue,
+      onDeleteScanItem,
+      viewMode,
+      visibleRowIds,
+      pushToast,
+      persistRowToScanItems,
+      triggerRowFlash,
+    ],
+  );
+
+  // Two-state keyboard navigation for Table View + Card View shortcuts
+  useEffect(() => {
+    if (!hotkeysEnabled || !activeSessionId || shortcutSheetOpen || lightboxTarget) {
+      return;
+    }
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) {
+        return;
+      }
+
+      if (e.key === 'Escape') {
+        if (editingCell) {
+          e.preventDefault();
+          setEditingCell(null);
+        }
+        return;
+      }
+
+      if (isTypingTarget(e.target)) {
+        if (e.key === 'Enter' && editingCell) {
+          e.preventDefault();
+          const colIdx = EDITABLE_COLS.indexOf(editingCell.col);
+          setEditingCell(null);
+          if (colIdx < EDITABLE_COLS.length - 1) {
+            setActiveCol(EDITABLE_COLS[colIdx + 1]);
+          }
+        }
+        return;
+      }
+
+      if (e.key === '?') {
+        e.preventDefault();
+        setShortcutSheetOpen((v) => !v);
+        return;
+      }
+
+      if (e.key === '/') {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+        return;
+      }
+
+      if (e.key.toLowerCase() === 'v') {
+        e.preventDefault();
+        setViewMode((prev) => (prev === 'table' ? 'card' : 'table'));
+        return;
+      }
+
+      if (viewMode === 'card') {
+        const currentCard = queue[cardReviewIndex];
+        if (!currentCard) {
+          return;
+        }
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          setCardReviewIndex((i) => Math.max(0, i - 1));
+        } else if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          setCardReviewIndex((i) => Math.min(queue.length - 1, i + 1));
+        } else if (e.key.toLowerCase() === 'c' || e.key === 'Enter') {
+          e.preventDefault();
+          handleConfirmRowAndAdvance(currentCard.id);
+        }
+        return;
+      }
+
+      // Table View two-state navigation
+      if (!activeRowId || visibleRowIds.length === 0) {
+        return;
+      }
+
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        const nextIdx = stepRowIndex(visibleRowIds.indexOf(activeRowId), 1, visibleRowIds.length);
+        if (nextIdx >= 0) {
+          setActiveRowId(visibleRowIds[nextIdx]);
+        }
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        const nextIdx = stepRowIndex(visibleRowIds.indexOf(activeRowId), -1, visibleRowIds.length);
+        if (nextIdx >= 0) {
+          setActiveRowId(visibleRowIds[nextIdx]);
+        }
+      } else if (e.key === 'ArrowRight' || (e.key === 'Tab' && !e.shiftKey)) {
+        e.preventDefault();
+        const colIdx = EDITABLE_COLS.indexOf(activeCol);
+        setActiveCol(EDITABLE_COLS[(colIdx + 1) % EDITABLE_COLS.length]);
+      } else if (e.key === 'ArrowLeft' || (e.key === 'Tab' && e.shiftKey)) {
+        e.preventDefault();
+        const colIdx = EDITABLE_COLS.indexOf(activeCol);
+        setActiveCol(EDITABLE_COLS[(colIdx - 1 + EDITABLE_COLS.length) % EDITABLE_COLS.length]);
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        if (activeCol === 'game' || activeCol === 'rarity' || activeCol === 'finish') {
+          const key = `${activeRowId}:${activeCol}`;
+          setDropdownOpenSignal((prev) => ({...prev, [key]: (prev[key] ?? 0) + 1}));
+        } else {
+          setEditingCell({rowId: activeRowId, col: activeCol});
+        }
+      } else if (e.key === ' ') {
+        e.preventDefault();
+        setQueue((prev) =>
+          prev.map((item) =>
+            item.id === activeRowId ? {...item, selected: !item.selected} : item,
+          ),
+        );
+      } else if (e.key === 'Backspace' || e.key === 'Delete') {
+        e.preventDefault();
+        if (activeCol === 'rarity') {
+          updateRow(activeRowId, (r) => ({...r, result: {...r.result, rarity: null}}));
+        } else if (activeCol === 'finish') {
+          handleSelectFinish(activeRowId, 'normal');
+        } else {
+          handleRemoveRowWithUndo(activeRowId);
+        }
+      } else if (e.key.toLowerCase() === 'c') {
+        e.preventDefault();
+        handleConfirmRowAndAdvance(activeRowId);
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [
+    hotkeysEnabled,
+    activeSessionId,
+    shortcutSheetOpen,
+    lightboxTarget,
+    editingCell,
+    viewMode,
+    queue,
+    cardReviewIndex,
+    activeRowId,
+    visibleRowIds,
+    activeCol,
+    handleConfirmRowAndAdvance,
+    handleRemoveRowWithUndo,
+    handleSelectFinish,
+    updateRow,
+  ]);
+
+  const handleCommitSelected = async () => {
+    const selectedItems = queue.filter((q) => q.selected).map((q) => ({
+      ...q,
+      destinationLocationId: q.destinationLocationId || defaultDestinationId || null,
+    }));
+    if (selectedItems.length === 0) {
+      return;
+    }
+    const remainingAfter = queue.filter((q) => !q.selected);
+    setCommitting(true);
+    setScanError(null);
+    try {
+      await onCommitScanQueue(selectedItems);
+      setQueue(remainingAfter);
+
+      if (activeSession && remainingAfter.length === 0) {
+        if (onCloseSession) {
+          await onCloseSession(activeSession.id, 'completed');
+        }
+        exitToHub();
+        pushToast({
+          tone: 'success',
+          title: 'All cards added — session completed and moved to Scan History.',
+          action: onViewHistory
+            ? {
+                label: 'View History',
+                onClick: onViewHistory,
+              }
+            : undefined,
+        });
+      } else {
+        pushToast({
+          tone: 'success',
+          title: `Added ${selectedItems.length} ${selectedItems.length === 1 ? 'card' : 'cards'} to inventory`,
+          description: `${remainingAfter.length} ${remainingAfter.length === 1 ? 'card' : 'cards'} remaining in session.`,
+        });
+      }
+    } catch (err) {
+      setScanError(err instanceof Error ? err.message : 'Failed to add scanned cards');
+    } finally {
+      setCommitting(false);
+    }
+  };
+
+  const executeCloseSession = async (
+    session: ScanSession,
+    reason: ScanSessionCloseReason,
+    showUndoToast: boolean,
+  ) => {
+    setClosingBusy(true);
+    try {
+      if (onCloseSession) {
+        await onCloseSession(session.id, reason);
+      } else if (onDeleteSession) {
+        await onDeleteSession(session.id);
+      }
+      if (activeSessionId === session.id) {
+        exitToHub();
+      }
+      setCloseModalSession(null);
+
+      if (reason === 'completed') {
+        pushToast({
+          tone: 'success',
+          title: 'All cards added — session completed and moved to Scan History.',
+          action: onViewHistory ? {label: 'View History', onClick: onViewHistory} : undefined,
+        });
+      } else {
+        pushToast({
+          tone: 'info',
+          title: `Ended "${session.name}"`,
+          description: 'Moved to Scan History.',
+          action:
+            showUndoToast && onReopenSession
+              ? {
+                  label: 'Undo',
+                  onClick: () => {
+                    void onReopenSession(session.id);
+                  },
+                }
+              : undefined,
+        });
+      }
+    } finally {
+      setClosingBusy(false);
+    }
+  };
+
+  const requestCloseSession = (session: ScanSession) => {
+    const unadded =
+      activeSessionId === session.id
+        ? queue
+        : workspace.scanItems
+            .filter(
+              (i) =>
+                i.session_id === session.id &&
+                i.status !== 'committed' &&
+                i.status !== 'dismissed',
+            )
+            .map(scanItemToQueueItem);
+
+    if (unadded.length === 0) {
+      void executeCloseSession(session, 'manual_end', true);
+      return;
+    }
+
+    const readyItems = unadded.filter((r) => !isRowNeedsReview(r));
+    setCloseModalSession({
+      session,
+      unaddedItems: unadded,
+      readyItems,
+    });
+  };
+
+  const selectedCount = queue.filter((q) => q.selected).length;
+
+  const scanKpis = useMemo(() => {
+    const inQueue = queue.length;
+    const needsReview = queue.filter(isRowNeedsReview).length;
+    const readyCount = inQueue - needsReview;
+    const estMarketValue = queue.reduce((sum, row) => {
+      const m =
+        typeof row.result.marketPrice === 'number' && row.result.marketPrice > 0
+          ? row.result.marketPrice
+          : 0;
+      return sum + (Number.isFinite(m) && m > 0 ? m : 0);
+    }, 0);
+    return {inQueue, needsReview, readyCount, estMarketValue};
+  }, [queue, isRowNeedsReview]);
+
+  const filteredQueue = useMemo(() => {
+    if (quickFilter === 'all') {
+      return queue;
+    }
+    if (quickFilter === 'needs_review') {
+      return queue.filter(isRowNeedsReview);
+    }
+    if (quickFilter === 'needs_finish') {
+      return queue.filter((r) => r.result.needsFinishReview || r.result.finish === 'unknown');
+    }
+    if (quickFilter === 'missing_price') {
+      return queue.filter(
+        (r) => !r.result.marketPrice || r.result.marketPrice <= 0,
+      );
+    }
+    return queue.filter((r) => !isRowNeedsReview(r));
+  }, [queue, quickFilter, isRowNeedsReview]);
+
+  const setOptions = useMemo(() => {
+    const sets = Array.from(
+      new Set(queue.map((r) => r.result.setName).filter((s): s is string => Boolean(s))),
+    ).sort();
+    return sets.map((s) => ({value: s, label: s}));
+  }, [queue]);
+
+  const rarityList = useMemo(() => {
+    return Array.from(
+      new Set([
+        ...DEFAULT_RARITIES,
+        ...queue.map((r) => r.result.rarity).filter((s): s is string => Boolean(s)),
+      ]),
+    );
+  }, [queue]);
+
+  const queueFilters: DataTableFilterDef<ScanQueueItem>[] = useMemo(
+    () => [
+      {
+        id: 'game',
+        label: 'Games',
+        options: categories.map((c) => ({value: c, label: c})),
+        predicate: (row, val) => row.result.game === val,
+      },
+      {
+        id: 'set',
+        label: 'Sets',
+        options: setOptions,
+        predicate: (row, val) => row.result.setName === val,
+      },
+      {
+        id: 'rarity',
+        label: 'Rarities',
+        options: rarityList.map((r) => ({value: r, label: r})),
+        predicate: (row, val) => row.result.rarity === val,
+      },
+      {
+        id: 'finish',
+        label: 'Finishes',
+        options: NORMALIZED_FINISH_OPTIONS.map((f) => ({value: f, label: FINISH_LABELS[f]})),
+        predicate: (row, val) => row.result.finish === val,
+      },
+      {
+        id: 'language',
+        label: 'Languages',
+        options: CARD_LANGUAGE_OPTIONS,
+        predicate: (row, val) => normalizeLanguage(row.result.language) === val,
+      },
+    ],
+    [categories, setOptions, rarityList],
+  );
+
+  const gameSelectOptions: PortalSelectOption[] = useMemo(
+    () => categories.map((c) => ({value: c, label: c})),
+    [categories],
+  );
+  const raritySelectOptions: PortalSelectOption[] = useMemo(
+    () => rarityList.map((r) => ({value: r, label: r})),
+    [rarityList],
+  );
+  const locationSelectOptions: PortalSelectOption[] = useMemo(
+    () =>
+      workspace.storageLocations.map((loc) => ({
+        value: loc.id,
+        label: `${loc.name} (${loc.prefix})`,
+      })),
+    [workspace.storageLocations],
+  );
+
+  const cellFocusRing = (rowId: string, col: EditableColId) =>
+    activeRowId === rowId && activeCol === col
+      ? 'ring-2 ring-emerald-500 ring-inset rounded-xl'
+      : '';
+
+  const queueColumns: DataTableColumn<ScanQueueItem>[] = [
+    {
+      id: 'select',
+      header: 'Pick',
+      sortable: false,
+      hideable: false,
+      render: (row) => {
+        const expanded = Boolean(expandedIds[row.id]);
+        return (
+          <div className="flex items-center gap-1.5">
+            <input
+              type="checkbox"
+              checked={row.selected}
+              onChange={(e) =>
+                setQueue((prev) =>
+                  prev.map((item) =>
+                    item.id === row.id ? {...item, selected: e.target.checked} : item,
+                  ),
+                )
+              }
+              className="h-4 w-4 rounded border-slate-300 text-emerald-600"
+              aria-label={`Select ${row.result.cardName}`}
+            />
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setExpandedIds((prev) => ({...prev, [row.id]: !prev[row.id]}));
+              }}
+              className="p-0.5 text-slate-400 hover:text-slate-800"
+              aria-label={`Show scan details for ${row.result.cardName}`}
+              title="Show scan details"
+            >
+              {expanded ? (
+                <ChevronDown className="h-4 w-4" />
+              ) : (
+                <ChevronRight className="h-4 w-4" />
+              )}
+            </button>
+          </div>
+        );
+      },
+    },
+    {
+      id: 'image',
+      header: 'Image',
+      sortable: false,
+      render: (row) => (
+        <CardThumbnailCell
+          src={
+            (
+              row.cropPreviews.find((c) => c.region === 'full') ??
+              row.cropPreviews.find((c) => c.region !== 'composite') ??
+              row.cropPreviews[0]
+            )?.dataUrl ?? null
+          }
+          title={row.result.cardName}
+          subtitle={`${row.result.setName ?? 'Unknown Set'} · #${row.result.collectorNumber || '—'}`}
+          density={tableDensity}
+          onOpenLightbox={setLightboxTarget}
+        />
+      ),
+    },
+    {
+      id: 'name',
+      header: 'Name',
+      accessor: (r) => `${r.result.cardName} ${r.result.collectorNumber ?? ''}`,
+      sortValue: (r) => r.result.cardName,
+      hideable: false,
+      render: (row) => {
+        const isEditing = editingCell?.rowId === row.id && editingCell.col === 'name';
+        return (
+          <div
+            onClick={() => {
+              setActiveRowId(row.id);
+              setActiveCol('name');
+              setEditingCell({rowId: row.id, col: 'name'});
+            }}
+            className={`min-w-[210px] p-1 cursor-text ${cellFocusRing(row.id, 'name')}`}
+          >
+            {isEditing ? (
+              <input
+                type="text"
+                autoFocus
+                value={row.result.cardName}
+                onChange={(e) =>
+                  updateRow(row.id, (cur) => ({
+                    ...cur,
+                    result: {...cur.result, cardName: e.target.value},
+                  }))
+                }
+                onBlur={() => setEditingCell(null)}
+                className="w-full rounded-lg border border-emerald-500 bg-white px-2.5 py-1 text-sm font-semibold text-slate-900 focus:outline-none"
+              />
+            ) : (
+              <div className="text-sm font-semibold text-slate-900 leading-snug">
+                {row.result.cardName}
+              </div>
+            )}
+            <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500 tabular-nums mt-0.5">
+              <span>#{row.result.collectorNumber || '—'}</span>
+              {row.sorterBinCode && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span
+                    className={`font-semibold ${
+                      row.sorterBinCode === MANUAL_REVIEW_CHUTE_CODE
+                        ? 'text-amber-700'
+                        : 'text-emerald-700'
+                    }`}
+                  >
+                    Chute {row.sorterBinCode}
+                  </span>
+                </>
+              )}
+            </div>
+            {(row.result.needsFinishReview ||
+              (row.result.candidatePrintings && row.result.candidatePrintings.length > 0)) && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                {row.result.needsFinishReview && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 border border-amber-200 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+                    Needs finish check
+                  </span>
+                )}
+                {row.result.candidatePrintings && row.result.candidatePrintings.length > 0 && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 border border-amber-200 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+                    {row.result.diagnosticReason === 'set_number_name_mismatch'
+                      ? 'Set/Name mismatch'
+                      : row.result.diagnosticReason === 'ambiguous_reprint'
+                        ? 'Select reprint'
+                        : 'Confirm printing'}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      },
+    },
+    {
+      id: 'game',
+      header: 'Game',
+      accessor: (r) => r.result.game,
+      sortValue: (r) => r.result.game,
+      render: (row) => (
+        <div
+          onClick={() => {
+            setActiveRowId(row.id);
+            setActiveCol('game');
+          }}
+          className={`min-w-[145px] p-0.5 ${cellFocusRing(row.id, 'game')}`}
+        >
+          <PortalSelect
+            value={row.result.game}
+            options={gameSelectOptions}
+            ariaLabel={`Game for ${row.result.cardName}`}
+            openSignal={dropdownOpenSignal[`${row.id}:game`]}
+            onChange={(val) =>
+              updateRow(
+                row.id,
+                (cur) => ({...cur, result: {...cur.result, game: val}}),
+                `Game → ${val}`,
+              )
+            }
+            className="w-full"
+          />
+        </div>
+      ),
+    },
+    {
+      id: 'set',
+      header: 'Set',
+      accessor: (r) => `${r.result.setName ?? ''} ${r.result.setCode ?? ''}`,
+      sortValue: (r) => r.result.setName ?? '',
+      render: (row) => {
+        const isEditing = editingCell?.rowId === row.id && editingCell.col === 'set';
+        const candidates = row.result.candidatePrintings ?? [];
+        if (candidates.length > 0) {
+          const candidateOptions: PortalSelectOption[] = candidates.map((c, idx) => ({
+            value: String(idx),
+            label: `${c.setCode || '—'} · #${c.collectorNumber || '—'} · ${c.rarity || '—'} · ${FINISH_LABELS[c.finish as NormalizedFinish] ?? c.finish}`,
+          }));
+          return (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className={`min-w-[200px] p-1 space-y-1 ${cellFocusRing(row.id, 'set')}`}
+            >
+              <div className="text-xs font-medium text-slate-900">
+                {row.result.setName || 'Unknown Set'}
+              </div>
+              <PortalSelect
+                value=""
+                options={candidateOptions}
+                ariaLabel={`Select printing for ${row.result.cardName}`}
+                placeholder="Confirm printing..."
+                onChange={(idxStr) => {
+                  const chosen = candidates[Number(idxStr)];
+                  if (!chosen) return;
+                  const mappedFinish = NORMALIZED_FINISH_OPTIONS.includes(
+                    chosen.finish as NormalizedFinish,
+                  )
+                    ? (chosen.finish as NormalizedFinish)
+                    : row.result.finish;
+                  updateRow(
+                    row.id,
+                    (cur) => ({
+                      ...cur,
+                      result: {
+                        ...cur.result,
+                        cardName: chosen.cardName || cur.result.cardName,
+                        setCode: chosen.setCode || null,
+                        setName: chosen.setName || cur.result.setName,
+                        collectorNumber: chosen.collectorNumber || cur.result.collectorNumber,
+                        rarity: chosen.rarity ?? cur.result.rarity,
+                        finish: mappedFinish,
+                        marketPrice: chosen.marketPrice ?? cur.result.marketPrice,
+                        needsFinishReview: false,
+                        candidatePrintings: [],
+                        diagnosticReason: '',
+                      },
+                    }),
+                    `Printing → ${chosen.setCode} #${chosen.collectorNumber}`,
+                  );
+                }}
+                className="w-full"
+              />
+            </div>
+          );
+        }
+        return (
+          <div
+            onClick={() => {
+              setActiveRowId(row.id);
+              setActiveCol('set');
+              setEditingCell({rowId: row.id, col: 'set'});
+            }}
+            className={`min-w-[150px] p-1 cursor-text ${cellFocusRing(row.id, 'set')}`}
+          >
+            {isEditing ? (
+              <input
+                type="text"
+                autoFocus
+                value={row.result.setName ?? ''}
+                onChange={(e) =>
+                  updateRow(row.id, (cur) => ({
+                    ...cur,
+                    result: {...cur.result, setName: e.target.value || null},
+                  }))
+                }
+                onBlur={() => setEditingCell(null)}
+                placeholder="Set name"
+                className="w-full rounded-lg border border-emerald-500 bg-white px-2 py-1 text-xs font-medium text-slate-900 focus:outline-none"
+              />
+            ) : (
+              <div className="text-xs font-medium text-slate-900">
+                {row.result.setName || 'Unknown Set'}
+              </div>
+            )}
+            <div className="mt-0.5 text-[11px] font-medium text-slate-500 tabular-nums">
+              {row.result.setCode || '—'}
+            </div>
+          </div>
+        );
+      },
+    },
+    {
+      id: 'rarity',
+      header: 'Rarity',
+      accessor: (r) => r.result.rarity ?? '',
+      sortValue: (r) => r.result.rarity ?? '',
+      render: (row) => (
+        <div
+          onClick={() => {
+            setActiveRowId(row.id);
+            setActiveCol('rarity');
+          }}
+          className={`min-w-[120px] p-0.5 ${cellFocusRing(row.id, 'rarity')}`}
+        >
+          <PortalSelect
+            value={row.result.rarity ?? ''}
+            options={raritySelectOptions}
+            ariaLabel={`Rarity for ${row.result.cardName}`}
+            placeholder="Rarity"
+            openSignal={dropdownOpenSignal[`${row.id}:rarity`]}
+            onChange={(val) =>
+              updateRow(
+                row.id,
+                (cur) => ({...cur, result: {...cur.result, rarity: val || null}}),
+                `Rarity → ${val}`,
+              )
+            }
+            className="w-full"
+          />
+        </div>
+      ),
+    },
+    {
+      id: 'finish',
+      header: 'Finish',
+      accessor: (r) => FINISH_LABELS[r.result.finish],
+      render: (row) => (
+        <div
+          onClick={() => {
+            setActiveRowId(row.id);
+            setActiveCol('finish');
+          }}
+          className={`min-w-[170px] space-y-1 p-0.5 ${cellFocusRing(row.id, 'finish')}`}
+        >
+          <FinishPicker
+            usePortal
+            value={row.result.finish}
+            allowedFinishes={row.result.allowedFinishes}
+            autoLocked={row.result.autoLocked}
+            needsFinishReview={row.result.needsFinishReview}
+            openSignal={dropdownOpenSignal[`${row.id}:finish`]}
+            onSelect={(finish) => handleSelectFinish(row.id, finish)}
+          />
+          <InlineSavedCheck visible={Boolean(savedRowIds[row.id])} label="Saved" />
+        </div>
+      ),
+    },
+    {
+      id: 'language',
+      header: 'Language',
+      accessor: (r) => normalizeLanguage(r.result.language),
+      sortValue: (r) => normalizeLanguage(r.result.language),
+      render: (row) => {
+        const lang = normalizeLanguage(row.result.language);
+        const uncertain = isLanguageUncertain(lang, row.result.languageConfidence);
+        return (
+          <div
+            onClick={() => {
+              setActiveRowId(row.id);
+              setActiveCol('language');
+            }}
+            className={`min-w-[115px] p-0.5 flex items-center gap-1.5 ${cellFocusRing(row.id, 'language')}`}
+          >
+            <PortalSelect
+              value={lang}
+              options={CARD_LANGUAGE_OPTIONS}
+              ariaLabel={`Language for ${row.result.cardName}`}
+              onChange={(val) =>
+                updateRow(
+                  row.id,
+                  (cur) => ({
+                    ...cur,
+                    result: {
+                      ...cur.result,
+                      language: val,
+                      languageConfidence: 100,
+                    },
+                  }),
+                  'Language saved',
+                )
+              }
+              className="w-full"
+            />
+            {uncertain && (
+              <span
+                title="Language uncertain — double-check card text"
+                className="h-2 w-2 shrink-0 rounded-full bg-amber-500"
+              />
+            )}
+          </div>
+        );
+      },
+    },
+    {
+      id: 'year',
+      header: 'Year',
+      sortValue: (r) => r.result.year ?? 0,
+      sortType: 'number',
+      align: 'right',
+      render: (row) => {
+        const isEditing = editingCell?.rowId === row.id && editingCell.col === 'year';
+        return (
+          <div
+            onClick={() => {
+              setActiveRowId(row.id);
+              setActiveCol('year');
+              setEditingCell({rowId: row.id, col: 'year'});
+            }}
+            className={`min-w-[78px] p-1 text-right cursor-text ${cellFocusRing(row.id, 'year')}`}
+          >
+            {isEditing ? (
+              <CommitNumberInput
+                integer
+                min={1990}
+                autoFocus
+                value={row.result.year ?? new Date().getFullYear()}
+                onCommit={(nextYear) => {
+                  updateRow(row.id, (cur) => ({
+                    ...cur,
+                    result: {...cur.result, year: nextYear},
+                  }));
+                  setEditingCell(null);
+                }}
+                onBlur={() => setEditingCell(null)}
+                className="w-16 rounded-lg border border-emerald-500 bg-white px-2 py-1 text-right text-xs tabular-nums font-medium text-slate-900 focus:outline-none"
+              />
+            ) : (
+              <span className="text-xs font-medium tabular-nums text-slate-700 whitespace-nowrap">
+                {row.result.year ?? '—'}
+              </span>
+            )}
+          </div>
+        );
+      },
+    },
+    {
+      id: 'est_market_price',
+      header: 'Est. Market Price',
+      sortValue: (r) => r.result.marketPrice ?? -1,
+      sortType: 'number',
+      align: 'right',
+      render: (row) => (
+        <div className="min-w-[130px]">
+          <MarketPriceCell
+            amount={
+              typeof row.result.marketPrice === 'number' && row.result.marketPrice > 0
+                ? row.result.marketPrice
+                : null
+            }
+            currency={currency}
+            sourceTooltip={
+              row.scanMeta?.catalogMatched
+                ? 'TCGCSV · Catalog verified'
+                : 'Cache · Scan estimate'
+            }
+          />
+        </div>
+      ),
+    },
+    {
+      id: 'actions',
+      header: 'Confirm',
+      sortable: false,
+      hideable: false,
+      align: 'right',
+      render: (row) => {
+        const confPct = Math.round(row.result.confidence * 100);
+        const needsReview = isRowNeedsReview(row);
+        return (
+          <div className="inline-flex items-center justify-end gap-2 whitespace-nowrap">
+            <span
+              className={`rounded-full border px-2 py-0.5 text-[11px] font-semibold tabular-nums ${
+                needsReview
+                  ? 'border-amber-200 bg-amber-50 text-amber-800'
+                  : 'border-emerald-200 bg-emerald-50 text-emerald-700'
+              }`}
+            >
+              {confPct}%
+            </span>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                handleConfirmRowAndAdvance(row.id);
+              }}
+              title="Confirm & mark reviewed (C)"
+              aria-label={`Confirm ${row.result.cardName}`}
+              className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 motion-safe:transition-colors"
+            >
+              <Check className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                handleRemoveRowWithUndo(row.id);
+              }}
+              title="Remove card"
+              aria-label={`Remove ${row.result.cardName}`}
+              className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-xl text-slate-400 hover:bg-red-50 hover:text-red-600 motion-safe:transition-colors"
+            >
+              <Trash2 className="h-4 w-4" />
+            </button>
+          </div>
+        );
+      },
+    },
+  ];
+
+  // --- 1. Session Landing Hub (when no active session selected) ---
+  if (!activeSession) {
+    if (showSorterPanel) {
+      return (
+        <div className="space-y-4 animate-page-enter">
+          <div className="flex items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white px-5 py-3.5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
+            <button
+              type="button"
+              onClick={() => setShowSorterPanel(false)}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              <span>Back to Scan Sessions</span>
+            </button>
+            <span className="text-xs font-semibold text-slate-500">
+              Hardware Sorter &amp; USB Camera Setup
+            </span>
+          </div>
+          <SorterBridgePanel
+            workspace={workspace}
+            onCreateSorterDevice={onCreateSorterDevice}
+            onToggleSorterDevice={onToggleSorterDevice}
+            onDeleteSorterDevice={onDeleteSorterDevice}
+            onStageHardwareScan={handleStageFromBridge}
+          />
+        </div>
+      );
+    }
+
+    const openSessions = getOpenSessions(workspace.scanSessions);
+    const billingRecord =
+      workspace.billing ??
+      createDefaultOrgBilling(
+        workspace.organization.id,
+        toBillingPlanId(workspace.organization.plan_tier),
+        workspace.scanItems.length,
+        0,
+      );
+
+    return (
+      <div className="space-y-6 animate-page-enter">
+        <ScanQuotaBanner
+          billing={billingRecord}
+          compact
+          onBuyScanPack={onBuyScanPack ? () => void onBuyScanPack() : undefined}
+          onUpgradePlan={onOpenPricing}
+        />
+        {/* Card 1: Start New Scan Session */}
+        <div className="rounded-2xl border border-emerald-200/90 bg-gradient-to-br from-white via-emerald-50/25 to-white p-6 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-5">
+          <button
+            type="button"
+            onClick={() => setNewSessionExpanded((v) => !v)}
+            className="w-full flex items-center justify-between gap-4 text-left"
+          >
+            <div className="flex items-center gap-3.5">
+              <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-emerald-600 text-white shadow-xs">
+                <Plus className="h-5 w-5" />
+              </span>
+              <div>
+                <h3 className="text-base font-bold text-slate-900">Start New Scan Session</h3>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  Create a fresh scanning batch using your computer files or your phone&apos;s camera.
+                </p>
+              </div>
+            </div>
+            <ChevronDown
+              className={`h-5 w-5 shrink-0 text-slate-400 motion-safe:transition-transform motion-safe:duration-200 ${
+                newSessionExpanded ? 'rotate-180' : ''
+              }`}
+            />
+          </button>
+
+          {newSessionExpanded && (
+            <div className="animate-page-enter space-y-4 pt-1">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <button
+                  type="button"
+                  onClick={() => void handleStartNewSession('computer')}
+                  className="group flex min-h-[112px] items-start gap-4 rounded-2xl border border-slate-200 bg-white p-5 text-left hover:border-emerald-400 hover:bg-emerald-50/30 hover:shadow-md motion-safe:hover:-translate-y-0.5 motion-safe:transition-all motion-safe:duration-200"
+                >
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700 group-hover:bg-emerald-600 group-hover:text-white motion-safe:transition-colors">
+                    <MonitorUp className="h-5 w-5" />
+                  </span>
+                  <div>
+                    <div className="text-sm font-bold text-slate-900">
+                      Upload Images via Computer
+                    </div>
+                    <p className="mt-1 text-xs text-slate-500 leading-relaxed">
+                      Drag and drop card photos or select a batch from your desktop or scanner folder.
+                    </p>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void handleStartNewSession('mobile')}
+                  className="group flex min-h-[112px] items-start gap-4 rounded-2xl border border-slate-200 bg-white p-5 text-left hover:border-emerald-400 hover:bg-emerald-50/30 hover:shadow-md motion-safe:hover:-translate-y-0.5 motion-safe:transition-all motion-safe:duration-200"
+                >
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700 group-hover:bg-emerald-600 group-hover:text-white motion-safe:transition-colors">
+                    <Smartphone className="h-5 w-5" />
+                  </span>
+                  <div>
+                    <div className="text-sm font-bold text-slate-900">
+                      Scan and Upload with Mobile
+                    </div>
+                    <p className="mt-1 text-xs text-slate-500 leading-relaxed">
+                      Pair your phone via QR code and watch cards stream live into this session.
+                    </p>
+                  </div>
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowSorterPanel(true)}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-emerald-700 motion-safe:transition-colors"
+                >
+                  <Camera className="h-3.5 w-3.5" />
+                  <span>
+                    Physical Sorter &amp; USB Camera (
+                    {workspace.sorterDevices.filter((d) => d.is_active).length} active)
+                  </span>
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Card 2: Continue Previous Scan Session */}
+        <div className="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
+          <button
+            type="button"
+            onClick={() => setResumeExpanded((v) => !v)}
+            className="w-full flex items-center justify-between gap-4 text-left"
+          >
+            <div className="flex items-center gap-3.5">
+              <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-slate-100 text-slate-700">
+                <History className="h-5 w-5" />
+              </span>
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  Continue Previous Scan Session
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Pick up where you left off on open or unfinished batches ({openSessions.length}).
+                </p>
+              </div>
+            </div>
+            <ChevronDown
+              className={`h-5 w-5 shrink-0 text-slate-400 motion-safe:transition-transform motion-safe:duration-200 ${
+                resumeExpanded ? 'rotate-180' : ''
+              }`}
+            />
+          </button>
+
+          {resumeExpanded && (
+            <div className="animate-page-enter pt-1">
+              {openSessions.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50/70 px-5 py-8 text-center text-sm text-slate-500">
+                  No open sessions yet — start a new scan session above.
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100 rounded-2xl border border-slate-200 overflow-hidden">
+                  {openSessions.map((sess) => {
+                    const sessItems = workspace.scanItems.filter(
+                      (i) =>
+                        i.session_id === sess.id &&
+                        i.status !== 'committed' &&
+                        i.status !== 'dismissed',
+                    );
+                    const needReviewCount = sessItems.filter(
+                      (i) => i.status === 'manual_review',
+                    ).length;
+                    const scannedTotal = Math.max(sess.total_scanned, sessItems.length);
+                    const isMobile = Boolean(sess.mobile_token_hash);
+
+                    return (
+                      <div
+                        key={sess.id}
+                        className="flex flex-wrap items-center justify-between gap-4 px-5 py-4 hover:bg-slate-50/70 motion-safe:transition-colors"
+                      >
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-sm font-bold text-slate-900">{sess.name}</span>
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
+                                isMobile
+                                  ? 'border-indigo-200 bg-indigo-50 text-indigo-700'
+                                  : 'border-slate-200 bg-slate-100 text-slate-700'
+                              }`}
+                            >
+                              {isMobile ? (
+                                <Smartphone className="h-3 w-3" />
+                              ) : (
+                                <MonitorUp className="h-3 w-3" />
+                              )}
+                              <span>{isMobile ? 'Mobile QR' : 'Computer Upload'}</span>
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 tabular-nums">
+                            <span>{scannedTotal} scanned</span>
+                            <span aria-hidden="true">·</span>
+                            <span
+                              className={
+                                needReviewCount > 0 ? 'font-semibold text-amber-700' : undefined
+                              }
+                            >
+                              {needReviewCount} need review
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            <span>
+                              Updated {new Date(sess.updated_at).toLocaleDateString()}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => openSession(sess.id, isMobile ? 'mobile' : 'computer')}
+                            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 whitespace-nowrap motion-safe:transition-colors"
+                          >
+                            <span>Resume Session</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => requestCloseSession(sess)}
+                            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap motion-safe:transition-colors"
+                          >
+                            <span>End</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // --- 2. Active Session Workspace ---
+  const confirmedCount = queue.filter((r) => !isRowNeedsReview(r)).length;
+  const activeBillingRecord =
+    workspace.billing ??
+    createDefaultOrgBilling(
+      workspace.organization.id,
+      toBillingPlanId(workspace.organization.plan_tier),
+      workspace.scanItems.length,
+      0,
+    );
+
+  return (
+    <div className="space-y-5 animate-page-enter">
+      <ScanQuotaBanner
+        billing={activeBillingRecord}
+        compact
+        onBuyScanPack={onBuyScanPack ? () => void onBuyScanPack() : undefined}
+        onUpgradePlan={onOpenPricing}
+      />
+      {/* Compact Single-Row Session Header */}
+      <div className="rounded-2xl border border-slate-200/80 bg-white px-5 py-4 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+            <button
+              type="button"
+              onClick={exitToHub}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span>All Sessions</span>
+            </button>
+
+            <input
+              type="text"
+              value={editingSessionName}
+              onChange={(e) => setEditingSessionName(e.target.value)}
+              onBlur={() => {
+                const trimmed = editingSessionName.trim();
+                if (trimmed && trimmed !== activeSession.name && onUpdateSession) {
+                  void onUpdateSession({
+                    ...activeSession,
+                    name: trimmed,
+                    updated_at: new Date().toISOString(),
+                  });
+                }
+              }}
+              size={Math.max(22, editingSessionName.length + 2)}
+              aria-label="Session title"
+              className="min-w-[220px] sm:min-w-[260px] rounded-xl border border-transparent bg-slate-50/70 px-3 py-1.5 text-sm font-bold text-slate-900 hover:border-slate-200 focus:border-emerald-600 focus:bg-white focus:outline-none"
+            />
+
+            <span
+              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold whitespace-nowrap ${
+                activeMethod === 'mobile'
+                  ? 'border-indigo-200 bg-indigo-50 text-indigo-700'
+                  : 'border-slate-200 bg-slate-100 text-slate-700'
+              }`}
+            >
+              {activeMethod === 'mobile' ? (
+                <Smartphone className="h-3 w-3" />
+              ) : (
+                <MonitorUp className="h-3 w-3" />
+              )}
+              <span>{activeMethod === 'mobile' ? 'Mobile QR' : 'Computer'}</span>
+            </span>
+
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold whitespace-nowrap ${
+                realtimeStatus === 'live'
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                  : 'border-amber-200 bg-amber-50 text-amber-700'
+              }`}
+            >
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  realtimeStatus === 'live' ? 'bg-emerald-500' : 'bg-amber-500 animate-pulse'
+                }`}
+              />
+              <span>{realtimeStatus === 'live' ? 'Live' : 'Reconnecting...'}</span>
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => requestCloseSession(activeSession)}
+              className="inline-flex min-h-[44px] sm:min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap motion-safe:transition-colors"
+            >
+              <span>End Session</span>
+            </button>
+            <button
+              type="button"
+              disabled={committing || selectedCount === 0}
+              onClick={handleCommitSelected}
+              className="inline-flex min-h-[44px] sm:min-h-[40px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 whitespace-nowrap motion-safe:transition-colors"
+            >
+              <Check className="h-4 w-4" />
+              <span>
+                {committing ? 'Adding...' : `Add Selected to Stock (${selectedCount})`}
+              </span>
+            </button>
+          </div>
+        </div>
+
+        {/* Compact Action Strip */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*"
+              multiple
+              onChange={handleFilesSelected}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={() => void openPairingModal(activeSession.id)}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap"
+            >
+              <QrCode className="h-3.5 w-3.5" />
+              <span>Pair Phone / QR Code</span>
+            </button>
+            {activeMethod !== 'mobile' && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                <span>{busy ? 'Scanning...' : '+ Upload Photos'}</span>
+              </button>
+            )}
+
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-medium text-slate-500 whitespace-nowrap">
+                Destination Box:
+              </span>
+              <PortalSelect
+                value={defaultDestinationId}
+                options={locationSelectOptions}
+                ariaLabel="Session default destination box"
+                placeholder="Select Box"
+                onChange={setDefaultDestinationId}
+                className="min-w-[160px]"
+              />
+            </div>
+
+            {statusMessage && (
+              <span className="text-xs font-medium text-emerald-700">{statusMessage}</span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShortcutSheetOpen(true)}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+            >
+              <Keyboard className="h-3.5 w-3.5 text-slate-500" />
+              <span>? Shortcuts</span>
+            </button>
+
+            <div
+              role="tablist"
+              aria-label="Review layout"
+              className="relative grid grid-cols-2 rounded-full bg-slate-100 p-1"
+            >
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute top-1 bottom-1 left-1 w-[calc((100%-0.5rem)/2)] rounded-full bg-white shadow-xs motion-safe:transition-transform motion-safe:duration-200"
+                style={{transform: `translateX(${viewMode === 'table' ? 0 : 100}%)`}}
+              />
+              <button
+                type="button"
+                role="tab"
+                aria-selected={viewMode === 'table'}
+                onClick={() => setViewMode('table')}
+                className={`relative z-10 inline-flex min-h-[34px] items-center justify-center gap-1.5 px-3 py-1 text-xs font-semibold whitespace-nowrap ${
+                  viewMode === 'table' ? 'text-slate-900' : 'text-slate-600'
+                }`}
+              >
+                <Table2 className="h-3.5 w-3.5" />
+                <span>Table View</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={viewMode === 'card'}
+                onClick={() => setViewMode('card')}
+                className={`relative z-10 inline-flex min-h-[34px] items-center justify-center gap-1.5 px-3 py-1 text-xs font-semibold whitespace-nowrap ${
+                  viewMode === 'card' ? 'text-slate-900' : 'text-slate-600'
+                }`}
+              >
+                <LayoutGrid className="h-3.5 w-3.5" />
+                <span>Card View</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Slimmer 4 KPI Summary Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+        <button
+          type="button"
+          onClick={() => setQuickFilter('all')}
+          className={`text-left rounded-2xl border bg-white px-4 py-3.5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] hover:shadow-md motion-safe:hover:-translate-y-0.5 motion-safe:transition-all ${
+            quickFilter === 'all' ? 'border-emerald-300 ring-1 ring-emerald-200' : 'border-slate-200/80'
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-700">
+              <ScanLine className="h-3.5 w-3.5" />
+            </span>
+            <span className="text-xs font-semibold text-slate-600">In Queue</span>
+          </div>
+          <div className="mt-2 text-xl font-bold tabular-nums text-slate-900">
+            {scanKpis.inQueue}
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setQuickFilter('needs_review')}
+          className={`text-left rounded-2xl border bg-white px-4 py-3.5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] hover:shadow-md motion-safe:hover:-translate-y-0.5 motion-safe:transition-all ${
+            quickFilter === 'needs_review' ? 'border-amber-300 ring-1 ring-amber-200' : 'border-slate-200/80'
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-amber-50 text-amber-700">
+              <AlertTriangle className="h-3.5 w-3.5" />
+            </span>
+            <span className="text-xs font-semibold text-slate-600">Needs Review</span>
+          </div>
+          <div className="mt-2 text-xl font-bold tabular-nums text-slate-900">
+            {scanKpis.needsReview}
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setQuickFilter('all')}
+          className="text-left rounded-2xl border border-slate-200/80 bg-white px-4 py-3.5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] hover:border-emerald-300 hover:shadow-md motion-safe:hover:-translate-y-0.5 motion-safe:transition-all"
+        >
+          <div className="flex items-center gap-2">
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700">
+              <TrendingUp className="h-3.5 w-3.5" />
+            </span>
+            <span className="text-xs font-semibold text-slate-600">Est. Batch Market Value</span>
+          </div>
+          <div className="mt-2 text-xl font-bold tabular-nums text-emerald-700">
+            {formatMoney(scanKpis.estMarketValue, currency)}
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setQuickFilter('ready')}
+          className={`text-left rounded-2xl border bg-white px-4 py-3.5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] hover:shadow-md motion-safe:hover:-translate-y-0.5 motion-safe:transition-all ${
+            quickFilter === 'ready' ? 'border-indigo-300 ring-1 ring-indigo-200' : 'border-slate-200/80'
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-700">
+              <CheckCircle2 className="h-3.5 w-3.5" />
+            </span>
+            <span className="text-xs font-semibold text-slate-600">Ready to Confirm</span>
+          </div>
+          <div className="mt-2 text-xl font-bold tabular-nums text-slate-900">
+            {scanKpis.readyCount}
+          </div>
+        </button>
+      </div>
+
+      {scanError && (
+        <div className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+          {scanError}
+        </div>
+      )}
+
+      <DesktopPairingModal
+        open={pairingModalOpen}
+        session={pairingSession}
+        creating={pairingLoading}
+        onClose={() => setPairingModalOpen(false)}
+        onRegenerate={() => void openPairingModal(activeSession.id)}
+      />
+
+      {/* Computer Upload Dropzone when session queue is empty */}
+      {activeMethod === 'computer' && queue.length === 0 && (
+        <div
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDragOver(true);
+          }}
+          onDragLeave={() => setDragOver(false)}
+          onDrop={handleDropFiles}
+          onClick={() => fileInputRef.current?.click()}
+          className={`cursor-pointer rounded-2xl border-2 border-dashed p-10 text-center motion-safe:transition-colors ${
+            dragOver
+              ? 'border-emerald-500 bg-emerald-50/50'
+              : 'border-slate-200 bg-white hover:border-emerald-300 hover:bg-emerald-50/20'
+          }`}
+        >
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-50 text-emerald-700">
+            <Upload className="h-6 w-6" />
+          </div>
+          <h3 className="mt-3 text-sm font-bold text-slate-900">
+            {busy ? 'Scanning your cards...' : 'Drop card photos here or click to browse'}
+          </h3>
+          <p className="mt-1 text-xs text-slate-500">
+            Upload one or more JPG/PNG photos. DeckLedger automatically reads the card, set, rarity, foil finish, and market price.
+          </p>
+        </div>
+      )}
+
+      {/* Card View vs Table View */}
+      {viewMode === 'card' && queue.length > 0 ? (
+        <SingleCardReviewView
+          queue={queue}
+          activeIndex={cardReviewIndex}
+          confirmedCount={confirmedCount}
+          categories={categories}
+          rarityOptions={rarityList}
+          storageLocations={workspace.storageLocations}
+          defaultLocationId={defaultDestinationId}
+          currency={currency}
+          onSelectIndex={setCardReviewIndex}
+          onUpdateRow={(id, updater) => updateRow(id, updater)}
+          onSelectFinish={handleSelectFinish}
+          onConfirmAndNext={handleConfirmRowAndAdvance}
+          onSkipAndNext={() =>
+            setCardReviewIndex((i) => (i + 1 < queue.length ? i + 1 : 0))
+          }
+          onDeleteRow={handleRemoveRowWithUndo}
+          onOpenLightbox={setLightboxTarget}
+        />
+      ) : (
+        <DataTable
+          title={`Session Queue (${queue.length})`}
+          subtitle="Click any cell or use Arrow keys + Enter to edit inline. Press C to confirm and jump to the next card."
+          rows={filteredQueue}
+          columns={queueColumns}
+          storageKey="deckledger_scanning_table_v2"
+          onDensityChange={setTableDensity}
+          getRowId={(row) => row.id}
+          activeRowId={activeRowId}
+          flashedRowId={flashedRowId}
+          onRowClick={(row) => setActiveRowId(row.id)}
+          searchInputRef={searchInputRef}
+          onVisibleRowIdsChange={handleVisibleRowIdsChange}
+          searchPlaceholder="Search name, set, or #..."
+          filters={queueFilters}
+          hasExternalFilter={quickFilter !== 'all'}
+          onClearExternalFilters={() => setQuickFilter('all')}
+          quickFilterBar={
+            <>
+              {(
+                [
+                  {id: 'all', label: 'All'},
+                  {id: 'needs_review', label: 'Needs Review'},
+                  {id: 'needs_finish', label: 'Needs Finish'},
+                  {id: 'missing_price', label: 'Missing Price'},
+                  {id: 'ready', label: 'Ready to Confirm'},
+                ] as const
+              ).map((chip) => (
+                <button
+                  key={chip.id}
+                  type="button"
+                  onClick={() => setQuickFilter(chip.id)}
+                  className={`inline-flex min-h-[36px] md:min-h-[30px] items-center rounded-full border px-3 py-1 text-xs font-semibold whitespace-nowrap motion-safe:transition-colors ${
+                    quickFilter === chip.id
+                      ? 'border-emerald-600 bg-emerald-600 text-white'
+                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                  }`}
+                >
+                  {chip.label}
+                </button>
+              ))}
+            </>
+          }
+          defaultDensity="comfortable"
+          defaultPageSize={25}
+          emptyTitle="No cards in this session yet"
+          emptyHint="Upload card photos above or capture from your paired mobile camera to start reviewing."
+          emptySearchTitle="No scanned cards match your filters"
+          emptySearchDescription="Try clearing your search or switching quick-filter chips above."
+          expandedRowIds={expandedIds}
+          renderExpandedRow={(row) => {
+            const meta = row.scanMeta ?? row.result.scanMeta;
+            return (
+              <div className="space-y-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-slate-600">
+                  <div className="tabular-nums">
+                    Match confidence: {Math.round(row.result.confidence * 100)}% · Photo clarity:{' '}
+                    {row.result.imageQuality}
+                    {meta && (
+                      <>
+                        {' '}
+                        ·{' '}
+                        {meta.modelUsed === 'pass1'
+                          ? 'Pass 1 only'
+                          : `Escalated${
+                              meta.escalationReason
+                                ? ` (${ESCALATION_REASON_LABELS[meta.escalationReason]})`
+                                : ''
+                            }`}
+                        {' · '}
+                        {meta.catalogMatched ? 'Catalog matched' : 'Catalog miss'}
+                        {meta.latencyMs > 0 ? ` · ${(meta.latencyMs / 1000).toFixed(2)}s` : ''}
+                      </>
+                    )}
+                  </div>
+                  <div className="text-slate-500">
+                    {row.result.diagnosticReason || 'All card details read cleanly.'}
+                  </div>
+                </div>
+                {row.cropPreviews.filter((crop) => crop.region !== 'full').length > 0 && (
+                  <div className="flex flex-wrap gap-3">
+                    {row.cropPreviews
+                      .filter((crop) => crop.region !== 'full')
+                      .map((crop) => (
+                      <div
+                        key={crop.region}
+                        className="rounded-lg border border-slate-200 bg-white p-1.5 text-center"
+                      >
+                        <img
+                          src={crop.dataUrl}
+                          alt={`${row.result.cardName} ${crop.label}`}
+                          referrerPolicy="no-referrer"
+                          className={
+                            crop.region === 'composite'
+                              ? 'h-28 w-auto max-w-[280px] object-contain mx-auto'
+                              : 'h-16 w-auto max-w-[140px] object-contain mx-auto'
+                          }
+                        />
+                        <div className="mt-1 tabular-nums text-[10px] text-slate-500">
+                          {crop.region === 'composite' ? 'Stitched Contact Sheet' : crop.region}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          }}
+        />
+      )}
+
+      <CardImageLightboxModal
+        target={lightboxTarget}
+        onClose={() => setLightboxTarget(null)}
+      />
+
+      <ShortcutSheetModal
+        open={shortcutSheetOpen}
+        screen="scanning"
+        onClose={() => setShortcutSheetOpen(false)}
+      />
+
+      {closeModalSession && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 backdrop-blur-[1px] p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="close-session-title"
+          onClick={() => !closingBusy && setCloseModalSession(null)}
+        >
+          <div
+            className="animate-modal-in w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-50 text-amber-700">
+                  <AlertTriangle className="h-4 w-4" />
+                </span>
+                <div>
+                  <h3 id="close-session-title" className="text-base font-bold text-slate-900">
+                    End &ldquo;{closeModalSession.session.name}&rdquo;?
+                  </h3>
+                  <p className="text-xs text-slate-600 mt-0.5 tabular-nums">
+                    You still have {closeModalSession.unaddedItems.length}{' '}
+                    {closeModalSession.unaddedItems.length === 1 ? 'scanned card' : 'scanned cards'}{' '}
+                    not added to inventory.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={closingBusy}
+                onClick={() => setCloseModalSession(null)}
+                aria-label="Close modal"
+                className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-3 text-xs text-slate-600 leading-relaxed">
+              Ending the session moves it to <strong>Scan History</strong> and expires any active mobile QR link. Unadded cards are kept safely in history if you ever want to reopen this stack.
+            </div>
+
+            <div className="flex flex-col gap-2 pt-1">
+              <button
+                type="button"
+                disabled={closingBusy || closeModalSession.readyItems.length === 0}
+                onClick={async () => {
+                  const ready = closeModalSession.readyItems.map((q) => ({
+                    ...q,
+                    destinationLocationId: q.destinationLocationId || defaultDestinationId || null,
+                  }));
+                  if (ready.length === 0) {
+                    return;
+                  }
+                  setClosingBusy(true);
+                  try {
+                    await onCommitScanQueue(ready);
+                    if (closeModalSession.readyItems.length === closeModalSession.unaddedItems.length) {
+                      await executeCloseSession(closeModalSession.session, 'completed', false);
+                    } else {
+                      await executeCloseSession(closeModalSession.session, 'manual_end', true);
+                    }
+                  } finally {
+                    setClosingBusy(false);
+                  }
+                }}
+                className="w-full min-h-[44px] rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-45 motion-safe:transition-colors"
+              >
+                Add Ready Cards &amp; Close ({closeModalSession.readyItems.length})
+              </button>
+
+              <button
+                type="button"
+                disabled={closingBusy}
+                onClick={() =>
+                  void executeCloseSession(closeModalSession.session, 'manual_end', true)
+                }
+                className="w-full min-h-[44px] rounded-xl border border-red-200 bg-white px-4 py-2 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50 motion-safe:transition-colors"
+              >
+                End Session Anyway
+              </button>
+
+              <button
+                type="button"
+                disabled={closingBusy}
+                onClick={() => setCloseModalSession(null)}
+                className="w-full min-h-[44px] rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 motion-safe:transition-colors"
+              >
+                Keep Scanning
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

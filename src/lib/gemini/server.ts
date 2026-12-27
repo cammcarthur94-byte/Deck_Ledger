@@ -1,0 +1,870 @@
+import {GoogleGenAI} from '@google/genai';
+import {
+  estimateGeminiCostUsd,
+  logScanTelemetry,
+} from '@/src/lib/gemini/telemetry';
+import {
+  verifyCardAgainstCatalog,
+  type CatalogLookupFn,
+  type CatalogVerificationResult,
+} from '@/src/lib/scanning/catalogVerifier';
+import {
+  isPossibleCrossoverCard,
+  normalizeGameClassification,
+  type GeminiCardScanResult,
+  type ScanEscalationReason,
+  type ScanIdentifiersRead,
+  type ScanMeta,
+} from '@/src/lib/scanning/classification';
+import type {SourceCropRegionKey} from '@/src/lib/scanning/cropRegions';
+import {resolveFinishLock} from '@/src/lib/scanning/foil-detection';
+import {isLanguageUncertain, normalizeLanguage} from '@/src/lib/scanning/language';
+import type {ValidatedCropInput} from '@/src/lib/scanning/requestValidation';
+
+export const DEFAULT_GEMINI_MODEL_PASS1 = 'gemini-3.1-flash-lite';
+export const DEFAULT_GEMINI_MODEL_PASS2 = 'gemini-3-flash-preview';
+
+export function getGeminiPass1Model(): string {
+  return process.env.GEMINI_MODEL_PASS1?.trim() || DEFAULT_GEMINI_MODEL_PASS1;
+}
+
+export function getGeminiPass2Model(): string {
+  return process.env.GEMINI_MODEL_PASS2?.trim() || DEFAULT_GEMINI_MODEL_PASS2;
+}
+
+export class GeminiScannerError extends Error {
+  status: number;
+
+  constructor(message: string, status = 500) {
+    super(message);
+    this.name = 'GeminiScannerError';
+    this.status = status;
+  }
+}
+
+export interface RawGeminiCardJson {
+  game: string | null;
+  cardName: string;
+  setName?: string | null;
+  printed_set_code?: string | null;
+  printed_card_number?: string | null;
+  printed_copyright_year?: string | null;
+  setCode: string | null;
+  collectorNumber: string | null;
+  rarity: string | null;
+  year: number | null;
+  finish: string;
+  language: string | null;
+  languageConfidence?: number | null;
+  conditionEstimate: string | null;
+  imageQuality: string;
+  confidence: number;
+  diagnosticReason?: string | null;
+  identifiersRead?: Partial<ScanIdentifiersRead> | null;
+}
+
+export interface GeminiPassTokenUsage {
+  inputTokens: number;
+  outputTokens: number;
+}
+
+export interface GeminiPassCallRequest {
+  pass: 'pass1' | 'pass2';
+  model: string;
+  systemInstruction: string;
+  userPrompt: string;
+  crops: ValidatedCropInput[];
+  temperature: number;
+  responseMimeType: 'application/json';
+  schema: Record<string, unknown>;
+  thinkingBudget: number | null;
+}
+
+export interface GeminiPassCallResponse {
+  rawJson: RawGeminiCardJson;
+  usageMetadata?: {
+    promptTokenCount?: number;
+    candidatesTokenCount?: number;
+    totalTokenCount?: number;
+    input_tokens?: number;
+    output_tokens?: number;
+    total_input_tokens?: number;
+    total_output_tokens?: number;
+  };
+}
+
+export type GeminiPassInvoker = (
+  req: GeminiPassCallRequest,
+) => Promise<GeminiPassCallResponse>;
+
+/**
+ * Compact Pass 1 instruction — intentionally lean to minimize input/output token cost.
+ */
+export const CARD_SCAN_PASS1_INSTRUCTION = [
+  'You are a fast, exact trading card & sports card identifier reader.',
+  'Read the single stitched contact sheet (badges: FULL, TL, TR, BL, BR, MID-R, BOTTOM) or labeled crops.',
+  'Classify game from frame layout & copyright before title (MTG Universes Beyond = "Magic: The Gathering").',
+  'Supported games: Pokémon, Magic: The Gathering, Yu-Gi-Oh!, Disney Lorcana, One Piece, Riftbound, Dragon Ball Super, Star Wars: Unlimited, Union Arena, Gundam, Naruto, Flesh and Blood, Digimon, Sports Cards.',
+  'Extract: game (or null if uncertain), cardName, printed_set_code, printed_card_number, printed_copyright_year, setCode, collectorNumber, rarity, year, finish (normal|holo|reverse_holo|etched|unknown), language (EN|JP|KR|ZH-CN|ZH-TW|FR|DE|ES|IT|PT|OTHER|UNKNOWN), languageConfidence (0-100), conditionEstimate, imageQuality (good|glare|blur|tilt), confidence (0-100 or 0-1).',
+  'For language: read the printed card text, card title, and rules/attack descriptions—do NOT rely on the game logo, which often stays in English on Japanese or European cards. Return "UNKNOWN" if text is unreadable.',
+  'Transcribe only characters you can clearly read. If any character in the set code or collector number is obscured by blur or glare, return null rather than guessing.',
+  'Keep JSON lean: omit verbose diagnosticReason (use "") whenever confidence >= 85 and imageQuality is "good".',
+].join('\n');
+
+/**
+ * Full Pass 2 multimodal instruction with complete per-game visual indicator rules.
+ */
+export const CARD_SCAN_SYSTEM_INSTRUCTION = [
+  'You are a precision trading card and sports card identification engine for DeckLedger.',
+  'You receive a labeled contact sheet (FULL, TL, TR, BL, BR, MID-R, BOTTOM) or multiple labeled close-up crops from a SINGLE card photo.',
+  '',
+  'STEP 1 — GAME-FIRST CLASSIFICATION & CROSSOVER RULE:',
+  '- Classify game strictly from the card frame layout, mana/energy icons, card back/template style, and publisher copyright line BEFORE reading the card title.',
+  '- Crossover rule: Magic: The Gathering *Universes Beyond* cards (Lord of the Rings, Warhammer 40,000, Doctor Who, Fallout, Assassin\'s Creed, Marvel, Final Fantasy, Jurassic World, Transformers) MUST be classified as "Magic: The Gathering" based on MTG mana symbols, frame, P/T box, and Wizards of the Coast copyright.',
+  '- Supported canonical game categories: Pokémon, Magic: The Gathering, Yu-Gi-Oh!, Disney Lorcana, One Piece, Riftbound, Dragon Ball Super, Star Wars: Unlimited, Union Arena, Gundam, Naruto, Flesh and Blood, Digimon, Sports Cards.',
+  '',
+  'STEP 2 — PER-GAME VISUAL INDICATOR RULES (READ THE LABELED REGIONS EXPLICITLY):',
+  '- Pokémon: Inspect BL / BR / BOTTOM for set code (e.g. SVI, MEW), set symbol, collector number (e.g. 199/165), rarity symbol (circle/diamond/star/double-star/gold star), and copyright year (e.g. ©2023 Pokémon). Distinguish holo (art box foil), reverse_holo (border/text-box foil or Poké Ball/Master Ball pattern), etched, and normal.',
+  '- Magic: The Gathering: Inspect MID-R type line for expansion symbol & rarity color (black=Common, silver=Uncommon, gold=Rare, orange-red=Mythic). Inspect BL for 3-letter set code + collector number + foil star vs. non-foil dot, and BR for year/copyright. Never output reverse_holo for MTG.',
+  '- Yu-Gi-Oh!: Inspect MID-R below artwork for set code (e.g. LOB-EN001), title lettering & artwork foil for rarity (Common, Rare, Super Rare, Ultra Rare, Secret Rare, Quarter Century Secret Rare), and BR for copyright year.',
+  '- Disney Lorcana: Inspect BL for collector number + set number icon (e.g. 207/204 · EN · 1), BOTTOM center for rarity shape/hexagon, and BR for copyright year.',
+  '- One Piece: Inspect BR for card code (e.g. OP05-119), block icon, rarity code (C/UC/R/SR/SEC/L/SP), and copyright year.',
+  '- Other TCGs (Riftbound, Dragon Ball Super, Star Wars: Unlimited, Union Arena, Gundam, Naruto, Flesh and Blood, Digimon): Scan BL, BR, MID-R, and BOTTOM for alphanumeric set codes, rarity codes, language tags, and copyright years.',
+  '- Sports Cards: Read player name, brand/set, year, card number, parallel/refractor/serial numbering cues (e.g. /99), and finish (normal, holo, etched).',
+  '',
+  'STEP 3 — STRICT LANGUAGE & SCRIPT DETECTION:',
+  '- Determine language strictly from the printed card title, rules text, and attack/ability descriptions (ignore the English game logo).',
+  '- Non-Latin script cues: Japanese kanji/hiragana/katakana → "JP"; Korean hangul → "KR"; Simplified Chinese hanzi → "ZH-CN"; Traditional Chinese hanzi → "ZH-TW".',
+  '- European accented keyword cues: French (é/è/ê/à, "Évolution", "Faiblesse") → "FR"; German (ä/ö/ü/ß, "Entwicklung", "Schwäche") → "DE"; Spanish (á/é/í/ó/ú/ñ, "Evolución", "Debilidad") → "ES"; Italian ("Evoluzione", "Debolezza") → "IT"; Portuguese (ã/õ/ç, "Evolução", "Fraqueza") → "PT".',
+  '- Output canonical code (EN, JP, KR, ZH-CN, ZH-TW, FR, DE, ES, IT, PT, OTHER, UNKNOWN) and languageConfidence (0-100). If text is too blurry/glared to read, return "UNKNOWN".',
+  '',
+  'STEP 4 — LITERAL-FIRST TRANSCRIPTION, STRICT HONESTY & FINISH SAFETY:',
+  '- Transcribe printed_set_code, printed_card_number, and printed_copyright_year as literal strings BEFORE normalized setCode and collectorNumber.',
+  '- Transcribe only characters you can clearly read. If any character in the set code or collector number is obscured by blur or glare, return null rather than guessing.',
+  '- Record exact observations in identifiersRead: setSymbolDescription, setCodeLocation, rarityIndicatorDescription, copyrightLine, foilCueDescription.',
+  '- If ANY indicator (year, rarity, setCode, collectorNumber, or foil cue) is obscured by glare, sleeve reflection, or blur in the close-up regions, return null for that field (and "unknown" for finish) and explain briefly in diagnosticReason. Never fabricate a year, rarity, or finish.',
+  '- Output finish strictly as one of: normal, holo, reverse_holo, etched, unknown.',
+].join('\n');
+
+export const CARD_SCAN_PASS1_JSON_SCHEMA = {
+  type: 'object',
+  properties: {
+    game: {type: ['string', 'null']},
+    cardName: {type: 'string'},
+    setName: {type: ['string', 'null']},
+    printed_set_code: {type: ['string', 'null']},
+    printed_card_number: {type: ['string', 'null']},
+    printed_copyright_year: {type: ['string', 'null']},
+    setCode: {type: ['string', 'null']},
+    collectorNumber: {type: ['string', 'null']},
+    rarity: {type: ['string', 'null']},
+    year: {type: ['integer', 'null']},
+    finish: {
+      type: 'string',
+      enum: ['normal', 'holo', 'reverse_holo', 'etched', 'unknown'],
+    },
+    language: {type: 'string'},
+    languageConfidence: {type: 'number'},
+    conditionEstimate: {type: 'string'},
+    imageQuality: {
+      type: 'string',
+      enum: ['good', 'glare', 'blur', 'tilt'],
+    },
+    confidence: {type: 'number'},
+    diagnosticReason: {type: ['string', 'null']},
+  },
+  required: [
+    'game',
+    'cardName',
+    'printed_set_code',
+    'printed_card_number',
+    'printed_copyright_year',
+    'setCode',
+    'collectorNumber',
+    'rarity',
+    'year',
+    'finish',
+    'language',
+    'languageConfidence',
+    'conditionEstimate',
+    'imageQuality',
+    'confidence',
+  ],
+} as const;
+
+export const CARD_SCAN_JSON_SCHEMA = {
+  type: 'object',
+  properties: {
+    game: {type: ['string', 'null']},
+    cardName: {type: 'string'},
+    setName: {type: ['string', 'null']},
+    printed_set_code: {type: ['string', 'null']},
+    printed_card_number: {type: ['string', 'null']},
+    printed_copyright_year: {type: ['string', 'null']},
+    setCode: {type: ['string', 'null']},
+    collectorNumber: {type: ['string', 'null']},
+    rarity: {type: ['string', 'null']},
+    year: {type: ['integer', 'null']},
+    finish: {
+      type: 'string',
+      enum: ['normal', 'holo', 'reverse_holo', 'etched', 'unknown'],
+    },
+    language: {type: 'string'},
+    languageConfidence: {type: 'number'},
+    conditionEstimate: {type: 'string'},
+    imageQuality: {type: 'string'},
+    confidence: {type: 'number'},
+    diagnosticReason: {type: 'string'},
+    identifiersRead: {
+      type: 'object',
+      properties: {
+        setSymbolDescription: {type: ['string', 'null']},
+        setCodeLocation: {type: ['string', 'null']},
+        rarityIndicatorDescription: {type: ['string', 'null']},
+        copyrightLine: {type: ['string', 'null']},
+        foilCueDescription: {type: ['string', 'null']},
+      },
+      required: [
+        'setSymbolDescription',
+        'setCodeLocation',
+        'rarityIndicatorDescription',
+        'copyrightLine',
+        'foilCueDescription',
+      ],
+    },
+  },
+  required: [
+    'game',
+    'cardName',
+    'setName',
+    'printed_set_code',
+    'printed_card_number',
+    'printed_copyright_year',
+    'setCode',
+    'collectorNumber',
+    'rarity',
+    'year',
+    'finish',
+    'language',
+    'languageConfidence',
+    'conditionEstimate',
+    'imageQuality',
+    'confidence',
+    'diagnosticReason',
+    'identifiersRead',
+  ],
+} as const;
+
+export const MAX_CONCURRENT_GEMINI_SCANS = 2;
+
+let activeCount = 0;
+const waitQueue: Array<() => void> = [];
+
+async function acquireConcurrencySlot(limit: number): Promise<() => void> {
+  if (activeCount < limit) {
+    activeCount += 1;
+    return () => {
+      activeCount = Math.max(0, activeCount - 1);
+      const next = waitQueue.shift();
+      if (next) {
+        next();
+      }
+    };
+  }
+
+  await new Promise<void>((resolve) => {
+    waitQueue.push(resolve);
+  });
+  activeCount += 1;
+  return () => {
+    activeCount = Math.max(0, activeCount - 1);
+    const next = waitQueue.shift();
+    if (next) {
+      next();
+    }
+  };
+}
+
+function isRetryableRateLimitError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') {
+    return false;
+  }
+  const anyErr = err as {status?: number; code?: number; message?: string};
+  if (
+    anyErr.status === 429 ||
+    anyErr.code === 429 ||
+    (typeof anyErr.status === 'number' && anyErr.status >= 500 && anyErr.status < 600)
+  ) {
+    return true;
+  }
+  const msg = (anyErr.message ?? '').toLowerCase();
+  return msg.includes('429') || msg.includes('resource_exhausted') || msg.includes('rate limit');
+}
+
+export async function runWithConcurrencyAndBackoff<T>(
+  task: () => Promise<T>,
+  options?: {
+    maxConcurrency?: number;
+    maxRetries?: number;
+    baseDelayMs?: number;
+    sleepFn?: (ms: number) => Promise<void>;
+  },
+): Promise<T> {
+  const maxConcurrency = options?.maxConcurrency ?? MAX_CONCURRENT_GEMINI_SCANS;
+  const maxRetries = options?.maxRetries ?? 3;
+  const baseDelayMs = options?.baseDelayMs ?? 500;
+  const sleep = options?.sleepFn ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
+
+  const release = await acquireConcurrencySlot(maxConcurrency);
+  try {
+    let attempt = 0;
+    while (true) {
+      try {
+        return await task();
+      } catch (err) {
+        if (!isRetryableRateLimitError(err) || attempt >= maxRetries) {
+          throw err;
+        }
+        const jitter = Math.floor(Math.random() * 120);
+        const delayMs = baseDelayMs * Math.pow(2, attempt) + jitter;
+        attempt += 1;
+        await sleep(delayMs);
+      }
+    }
+  } finally {
+    release();
+  }
+}
+
+export function normalizeConfidenceValue(raw: number | null | undefined): number {
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num <= 0) {
+    return 0;
+  }
+  const normalized = num > 1 ? num / 100 : num;
+  return Math.max(0, Math.min(1, Number(normalized.toFixed(4))));
+}
+
+export function isGoodImageQuality(imageQuality: string | null | undefined): boolean {
+  const q = (imageQuality ?? '').trim().toLowerCase();
+  return q === 'good' || q === 'clear' || q === 'sharp';
+}
+
+export function extractTokenUsage(
+  usage?: GeminiPassCallResponse['usageMetadata'] | null,
+): GeminiPassTokenUsage {
+  if (!usage) {
+    return {inputTokens: 0, outputTokens: 0};
+  }
+  const inputTokens = Number(
+    usage.promptTokenCount ?? usage.total_input_tokens ?? usage.input_tokens ?? 0,
+  );
+  const outputTokens = Number(
+    usage.candidatesTokenCount ?? usage.total_output_tokens ?? usage.output_tokens ?? 0,
+  );
+  return {
+    inputTokens: Number.isFinite(inputTokens) && inputTokens > 0 ? Math.round(inputTokens) : 0,
+    outputTokens: Number.isFinite(outputTokens) && outputTokens > 0 ? Math.round(outputTokens) : 0,
+  };
+}
+
+export function postProcessGeminiScanResult(
+  raw: RawGeminiCardJson,
+  catalogFinishes?: string[] | null,
+  catalogMatch?: CatalogVerificationResult | null,
+): GeminiCardScanResult {
+  const identifiers: ScanIdentifiersRead = {
+    setSymbolDescription: raw.identifiersRead?.setSymbolDescription ?? null,
+    setCodeLocation: raw.identifiersRead?.setCodeLocation ?? null,
+    rarityIndicatorDescription: raw.identifiersRead?.rarityIndicatorDescription ?? null,
+    copyrightLine: raw.identifiersRead?.copyrightLine ?? null,
+    foilCueDescription: raw.identifiersRead?.foilCueDescription ?? null,
+  };
+
+  const matchedRecord = catalogMatch?.matched ? catalogMatch.record : null;
+
+  const game = matchedRecord
+    ? matchedRecord.game
+    : normalizeGameClassification({
+        rawGame: raw.game,
+        cardName: raw.cardName,
+        setName: raw.setName,
+        copyrightLine: identifiers.copyrightLine,
+        setSymbolDescription: identifiers.setSymbolDescription,
+      });
+
+  const resolvedSetName = matchedRecord?.setName ?? (raw.setName ? raw.setName.trim() : null);
+  const resolvedRarity = matchedRecord?.rarity ?? (raw.rarity ? raw.rarity.trim() : null);
+  const resolvedYear =
+    matchedRecord?.year ??
+    (typeof raw.year === 'number' && Number.isFinite(raw.year) ? raw.year : null);
+
+  const mergedCatalogFinishes =
+    catalogFinishes && catalogFinishes.length > 0
+      ? catalogFinishes
+      : matchedRecord?.allowedFinishes && matchedRecord.allowedFinishes.length > 0
+        ? matchedRecord.allowedFinishes
+        : null;
+
+  const finishResolution = resolveFinishLock({
+    game,
+    rarity: resolvedRarity,
+    rawFinish: raw.finish,
+    imageQuality: raw.imageQuality,
+    catalogFinishes: mergedCatalogFinishes,
+  });
+
+  const confidence = normalizeConfidenceValue(raw.confidence);
+  const normalizedLang = normalizeLanguage(raw.language);
+  const rawLangConf = raw.languageConfidence;
+  const languageConfidence =
+    typeof rawLangConf === 'number' && Number.isFinite(rawLangConf)
+      ? Math.max(0, Math.min(100, Math.round(rawLangConf <= 1 ? rawLangConf * 100 : rawLangConf)))
+      : normalizedLang === 'UNKNOWN'
+        ? 0
+        : Math.round(confidence * 100);
+  const cleanQuality = (raw.imageQuality || 'good').trim();
+  const suppressVerboseReason =
+    confidence >= 0.85 &&
+    isGoodImageQuality(cleanQuality) &&
+    !finishResolution.needsFinishReview &&
+    !isLanguageUncertain(normalizedLang, languageConfidence);
+
+  const reasonParts = suppressVerboseReason
+    ? []
+    : [raw.diagnosticReason?.trim(), finishResolution.reason].filter(Boolean);
+
+  const literalSetCodeNull = raw.printed_set_code === null;
+  const literalCardNumberNull = raw.printed_card_number === null;
+  const resolvedSetCode =
+    matchedRecord?.setCode ??
+    (literalSetCodeNull ? null : raw.setCode?.trim() || raw.printed_set_code?.trim() || null);
+  const resolvedCollectorNumber =
+    matchedRecord?.collectorNumber ??
+    (literalCardNumberNull
+      ? null
+      : raw.collectorNumber?.trim() || raw.printed_card_number?.trim() || null);
+
+  return {
+    game,
+    cardName: (matchedRecord?.cardName || raw.cardName || 'Unidentified Card').trim(),
+    setName: resolvedSetName,
+    setCode: resolvedSetCode,
+    collectorNumber: resolvedCollectorNumber,
+    printedSetCode: raw.printed_set_code ?? null,
+    printedCardNumber: raw.printed_card_number ?? null,
+    printedCopyrightYear: raw.printed_copyright_year ?? null,
+    rarity: resolvedRarity,
+    finish: finishResolution.finish,
+    allowedFinishes: finishResolution.allowedFinishes,
+    autoLocked: finishResolution.autoLocked,
+    needsFinishReview: finishResolution.needsFinishReview,
+    language: normalizedLang,
+    languageConfidence,
+    year: resolvedYear,
+    conditionEstimate: (raw.conditionEstimate || 'NM').trim(),
+    imageQuality: cleanQuality,
+    confidence,
+    marketPrice: matchedRecord?.marketPrice ?? null,
+    identifiersRead: identifiers,
+    diagnosticReason: reasonParts.join(' '),
+  };
+}
+
+export function evaluatePass2Escalation(params: {
+  rawPass1: RawGeminiCardJson;
+  processedPass1: GeminiCardScanResult;
+  catalogResult: CatalogVerificationResult;
+}): {shouldEscalate: boolean; reason: ScanEscalationReason | null} {
+  const {rawPass1, processedPass1, catalogResult} = params;
+
+  // 1. Confidence below 80%
+  if (processedPass1.confidence < 0.8) {
+    return {shouldEscalate: true, reason: 'low_confidence'};
+  }
+
+  // 2. Poor image quality (glare / blur / tilt)
+  if (!isGoodImageQuality(rawPass1.imageQuality)) {
+    return {shouldEscalate: true, reason: 'poor_image_quality'};
+  }
+
+  // 3. Unidentified game (game === null) or potential crossover frame (e.g. Universes Beyond)
+  const rawGameTrimmed = (rawPass1.game ?? '').trim();
+  const isUnknownGame = !rawGameTrimmed || rawGameTrimmed.toLowerCase() === 'unknown';
+  const possibleCrossover = isPossibleCrossoverCard({
+    rawGame: rawPass1.game,
+    cardName: rawPass1.cardName,
+    setName: rawPass1.setName,
+    copyrightLine: rawPass1.identifiersRead?.copyrightLine,
+  });
+  if (isUnknownGame || possibleCrossover) {
+    return {shouldEscalate: true, reason: 'crossover_or_unknown_game'};
+  }
+
+  // 4. Catalog cross-verification failed to match (setCode, collectorNumber) or returned set/rarity mismatch
+  if (!catalogResult.matched) {
+    return {shouldEscalate: true, reason: 'catalog_mismatch'};
+  }
+
+  // 5. Finish unknown on a card with multiple allowed finishes (never escalates auto-locked single-finish cards)
+  if (
+    processedPass1.finish === 'unknown' &&
+    processedPass1.allowedFinishes.length > 1
+  ) {
+    return {shouldEscalate: true, reason: 'finish_ambiguous'};
+  }
+
+  // 6. Language unknown or low language confidence (< 80%)
+  if (isLanguageUncertain(processedPass1.language, processedPass1.languageConfidence)) {
+    return {shouldEscalate: true, reason: 'language_uncertain'};
+  }
+
+  return {shouldEscalate: false, reason: null};
+}
+
+let cachedAiClient: GoogleGenAI | null = null;
+
+function getServerGeminiClient(): GoogleGenAI {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+    throw new GeminiScannerError(
+      'GEMINI_API_KEY is not configured on the server. Add your Gemini API key in Settings > Secrets.',
+      503,
+    );
+  }
+  if (!cachedAiClient) {
+    cachedAiClient = new GoogleGenAI({
+      apiKey,
+      httpOptions: {headers: {'User-Agent': 'aistudio-build'}},
+    });
+  }
+  return cachedAiClient;
+}
+
+function buildInputBlocks(
+  userPrompt: string,
+  crops: ValidatedCropInput[],
+): Array<{type: 'text'; text: string} | {type: 'image'; mime_type: string; data: string}> {
+  const isComposite = crops.length === 1 && crops[0].region === 'composite';
+  if (isComposite) {
+    return [
+      {type: 'text', text: userPrompt},
+      {
+        type: 'image',
+        mime_type: crops[0].mimeType,
+        data: crops[0].base64Data,
+      },
+    ];
+  }
+
+  const blocks: Array<
+    {type: 'text'; text: string} | {type: 'image'; mime_type: string; data: string}
+  > = [{type: 'text', text: userPrompt}];
+
+  for (const crop of crops) {
+    blocks.push({type: 'text', text: `[REGION: ${crop.region}]`});
+    blocks.push({
+      type: 'image',
+      mime_type: crop.mimeType,
+      data: crop.base64Data,
+    });
+  }
+  return blocks;
+}
+
+async function defaultInvokeGeminiPass(
+  req: GeminiPassCallRequest,
+): Promise<GeminiPassCallResponse> {
+  const ai = getServerGeminiClient();
+  const inputBlocks = buildInputBlocks(req.userPrompt, req.crops);
+
+  const generationConfig: Record<string, unknown> = {
+    temperature: req.temperature,
+    seed: 42,
+  };
+  if (req.pass === 'pass1') {
+    // Minimize/disable thinking budget on Pass 1 so routine scans avoid reasoning token overhead
+    generationConfig.thinking_level = 'minimal';
+  }
+
+  const interaction = await runWithConcurrencyAndBackoff(async () => {
+    return ai.interactions.create({
+      model: req.model,
+      system_instruction: req.systemInstruction,
+      input: inputBlocks,
+      store: false,
+      generation_config: generationConfig as never,
+      response_format: {
+        type: 'text',
+        mime_type: req.responseMimeType,
+        schema: req.schema,
+      },
+    });
+  });
+
+  const rawText = interaction.output_text?.trim();
+  if (!rawText) {
+    throw new GeminiScannerError('Gemini returned an empty recognition response.', 502);
+  }
+
+  let parsed: RawGeminiCardJson;
+  try {
+    parsed = JSON.parse(rawText) as RawGeminiCardJson;
+  } catch {
+    throw new GeminiScannerError('Gemini returned malformed JSON for card recognition.', 502);
+  }
+
+  const anyInteraction = interaction as unknown as {
+    usage?: GeminiPassCallResponse['usageMetadata'];
+    usageMetadata?: GeminiPassCallResponse['usageMetadata'];
+  };
+
+  return {
+    rawJson: parsed,
+    usageMetadata: anyInteraction.usageMetadata ?? anyInteraction.usage,
+  };
+}
+
+export interface RunCardScanParams {
+  crops: ValidatedCropInput[];
+  isComposite?: boolean;
+  includedRegions?: SourceCropRegionKey[];
+  catalogFinishes?: string[];
+  /** Optional dependency injection hooks for deterministic unit testing */
+  invokeGeminiPass?: GeminiPassInvoker;
+  catalogLookup?: CatalogLookupFn;
+  pass1Model?: string;
+  pass2Model?: string;
+}
+
+export async function analyzeCardCropsWithGemini(
+  params: RunCardScanParams,
+): Promise<GeminiCardScanResult> {
+  const startMs = Date.now();
+  const invoke = params.invokeGeminiPass ?? defaultInvokeGeminiPass;
+  const pass1Model = params.pass1Model ?? getGeminiPass1Model();
+  const pass2Model = params.pass2Model ?? getGeminiPass2Model();
+
+  const isComposite =
+    params.isComposite ?? (params.crops.length === 1 && params.crops[0].region === 'composite');
+
+  const regionSummary = isComposite
+    ? (params.includedRegions ?? [
+        'full',
+        'topLeft',
+        'topRight',
+        'bottomLeft',
+        'bottomRight',
+        'midRight',
+        'bottomStrip',
+      ]).join(', ')
+    : params.crops.map((c) => c.region).join(', ');
+
+  // --- PASS 1: Fast, lean identifier extraction ---
+  const pass1Prompt = isComposite
+    ? `Read this single stitched WebP card contact sheet containing labeled regions (${regionSummary}). Return lean JSON identifiers only.`
+    : `Read these ${params.crops.length} cropped regions (${regionSummary}) from one card photo. Return lean JSON identifiers only.`;
+
+  const invokeWithJsonRetry = async (
+    req: GeminiPassCallRequest,
+  ): Promise<GeminiPassCallResponse> => {
+    try {
+      return await invoke(req);
+    } catch (err) {
+      const isMalformedJson =
+        (err instanceof GeminiScannerError && err.status === 502) ||
+        err instanceof SyntaxError;
+      if (!isMalformedJson) {
+        throw err;
+      }
+      // Exactly one automatic retry on malformed/truncated JSON
+      return await invoke(req);
+    }
+  };
+
+  const pass1Response = await invokeWithJsonRetry({
+    pass: 'pass1',
+    model: pass1Model,
+    systemInstruction: CARD_SCAN_PASS1_INSTRUCTION,
+    userPrompt: pass1Prompt,
+    crops: params.crops,
+    temperature: 0,
+    responseMimeType: 'application/json',
+    schema: CARD_SCAN_PASS1_JSON_SCHEMA as unknown as Record<string, unknown>,
+    thinkingBudget: 0,
+  });
+
+  const pass1Usage = extractTokenUsage(pass1Response.usageMetadata);
+  let totalInputTokens = pass1Usage.inputTokens;
+  let totalOutputTokens = pass1Usage.outputTokens;
+
+  // Normalize Pass 1 game before catalog lookup
+  const pass1NormalizedGame = pass1Response.rawJson.game
+    ? normalizeGameClassification({
+        rawGame: pass1Response.rawJson.game,
+        cardName: pass1Response.rawJson.cardName,
+        setName: pass1Response.rawJson.setName,
+        copyrightLine: pass1Response.rawJson.identifiersRead?.copyrightLine,
+      })
+    : null;
+
+  // --- CATALOG CROSS-VERIFICATION (Pass 1) ---
+  const pass1Catalog = await verifyCardAgainstCatalog(
+    {
+      game: pass1NormalizedGame,
+      setCode: pass1Response.rawJson.setCode,
+      collectorNumber: pass1Response.rawJson.collectorNumber,
+      cardName: pass1Response.rawJson.cardName,
+      setName: pass1Response.rawJson.setName,
+      rarity: pass1Response.rawJson.rarity,
+      language: normalizeLanguage(pass1Response.rawJson.language),
+    },
+    {customLookup: params.catalogLookup},
+  );
+
+  // Post-process + foil-detection.ts single-finish auto-lock
+  const processedPass1 = postProcessGeminiScanResult(
+    pass1Response.rawJson,
+    params.catalogFinishes,
+    pass1Catalog,
+  );
+
+  const escalation = evaluatePass2Escalation({
+    rawPass1: pass1Response.rawJson,
+    processedPass1,
+    catalogResult: pass1Catalog,
+  });
+
+  if (!escalation.shouldEscalate) {
+    const latencyMs = Math.max(0, Date.now() - startMs);
+    const scanMeta: ScanMeta = {
+      modelUsed: 'pass1',
+      pass1Model,
+      pass2Model: null,
+      escalationReason: null,
+      inputTokens: totalInputTokens,
+      outputTokens: totalOutputTokens,
+      latencyMs,
+      catalogMatched: pass1Catalog.matched,
+    };
+    logScanTelemetry({
+      model: pass1Model,
+      pass1Model,
+      pass2Model: null,
+      promptTokens: totalInputTokens,
+      candidateTokens: totalOutputTokens,
+      totalTokens: totalInputTokens + totalOutputTokens,
+      mediaResolution: params.crops.length > 1 ? 'dual_crop' : isComposite ? 'composite' : 'single_crop',
+      latencyMs,
+      estimatedCostUsd: estimateGeminiCostUsd({
+        model: pass1Model,
+        promptTokens: totalInputTokens,
+        candidateTokens: totalOutputTokens,
+      }),
+      catalogMatched: pass1Catalog.matched,
+    });
+    return {
+      ...processedPass1,
+      scanMeta,
+    };
+  }
+
+  // --- PASS 2: Targeted escalation with full per-game visual rules (runs at most once) ---
+  const pass2Prompt = [
+    isComposite
+      ? `Re-inspect this stitched WebP card contact sheet (${regionSummary}) carefully using all per-game visual indicator rules.`
+      : `Re-inspect these ${params.crops.length} cropped regions (${regionSummary}) carefully using all per-game visual indicator rules.`,
+    `Escalation trigger: ${escalation.reason}.`,
+    `Initial read was: game=${pass1Response.rawJson.game ?? 'null'}, cardName=${pass1Response.rawJson.cardName}, setCode=${pass1Response.rawJson.setCode ?? 'null'}, collectorNumber=${pass1Response.rawJson.collectorNumber ?? 'null'}, rarity=${pass1Response.rawJson.rarity ?? 'null'}, finish=${pass1Response.rawJson.finish}.`,
+    'Verify every corner/strip indicator explicitly and return strict JSON. If finish cannot be verified with certainty on a multi-finish card, output "unknown".',
+  ].join(' ');
+
+  const pass2Response = await invokeWithJsonRetry({
+    pass: 'pass2',
+    model: pass2Model,
+    systemInstruction: CARD_SCAN_SYSTEM_INSTRUCTION,
+    userPrompt: pass2Prompt,
+    crops: params.crops,
+    temperature: 0,
+    responseMimeType: 'application/json',
+    schema: CARD_SCAN_JSON_SCHEMA as unknown as Record<string, unknown>,
+    thinkingBudget: null,
+  });
+
+  const pass2Usage = extractTokenUsage(pass2Response.usageMetadata);
+  totalInputTokens += pass2Usage.inputTokens;
+  totalOutputTokens += pass2Usage.outputTokens;
+
+  const pass2NormalizedGame = pass2Response.rawJson.game
+    ? normalizeGameClassification({
+        rawGame: pass2Response.rawJson.game,
+        cardName: pass2Response.rawJson.cardName,
+        setName: pass2Response.rawJson.setName,
+        copyrightLine: pass2Response.rawJson.identifiersRead?.copyrightLine,
+        setSymbolDescription: pass2Response.rawJson.identifiersRead?.setSymbolDescription,
+      })
+    : null;
+
+  // Re-run catalog verification and allowedFinishes check after Pass 2
+  const pass2Catalog = await verifyCardAgainstCatalog(
+    {
+      game: pass2NormalizedGame,
+      setCode: pass2Response.rawJson.setCode,
+      collectorNumber: pass2Response.rawJson.collectorNumber,
+      cardName: pass2Response.rawJson.cardName,
+      setName: pass2Response.rawJson.setName,
+      rarity: pass2Response.rawJson.rarity,
+      language: normalizeLanguage(pass2Response.rawJson.language),
+    },
+    {customLookup: params.catalogLookup},
+  );
+
+  const processedPass2 = postProcessGeminiScanResult(
+    pass2Response.rawJson,
+    params.catalogFinishes,
+    pass2Catalog,
+  );
+
+  const latencyMs = Math.max(0, Date.now() - startMs);
+  const scanMeta: ScanMeta = {
+    modelUsed: 'pass1+pass2',
+    pass1Model,
+    pass2Model,
+    escalationReason: escalation.reason,
+    inputTokens: totalInputTokens,
+    outputTokens: totalOutputTokens,
+    latencyMs,
+    catalogMatched: pass2Catalog.matched,
+  };
+
+  const pass1Cost = estimateGeminiCostUsd({
+    model: pass1Model,
+    promptTokens: pass1Usage.inputTokens,
+    candidateTokens: pass1Usage.outputTokens,
+  });
+  const pass2Cost = estimateGeminiCostUsd({
+    model: pass2Model,
+    promptTokens: pass2Usage.inputTokens,
+    candidateTokens: pass2Usage.outputTokens,
+  });
+
+  logScanTelemetry({
+    model: `${pass1Model}+${pass2Model}`,
+    pass1Model,
+    pass2Model,
+    promptTokens: totalInputTokens,
+    candidateTokens: totalOutputTokens,
+    totalTokens: totalInputTokens + totalOutputTokens,
+    mediaResolution: params.crops.length > 1 ? 'dual_crop' : isComposite ? 'composite' : 'single_crop',
+    latencyMs,
+    estimatedCostUsd: Number((pass1Cost + pass2Cost).toFixed(6)),
+    catalogMatched: pass2Catalog.matched,
+  });
+
+  return {
+    ...processedPass2,
+    scanMeta,
+  };
+}
+
+export const runCardScan = analyzeCardCropsWithGemini;

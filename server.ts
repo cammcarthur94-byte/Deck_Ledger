@@ -1,0 +1,115 @@
+import dotenv from 'dotenv';
+import 'dotenv/config';
+dotenv.config({path: '.env.local', override: false});
+import express from 'express';
+import path from 'path';
+import {fileURLToPath} from 'url';
+import cronSyncTcgcsvHandler from './api/cron/sync-tcgcsv';
+import currencyRatesHandler from './api/currency/rates';
+import marketplaceOAuthCallbackHandler from './api/marketplaces/oauth/callback';
+import marketplaceOAuthConnectHandler from './api/marketplaces/oauth/connect';
+import marketplaceSyncWorkerHandler from './api/marketplaces/sync-worker';
+import marketplaceVerifyHandler from './api/marketplaces/verify';
+import mobileScanSubmitHandler from './api/mobile-scan/submit';
+import scanHandler from './api/scan';
+import scansBatchHandler from './api/scans/batch';
+import scansPairHandler from './api/scans/pair';
+import scansUploadHandler from './api/scans/upload';
+import sorterScanHandler from './api/sorter/scan';
+import ebayWebhookHandler from './api/webhooks/ebay/orders';
+import shopifyWebhookHandler from './api/webhooks/shopify/orders';
+import squareWebhookHandler from './api/webhooks/square/orders';
+import wixWebhookHandler from './api/webhooks/wix/orders';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+async function startServer() {
+  const app = express();
+  const port = Number(process.env.PORT || 3000);
+
+  app.set('trust proxy', 1);
+
+  // Exact raw body preserved BEFORE express.json() for constant-time HMAC verification
+  app.use('/api/webhooks', express.raw({type: '*/*', limit: '2mb'}));
+  app.use(express.json({limit: '6mb'}));
+
+  app.all('/api/scans/pair', (req, res) => {
+    void scansPairHandler(req, res);
+  });
+
+  app.get('/api/scans/batch', (req, res) => {
+    void scansBatchHandler(req, res);
+  });
+
+  app.post('/api/scans/upload', (req, res) => {
+    void scansUploadHandler(req, res);
+  });
+
+  app.post('/api/scan', (req, res) => {
+    void scanHandler(req, res);
+  });
+
+  app.post('/api/sorter/scan', (req, res) => {
+    void sorterScanHandler(req, res);
+  });
+
+  app.all('/api/currency/rates', (req, res) => {
+    void currencyRatesHandler(req, res);
+  });
+
+  app.all('/api/cron/sync-tcgcsv', (req, res) => {
+    void cronSyncTcgcsvHandler(req, res);
+  });
+
+  app.post('/api/mobile-scan/submit', (req, res) => {
+    void mobileScanSubmitHandler(req, res);
+  });
+
+  app.post('/api/webhooks/shopify/orders', (req, res) => {
+    void shopifyWebhookHandler(req, res);
+  });
+  app.post('/api/webhooks/square/orders', (req, res) => {
+    void squareWebhookHandler(req, res);
+  });
+  app.post('/api/webhooks/wix/orders', (req, res) => {
+    void wixWebhookHandler(req, res);
+  });
+  app.post('/api/webhooks/ebay/orders', (req, res) => {
+    void ebayWebhookHandler(req, res);
+  });
+
+  app.post('/api/marketplaces/verify', (req, res) => {
+    void marketplaceVerifyHandler(req, res);
+  });
+  app.post('/api/marketplaces/sync-worker', (req, res) => {
+    void marketplaceSyncWorkerHandler(req, res);
+  });
+  app.all('/api/marketplaces/oauth/connect', (req, res) => {
+    void marketplaceOAuthConnectHandler(req, res);
+  });
+  app.get('/api/marketplaces/oauth/callback', (req, res) => {
+    void marketplaceOAuthCallbackHandler(req, res);
+  });
+
+  if (process.env.NODE_ENV !== 'production') {
+    const {createServer: createViteServer} = await import('vite');
+    const vite = await createViteServer({
+      server: {middlewareMode: true},
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(__dirname, 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  app.listen(port, '0.0.0.0', () => {
+    console.log(`DeckLedger server listening on http://0.0.0.0:${port}`);
+  });
+}
+
+void startServer();

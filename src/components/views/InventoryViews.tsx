@@ -1,0 +1,2123 @@
+import {
+  AlertTriangle,
+  Boxes,
+  Download,
+  GitMerge,
+  Image as ImageIcon,
+  Layers,
+  Lock,
+  Minus,
+  Plus,
+  ScanLine,
+  Share2,
+  Tag,
+  Trash2,
+  TrendingUp,
+  Upload,
+  X,
+} from 'lucide-react';
+import {useEffect, useMemo, useRef, useState, type ChangeEvent} from 'react';
+import {
+  CardImageLightboxModal,
+  CardThumbnailCell,
+  extractCardMetadata,
+  FinishBadge,
+  GamePill,
+  MarketplaceChannelBadge,
+  MarketPriceCell,
+  RarityBadge,
+  type LightboxImageTarget,
+} from '@/src/components/ui/CardTableCells';
+import {CommitNumberInput} from '@/src/components/ui/CommitNumberInput';
+import {
+  CARD_LANGUAGE_OPTIONS,
+  getLanguageLabel,
+  getLanguageShortBadge,
+  normalizeLanguage,
+} from '@/src/lib/scanning/language';
+import {
+  DataTable,
+  type DataTableColumn,
+  type DataTableFilterDef,
+  type TableDensity,
+} from '@/src/components/ui/DataTable';
+import {InlineSavedCheck, useToast} from '@/src/components/ui/ToastProvider';
+import type {NavigationPresetFilter} from '@/src/components/views/AnalyticsView';
+import {LocationsView} from '@/src/components/views/LocationsView';
+import {useRowFlash} from '@/src/hooks/useHotkeys';
+import {
+  DEFAULT_AGING_DAYS_THRESHOLD,
+  DEFAULT_PRICE_VARIANCE_THRESHOLD,
+  evaluatePriceGuard,
+  getDaysInInventory,
+  scanCatalogPriceOutliers,
+} from '@/src/lib/catalog/intelligence';
+import {formatMoney, getDisplayMarketPrice, getOrgCurrencyContext} from '@/src/lib/currency';
+import {
+  exportManaPoolCsv,
+  exportTcgplayerMassUpdateCsv,
+  parseMarketplaceCsvImport,
+  type MarketplaceCsvExportFormat,
+  type ParsedCsvImportRow,
+} from '@/src/lib/exports/marketplaceCsv';
+import {
+  findDuplicateGroups,
+  findMissingCostItems,
+  findMissingLocationItems,
+  findUnpricedItems,
+} from '@/src/lib/inventory/cleanup';
+import {
+  filterTrashedInventory,
+  restoreInventoryItem,
+} from '@/src/lib/inventory/trash';
+import type {
+  InventoryItem,
+  MarketplacePlatform,
+  NavViewId,
+  StorageLocation,
+  TenantWorkspace,
+} from '@/src/types/domain';
+
+interface InventoryViewsProps {
+  view: 'inventory' | 'locations' | 'inventory_cleanup';
+  workspace: TenantWorkspace;
+  categories: string[];
+  initialStatusFilter?: string;
+  initialCategoryFilter?: string;
+  initialOpenImportCsv?: boolean;
+  onImportCsvPresetConsumed?: () => void;
+  initialOpenNewLocation?: boolean;
+  onNewLocationPresetConsumed?: () => void;
+  onNavigate?: (view: NavViewId, preset?: NavigationPresetFilter) => void;
+  onOpenCreateListing?: (item: InventoryItem) => void;
+  onOpenAddModal: () => void;
+  onOpenPublicBinder?: () => void;
+  onOpenPhotoStudio?: (item: InventoryItem) => void;
+  onOpenLocationTransfer?: () => void;
+  onUpdateInventoryItem: (item: InventoryItem) => Promise<void>;
+  onDeleteInventoryItem: (itemId: string) => Promise<void>;
+  onAllocateNextSlot: (locationId: string) => Promise<string>;
+  onCreateLocation: (payload: {
+    name: string;
+    prefix: string;
+    zone: string;
+    maxCapacity: number;
+    nextPrefix: string | null;
+  }) => Promise<void>;
+  onUpdateLocation: (location: StorageLocation) => Promise<void>;
+  onDeleteLocation: (
+    locationId: string,
+    destinationLocationId?: string | null,
+  ) => Promise<void>;
+  onMergeDuplicateGroup: (items: InventoryItem[]) => Promise<void>;
+  onImportCsvRows: (rows: ParsedCsvImportRow[], locationId: string | null) => Promise<void>;
+}
+
+type CleanupTab = 'missing_cost' | 'missing_location' | 'unpriced' | 'duplicates' | 'trash';
+
+const FORMAT_LABELS: Record<string, string> = {
+  tcgplayer_mass_update: 'TCGplayer Mass Update',
+  mana_pool_portal: 'Mana Pool (TCGplayer Portal · MTG)',
+  mana_pool_app: 'Mana Pool (TCGplayer App)',
+  sortswift: 'SortSwift CSV',
+  tcg_automate: 'TCG Automate CSV',
+  generic: 'Generic Inventory CSV',
+};
+
+const STATUS_LABELS: Record<string, string> = {
+  in_stock: 'In Stock',
+  listed: 'Listed',
+  reserved: 'Reserved / Hold',
+  sold_out: 'Sold Out',
+  archived: 'Archived',
+};
+
+const SPLIT_PRICE_COST_KEY = 'deckledger_inventory_split_price_cost_v1';
+
+export function InventoryViews({
+  view,
+  workspace,
+  categories,
+  initialStatusFilter,
+  initialCategoryFilter,
+  initialOpenImportCsv,
+  onImportCsvPresetConsumed,
+  initialOpenNewLocation,
+  onNewLocationPresetConsumed,
+  onNavigate,
+  onOpenCreateListing,
+  onOpenAddModal,
+  onOpenPublicBinder,
+  onOpenPhotoStudio,
+  onOpenLocationTransfer,
+  onUpdateInventoryItem,
+  onDeleteInventoryItem,
+  onAllocateNextSlot,
+  onCreateLocation,
+  onUpdateLocation,
+  onDeleteLocation,
+  onMergeDuplicateGroup,
+  onImportCsvRows,
+}: InventoryViewsProps) {
+  const {pushToast} = useToast();
+  const currencyCtx = useMemo(
+    () => getOrgCurrencyContext(workspace.organization),
+    [workspace.organization],
+  );
+  const currency = currencyCtx.baseCurrency;
+
+  // Inline save feedback map (itemId:field -> true for 2 seconds)
+  const [savedIndicators, setSavedIndicators] = useState<Record<string, boolean>>({});
+  const {flashedRowId, triggerRowFlash} = useRowFlash(650);
+  const [tableDensity, setTableDensity] = useState<TableDensity>('comfortable');
+  const [lightboxTarget, setLightboxTarget] = useState<LightboxImageTarget | null>(null);
+  const [quickFilter, setQuickFilter] = useState<
+    'all' | 'listed' | 'unlisted' | 'needs_price' | 'aging_90' | 'price_alert'
+  >('all');
+  const [splitPriceCost, setSplitPriceCost] = useState<boolean>(() => {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      try {
+        return window.localStorage.getItem(SPLIT_PRICE_COST_KEY) === 'true';
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  });
+  const [qtyPopoverId, setQtyPopoverId] = useState<string | null>(null);
+  const priceInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+
+  const toggleSplitPriceCost = (next: boolean) => {
+    setSplitPriceCost(next);
+    if (typeof window !== 'undefined' && window.localStorage) {
+      try {
+        window.localStorage.setItem(SPLIT_PRICE_COST_KEY, String(next));
+      } catch {
+        // Ignore storage errors
+      }
+    }
+  };
+
+  const flashSaved = (key: string, title: string, description?: string) => {
+    const itemId = key.split(':')[0];
+    if (itemId) {
+      triggerRowFlash(itemId);
+    }
+    setSavedIndicators((prev) => ({...prev, [key]: true}));
+    pushToast({tone: 'success', title, description});
+    window.setTimeout(() => {
+      setSavedIndicators((prev) => {
+        const next = {...prev};
+        delete next[key];
+        return next;
+      });
+    }, 2000);
+  };
+
+  // Price guard outlier map across all inventory (40%+ threshold)
+  const priceOutliers = useMemo(
+    () => scanCatalogPriceOutliers(workspace.inventoryItems, DEFAULT_PRICE_VARIANCE_THRESHOLD),
+    [workspace.inventoryItems],
+  );
+
+  // Export CSV modal state
+  const [exportModalOpen, setExportModalOpen] = useState(false);
+  const [exportFormat, setExportFormat] = useState<MarketplaceCsvExportFormat>('tcgplayer_mass_update');
+  const [includeProColumns, setIncludeProColumns] = useState(false);
+
+  // Import CSV Wizard modal state
+  const [importModalOpen, setImportModalOpen] = useState(false);
+  const [importCsvText, setImportCsvText] = useState('');
+  const [importLocationId, setImportLocationId] = useState(workspace.storageLocations[0]?.id ?? '');
+  const [importing, setImporting] = useState(false);
+
+  useEffect(() => {
+    if (view === 'inventory' && initialOpenImportCsv) {
+      setImportModalOpen(true);
+      onImportCsvPresetConsumed?.();
+    }
+  }, [view, initialOpenImportCsv, onImportCsvPresetConsumed]);
+
+  const initialInventoryFilters = useMemo(() => {
+    const next: Record<string, string> = {};
+    if (initialStatusFilter) {
+      next.status = initialStatusFilter;
+    }
+    if (initialCategoryFilter) {
+      next.game = initialCategoryFilter;
+    }
+    return Object.keys(next).length > 0 ? next : undefined;
+  }, [initialStatusFilter, initialCategoryFilter]);
+
+  // Cleanup state
+  const [cleanupTab, setCleanupTab] = useState<CleanupTab>('missing_cost');
+  const [costDrafts, setCostDrafts] = useState<Record<string, string>>({});
+  const [selectedMissingCostIds, setSelectedMissingCostIds] = useState<Record<string, boolean>>({});
+  const [bulkCostValue, setBulkCostValue] = useState('');
+  const [bulkCostSaving, setBulkCostSaving] = useState(false);
+  const [priceDrafts, setPriceDrafts] = useState<Record<string, string>>({});
+  const [locationChoices, setLocationChoices] = useState<Record<string, string>>({});
+
+  const exportPreview = useMemo(() => {
+    const sourceItems = workspace.inventoryItems;
+    if (exportFormat === 'tcgplayer_mass_update') {
+      return exportTcgplayerMassUpdateCsv(sourceItems, {includeProColumns});
+    }
+    if (exportFormat === 'mana_pool_portal') {
+      return exportManaPoolCsv(sourceItems, {mode: 'tcgplayer_portal', includeProColumns});
+    }
+    return exportManaPoolCsv(sourceItems, {mode: 'tcgplayer_app', includeProColumns});
+  }, [workspace.inventoryItems, exportFormat, includeProColumns]);
+
+  const importPreview = useMemo(() => {
+    if (!importCsvText.trim()) {
+      return null;
+    }
+    return parseMarketplaceCsvImport(importCsvText);
+  }, [importCsvText]);
+
+  const handleDownloadCsv = () => {
+    const blob = new Blob([exportPreview.csvText], {type: 'text/csv;charset=utf-8;'});
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = exportPreview.filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    pushToast({
+      tone: 'success',
+      title: 'Spreadsheet downloaded',
+      description: `Exported ${exportPreview.rowCount} rows to ${exportPreview.filename}.`,
+    });
+  };
+
+  const handleUploadCsvFile = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) {
+      return;
+    }
+    const text = await file.text();
+    setImportCsvText(text);
+  };
+
+  const handleConfirmImport = async () => {
+    if (!importPreview || importPreview.rows.length === 0) {
+      return;
+    }
+    setImporting(true);
+    try {
+      await onImportCsvRows(importPreview.rows, importLocationId || null);
+      pushToast({
+        tone: 'success',
+        title: 'Cards imported',
+        description: `Added ${importPreview.rows.length} cards to your inventory.`,
+      });
+      setImportCsvText('');
+      setImportModalOpen(false);
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  // Unique dynamic filter options for Inventory DataTable
+  const finishOptions = useMemo(() => {
+    const vals = Array.from(new Set(workspace.inventoryItems.map((i) => i.finish).filter(Boolean))).sort();
+    return vals.map((v) => ({value: v, label: v}));
+  }, [workspace.inventoryItems]);
+
+  const conditionOptions = useMemo(() => {
+    const vals = Array.from(new Set(workspace.inventoryItems.map((i) => i.condition).filter(Boolean))).sort();
+    return vals.map((v) => ({value: v, label: v}));
+  }, [workspace.inventoryItems]);
+
+  const setOptions = useMemo(() => {
+    const vals = Array.from(
+      new Set(workspace.inventoryItems.map((i) => i.set_name).filter(Boolean)),
+    ).sort();
+    return vals.map((v) => ({value: v, label: v}));
+  }, [workspace.inventoryItems]);
+
+  const rarityOptions = useMemo(() => {
+    const vals = Array.from(
+      new Set(
+        workspace.inventoryItems
+          .map((i) => extractCardMetadata(i).rarity)
+          .filter((r): r is string => Boolean(r)),
+      ),
+    ).sort();
+    return vals.map((v) => ({value: v, label: v}));
+  }, [workspace.inventoryItems]);
+
+  const activeListingsByItemId = useMemo(() => {
+    const map = new Map<string, MarketplacePlatform[]>();
+    for (const listing of workspace.marketplaceListings) {
+      if (listing.status !== 'active') {
+        continue;
+      }
+      const list = map.get(listing.inventory_item_id) ?? [];
+      if (!list.includes(listing.platform)) {
+        list.push(listing.platform);
+      }
+      map.set(listing.inventory_item_id, list);
+    }
+    return map;
+  }, [workspace.marketplaceListings]);
+
+  const inventoryKpis = useMemo(() => {
+    let totalCopies = 0;
+    let totalRetailValue = 0;
+    let totalMarketValue = 0;
+    let listedCards = 0;
+    let unlistedCards = 0;
+
+    for (const item of workspace.inventoryItems) {
+      if (item.status === 'archived') {
+        continue;
+      }
+      totalCopies += item.quantity;
+      totalRetailValue += item.quantity * item.list_price;
+      const mkt = getDisplayMarketPrice(item, currencyCtx).amount;
+      if (mkt !== null && mkt > 0) {
+        totalMarketValue += item.quantity * mkt;
+      }
+      const activeChannels = activeListingsByItemId.get(item.id) ?? [];
+      if (activeChannels.length > 0 || item.status === 'listed') {
+        listedCards += 1;
+      } else if (item.quantity > 0) {
+        unlistedCards += 1;
+      }
+    }
+
+    return {
+      totalTitles: workspace.inventoryItems.length,
+      totalCopies,
+      totalRetailValue,
+      totalMarketValue,
+      listedCards,
+      unlistedCards,
+    };
+  }, [workspace.inventoryItems, currencyCtx, activeListingsByItemId]);
+
+  const quickFilteredInventory = useMemo(() => {
+    if (quickFilter === 'all') {
+      return workspace.inventoryItems;
+    }
+    if (quickFilter === 'listed') {
+      return workspace.inventoryItems.filter(
+        (i) => (activeListingsByItemId.get(i.id)?.length ?? 0) > 0 || i.status === 'listed',
+      );
+    }
+    if (quickFilter === 'unlisted') {
+      return workspace.inventoryItems.filter(
+        (i) =>
+          (activeListingsByItemId.get(i.id)?.length ?? 0) === 0 &&
+          i.status !== 'listed' &&
+          i.quantity > 0,
+      );
+    }
+    if (quickFilter === 'needs_price') {
+      return workspace.inventoryItems.filter(
+        (i) => i.list_price <= 0 || getDisplayMarketPrice(i, currencyCtx).amount === null,
+      );
+    }
+    if (quickFilter === 'aging_90') {
+      return workspace.inventoryItems.filter(
+        (i) => getDaysInInventory(i) >= DEFAULT_AGING_DAYS_THRESHOLD && i.quantity > 0,
+      );
+    }
+    return workspace.inventoryItems.filter((i) => Boolean(priceOutliers[i.id]));
+  }, [workspace.inventoryItems, quickFilter, activeListingsByItemId, currencyCtx, priceOutliers]);
+
+  if (view === 'inventory') {
+    const invFilters: DataTableFilterDef<InventoryItem>[] = [
+      {
+        id: 'game',
+        label: 'Games',
+        options: categories.map((cat) => ({value: cat, label: cat})),
+        predicate: (item, val) => item.category === val,
+      },
+      {
+        id: 'set',
+        label: 'Sets',
+        options: setOptions,
+        predicate: (item, val) => item.set_name === val,
+      },
+      {
+        id: 'rarity',
+        label: 'Rarities',
+        options: rarityOptions,
+        predicate: (item, val) => extractCardMetadata(item).rarity === val,
+      },
+      {
+        id: 'condition',
+        label: 'Conditions',
+        options: conditionOptions,
+        predicate: (item, val) => item.condition === val,
+      },
+      {
+        id: 'finish',
+        label: 'Finishes',
+        options: finishOptions,
+        predicate: (item, val) => item.finish === val,
+      },
+      {
+        id: 'language',
+        label: 'Languages',
+        options: CARD_LANGUAGE_OPTIONS,
+        predicate: (item, val) => normalizeLanguage(item.language ?? 'EN') === val,
+      },
+      {
+        id: 'channel',
+        label: 'Channels',
+        options: [
+          {value: 'shopify', label: 'Shopify'},
+          {value: 'ebay', label: 'eBay'},
+          {value: 'wix', label: 'Wix'},
+          {value: 'square', label: 'Square'},
+          {value: 'direct', label: 'Direct / Unlisted'},
+        ],
+        predicate: (item, val) => {
+          const active = activeListingsByItemId.get(item.id) ?? [];
+          if (val === 'direct') {
+            return active.length === 0;
+          }
+          return active.includes(val as MarketplacePlatform);
+        },
+      },
+      {
+        id: 'location',
+        label: 'Storage Boxes',
+        options: workspace.storageLocations.map((l) => ({value: l.id, label: l.name})),
+        predicate: (item, val) => item.location_id === val,
+      },
+      {
+        id: 'status',
+        label: 'Statuses',
+        options: [
+          {value: 'in_stock', label: 'In Stock'},
+          {value: 'listed', label: 'Listed'},
+          {value: 'reserved', label: 'Reserved / Hold'},
+          {value: 'bulk', label: 'Bulk Lots'},
+          {value: 'sold_out', label: 'Sold Out'},
+          {value: 'aging_90', label: 'Aging 90+ Days'},
+          {value: 'price_alert', label: 'Price Guard Alerts'},
+        ],
+        predicate: (item, val) => {
+          if (val === 'bulk') {
+            return item.is_bulk;
+          }
+          if (val === 'aging_90') {
+            return getDaysInInventory(item) >= DEFAULT_AGING_DAYS_THRESHOLD && item.quantity > 0;
+          }
+          if (val === 'price_alert') {
+            return Boolean(priceOutliers[item.id]);
+          }
+          return item.status === val;
+        },
+      },
+    ];
+
+    const invColumns: DataTableColumn<InventoryItem>[] = [
+      {
+        id: 'image',
+        header: 'Image',
+        sortable: false,
+        render: (item) => (
+          <CardThumbnailCell
+            src={item.image_url}
+            title={item.title}
+            subtitle={`${item.set_name || 'Standard'} · #${item.card_number || '—'}`}
+            density={tableDensity}
+            onOpenLightbox={setLightboxTarget}
+          />
+        ),
+      },
+      {
+        id: 'name',
+        header: 'Name',
+        accessor: (item) => `${item.title} ${item.sku} ${item.set_name} ${item.card_number}`,
+        sortValue: (item) => item.title,
+        hideable: false,
+        render: (item) => {
+          const warn = priceOutliers[item.id];
+          return (
+            <div className="min-w-[210px]">
+              <div className="flex items-center gap-2">
+                <span className="font-semibold text-slate-900 leading-snug">{item.title}</span>
+              </div>
+              <div className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                <span>{item.sku}</span>
+                {item.card_number && (
+                  <>
+                    <span className="mx-1.5" aria-hidden="true">·</span>
+                    <span>#{item.card_number}</span>
+                  </>
+                )}
+              </div>
+              {warn && (
+                <div className="mt-1 inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+                  <AlertTriangle className="h-3 w-3 shrink-0" />
+                  <span>{warn.message}</span>
+                </div>
+              )}
+            </div>
+          );
+        },
+      },
+      {
+        id: 'game',
+        header: 'Game',
+        accessor: (item) => item.category,
+        render: (item) => <GamePill category={item.category} />,
+      },
+      {
+        id: 'set',
+        header: 'Set',
+        accessor: (item) => `${item.set_name} ${extractCardMetadata(item).setCode ?? ''}`,
+        sortValue: (item) => item.set_name,
+        render: (item) => {
+          const meta = extractCardMetadata(item);
+          return (
+            <div className="min-w-[130px]">
+              <div className="text-xs font-medium text-slate-900">{item.set_name || 'Standard'}</div>
+              <div className="text-[11px] text-slate-500 tabular-nums mt-0.5">
+                {meta.setCode ?? '—'}
+              </div>
+            </div>
+          );
+        },
+      },
+      {
+        id: 'rarity',
+        header: 'Rarity',
+        accessor: (item) => extractCardMetadata(item).rarity ?? '',
+        sortValue: (item) => extractCardMetadata(item).rarity ?? '',
+        render: (item) => <RarityBadge rarity={extractCardMetadata(item).rarity} />,
+      },
+      {
+        id: 'finish',
+        header: 'Finish',
+        accessor: (item) => item.finish,
+        render: (item) => <FinishBadge finish={item.finish} />,
+      },
+      {
+        id: 'language',
+        header: 'Language',
+        accessor: (item) => normalizeLanguage(item.language ?? 'EN'),
+        sortValue: (item) => normalizeLanguage(item.language ?? 'EN'),
+        render: (item) => {
+          const lang = normalizeLanguage(item.language ?? 'EN');
+          const uncertain = lang === 'UNKNOWN';
+          return (
+            <span
+              title={getLanguageLabel(lang)}
+              className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold whitespace-nowrap ${
+                uncertain
+                  ? 'border-amber-200 bg-amber-50 text-amber-800'
+                  : 'border-slate-200 bg-slate-50 text-slate-700'
+              }`}
+            >
+              {getLanguageShortBadge(lang)}
+            </span>
+          );
+        },
+      },
+      {
+        id: 'year',
+        header: 'Year',
+        sortValue: (item) => extractCardMetadata(item).year ?? 0,
+        sortType: 'number',
+        align: 'right',
+        render: (item) => (
+          <span className="text-xs font-medium tabular-nums text-slate-700 whitespace-nowrap">
+            {extractCardMetadata(item).year ?? '—'}
+          </span>
+        ),
+      },
+      {
+        id: 'market_price',
+        header: 'Est. Market Price',
+        sortValue: (item) => getDisplayMarketPrice(item, currencyCtx).amount ?? -1,
+        sortType: 'number',
+        align: 'right',
+        render: (item) => {
+          const market = getDisplayMarketPrice(item, currencyCtx);
+          const meta = extractCardMetadata(item);
+          return (
+            <MarketPriceCell
+              amount={market.amount}
+              currency={currency}
+              usdFormatted={market.usdFormatted}
+              showUsdSubLabel={market.showUsdSubLabel}
+              retailPrice={item.list_price}
+              priceUpdatedAt={item.price_updated_at ?? item.updated_at}
+              sourceTooltip={meta.marketAgeTooltip}
+              onNeedsPriceClick={() => {
+                const input = priceInputRefs.current[item.id];
+                input?.focus();
+                input?.select();
+              }}
+            />
+          );
+        },
+      },
+      {
+        id: 'condition',
+        header: 'Condition',
+        accessor: (item) => item.condition,
+        render: (item) => (
+          <select
+            aria-label={`Condition for ${item.title}`}
+            value={item.condition}
+            onChange={(e) => {
+              const nextCond = e.target.value;
+              void onUpdateInventoryItem({...item, condition: nextCond}).then(() =>
+                flashSaved(
+                  `${item.id}:cond`,
+                  'Condition saved',
+                  `${item.title} updated to ${nextCond}.`,
+                ),
+              );
+            }}
+            className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-800 focus:border-emerald-600 focus:outline-none"
+          >
+            <option value="NM">NM</option>
+            <option value="LP">LP</option>
+            <option value="MP">MP</option>
+            <option value="HP">HP</option>
+            <option value="DMG">DMG</option>
+          </select>
+        ),
+      },
+      {
+        id: 'quantity',
+        header: 'Qty',
+        sortValue: (item) => item.quantity,
+        sortType: 'number',
+        align: 'right',
+        render: (item) => {
+          const updateQty = (nextQty: number) => {
+            const safeQty = Math.max(0, nextQty);
+            void onUpdateInventoryItem({
+              ...item,
+              quantity: safeQty,
+              status:
+                safeQty === 0
+                  ? 'sold_out'
+                  : item.status === 'sold_out'
+                    ? 'in_stock'
+                    : item.status,
+            }).then(() =>
+              flashSaved(
+                `${item.id}:qty`,
+                'Quantity saved',
+                `${item.title} updated to ${safeQty} in stock.`,
+              ),
+            );
+          };
+          const popoverOpen = qtyPopoverId === item.id;
+          return (
+            <div className="relative inline-flex items-center justify-end gap-1.5">
+              <InlineSavedCheck visible={Boolean(savedIndicators[`${item.id}:qty`])} label="" />
+              <CommitNumberInput
+                integer
+                min={0}
+                value={item.quantity}
+                onFocus={() => setQtyPopoverId(item.id)}
+                onCommit={(nextQty) => updateQty(nextQty)}
+                className="w-16 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-right text-sm tabular-nums font-semibold text-slate-900 focus:border-emerald-600 focus:outline-none"
+                aria-label={`Quantity for ${item.title}`}
+              />
+              {popoverOpen && (
+                <div className="md:hidden absolute right-0 top-full z-30 mt-1 flex items-center gap-1 rounded-xl border border-slate-200 bg-white p-1 shadow-lg">
+                  <button
+                    type="button"
+                    onClick={() => updateQty(item.quantity - 1)}
+                    aria-label={`Decrease quantity for ${item.title}`}
+                    className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg bg-slate-100 text-slate-700 hover:bg-slate-200"
+                  >
+                    <Minus className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => updateQty(item.quantity + 1)}
+                    aria-label={`Increase quantity for ${item.title}`}
+                    className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg bg-emerald-600 text-white hover:bg-emerald-700"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setQtyPopoverId(null)}
+                    aria-label="Close quantity stepper"
+                    className="inline-flex min-h-[36px] min-w-[28px] items-center justify-center rounded-lg text-slate-400 hover:text-slate-700"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
+            </div>
+          );
+        },
+      },
+      {
+        id: 'slot',
+        header: 'Shelf Slot',
+        accessor: (item) => item.location_slot ?? '',
+        sortType: 'slot',
+        render: (item) =>
+          item.location_slot ? (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onNavigate?.('locations');
+              }}
+              className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-bold tabular-nums text-slate-800 hover:border-emerald-300 hover:bg-emerald-50/50 hover:text-emerald-800 motion-safe:transition-colors whitespace-nowrap"
+              title="Open in Storage Locations"
+            >
+              {item.location_slot}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onNavigate?.('locations');
+              }}
+              className="text-xs font-medium text-slate-400 hover:text-slate-700 whitespace-nowrap"
+            >
+              Unassigned
+            </button>
+          ),
+      },
+      ...(splitPriceCost
+        ? [
+            {
+              id: 'list_price',
+              header: `Retail Price (${currency})`,
+              sortValue: (item: InventoryItem) => item.list_price,
+              sortType: 'number' as const,
+              align: 'right' as const,
+              render: (item: InventoryItem) => (
+                <div className="inline-flex items-center justify-end gap-1.5">
+                  <InlineSavedCheck visible={Boolean(savedIndicators[`${item.id}:price`])} label="" />
+                  {item.manual_price_override && (
+                    <span
+                      title="Price Locked — automatic price rules will not overwrite your manual price"
+                      className="inline-flex items-center text-emerald-700"
+                    >
+                      <Lock className="h-3.5 w-3.5" />
+                    </span>
+                  )}
+                  <CommitNumberInput
+                    inputRef={(el) => {
+                      priceInputRefs.current[item.id] = el;
+                    }}
+                    step="0.01"
+                    min={0}
+                    blankWhenZero
+                    placeholder="—"
+                    value={item.list_price}
+                    onCommit={(nextPrice) => {
+                      const guard = evaluatePriceGuard(
+                        {
+                          id: item.id,
+                          category: item.category,
+                          title: item.title,
+                          set_name: item.set_name,
+                          card_number: item.card_number,
+                          price: nextPrice,
+                          market_price: item.market_price,
+                        },
+                        workspace.inventoryItems,
+                        DEFAULT_PRICE_VARIANCE_THRESHOLD,
+                      );
+                      void onUpdateInventoryItem({
+                        ...item,
+                        list_price: nextPrice,
+                        manual_price_override: true,
+                      }).then(() => {
+                        if (guard) {
+                          pushToast({
+                            tone: 'warning',
+                            title: 'Price Guard Warning',
+                            description: `${item.title}: ${guard.message}`,
+                          });
+                        } else {
+                          flashSaved(
+                            `${item.id}:price`,
+                            'Price locked & saved',
+                            `${item.title} set to ${formatMoney(nextPrice, currency)}.`,
+                          );
+                        }
+                      });
+                    }}
+                    className="w-24 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-right text-sm tabular-nums font-semibold text-slate-900 focus:border-emerald-600 focus:outline-none"
+                    aria-label={`Retail price for ${item.title}`}
+                  />
+                  {item.list_price <= 0 && (
+                    <span className="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800 whitespace-nowrap">
+                      Unpriced
+                    </span>
+                  )}
+                </div>
+              ),
+            },
+            {
+              id: 'cost_basis',
+              header: `Purchase Cost (${currency})`,
+              sortValue: (item: InventoryItem) => item.cost_basis,
+              sortType: 'number' as const,
+              align: 'right' as const,
+              render: (item: InventoryItem) => (
+                <span className="text-xs font-medium tabular-nums text-slate-600 whitespace-nowrap">
+                  {formatMoney(item.cost_basis, currency) ?? '—'}
+                </span>
+              ),
+            },
+          ]
+        : [
+            {
+              id: 'list_price',
+              header: 'Your Price / Cost',
+              sortValue: (item: InventoryItem) => item.list_price,
+              sortType: 'number' as const,
+              align: 'right' as const,
+              render: (item: InventoryItem) => (
+                <div className="inline-flex flex-col items-end gap-0.5">
+                  <div className="inline-flex items-center justify-end gap-1.5">
+                    <InlineSavedCheck visible={Boolean(savedIndicators[`${item.id}:price`])} label="" />
+                    {item.manual_price_override && (
+                      <span
+                        title="Price Locked — automatic price rules will not overwrite your manual price"
+                        className="inline-flex items-center text-emerald-700"
+                      >
+                        <Lock className="h-3.5 w-3.5" />
+                      </span>
+                    )}
+                    <CommitNumberInput
+                      inputRef={(el) => {
+                        priceInputRefs.current[item.id] = el;
+                      }}
+                      step="0.01"
+                      min={0}
+                      blankWhenZero
+                      placeholder="—"
+                      value={item.list_price}
+                      onCommit={(nextPrice) => {
+                        const guard = evaluatePriceGuard(
+                          {
+                            id: item.id,
+                            category: item.category,
+                            title: item.title,
+                            set_name: item.set_name,
+                            card_number: item.card_number,
+                            price: nextPrice,
+                            market_price: item.market_price,
+                          },
+                          workspace.inventoryItems,
+                          DEFAULT_PRICE_VARIANCE_THRESHOLD,
+                        );
+                        void onUpdateInventoryItem({
+                          ...item,
+                          list_price: nextPrice,
+                          manual_price_override: true,
+                        }).then(() => {
+                          if (guard) {
+                            pushToast({
+                              tone: 'warning',
+                              title: 'Price Guard Warning',
+                              description: `${item.title}: ${guard.message}`,
+                            });
+                          } else {
+                            flashSaved(
+                              `${item.id}:price`,
+                              'Price locked & saved',
+                              `${item.title} set to ${formatMoney(nextPrice, currency)}.`,
+                            );
+                          }
+                        });
+                      }}
+                      className="w-24 rounded-lg border border-slate-200 bg-white px-2 py-1 text-right text-sm tabular-nums font-semibold text-slate-900 focus:border-emerald-600 focus:outline-none"
+                      aria-label={`List price for ${item.title}`}
+                    />
+                  </div>
+                  <div className="flex items-center justify-end gap-1.5">
+                    {item.list_price <= 0 && (
+                      <span className="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 whitespace-nowrap">
+                        Unpriced
+                      </span>
+                    )}
+                    <span className="text-[11px] tabular-nums text-slate-500">
+                      Cost: {formatMoney(item.cost_basis, currency) ?? '—'}
+                    </span>
+                  </div>
+                </div>
+              ),
+            },
+          ]),
+      {
+        id: 'age',
+        header: 'Days in Stock',
+        sortValue: (item) => getDaysInInventory(item),
+        sortType: 'number',
+        align: 'right',
+        render: (item) => {
+          const days = getDaysInInventory(item);
+          const isAging = days >= DEFAULT_AGING_DAYS_THRESHOLD && item.quantity > 0;
+          return (
+            <span
+              className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs tabular-nums whitespace-nowrap ${
+                isAging
+                  ? 'border border-amber-200 bg-amber-50 font-semibold text-amber-800'
+                  : 'text-slate-600'
+              }`}
+            >
+              {days}d{isAging ? ' · Aging' : ''}
+            </span>
+          );
+        },
+      },
+      {
+        id: 'listings',
+        header: 'Listings',
+        sortable: false,
+        render: (item) => {
+          const activeChannels = activeListingsByItemId.get(item.id) ?? [];
+          if (activeChannels.length === 0) {
+            return (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (onOpenCreateListing) {
+                    onOpenCreateListing(item);
+                  } else {
+                    onNavigate?.('listings');
+                  }
+                }}
+                className="inline-flex min-h-[28px] items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-[11px] font-semibold text-slate-600 hover:border-emerald-300 hover:bg-emerald-50/50 hover:text-emerald-800 motion-safe:transition-colors whitespace-nowrap"
+              >
+                <Plus className="h-3 w-3" />
+                <span>List</span>
+              </button>
+            );
+          }
+
+          return (
+            <div className="flex flex-wrap items-center gap-1">
+              {activeChannels.map((platform) => (
+                <MarketplaceChannelBadge
+                  key={platform}
+                  platform={platform}
+                  title={`Listed on ${platform} · Click to view`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onNavigate?.('listings');
+                  }}
+                />
+              ))}
+            </div>
+          );
+        },
+      },
+      {
+        id: 'actions',
+        header: 'Actions',
+        sortable: false,
+        hideable: false,
+        align: 'right',
+        render: (item) => (
+          <div className="inline-flex items-center justify-end gap-1">
+            {onOpenPhotoStudio && (
+              <button
+                type="button"
+                onClick={() => onOpenPhotoStudio(item)}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap transition-colors"
+                title="Clean background and add shop watermark"
+              >
+                <ImageIcon className="h-3.5 w-3.5 text-blue-600" />
+                <span>Photo</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                void onDeleteInventoryItem(item.id).then(() =>
+                  pushToast({
+                    tone: 'info',
+                    title: 'Card removed',
+                    description: `${item.title} was removed from inventory.`,
+                  }),
+                );
+              }}
+              className="rounded-lg p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600 transition-colors"
+              aria-label={`Remove ${item.title}`}
+            >
+              <Trash2 className="h-4 w-4" />
+            </button>
+          </div>
+        ),
+      },
+    ];
+
+    return (
+      <div className="space-y-4">
+        {/* Compact KPI Strip above Inventory Table */}
+        <div className="grid grid-cols-2 xl:grid-cols-4 gap-3.5">
+          <button
+            type="button"
+            onClick={() => setQuickFilter('all')}
+            className={`group text-left rounded-2xl border bg-white p-4 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] hover:shadow-md motion-safe:hover:-translate-y-0.5 motion-safe:transition-all motion-safe:duration-200 ${
+              quickFilter === 'all' ? 'border-emerald-300 ring-1 ring-emerald-200' : 'border-slate-200/80'
+            }`}
+          >
+            <div className="flex items-center gap-2.5">
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-700">
+                <Boxes className="h-4 w-4" />
+              </span>
+              <span className="text-xs font-semibold text-slate-600">Total Cards</span>
+            </div>
+            <div className="mt-2.5 text-2xl font-bold tabular-nums text-slate-900">
+              {inventoryKpis.totalCopies.toLocaleString('en-US')}
+            </div>
+            <div className="mt-0.5 text-xs text-slate-500 tabular-nums">
+              {inventoryKpis.totalTitles.toLocaleString('en-US')} unique titles
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setQuickFilter('all')}
+            className="group text-left rounded-2xl border border-slate-200/80 bg-white p-4 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] hover:border-emerald-300 hover:shadow-md motion-safe:hover:-translate-y-0.5 motion-safe:transition-all motion-safe:duration-200"
+          >
+            <div className="flex items-center gap-2.5">
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700">
+                <TrendingUp className="h-4 w-4" />
+              </span>
+              <span className="text-xs font-semibold text-slate-600">Est. Market Value</span>
+            </div>
+            <div className="mt-2.5 text-2xl font-bold tabular-nums text-emerald-700">
+              {formatMoney(inventoryKpis.totalMarketValue, currency)}
+            </div>
+            <div className="mt-0.5 text-xs text-slate-500">Latest cached &amp; catalog prices</div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setQuickFilter('needs_price')}
+            className={`group text-left rounded-2xl border bg-white p-4 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] hover:shadow-md motion-safe:hover:-translate-y-0.5 motion-safe:transition-all motion-safe:duration-200 ${
+              quickFilter === 'needs_price' ? 'border-amber-300 ring-1 ring-amber-200' : 'border-slate-200/80'
+            }`}
+          >
+            <div className="flex items-center gap-2.5">
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-700">
+                <Layers className="h-4 w-4" />
+              </span>
+              <span className="text-xs font-semibold text-slate-600">Retail Value</span>
+            </div>
+            <div className="mt-2.5 text-2xl font-bold tabular-nums text-slate-900">
+              {formatMoney(inventoryKpis.totalRetailValue, currency)}
+            </div>
+            <div className="mt-0.5 text-xs text-slate-500">Click to filter unpriced stock</div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              setQuickFilter((prev) => (prev === 'unlisted' ? 'listed' : 'unlisted'))
+            }
+            className={`group text-left rounded-2xl border bg-white p-4 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] hover:shadow-md motion-safe:hover:-translate-y-0.5 motion-safe:transition-all motion-safe:duration-200 ${
+              quickFilter === 'unlisted' || quickFilter === 'listed'
+                ? 'border-indigo-300 ring-1 ring-indigo-200'
+                : 'border-slate-200/80'
+            }`}
+          >
+            <div className="flex items-center gap-2.5">
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-amber-50 text-amber-700">
+                <Tag className="h-4 w-4" />
+              </span>
+              <span className="text-xs font-semibold text-slate-600">Listed / Unlisted</span>
+            </div>
+            <div className="mt-2.5 text-2xl font-bold tabular-nums text-slate-900">
+              {inventoryKpis.listedCards} / {inventoryKpis.unlistedCards}
+            </div>
+            <div className="mt-0.5 text-xs text-slate-500">Click to spot unlisted cards</div>
+          </button>
+        </div>
+
+        <DataTable
+          title="Shop Inventory"
+          subtitle="Search, customize columns, edit quantities or prices inline, and publish directly to your storefronts."
+          rows={quickFilteredInventory}
+          columns={invColumns}
+          storageKey="deckledger_inventory_table_v1"
+          onDensityChange={setTableDensity}
+          flashedRowId={flashedRowId}
+          columnMenuExtra={
+            <label className="flex min-h-[36px] items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer">
+              <span>Split Retail &amp; Cost</span>
+              <input
+                type="checkbox"
+                checked={splitPriceCost}
+                onChange={(e) => toggleSplitPriceCost(e.target.checked)}
+                className="h-4 w-4 rounded border-slate-300 text-emerald-600"
+              />
+            </label>
+          }
+          onResetColumns={() => toggleSplitPriceCost(false)}
+          quickFilterBar={
+            <>
+              {(
+                [
+                  {id: 'all', label: 'All'},
+                  {id: 'listed', label: 'Listed'},
+                  {id: 'unlisted', label: 'Unlisted'},
+                  {id: 'needs_price', label: 'Needs Price'},
+                  {id: 'aging_90', label: 'Aging 90d+'},
+                  {id: 'price_alert', label: 'Price Alerts'},
+                ] as const
+              ).map((chip) => (
+                <button
+                  key={chip.id}
+                  type="button"
+                  onClick={() => setQuickFilter(chip.id)}
+                  className={`inline-flex min-h-[36px] md:min-h-[30px] items-center rounded-full border px-3 py-1 text-xs font-semibold whitespace-nowrap motion-safe:transition-colors ${
+                    quickFilter === chip.id
+                      ? 'border-emerald-600 bg-emerald-600 text-white'
+                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                  }`}
+                >
+                  {chip.label}
+                </button>
+              ))}
+            </>
+          }
+          getRowId={(item) => item.id}
+          searchPlaceholder="Search cards, SKU, set, or slot..."
+          filters={invFilters}
+          initialFilterValues={initialInventoryFilters}
+          hasExternalFilter={quickFilter !== 'all'}
+          onClearExternalFilters={() => setQuickFilter('all')}
+          initialSort={{columnId: 'slot', direction: 'asc'}}
+          defaultDensity="comfortable"
+          defaultPageSize={25}
+          emptyTitle="No cards in inventory yet"
+          emptyHint="Scan a stack of singles or add your first card manually to start tracking shelf slots and market prices."
+          emptySearchTitle="No cards match these filters"
+          emptySearchDescription="Try clearing a filter or quick chip above to see all cards in your shop."
+          emptyAction={
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              {onNavigate && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('scanning')}
+                  className="inline-flex min-h-[44px] md:min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 whitespace-nowrap"
+                >
+                  <ScanLine className="h-3.5 w-3.5" />
+                  <span>Start Scanning</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onOpenAddModal}
+                className="inline-flex min-h-[44px] md:min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>Add Card</span>
+              </button>
+            </div>
+          }
+          toolbarRight={
+            <>
+              {onOpenPublicBinder && (
+                <button
+                  type="button"
+                  onClick={onOpenPublicBinder}
+                  className="inline-flex min-h-[44px] md:min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 whitespace-nowrap motion-safe:transition-colors"
+                >
+                  <Share2 className="h-3.5 w-3.5" />
+                  <span>Share Trade Binder</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setImportModalOpen(true)}
+                className="inline-flex min-h-[44px] md:min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap motion-safe:transition-colors"
+              >
+                <Upload className="h-3.5 w-3.5 text-slate-500" />
+                <span>Import CSV</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setExportModalOpen(true)}
+                className="inline-flex min-h-[44px] md:min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap motion-safe:transition-colors"
+              >
+                <Download className="h-3.5 w-3.5 text-emerald-600" />
+                <span>Export CSV</span>
+              </button>
+            </>
+          }
+        />
+
+        <CardImageLightboxModal
+          target={lightboxTarget}
+          onClose={() => setLightboxTarget(null)}
+        />
+
+        {/* Marketplace CSV Export Modal */}
+        {exportModalOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 overflow-y-auto">
+            <div className="animate-modal-in w-full max-w-2xl rounded-xl border border-slate-200 bg-white shadow-lg">
+              <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
+                <div>
+                  <h2 className="text-base font-semibold text-slate-900">Marketplace Spreadsheet Export</h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Ready-to-upload CSV formatted for TCGplayer Mass Update or Mana Pool with clean two-decimal prices.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setExportModalOpen(false)}
+                  className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"
+                  aria-label="Close export modal"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="p-6 space-y-4">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Spreadsheet Format
+                  </label>
+                  <select
+                    value={exportFormat}
+                    onChange={(e) =>
+                      setExportFormat(e.target.value as MarketplaceCsvExportFormat)
+                    }
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-blue-600 focus:outline-none"
+                  >
+                    <option value="tcgplayer_mass_update">TCGplayer Mass Update</option>
+                    <option value="mana_pool_portal">Mana Pool (TCGplayer Portal · MTG Only)</option>
+                    <option value="mana_pool_app">Mana Pool (TCGplayer App)</option>
+                  </select>
+                </div>
+
+                {exportFormat !== 'mana_pool_app' && (
+                  <label className="flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={includeProColumns}
+                      onChange={(e) => setIncludeProColumns(e.target.checked)}
+                      className="h-4 w-4 rounded border-slate-300 text-blue-600"
+                    />
+                    <span>
+                      Include Pro Columns (
+                      {exportFormat === 'tcgplayer_mass_update'
+                        ? 'My Store Reserve Quantity, My Store Price'
+                        : 'My Store Price'}
+                      )
+                    </span>
+                  </label>
+                )}
+
+                {exportPreview.reminder && (
+                  <div className="rounded-lg border border-blue-200 bg-blue-50 px-3.5 py-2.5 text-xs text-blue-900">
+                    {exportPreview.reminder}
+                  </div>
+                )}
+
+                {exportPreview.warnings.length > 0 && (
+                  <div className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 space-y-1 max-h-28 overflow-y-auto">
+                    {exportPreview.warnings.map((w, idx) => (
+                      <div key={idx}>• {w}</div>
+                    ))}
+                  </div>
+                )}
+
+                <div>
+                  <div className="flex items-center justify-between text-xs text-slate-500 mb-1">
+                    <span>Preview ({exportPreview.rowCount} rows)</span>
+                    <span className="font-mono-tabular">{exportPreview.filename}</span>
+                  </div>
+                  <pre className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs font-mono-tabular text-slate-800 overflow-x-auto max-h-40">
+                    {exportPreview.csvText.split('\r\n').slice(0, 8).join('\n')}
+                  </pre>
+                </div>
+
+                <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-200">
+                  <button
+                    type="button"
+                    onClick={() => setExportModalOpen(false)}
+                    className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    Close
+                  </button>
+                  <button
+                    type="button"
+                    disabled={exportPreview.rowCount === 0}
+                    onClick={handleDownloadCsv}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>Download CSV ({exportPreview.rowCount})</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* CSV Import Wizard Modal */}
+        {importModalOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 overflow-y-auto">
+            <div className="animate-modal-in w-full max-w-2xl rounded-xl border border-slate-200 bg-white shadow-lg">
+              <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
+                <div>
+                  <h2 className="text-base font-semibold text-slate-900">Import Cards from CSV</h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Automatically recognizes TCGplayer, Mana Pool, SortSwift, TCG Automate, and standard spreadsheets.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setImportModalOpen(false)}
+                  className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"
+                  aria-label="Close import modal"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="p-6 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <label className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer">
+                    <Upload className="h-3.5 w-3.5 text-blue-600" />
+                    <span>Choose .csv File</span>
+                    <input
+                      type="file"
+                      accept=".csv,text/csv"
+                      onChange={handleUploadCsvFile}
+                      className="hidden"
+                    />
+                  </label>
+
+                  <div className="flex items-center gap-2">
+                    <label className="text-xs font-medium text-slate-600">Place Imported Cards In:</label>
+                    <select
+                      value={importLocationId}
+                      onChange={(e) => setImportLocationId(e.target.value)}
+                      className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-blue-600 focus:outline-none"
+                    >
+                      <option value="">Leave Unassigned</option>
+                      {workspace.storageLocations.map((loc) => (
+                        <option key={loc.id} value={loc.id}>
+                          {loc.name} ({loc.prefix})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Or Paste CSV Text
+                  </label>
+                  <textarea
+                    rows={5}
+                    value={importCsvText}
+                    onChange={(e) => setImportCsvText(e.target.value)}
+                    placeholder="TCGplayer Id,Add to Quantity,TCG Marketplace Price&#10;552881,2,42.50"
+                    className="w-full rounded-lg border border-slate-300 p-3 text-xs font-mono-tabular focus:border-blue-600 focus:outline-none"
+                  />
+                </div>
+
+                {importPreview && (
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="font-semibold text-slate-900">
+                        Detected Format: {FORMAT_LABELS[importPreview.detectedFormat] ?? importPreview.detectedFormat}
+                      </span>
+                      <span className="font-mono-tabular text-slate-600">
+                        {importPreview.rows.length} ready · {importPreview.skippedCount} skipped
+                      </span>
+                    </div>
+
+                    {importPreview.warnings.length > 0 && (
+                      <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 space-y-0.5 max-h-24 overflow-y-auto">
+                        {importPreview.warnings.map((w, idx) => (
+                          <div key={idx}>• {w}</div>
+                        ))}
+                      </div>
+                    )}
+
+                    {importPreview.rows.length > 0 && (
+                      <div className="rounded-xl border border-slate-200 overflow-x-auto max-h-56">
+                        <table className="w-full text-left text-xs">
+                          <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                            <tr>
+                              <th className="px-2.5 py-2">Name</th>
+                              <th className="px-2.5 py-2">Game</th>
+                              <th className="px-2.5 py-2">Set</th>
+                              <th className="px-2.5 py-2">Rarity</th>
+                              <th className="px-2.5 py-2">Finish</th>
+                              <th className="px-2.5 py-2">Lang</th>
+                              <th className="px-2.5 py-2">Cond</th>
+                              <th className="px-2.5 py-2 text-right">Year</th>
+                              <th className="px-2.5 py-2 text-right">Qty</th>
+                              <th className="px-2.5 py-2">Location</th>
+                              <th className="px-2.5 py-2 text-right">Est. Market Price</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100 tabular-nums">
+                            {importPreview.rows.slice(0, 5).map((row, idx) => (
+                              <tr key={idx}>
+                                <td className="px-2.5 py-1.5 font-medium text-slate-900 whitespace-nowrap">{row.title}</td>
+                                <td className="px-2.5 py-1.5 text-slate-600 whitespace-nowrap">{row.category}</td>
+                                <td className="px-2.5 py-1.5 text-slate-600 whitespace-nowrap">{row.setName || '—'}</td>
+                                <td className="px-2.5 py-1.5 text-slate-600 whitespace-nowrap">{row.rarity || '—'}</td>
+                                <td className="px-2.5 py-1.5 text-slate-600 whitespace-nowrap">{row.finish}</td>
+                                <td className="px-2.5 py-1.5 font-semibold text-slate-700">{row.language}</td>
+                                <td className="px-2.5 py-1.5 text-slate-700">{row.condition}</td>
+                                <td className="px-2.5 py-1.5 text-right text-slate-600">{row.year ?? '—'}</td>
+                                <td className="px-2.5 py-1.5 text-right font-semibold">{row.quantity}</td>
+                                <td className="px-2.5 py-1.5 text-slate-600 whitespace-nowrap">{row.location || 'Auto'}</td>
+                                <td className="px-2.5 py-1.5 text-right">
+                                  {row.listPrice !== null ? (
+                                    formatMoney(row.listPrice, currency)
+                                  ) : (
+                                    <span className="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+                                      — · Needs Price
+                                    </span>
+                                  )}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-200">
+                  <button
+                    type="button"
+                    onClick={() => setImportModalOpen(false)}
+                    className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={importing || !importPreview || importPreview.rows.length === 0}
+                    onClick={handleConfirmImport}
+                    className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                  >
+                    {importing
+                      ? 'Importing...'
+                      : `Import ${importPreview?.rows.length ?? 0} Cards`}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  if (view === 'locations') {
+    return (
+      <LocationsView
+        workspace={workspace}
+        initialOpenCreateDrawer={initialOpenNewLocation}
+        onCreateDrawerPresetConsumed={onNewLocationPresetConsumed}
+        onOpenLocationTransfer={onOpenLocationTransfer}
+        onAllocateNextSlot={onAllocateNextSlot}
+        onCreateLocation={onCreateLocation}
+        onUpdateLocation={onUpdateLocation}
+        onDeleteLocation={onDeleteLocation}
+      />
+    );
+  }
+
+  // Inventory Cleanup view
+  const missingCostItems = findMissingCostItems(workspace.inventoryItems);
+  const missingLocationItems = findMissingLocationItems(workspace.inventoryItems);
+  const unpricedItems = findUnpricedItems(workspace.inventoryItems);
+  const duplicateGroups = findDuplicateGroups(workspace.inventoryItems);
+
+  const selectedCostItems = missingCostItems.filter((i) => selectedMissingCostIds[i.id]);
+  const allMissingCostSelected =
+    missingCostItems.length > 0 && selectedCostItems.length === missingCostItems.length;
+  const dirtyCostEntries = missingCostItems
+    .map((item) => ({
+      item,
+      parsed: Number.parseFloat(costDrafts[item.id] ?? ''),
+    }))
+    .filter((entry) => Number.isFinite(entry.parsed) && entry.parsed > 0);
+  const parsedBulkCost = Number.parseFloat(bulkCostValue);
+  const isBulkCostValid = Number.isFinite(parsedBulkCost) && parsedBulkCost > 0;
+
+  const handleBulkApplyCost = async (targets: InventoryItem[]) => {
+    if (!isBulkCostValid || targets.length === 0 || bulkCostSaving) return;
+    setBulkCostSaving(true);
+    try {
+      for (const item of targets) {
+        await onUpdateInventoryItem({...item, cost_basis: parsedBulkCost});
+      }
+      setSelectedMissingCostIds({});
+      setCostDrafts((prev) => {
+        const next = {...prev};
+        for (const item of targets) {
+          delete next[item.id];
+        }
+        return next;
+      });
+      pushToast({
+        tone: 'success',
+        title: 'Purchase costs updated',
+        description: `Applied ${formatMoney(parsedBulkCost, currency)} to ${targets.length} ${targets.length === 1 ? 'card' : 'cards'}.`,
+      });
+    } finally {
+      setBulkCostSaving(false);
+    }
+  };
+
+  const handleUpdateAllDraftCosts = async () => {
+    if (dirtyCostEntries.length === 0 || bulkCostSaving) return;
+    setBulkCostSaving(true);
+    try {
+      for (const {item, parsed} of dirtyCostEntries) {
+        await onUpdateInventoryItem({...item, cost_basis: parsed});
+      }
+      setCostDrafts((prev) => {
+        const next = {...prev};
+        for (const {item} of dirtyCostEntries) {
+          delete next[item.id];
+        }
+        return next;
+      });
+      setSelectedMissingCostIds({});
+      pushToast({
+        tone: 'success',
+        title: 'All entered costs saved',
+        description: `Updated purchase cost for ${dirtyCostEntries.length} ${dirtyCostEntries.length === 1 ? 'card' : 'cards'}.`,
+      });
+    } finally {
+      setBulkCostSaving(false);
+    }
+  };
+
+  const missingCostCols: DataTableColumn<InventoryItem>[] = [
+    {
+      id: 'select',
+      header: '',
+      sortable: false,
+      hideable: false,
+      render: (item) => (
+        <label className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl hover:bg-slate-100 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={Boolean(selectedMissingCostIds[item.id])}
+            onChange={(e) =>
+              setSelectedMissingCostIds((prev) => ({
+                ...prev,
+                [item.id]: e.target.checked,
+              }))
+            }
+            aria-label={`Select ${item.title}`}
+            className="h-4 w-4 rounded border-slate-300 text-emerald-600"
+          />
+        </label>
+      ),
+    },
+    {
+      id: 'card',
+      header: 'Card',
+      accessor: (i) => `${i.title} ${i.sku} ${i.category}`,
+      sortValue: (i) => i.title,
+      hideable: false,
+      render: (item) => (
+        <div>
+          <div className="font-semibold text-slate-900">{item.title}</div>
+          <div className="text-xs text-slate-500 tabular-nums">
+            <span>{item.sku}</span> · {item.category} · Market{' '}
+            {item.market_price != null ? formatMoney(item.market_price, currency) : '—'}
+          </div>
+        </div>
+      ),
+    },
+    {
+      id: 'cost_input',
+      header: `Purchase Cost (${currency})`,
+      sortable: false,
+      align: 'right',
+      render: (item) => {
+        const draft = costDrafts[item.id] ?? '';
+        return (
+          <div className="inline-flex items-center gap-2">
+            <input
+              type="number"
+              step="0.01"
+              min={0}
+              value={draft}
+              onChange={(e) => setCostDrafts((prev) => ({...prev, [item.id]: e.target.value}))}
+              placeholder="0.00"
+              aria-label={`Purchase cost for ${item.title}`}
+              className="w-28 rounded-xl border border-slate-300 px-3 py-1.5 text-sm tabular-nums text-right focus:border-emerald-600 focus:outline-none"
+            />
+            <button
+              type="button"
+              disabled={bulkCostSaving}
+              onClick={async () => {
+                const parsed = Number.parseFloat(draft);
+                if (!Number.isFinite(parsed) || parsed <= 0) {
+                  return;
+                }
+                await onUpdateInventoryItem({...item, cost_basis: parsed});
+                setCostDrafts((prev) => {
+                  const next = {...prev};
+                  delete next[item.id];
+                  return next;
+                });
+                pushToast({
+                  tone: 'success',
+                  title: 'Purchase cost saved',
+                  description: `${item.title} cost set to ${formatMoney(parsed, currency)}.`,
+                });
+              }}
+              className="min-h-[38px] rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 whitespace-nowrap motion-safe:transition-colors"
+            >
+              Save Cost
+            </button>
+          </div>
+        );
+      },
+    },
+  ];
+
+  const missingLocCols: DataTableColumn<InventoryItem>[] = [
+    {
+      id: 'card',
+      header: 'Card',
+      accessor: (i) => `${i.title} ${i.sku}`,
+      sortValue: (i) => i.title,
+      hideable: false,
+      render: (item) => (
+        <div>
+          <div className="font-semibold text-slate-900">{item.title}</div>
+          <div className="text-xs text-slate-500">
+            <span className="font-mono-tabular">{item.sku}</span> · Qty {item.quantity}
+          </div>
+        </div>
+      ),
+    },
+    {
+      id: 'assign',
+      header: 'Assign Box & Slot',
+      sortable: false,
+      align: 'right',
+      render: (item) => {
+        const chosenLocId = locationChoices[item.id] ?? workspace.storageLocations[0]?.id ?? '';
+        const chosenLoc = workspace.storageLocations.find((l) => l.id === chosenLocId);
+        return (
+          <div className="inline-flex items-center gap-2">
+            <select
+              value={chosenLocId}
+              onChange={(e) =>
+                setLocationChoices((prev) => ({...prev, [item.id]: e.target.value}))
+              }
+              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-blue-600 focus:outline-none"
+            >
+              {workspace.storageLocations.map((loc) => (
+                <option key={loc.id} value={loc.id}>
+                  {loc.name} ({loc.prefix})
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={async () => {
+                if (!chosenLoc) {
+                  return;
+                }
+                const slot = await onAllocateNextSlot(chosenLoc.id);
+                await onUpdateInventoryItem({...item, location_id: chosenLoc.id, location_slot: slot});
+                pushToast({
+                  tone: 'success',
+                  title: `Assigned slot ${slot}`,
+                  description: `${item.title} placed in ${chosenLoc.name}.`,
+                });
+              }}
+              className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 whitespace-nowrap"
+            >
+              Assign Slot
+            </button>
+          </div>
+        );
+      },
+    },
+  ];
+
+  const unpricedCols: DataTableColumn<InventoryItem>[] = [
+    {
+      id: 'card',
+      header: 'Card',
+      accessor: (i) => `${i.title} ${i.sku}`,
+      sortValue: (i) => i.title,
+      hideable: false,
+      render: (item) => (
+        <div>
+          <div className="font-semibold text-slate-900">{item.title}</div>
+          <div className="text-xs text-slate-500">
+            <span className="font-mono-tabular">{item.sku}</span> · Market{' '}
+            {item.market_price != null ? formatMoney(item.market_price, currency) : '—'}
+          </div>
+        </div>
+      ),
+    },
+    {
+      id: 'price_input',
+      header: `List Price (${currency})`,
+      sortable: false,
+      align: 'right',
+      render: (item) => {
+        const draft =
+          priceDrafts[item.id] ??
+          (item.market_price != null && item.market_price > 0 ? item.market_price.toFixed(2) : '');
+        return (
+          <div className="inline-flex items-center gap-2">
+            <input
+              type="number"
+              step="0.01"
+              min={0.01}
+              value={draft}
+              onChange={(e) => setPriceDrafts((prev) => ({...prev, [item.id]: e.target.value}))}
+              placeholder="0.00"
+              className="w-28 rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-mono-tabular text-right focus:border-blue-600 focus:outline-none"
+            />
+            <button
+              type="button"
+              onClick={async () => {
+                const parsed = Number.parseFloat(draft);
+                if (!Number.isFinite(parsed) || parsed < 0.01) {
+                  return;
+                }
+                await onUpdateInventoryItem({...item, list_price: parsed});
+                pushToast({
+                  tone: 'success',
+                  title: 'List price saved',
+                  description: `${item.title} priced at ${formatMoney(parsed, currency)}.`,
+                });
+              }}
+              className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 whitespace-nowrap"
+            >
+              Save Price
+            </button>
+          </div>
+        );
+      },
+    },
+  ];
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4">
+        <div>
+          <h2 className="text-base font-semibold text-slate-900">Inventory Cleanup</h2>
+          <p className="text-sm text-slate-600 mt-0.5 leading-relaxed">
+            Fix missing purchase costs, unassigned shelf slots, unpriced cards, and duplicate copies in one place.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1">
+          {(
+            [
+              ['missing_cost', `Missing Cost (${missingCostItems.length})`],
+              ['missing_location', `Missing Slot (${missingLocationItems.length})`],
+              ['unpriced', `Unpriced (${unpricedItems.length})`],
+              ['duplicates', `Duplicates (${duplicateGroups.length})`],
+              ['trash', `30-Day Trash (${filterTrashedInventory(workspace.inventoryItems).length})`],
+            ] as const
+          ).map(([tabKey, label]) => (
+            <button
+              key={tabKey}
+              type="button"
+              onClick={() => setCleanupTab(tabKey)}
+              className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-all duration-150 whitespace-nowrap ${
+                cleanupTab === tabKey
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {cleanupTab === 'missing_cost' && (
+        <div className="animate-page-enter space-y-3">
+          {missingCostItems.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white px-4 py-3 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <label className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-2 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-1.5 text-xs font-semibold text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={allMissingCostSelected}
+                    onChange={(e) => {
+                      if (e.target.checked) {
+                        const next: Record<string, boolean> = {};
+                        for (const item of missingCostItems) next[item.id] = true;
+                        setSelectedMissingCostIds(next);
+                      } else {
+                        setSelectedMissingCostIds({});
+                      }
+                    }}
+                    className="h-4 w-4 rounded border-slate-300 text-emerald-600"
+                  />
+                  <span className="tabular-nums">
+                    {selectedCostItems.length > 0
+                      ? `${selectedCostItems.length} of ${missingCostItems.length} selected`
+                      : `Select all (${missingCostItems.length})`}
+                  </span>
+                </label>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="number"
+                    step="0.01"
+                    min={0}
+                    value={bulkCostValue}
+                    onChange={(e) => setBulkCostValue(e.target.value)}
+                    placeholder={`Bulk cost (${currency})`}
+                    aria-label="Bulk purchase cost"
+                    className="w-36 min-h-[44px] sm:min-h-[38px] rounded-xl border border-slate-300 px-3 py-1.5 text-sm tabular-nums text-right focus:border-emerald-600 focus:outline-none"
+                  />
+                  {selectedCostItems.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={!isBulkCostValid || bulkCostSaving}
+                      onClick={() => void handleBulkApplyCost(selectedCostItems)}
+                      className="inline-flex min-h-[44px] sm:min-h-[38px] items-center rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-40 whitespace-nowrap"
+                    >
+                      Apply to Selected ({selectedCostItems.length})
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={!isBulkCostValid || bulkCostSaving}
+                    onClick={() => void handleBulkApplyCost(missingCostItems)}
+                    className="inline-flex min-h-[44px] sm:min-h-[38px] items-center rounded-xl border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap"
+                  >
+                    Apply to All ({missingCostItems.length})
+                  </button>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={dirtyCostEntries.length === 0 || bulkCostSaving}
+                onClick={() => void handleUpdateAllDraftCosts()}
+                className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-40 whitespace-nowrap motion-safe:transition-colors"
+              >
+                <span>
+                  Update All{dirtyCostEntries.length > 0 ? ` (${dirtyCostEntries.length})` : ''}
+                </span>
+              </button>
+            </div>
+          )}
+
+          <DataTable
+            title={`Missing Purchase Cost (${missingCostItems.length})`}
+            subtitle="Select cards to apply a bulk cost, or enter values line by line and click Update All."
+            rows={missingCostItems}
+            columns={missingCostCols}
+            getRowId={(i) => i.id}
+            searchPlaceholder="Search cards missing cost..."
+            emptyTitle="Every active card has a purchase cost"
+            emptyHint="Your profit margin calculations have complete cost data."
+          />
+        </div>
+      )}
+
+      {cleanupTab === 'missing_location' && (
+        <div className="animate-page-enter">
+          <DataTable
+            title={`Missing Storage Slot (${missingLocationItems.length})`}
+            subtitle="Assign shelf or binder slots so pick lists guide staff straight to every card."
+            rows={missingLocationItems}
+            columns={missingLocCols}
+            getRowId={(i) => i.id}
+            searchPlaceholder="Search unassigned cards..."
+            emptyTitle="All cards have a physical storage slot"
+            emptyHint="Every active single is easy to locate on pull sheets."
+          />
+        </div>
+      )}
+
+      {cleanupTab === 'unpriced' && (
+        <div className="animate-page-enter">
+          <DataTable
+            title={`Unpriced Cards (${unpricedItems.length})`}
+            subtitle="Set a retail price so these cards are ready to list across your connected channels."
+            rows={unpricedItems}
+            columns={unpricedCols}
+            getRowId={(i) => i.id}
+            searchPlaceholder="Search unpriced cards..."
+            emptyTitle="All cards are priced"
+            emptyHint="Every active single has a positive retail list price."
+          />
+        </div>
+      )}
+
+      {cleanupTab === 'duplicates' && (
+        <div className="animate-page-enter rounded-xl border border-slate-200 bg-white overflow-hidden">
+          <div className="border-b border-slate-200 px-5 py-4">
+            <h3 className="text-sm font-semibold text-slate-900">
+              Duplicate Card Groups ({duplicateGroups.length})
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Merging combines quantities, keeps the highest list price, and preserves notes from all copies.
+            </p>
+          </div>
+          {duplicateGroups.length === 0 ? (
+            <div className="p-8 text-center text-sm text-slate-500">
+              No duplicate card entries found.
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-100">
+              {duplicateGroups.map((group) => (
+                <div key={group.key} className="p-5 space-y-3">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" />
+                        <span className="text-sm font-semibold text-slate-900">
+                          {group.items[0].title}
+                        </span>
+                        <span className="text-xs text-slate-500">
+                          {group.items.length} matching entries
+                        </span>
+                      </div>
+                      <div className="text-xs text-slate-500 mt-1">
+                        <span>{group.items[0].category}</span>
+                        <span className="mx-1.5" aria-hidden="true">·</span>
+                        <span>{group.items[0].set_name}</span>
+                        <span className="mx-1.5" aria-hidden="true">·</span>
+                        <span>{group.items[0].condition}</span>
+                        <span className="mx-1.5" aria-hidden="true">·</span>
+                        <span>
+                          Combined Qty:{' '}
+                          <strong className="font-mono-tabular text-slate-900">
+                            {group.totalQuantity}
+                          </strong>
+                        </span>
+                        <span className="mx-1.5" aria-hidden="true">·</span>
+                        <span>
+                          Highest Price:{' '}
+                          <strong className="font-mono-tabular text-slate-900">
+                            {formatMoney(group.highestListPrice, currency)}
+                          </strong>
+                        </span>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await onMergeDuplicateGroup(group.items);
+                        pushToast({
+                          tone: 'success',
+                          title: 'Duplicates merged',
+                          description: `Combined ${group.items.length} copies of ${group.items[0].title} (Qty ${group.totalQuantity}).`,
+                        });
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-700 whitespace-nowrap"
+                    >
+                      <GitMerge className="h-3.5 w-3.5" />
+                      <span>Merge Group</span>
+                    </button>
+                  </div>
+
+                  <div className="rounded-lg border border-slate-100 bg-slate-50 divide-y divide-slate-100">
+                    {group.items.map((item) => (
+                      <div
+                        key={item.id}
+                        className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 text-xs"
+                      >
+                        <div className="text-slate-700">
+                          <span className="font-mono-tabular font-medium">{item.sku}</span>
+                          <span className="mx-1.5" aria-hidden="true">·</span>
+                          <span>Slot {item.location_slot || 'Unassigned'}</span>
+                        </div>
+                        <div className="font-mono-tabular text-slate-800">
+                          Qty {item.quantity} · {formatMoney(item.list_price, currency)}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {cleanupTab === 'trash' && (
+        <div className="animate-page-enter rounded-2xl border border-slate-200/80 bg-white overflow-hidden shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
+          <div className="border-b border-slate-200 px-5 py-4">
+            <h3 className="text-sm font-semibold text-slate-900">
+              30-Day Trash ({filterTrashedInventory(workspace.inventoryItems).length})
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Deleted cards stay recoverable here for 30 days before permanent removal.
+            </p>
+          </div>
+          {filterTrashedInventory(workspace.inventoryItems).length === 0 ? (
+            <div className="p-8 text-center text-sm text-slate-500">
+              Trash is empty.
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-100">
+              {filterTrashedInventory(workspace.inventoryItems).map((item) => (
+                <div
+                  key={item.id}
+                  className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5"
+                >
+                  <div>
+                    <div className="text-sm font-semibold text-slate-900">{item.title}</div>
+                    <div className="text-xs text-slate-500 tabular-nums mt-0.5">
+                      {item.sku} · {item.category} · Deleted{' '}
+                      {item.deleted_at ? new Date(item.deleted_at).toLocaleDateString() : ''}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await onUpdateInventoryItem(restoreInventoryItem(item));
+                      pushToast({
+                        tone: 'success',
+                        title: 'Card restored',
+                        description: `${item.title} returned to inventory.`,
+                      });
+                    }}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 whitespace-nowrap"
+                  >
+                    Restore
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

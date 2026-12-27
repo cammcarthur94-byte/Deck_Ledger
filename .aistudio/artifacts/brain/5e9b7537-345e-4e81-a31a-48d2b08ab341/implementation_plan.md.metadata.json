@@ -1,0 +1,6 @@
+{
+  "summary":  "Plain-English connection plan to connect DeckLedger directly to the hosted Supabase project \"Deck_Ledger\" (omuufuvriipyabhtfihu) with Auth, Realtime, Storage card photo buckets, Edge Functions, safe connection verification, and explicit approval gates before pushing changes to the hosted project.",
+  "updatedAt":  "2026-12-26T17:59:31.048127841Z",
+  "requestFeedback":  true,
+  "userFacing":  true
+}

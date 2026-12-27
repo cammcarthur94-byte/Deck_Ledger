@@ -1,0 +1,856 @@
+import type {SupabaseClient} from '@supabase/supabase-js';
+import {createDemoWorkspace} from '@/src/lib/demoData';
+import {calculatePlatformFees, computeNextLocationSlot} from '@/src/lib/formatters';
+import {getSupabaseClient, isSupabaseConfigured} from '@/src/lib/supabaseClient';
+import {buildDefaultTemplateForPlatform} from '@/src/lib/templates/defaults';
+import type {
+  ActivityLogEntry,
+  MarketplaceConnectionSafe,
+  MarketplacePlatform,
+  Order,
+  OrderPlatform,
+  Organization,
+  PlanTier,
+  TenantWorkspace,
+  WorkspaceDiff,
+} from '@/src/types/domain';
+
+const DEMO_STORAGE_KEY = 'deckledger_demo_workspace_v1';
+const ALL_PLATFORMS: MarketplacePlatform[] = ['ebay', 'shopify', 'wix', 'square'];
+
+function readDemoStore(): TenantWorkspace {
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      const raw = window.localStorage.getItem(DEMO_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as TenantWorkspace;
+        if (!Array.isArray(parsed.syncQueue)) {
+          parsed.syncQueue = [];
+        }
+        if (!Array.isArray(parsed.sorterDevices)) {
+          parsed.sorterDevices = [];
+        }
+        if (!Array.isArray(parsed.buylistPayoutRules)) {
+          const seed = createDemoWorkspace();
+          parsed.buylistPayoutRules = seed.buylistPayoutRules;
+          parsed.buylistSessions = seed.buylistSessions;
+          parsed.buylistItems = seed.buylistItems;
+        }
+        if (!Array.isArray(parsed.buylistSessions)) {
+          parsed.buylistSessions = [];
+        }
+        if (!Array.isArray(parsed.buylistItems)) {
+          parsed.buylistItems = [];
+        }
+        if (!parsed.organization.base_currency) {
+          parsed.organization.base_currency = 'CAD';
+        }
+        if (parsed.organization.fx_buffer_pct === undefined) {
+          parsed.organization.fx_buffer_pct = 2.0;
+        }
+        if (!parsed.organization.fx_rates_json) {
+          parsed.organization.fx_rates_json = {USD: 1, CAD: 1.38, EUR: 0.92};
+        }
+        return parsed;
+      }
+    } catch {
+      // Ignore corrupt localStorage and recreate clean demo data
+    }
+  }
+  const initial = createDemoWorkspace();
+  writeDemoStore(initial);
+  return initial;
+}
+
+function writeDemoStore(workspace: TenantWorkspace): void {
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      window.localStorage.setItem(DEMO_STORAGE_KEY, JSON.stringify(workspace));
+    } catch {
+      // Ignore storage quota errors in restricted environments
+    }
+  }
+}
+
+export function resetDemoStore(): TenantWorkspace {
+  const fresh = createDemoWorkspace();
+  writeDemoStore(fresh);
+  return fresh;
+}
+
+function resolveClient(client?: SupabaseClient | null): SupabaseClient | null {
+  if (client) {
+    return client;
+  }
+  return getSupabaseClient();
+}
+
+function assertOk(result: {error: {message: string} | null}, context: string): void {
+  if (result.error) {
+    throw new Error(`${context}: ${result.error.message}`);
+  }
+}
+
+export async function ensureOrganizationDefaults(
+  orgId: string,
+  client?: SupabaseClient | null,
+): Promise<void> {
+  const supabase = resolveClient(client);
+  if (!supabase) {
+    const store = readDemoStore();
+    let changed = false;
+    if (!store.siftBins.some((b) => b.name === 'Manual Review')) {
+      const now = new Date().toISOString();
+      store.siftBins.unshift({
+        id: crypto.randomUUID(),
+        org_id: orgId,
+        rule_set_id: store.siftRuleSets[0]?.id ?? null,
+        name: 'Manual Review',
+        bin_code: 'REV-01',
+        sorter_bin_code: 'BIN_MANUAL',
+        destination_location_id: null,
+        is_system_locked: true,
+        sort_order: 0,
+        created_at: now,
+        updated_at: now,
+      });
+      changed = true;
+    }
+    for (const platform of ALL_PLATFORMS) {
+      if (!store.listingTemplates.some((tpl) => tpl.platform === platform && tpl.is_default)) {
+        const hasPlatformTpl = store.listingTemplates.some((tpl) => tpl.platform === platform);
+        if (!hasPlatformTpl) {
+          store.listingTemplates.push(buildDefaultTemplateForPlatform(orgId, platform));
+          changed = true;
+        }
+      }
+    }
+    if (changed) {
+      writeDemoStore(store);
+    }
+    return;
+  }
+
+  // 1. Seed default platform fee configs idempotently
+  await supabase.rpc('seed_default_platform_fee_configs', {p_org_id: orgId});
+
+  // 2. Ensure at least one storage location exists
+  const locRes = await supabase
+    .from('storage_locations')
+    .select('id')
+    .eq('org_id', orgId)
+    .limit(1);
+  assertOk(locRes, 'Failed to check storage_locations');
+  if (!locRes.data || locRes.data.length === 0) {
+    const insertLoc = await supabase
+      .from('storage_locations')
+      .upsert(
+        {
+          org_id: orgId,
+          name: 'Singles Cabinet A',
+          prefix: 'A',
+          zone: 'Main Floor',
+          max_capacity: 50,
+          last_sequence_num: 0,
+          next_prefix: 'B',
+          is_active: true,
+        },
+        {onConflict: 'org_id,prefix', ignoreDuplicates: true},
+      );
+    assertOk(insertLoc, 'Failed to initialize default storage location');
+  }
+
+  // 3. Ensure default sift rule set & locked Manual Review bin exist
+  const ruleSetRes = await supabase
+    .from('sift_rule_sets')
+    .select('id')
+    .eq('org_id', orgId)
+    .eq('is_default', true)
+    .limit(1);
+  assertOk(ruleSetRes, 'Failed to check default sift rule set');
+
+  let defaultRuleSetId = ruleSetRes.data?.[0]?.id as string | undefined;
+  if (!defaultRuleSetId) {
+    const insertedSet = await supabase
+      .from('sift_rule_sets')
+      .insert({
+        org_id: orgId,
+        name: 'Default Intake Sifter',
+        description: 'System default automated routing rules.',
+        is_default: true,
+      })
+      .select('id')
+      .single();
+    assertOk(insertedSet, 'Failed to create default sift rule set');
+    defaultRuleSetId = insertedSet.data?.id as string | undefined;
+  }
+
+  const manualBinRes = await supabase
+    .from('sift_bins')
+    .upsert(
+      {
+        org_id: orgId,
+        rule_set_id: defaultRuleSetId ?? null,
+        name: 'Manual Review',
+        bin_code: 'REV-01',
+        sorter_bin_code: 'BIN_MANUAL',
+        destination_location_id: null,
+        is_system_locked: true,
+        sort_order: 0,
+      },
+      {onConflict: 'org_id,name', ignoreDuplicates: true},
+    );
+  assertOk(manualBinRes, 'Failed to ensure locked Manual Review bin');
+
+  // 4. Ensure each marketplace platform has a default listing template
+  const tplRes = await supabase
+    .from('listing_templates')
+    .select('platform, is_default')
+    .eq('org_id', orgId);
+  assertOk(tplRes, 'Failed to check listing_templates');
+  const existingPlatforms = new Set(
+    (tplRes.data ?? []).map((row) => String((row as {platform: string}).platform)),
+  );
+  const missingDefaults = ALL_PLATFORMS.filter((p) => !existingPlatforms.has(p)).map((platform) =>
+    buildDefaultTemplateForPlatform(orgId, platform),
+  );
+  if (missingDefaults.length > 0) {
+    const insertTplRes = await supabase.from('listing_templates').insert(missingDefaults);
+    assertOk(insertTplRes, 'Failed to seed default listing_templates');
+  }
+}
+
+export async function loadTenantWorkspace(
+  orgId: string,
+  client?: SupabaseClient | null,
+): Promise<TenantWorkspace> {
+  const supabase = resolveClient(client);
+  if (!supabase) {
+    return readDemoStore();
+  }
+
+  const [
+    orgRes,
+    membersRes,
+    locationsRes,
+    inventoryRes,
+    connectionsRes,
+    listingsRes,
+    ordersRes,
+    orderItemsRes,
+    activityRes,
+    feeConfigsRes,
+    repricingRulesRes,
+    repricingProposalsRes,
+    siftRuleSetsRes,
+    siftBinsRes,
+    siftRulesRes,
+    scanSessionsRes,
+    scanItemsRes,
+    listingTemplatesRes,
+    syncQueueRes,
+    sorterDevicesRes,
+    buylistRulesRes,
+    buylistSessionsRes,
+    buylistItemsRes,
+  ] = await Promise.all([
+    supabase.from('organizations').select('*').eq('id', orgId).single(),
+    supabase.from('org_members').select('*').eq('org_id', orgId).order('created_at', {ascending: true}),
+    supabase.from('storage_locations').select('*').eq('org_id', orgId).order('prefix', {ascending: true}),
+    supabase.from('inventory_items').select('*').eq('org_id', orgId).order('created_at', {ascending: false}),
+    supabase.from('marketplace_connections_safe').select('*').eq('org_id', orgId).order('platform', {ascending: true}),
+    supabase.from('marketplace_listings').select('*').eq('org_id', orgId).order('updated_at', {ascending: false}),
+    supabase.from('orders').select('*').eq('org_id', orgId).order('ordered_at', {ascending: false}),
+    supabase.from('order_items').select('*').eq('org_id', orgId),
+    supabase.from('activity_log').select('*').eq('org_id', orgId).order('created_at', {ascending: false}).limit(100),
+    supabase.from('platform_fee_configs').select('*').eq('org_id', orgId).order('platform', {ascending: true}),
+    supabase.from('repricing_rules').select('*').eq('org_id', orgId).order('created_at', {ascending: true}),
+    supabase.from('repricing_proposals').select('*').eq('org_id', orgId).order('created_at', {ascending: false}),
+    supabase.from('sift_rule_sets').select('*').eq('org_id', orgId).order('created_at', {ascending: true}),
+    supabase.from('sift_bins').select('*').eq('org_id', orgId).order('sort_order', {ascending: true}),
+    supabase.from('sift_rules').select('*').eq('org_id', orgId).order('priority', {ascending: true}),
+    supabase.from('scan_sessions').select('*').eq('org_id', orgId).order('created_at', {ascending: false}),
+    supabase.from('scan_items').select('*').eq('org_id', orgId).order('created_at', {ascending: false}),
+    supabase.from('listing_templates').select('*').eq('org_id', orgId).order('platform', {ascending: true}),
+    supabase.from('marketplace_sync_queue').select('*').eq('org_id', orgId).order('created_at', {ascending: false}).limit(100),
+    supabase.from('sorter_devices').select('*').eq('org_id', orgId).order('created_at', {ascending: false}),
+    supabase.from('buylist_payout_rules').select('*').eq('org_id', orgId).order('priority', {ascending: true}),
+    supabase.from('buylist_sessions').select('*').eq('org_id', orgId).order('created_at', {ascending: false}),
+    supabase.from('buylist_items').select('*').eq('org_id', orgId).order('created_at', {ascending: false}),
+  ]);
+
+  assertOk(orgRes, 'Failed to load organization');
+  assertOk(membersRes, 'Failed to load org_members');
+  assertOk(locationsRes, 'Failed to load storage_locations');
+  assertOk(inventoryRes, 'Failed to load inventory_items');
+  assertOk(connectionsRes, 'Failed to load marketplace_connections_safe');
+  assertOk(listingsRes, 'Failed to load marketplace_listings');
+  assertOk(ordersRes, 'Failed to load orders');
+  assertOk(orderItemsRes, 'Failed to load order_items');
+  assertOk(activityRes, 'Failed to load activity_log');
+  assertOk(feeConfigsRes, 'Failed to load platform_fee_configs');
+  assertOk(repricingRulesRes, 'Failed to load repricing_rules');
+  assertOk(repricingProposalsRes, 'Failed to load repricing_proposals');
+  assertOk(siftRuleSetsRes, 'Failed to load sift_rule_sets');
+  assertOk(siftBinsRes, 'Failed to load sift_bins');
+  assertOk(siftRulesRes, 'Failed to load sift_rules');
+  assertOk(scanSessionsRes, 'Failed to load scan_sessions');
+  assertOk(scanItemsRes, 'Failed to load scan_items');
+  assertOk(listingTemplatesRes, 'Failed to load listing_templates');
+  assertOk(syncQueueRes, 'Failed to load marketplace_sync_queue');
+
+  return {
+    organization: orgRes.data as Organization,
+    members: (membersRes.data ?? []) as TenantWorkspace['members'],
+    storageLocations: (locationsRes.data ?? []) as TenantWorkspace['storageLocations'],
+    inventoryItems: ((inventoryRes.data ?? []) as TenantWorkspace['inventoryItems']).map((item) => {
+      const match = item.notes?.match(/TCGPLAYER[:#\s-]*(\d+)/i);
+      return match?.[1] ? {...item, tcgplayer_id: match[1]} : item;
+    }),
+    marketplaceConnections: (connectionsRes.data ?? []) as MarketplaceConnectionSafe[],
+    marketplaceListings: (listingsRes.data ?? []) as TenantWorkspace['marketplaceListings'],
+    orders: (ordersRes.data ?? []) as TenantWorkspace['orders'],
+    orderItems: (orderItemsRes.data ?? []) as TenantWorkspace['orderItems'],
+    activityLog: (activityRes.data ?? []) as ActivityLogEntry[],
+    platformFeeConfigs: (feeConfigsRes.data ?? []) as TenantWorkspace['platformFeeConfigs'],
+    repricingRules: (repricingRulesRes.data ?? []) as TenantWorkspace['repricingRules'],
+    repricingProposals: (repricingProposalsRes.data ?? []) as TenantWorkspace['repricingProposals'],
+    siftRuleSets: (siftRuleSetsRes.data ?? []) as TenantWorkspace['siftRuleSets'],
+    siftBins: (siftBinsRes.data ?? []) as TenantWorkspace['siftBins'],
+    siftRules: (siftRulesRes.data ?? []) as TenantWorkspace['siftRules'],
+    scanSessions: (scanSessionsRes.data ?? []) as TenantWorkspace['scanSessions'],
+    scanItems: (scanItemsRes.data ?? []) as TenantWorkspace['scanItems'],
+    listingTemplates: (listingTemplatesRes.data ?? []) as TenantWorkspace['listingTemplates'],
+    syncQueue: (syncQueueRes.data ?? []) as TenantWorkspace['syncQueue'],
+    sorterDevices: sorterDevicesRes.error ? [] : ((sorterDevicesRes.data ?? []) as TenantWorkspace['sorterDevices']),
+    buylistPayoutRules: buylistRulesRes.error ? [] : ((buylistRulesRes.data ?? []) as TenantWorkspace['buylistPayoutRules']),
+    buylistSessions: buylistSessionsRes.error ? [] : ((buylistSessionsRes.data ?? []) as TenantWorkspace['buylistSessions']),
+    buylistItems: buylistItemsRes.error ? [] : ((buylistItemsRes.data ?? []) as TenantWorkspace['buylistItems']),
+    customCategories: [],
+  };
+}
+
+function mergeById<T extends {id: string}>(
+  existing: T[],
+  upserts?: T[],
+  deleteIds?: string[],
+): T[] {
+  const deleteSet = new Set(deleteIds ?? []);
+  const map = new Map<string, T>();
+  for (const row of existing) {
+    if (!deleteSet.has(row.id)) {
+      map.set(row.id, row);
+    }
+  }
+  for (const row of upserts ?? []) {
+    if (!deleteSet.has(row.id)) {
+      map.set(row.id, row);
+    }
+  }
+  return Array.from(map.values());
+}
+
+export async function persistWorkspaceDiff(
+  orgId: string,
+  diff: WorkspaceDiff,
+  client?: SupabaseClient | null,
+): Promise<void> {
+  const supabase = resolveClient(client);
+  if (!supabase) {
+    const store = readDemoStore();
+    if (diff.organization && diff.organization.id === orgId) {
+      store.organization = diff.organization;
+    }
+    if (diff.storageLocations) {
+      store.storageLocations = mergeById(store.storageLocations, diff.storageLocations.upserts, diff.storageLocations.deleteIds);
+    }
+    if (diff.siftRuleSets) {
+      store.siftRuleSets = mergeById(store.siftRuleSets, diff.siftRuleSets.upserts, diff.siftRuleSets.deleteIds);
+    }
+    if (diff.siftBins) {
+      const safeDeleteIds = (diff.siftBins.deleteIds ?? []).filter((id) => {
+        const bin = store.siftBins.find((b) => b.id === id);
+        return bin ? !bin.is_system_locked && bin.name !== 'Manual Review' : true;
+      });
+      store.siftBins = mergeById(store.siftBins, diff.siftBins.upserts, safeDeleteIds);
+    }
+    if (diff.siftRules) {
+      store.siftRules = mergeById(store.siftRules, diff.siftRules.upserts, diff.siftRules.deleteIds);
+    }
+    if (diff.platformFeeConfigs?.upserts) {
+      store.platformFeeConfigs = mergeById(store.platformFeeConfigs, diff.platformFeeConfigs.upserts);
+    }
+    if (diff.listingTemplates) {
+      store.listingTemplates = mergeById(store.listingTemplates, diff.listingTemplates.upserts, diff.listingTemplates.deleteIds);
+    }
+    if (diff.inventoryItems) {
+      store.inventoryItems = mergeById(store.inventoryItems, diff.inventoryItems.upserts, diff.inventoryItems.deleteIds);
+    }
+    if (diff.marketplaceConnections?.upserts) {
+      store.marketplaceConnections = mergeById(store.marketplaceConnections, diff.marketplaceConnections.upserts);
+    }
+    if (diff.marketplaceListings) {
+      const recalculated = diff.marketplaceListings.upserts?.map((listing) => {
+        const calc = calculatePlatformFees(listing.platform, listing.listed_price, store.platformFeeConfigs);
+        return {
+          ...listing,
+          estimated_fees: calc.estimatedFees,
+          estimated_earnings: calc.estimatedEarnings,
+        };
+      });
+      store.marketplaceListings = mergeById(store.marketplaceListings, recalculated, diff.marketplaceListings.deleteIds);
+    }
+    if (diff.repricingRules) {
+      store.repricingRules = mergeById(store.repricingRules, diff.repricingRules.upserts, diff.repricingRules.deleteIds);
+    }
+    if (diff.repricingProposals) {
+      store.repricingProposals = mergeById(store.repricingProposals, diff.repricingProposals.upserts, diff.repricingProposals.deleteIds);
+    }
+    if (diff.scanSessions) {
+      store.scanSessions = mergeById(store.scanSessions, diff.scanSessions.upserts, diff.scanSessions.deleteIds);
+    }
+    if (diff.scanItems) {
+      store.scanItems = mergeById(store.scanItems, diff.scanItems.upserts, diff.scanItems.deleteIds);
+    }
+    if (diff.orders?.upserts) {
+      store.orders = mergeById(store.orders, diff.orders.upserts);
+    }
+    if (diff.orderItems?.upserts) {
+      store.orderItems = mergeById(store.orderItems, diff.orderItems.upserts);
+    }
+    if (diff.syncQueue) {
+      store.syncQueue = mergeById(store.syncQueue, diff.syncQueue.upserts, diff.syncQueue.deleteIds);
+    }
+    if (diff.sorterDevices) {
+      store.sorterDevices = mergeById(store.sorterDevices ?? [], diff.sorterDevices.upserts, diff.sorterDevices.deleteIds);
+    }
+    if (diff.buylistPayoutRules) {
+      store.buylistPayoutRules = mergeById(store.buylistPayoutRules ?? [], diff.buylistPayoutRules.upserts, diff.buylistPayoutRules.deleteIds);
+    }
+    if (diff.buylistSessions) {
+      store.buylistSessions = mergeById(store.buylistSessions ?? [], diff.buylistSessions.upserts, diff.buylistSessions.deleteIds);
+    }
+    if (diff.buylistItems) {
+      store.buylistItems = mergeById(store.buylistItems ?? [], diff.buylistItems.upserts, diff.buylistItems.deleteIds);
+    }
+    if (diff.activityLog?.inserts?.length) {
+      store.activityLog = [...diff.activityLog.inserts, ...store.activityLog].slice(0, 150);
+    }
+    writeDemoStore(store);
+    return;
+  }
+
+  // Parent-to-child FK-ordered idempotent upserts
+  if (diff.organization) {
+    const res = await supabase
+      .from('organizations')
+      .update({
+        name: diff.organization.name,
+        plan_tier: diff.organization.plan_tier,
+        currency: diff.organization.base_currency ?? diff.organization.currency,
+        base_currency: diff.organization.base_currency ?? diff.organization.currency,
+        fx_buffer_pct: diff.organization.fx_buffer_pct ?? 2.0,
+        fx_rates_json: diff.organization.fx_rates_json ?? {USD: 1, CAD: 1.38, EUR: 0.92},
+        fx_updated_at: diff.organization.fx_updated_at ?? null,
+      })
+      .eq('id', orgId);
+    assertOk(res, 'Failed to update organization');
+  }
+
+  if (diff.storageLocations?.upserts?.length) {
+    const res = await supabase
+      .from('storage_locations')
+      .upsert(diff.storageLocations.upserts.map((r) => ({...r, org_id: orgId})), {onConflict: 'id'});
+    assertOk(res, 'Failed to upsert storage_locations');
+  }
+
+  if (diff.siftRuleSets?.upserts?.length) {
+    const res = await supabase
+      .from('sift_rule_sets')
+      .upsert(diff.siftRuleSets.upserts.map((r) => ({...r, org_id: orgId})), {onConflict: 'id'});
+    assertOk(res, 'Failed to upsert sift_rule_sets');
+  }
+
+  if (diff.siftBins?.upserts?.length) {
+    const res = await supabase
+      .from('sift_bins')
+      .upsert(diff.siftBins.upserts.map((r) => ({...r, org_id: orgId})), {onConflict: 'id'});
+    assertOk(res, 'Failed to upsert sift_bins');
+  }
+
+  if (diff.siftRules?.upserts?.length) {
+    const sanitizedRules = diff.siftRules.upserts.map((r) => ({
+      id: r.id,
+      org_id: orgId,
+      rule_set_id: r.rule_set_id,
+      target_bin_id: r.target_bin_id,
+      priority: r.priority,
+      category: r.category,
+      min_market_price: r.min_market_price,
+      max_market_price: r.max_market_price,
+      condition_in: r.condition_in,
+      is_foil: r.is_foil,
+      action: r.action,
+      is_active: r.is_active,
+      created_at: r.created_at,
+      updated_at: r.updated_at,
+    }));
+    const res = await supabase
+      .from('sift_rules')
+      .upsert(sanitizedRules, {onConflict: 'id'});
+    assertOk(res, 'Failed to upsert sift_rules');
+  }
+
+  if (diff.platformFeeConfigs?.upserts?.length) {
+    const res = await supabase
+      .from('platform_fee_configs')
+      .upsert(diff.platformFeeConfigs.upserts.map((r) => ({...r, org_id: orgId})), {onConflict: 'org_id,platform'});
+    assertOk(res, 'Failed to upsert platform_fee_configs');
+  }
+
+  if (diff.listingTemplates?.upserts?.length) {
+    const res = await supabase
+      .from('listing_templates')
+      .upsert(diff.listingTemplates.upserts.map((r) => ({...r, org_id: orgId})), {onConflict: 'id'});
+    assertOk(res, 'Failed to upsert listing_templates');
+  }
+
+  if (diff.inventoryItems?.upserts?.length) {
+    const sanitizedInventory = diff.inventoryItems.upserts.map((r) => {
+      const {tcgplayer_id: tcgId, ...dbRow} = r;
+      const cleanTcgId = tcgId?.trim();
+      const hasTag = cleanTcgId && dbRow.notes?.includes(`TCGPLAYER:${cleanTcgId}`);
+      const notes =
+        cleanTcgId && !hasTag
+          ? [dbRow.notes?.trim(), `TCGPLAYER:${cleanTcgId}`].filter(Boolean).join(' · ')
+          : dbRow.notes;
+      return {...dbRow, notes, org_id: orgId};
+    });
+    const res = await supabase
+      .from('inventory_items')
+      .upsert(sanitizedInventory, {onConflict: 'id'});
+    assertOk(res, 'Failed to upsert inventory_items');
+  }
+
+  if (diff.marketplaceConnections?.upserts?.length) {
+    const safeRows = diff.marketplaceConnections.upserts.map((c) => ({
+      id: c.id,
+      org_id: orgId,
+      platform: c.platform,
+      account_label: c.account_label,
+      external_store_id: c.external_store_id,
+      status: c.status,
+      mode: c.mode,
+      last_synced_at: c.last_synced_at,
+    }));
+    const res = await supabase
+      .from('marketplace_connections')
+      .upsert(safeRows, {onConflict: 'org_id,platform'});
+    assertOk(res, 'Failed to upsert marketplace_connections');
+  }
+
+  if (diff.marketplaceListings?.upserts?.length) {
+    const res = await supabase
+      .from('marketplace_listings')
+      .upsert(diff.marketplaceListings.upserts.map((r) => ({...r, org_id: orgId})), {onConflict: 'id'});
+    assertOk(res, 'Failed to upsert marketplace_listings');
+  }
+
+  if (diff.repricingRules?.upserts?.length) {
+    const res = await supabase
+      .from('repricing_rules')
+      .upsert(diff.repricingRules.upserts.map((r) => ({...r, org_id: orgId})), {onConflict: 'id'});
+    assertOk(res, 'Failed to upsert repricing_rules');
+  }
+
+  if (diff.repricingProposals?.upserts?.length) {
+    const res = await supabase
+      .from('repricing_proposals')
+      .upsert(diff.repricingProposals.upserts.map((r) => ({...r, org_id: orgId})), {onConflict: 'id'});
+    assertOk(res, 'Failed to upsert repricing_proposals');
+  }
+
+  if (diff.scanSessions?.upserts?.length) {
+    const res = await supabase
+      .from('scan_sessions')
+      .upsert(diff.scanSessions.upserts.map((r) => ({...r, org_id: orgId})), {onConflict: 'id'});
+    assertOk(res, 'Failed to upsert scan_sessions');
+  }
+
+  if (diff.scanItems?.upserts?.length) {
+    const res = await supabase
+      .from('scan_items')
+      .upsert(diff.scanItems.upserts.map((r) => ({...r, org_id: orgId})), {onConflict: 'id'});
+    assertOk(res, 'Failed to upsert scan_items');
+  }
+
+  if (diff.orders?.upserts?.length) {
+    const res = await supabase
+      .from('orders')
+      .upsert(diff.orders.upserts.map((r) => ({...r, org_id: orgId})), {onConflict: 'id'});
+    assertOk(res, 'Failed to upsert orders');
+  }
+
+  if (diff.orderItems?.upserts?.length) {
+    const res = await supabase
+      .from('order_items')
+      .upsert(diff.orderItems.upserts.map((r) => ({...r, org_id: orgId})), {onConflict: 'id'});
+    assertOk(res, 'Failed to upsert order_items');
+  }
+
+  if (diff.syncQueue?.upserts?.length) {
+    const res = await supabase
+      .from('marketplace_sync_queue')
+      .upsert(diff.syncQueue.upserts.map((r) => ({...r, org_id: orgId})), {onConflict: 'id'});
+    assertOk(res, 'Failed to upsert marketplace_sync_queue');
+  }
+
+  if (diff.sorterDevices?.upserts?.length) {
+    const res = await supabase
+      .from('sorter_devices')
+      .upsert(diff.sorterDevices.upserts.map((r) => ({...r, org_id: orgId})), {onConflict: 'id'});
+    assertOk(res, 'Failed to upsert sorter_devices');
+  }
+
+  if (diff.buylistPayoutRules?.upserts?.length) {
+    const res = await supabase
+      .from('buylist_payout_rules')
+      .upsert(diff.buylistPayoutRules.upserts.map((r) => ({...r, org_id: orgId})), {onConflict: 'id'});
+    assertOk(res, 'Failed to upsert buylist_payout_rules');
+  }
+
+  if (diff.buylistSessions?.upserts?.length) {
+    const res = await supabase
+      .from('buylist_sessions')
+      .upsert(diff.buylistSessions.upserts.map((r) => ({...r, org_id: orgId})), {onConflict: 'id'});
+    assertOk(res, 'Failed to upsert buylist_sessions');
+  }
+
+  if (diff.buylistItems?.upserts?.length) {
+    const res = await supabase
+      .from('buylist_items')
+      .upsert(diff.buylistItems.upserts.map((r) => ({...r, org_id: orgId})), {onConflict: 'id'});
+    assertOk(res, 'Failed to upsert buylist_items');
+  }
+
+  if (diff.activityLog?.inserts?.length) {
+    const res = await supabase
+      .from('activity_log')
+      .insert(diff.activityLog.inserts.map((r) => ({...r, org_id: orgId})));
+    assertOk(res, 'Failed to insert activity_log');
+  }
+
+  // Child-to-parent ordered deletes
+  const deleteSteps: Array<[string, string[] | undefined]> = [
+    ['buylist_items', diff.buylistItems?.deleteIds],
+    ['buylist_sessions', diff.buylistSessions?.deleteIds],
+    ['buylist_payout_rules', diff.buylistPayoutRules?.deleteIds],
+    ['sorter_devices', diff.sorterDevices?.deleteIds],
+    ['marketplace_sync_queue', diff.syncQueue?.deleteIds],
+    ['scan_items', diff.scanItems?.deleteIds],
+    ['scan_sessions', diff.scanSessions?.deleteIds],
+    ['repricing_proposals', diff.repricingProposals?.deleteIds],
+    ['repricing_rules', diff.repricingRules?.deleteIds],
+    ['marketplace_listings', diff.marketplaceListings?.deleteIds],
+    ['sift_rules', diff.siftRules?.deleteIds],
+    ['sift_bins', diff.siftBins?.deleteIds],
+    ['sift_rule_sets', diff.siftRuleSets?.deleteIds],
+    ['listing_templates', diff.listingTemplates?.deleteIds],
+    ['inventory_items', diff.inventoryItems?.deleteIds],
+    ['storage_locations', diff.storageLocations?.deleteIds],
+  ];
+
+  for (const [table, ids] of deleteSteps) {
+    if (ids && ids.length > 0) {
+      const res = await supabase.from(table).delete().eq('org_id', orgId).in('id', ids);
+      assertOk(res, `Failed to delete from ${table}`);
+    }
+  }
+}
+
+export async function createOrganizationForCurrentUser(
+  name: string,
+  slug: string,
+  planTier: PlanTier,
+  client?: SupabaseClient | null,
+): Promise<Organization> {
+  const supabase = resolveClient(client);
+  if (!supabase) {
+    const store = readDemoStore();
+    const now = new Date().toISOString();
+    const updated: Organization = {
+      ...store.organization,
+      name: name.trim(),
+      slug: slug.trim().toLowerCase(),
+      plan_tier: planTier,
+      updated_at: now,
+    };
+    store.organization = updated;
+    writeDemoStore(store);
+    return updated;
+  }
+
+  const res = await supabase.rpc('create_organization_for_current_user', {
+    p_name: name,
+    p_slug: slug,
+    p_plan_tier: planTier,
+  });
+  assertOk(res, 'Failed to create organization');
+  const org = res.data as Organization;
+  await ensureOrganizationDefaults(org.id, supabase);
+  return org;
+}
+
+export async function allocateLocationSlot(
+  orgId: string,
+  locationId: string,
+  client?: SupabaseClient | null,
+): Promise<{locationId: string; slotCode: string}> {
+  const supabase = resolveClient(client);
+  if (!supabase) {
+    const store = readDemoStore();
+    const allocation = computeNextLocationSlot(store.storageLocations, locationId);
+    store.storageLocations = allocation.updatedLocations;
+    writeDemoStore(store);
+    return {locationId: allocation.targetLocationId, slotCode: allocation.slotCode};
+  }
+
+  const res = await supabase.rpc('allocate_location_slot', {
+    p_org_id: orgId,
+    p_location_id: locationId,
+  });
+  assertOk(res, 'Failed to allocate location slot');
+  const first = Array.isArray(res.data) ? res.data[0] : res.data;
+  return {
+    locationId: first.location_id as string,
+    slotCode: first.slot_code as string,
+  };
+}
+
+export async function processMarketplaceOrder(
+  params: {
+    orgId: string;
+    platform: OrderPlatform;
+    externalOrderId: string;
+    buyerName: string;
+    subtotal: number;
+    shippingAmount: number;
+    feeAmount: number;
+    totalAmount: number;
+    items: Array<{inventoryItemId: string; quantity: number; unitPrice: number}>;
+  },
+  client?: SupabaseClient | null,
+): Promise<Order> {
+  const supabase = resolveClient(client);
+  if (!supabase) {
+    const store = readDemoStore();
+    const existing = store.orders.find(
+      (o) =>
+        o.org_id === params.orgId &&
+        o.platform === params.platform &&
+        o.external_order_id === params.externalOrderId,
+    );
+    if (existing) {
+      return existing;
+    }
+
+    // Validate stock first atomically
+    for (const line of params.items) {
+      const inv = store.inventoryItems.find((i) => i.id === line.inventoryItemId);
+      if (!inv) {
+        throw new Error(`Inventory item ${line.inventoryItemId} not found`);
+      }
+      if (inv.quantity < line.quantity) {
+        throw new Error(`Insufficient stock for SKU ${inv.sku}`);
+      }
+    }
+
+    const now = new Date().toISOString();
+    const order: Order = {
+      id: crypto.randomUUID(),
+      org_id: params.orgId,
+      platform: params.platform,
+      external_order_id: params.externalOrderId,
+      buyer_name: params.buyerName,
+      status: 'paid',
+      subtotal: params.subtotal,
+      shipping_amount: params.shippingAmount,
+      fee_amount: params.feeAmount,
+      total_amount: params.totalAmount,
+      ordered_at: now,
+      created_at: now,
+      updated_at: now,
+    };
+
+    for (const line of params.items) {
+      const invIndex = store.inventoryItems.findIndex((i) => i.id === line.inventoryItemId);
+      const inv = store.inventoryItems[invIndex];
+      const nextQty = inv.quantity - line.quantity;
+      store.inventoryItems[invIndex] = {
+        ...inv,
+        quantity: nextQty,
+        status: nextQty === 0 ? 'sold_out' : inv.status,
+        updated_at: now,
+      };
+      store.marketplaceListings = store.marketplaceListings.map((lst) =>
+        lst.inventory_item_id === inv.id
+          ? {
+              ...lst,
+              listed_quantity: Math.min(lst.listed_quantity, nextQty),
+              status: nextQty === 0 ? 'sold_out' : lst.status,
+              updated_at: now,
+            }
+          : lst,
+      );
+      store.orderItems.push({
+        id: crypto.randomUUID(),
+        org_id: params.orgId,
+        order_id: order.id,
+        inventory_item_id: inv.id,
+        sku: inv.sku,
+        title: inv.title,
+        quantity: line.quantity,
+        unit_price: line.unitPrice,
+        created_at: now,
+      });
+    }
+
+    store.orders.unshift(order);
+    store.activityLog.unshift({
+      id: crypto.randomUUID(),
+      org_id: params.orgId,
+      actor_user_id: null,
+      actor_label: `${params.platform.toUpperCase()} Sync`,
+      action: 'order.processed',
+      entity_type: 'order',
+      entity_id: order.id,
+      summary: `Processed ${params.platform} order #${params.externalOrderId}`,
+      metadata: {platform: params.platform, total_amount: params.totalAmount},
+      created_at: now,
+    });
+    writeDemoStore(store);
+    return order;
+  }
+
+  const res = await supabase.rpc('process_marketplace_order', {
+    p_org_id: params.orgId,
+    p_platform: params.platform,
+    p_external_order_id: params.externalOrderId,
+    p_buyer_name: params.buyerName,
+    p_subtotal: params.subtotal,
+    p_shipping_amount: params.shippingAmount,
+    p_fee_amount: params.feeAmount,
+    p_total_amount: params.totalAmount,
+    p_items: params.items.map((item) => ({
+      inventory_item_id: item.inventoryItemId,
+      quantity: item.quantity,
+      unit_price: item.unitPrice,
+    })),
+  });
+  assertOk(res, 'Failed to process marketplace order');
+  return res.data as Order;
+}
+
+export function isDemoPersistenceActive(): boolean {
+  return !isSupabaseConfigured();
+}

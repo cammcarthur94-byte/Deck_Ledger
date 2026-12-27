@@ -1,0 +1,664 @@
+import {AlertCircle, Info, Layers, X} from 'lucide-react';
+import {useEffect, useMemo, useRef, useState, type FormEvent} from 'react';
+import {
+  buildSlotPreview,
+  CAPACITY_PRESETS,
+  getExistingRoomSuggestions,
+  getLocationActiveCardCount,
+  inferContainerTypeFromName,
+  LOCATION_TYPE_OPTIONS,
+  sanitizeSlotPrefix,
+  validateLocationDraft,
+  type LocationContainerType,
+} from '@/src/lib/locations/helpers';
+import type {InventoryItem, StorageLocation} from '@/src/types/domain';
+
+export interface LocationSavePayload {
+  name: string;
+  prefix: string;
+  zone: string;
+  maxCapacity: number;
+  nextPrefix: string | null;
+}
+
+interface LocationFormDrawerProps {
+  open: boolean;
+  editingLocation: StorageLocation | null;
+  existingLocations: StorageLocation[];
+  inventoryItems: InventoryItem[];
+  onClose: () => void;
+  onSave: (payload: LocationSavePayload, editingLocation: StorageLocation | null) => Promise<void>;
+}
+
+const CUSTOM_ROLLOVER_VALUE = '__custom__';
+
+export function LocationFormDrawer({
+  open,
+  editingLocation,
+  existingLocations,
+  inventoryItems,
+  onClose,
+  onSave,
+}: LocationFormDrawerProps) {
+  const [name, setName] = useState('');
+  const [selectedType, setSelectedType] = useState<LocationContainerType | null>(null);
+  const [zone, setZone] = useState('Floor Vault');
+  const [prefix, setPrefix] = useState('');
+  const [capacityInput, setCapacityInput] = useState('50');
+  const [customCapacityMode, setCustomCapacityMode] = useState(false);
+  const [rolloverSelect, setRolloverSelect] = useState('');
+  const [customRolloverPrefix, setCustomRolloverPrefix] = useState('');
+  const [submittedOnce, setSubmittedOnce] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  const capacityInputRef = useRef<HTMLInputElement>(null);
+  const nameInputRef = useRef<HTMLInputElement>(null);
+
+  const roomSuggestions = useMemo(
+    () => getExistingRoomSuggestions(existingLocations),
+    [existingLocations],
+  );
+
+  const otherLocations = useMemo(
+    () => existingLocations.filter((loc) => loc.id !== editingLocation?.id),
+    [existingLocations, editingLocation],
+  );
+
+  // Hydrate form whenever the drawer opens or editing target changes
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    setSubmittedOnce(false);
+    setSaving(false);
+
+    if (editingLocation) {
+      setName(editingLocation.name);
+      setSelectedType(inferContainerTypeFromName(editingLocation.name));
+      setZone(editingLocation.zone || 'Floor Vault');
+      setPrefix(sanitizeSlotPrefix(editingLocation.prefix));
+      setCapacityInput(String(editingLocation.max_capacity));
+      const matchesPreset = CAPACITY_PRESETS.some(
+        (preset) => preset.value === editingLocation.max_capacity,
+      );
+      setCustomCapacityMode(!matchesPreset);
+
+      const cleanNext = editingLocation.next_prefix
+        ? sanitizeSlotPrefix(editingLocation.next_prefix)
+        : '';
+      if (!cleanNext) {
+        setRolloverSelect('');
+        setCustomRolloverPrefix('');
+      } else {
+        const matchesExisting = otherLocations.some(
+          (loc) => sanitizeSlotPrefix(loc.prefix) === cleanNext,
+        );
+        if (matchesExisting) {
+          setRolloverSelect(cleanNext);
+          setCustomRolloverPrefix('');
+        } else {
+          setRolloverSelect(CUSTOM_ROLLOVER_VALUE);
+          setCustomRolloverPrefix(cleanNext);
+        }
+      }
+    } else {
+      setName('');
+      setSelectedType(null);
+      setZone(roomSuggestions[0] ?? 'Floor Vault');
+      setPrefix('');
+      setCapacityInput('50');
+      setCustomCapacityMode(false);
+      setRolloverSelect('');
+      setCustomRolloverPrefix('');
+    }
+  }, [open, editingLocation, otherLocations, roomSuggestions]);
+
+  // Close cleanly on Escape
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !saving) {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, saving, onClose]);
+
+  const activeAssignedCardCount = useMemo(
+    () =>
+      editingLocation
+        ? getLocationActiveCardCount(editingLocation.id, inventoryItems)
+        : 0,
+    [editingLocation, inventoryItems],
+  );
+
+  const storedCardsInBox = editingLocation
+    ? Math.max(editingLocation.last_sequence_num, activeAssignedCardCount)
+    : 0;
+
+  const parsedCapacity = Number.parseInt(capacityInput, 10);
+  const resolvedRolloverPrefix =
+    rolloverSelect === CUSTOM_ROLLOVER_VALUE
+      ? sanitizeSlotPrefix(customRolloverPrefix)
+      : sanitizeSlotPrefix(rolloverSelect);
+
+  const validation = useMemo(
+    () =>
+      validateLocationDraft({
+        draft: {
+          name,
+          zone,
+          prefix,
+          maxCapacity: Number.isFinite(parsedCapacity) ? parsedCapacity : 0,
+          nextPrefix: resolvedRolloverPrefix || null,
+        },
+        existingLocations,
+        editingLocation,
+        activeAssignedCardCount,
+      }),
+    [
+      name,
+      zone,
+      prefix,
+      parsedCapacity,
+      resolvedRolloverPrefix,
+      existingLocations,
+      editingLocation,
+      activeAssignedCardCount,
+    ],
+  );
+
+  const preview = useMemo(
+    () =>
+      buildSlotPreview(
+        prefix || 'C',
+        Number.isFinite(parsedCapacity) && parsedCapacity >= 1 ? parsedCapacity : 50,
+        resolvedRolloverPrefix || null,
+      ),
+    [prefix, parsedCapacity, resolvedRolloverPrefix],
+  );
+
+  if (!open) {
+    return null;
+  }
+
+  const prefixChangedWithCards =
+    Boolean(editingLocation) &&
+    storedCardsInBox > 0 &&
+    sanitizeSlotPrefix(prefix) !== sanitizeSlotPrefix(editingLocation?.prefix ?? '');
+
+  const handleSelectType = (type: LocationContainerType) => {
+    const isSame = selectedType === type;
+    if (isSame) {
+      setSelectedType(null);
+      return;
+    }
+    setSelectedType(type);
+    const meta = LOCATION_TYPE_OPTIONS.find((opt) => opt.type === type);
+    if (!editingLocation && meta) {
+      setCapacityInput(String(meta.suggestedCapacity));
+      setCustomCapacityMode(false);
+    }
+  };
+
+  const handleSelectCapacityPreset = (value: number | 'custom') => {
+    if (value === 'custom') {
+      setCustomCapacityMode(true);
+      window.setTimeout(() => capacityInputRef.current?.focus(), 0);
+      return;
+    }
+    setCustomCapacityMode(false);
+    setCapacityInput(String(value));
+  };
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    setSubmittedOnce(true);
+    if (!validation.valid) {
+      if (validation.nameError) {
+        nameInputRef.current?.focus();
+      } else if (validation.capacityError) {
+        capacityInputRef.current?.focus();
+      }
+      return;
+    }
+
+    setSaving(true);
+    try {
+      await onSave(
+        {
+          name: name.trim(),
+          prefix: sanitizeSlotPrefix(prefix),
+          zone: zone.trim() || 'Floor Vault',
+          maxCapacity: Math.floor(parsedCapacity),
+          nextPrefix: resolvedRolloverPrefix || null,
+        },
+        editingLocation,
+      );
+      onClose();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const displayPrefixForRolloverCopy = sanitizeSlotPrefix(prefix) || 'this box';
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex justify-end bg-slate-900/45 backdrop-blur-[1px]"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="location-drawer-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !saving) {
+          onClose();
+        }
+      }}
+    >
+      <div className="animate-sheet-up sm:animate-modal-in flex h-full w-full sm:max-w-lg flex-col bg-white shadow-2xl border-l border-slate-200 overscroll-contain-strict">
+        {/* Sticky Header */}
+        <div className="shrink-0 flex items-start justify-between gap-4 border-b border-slate-200 px-6 py-4 pt-safe">
+          <div className="min-w-0">
+            <h2
+              id="location-drawer-title"
+              className="text-base font-bold text-slate-900"
+            >
+              {editingLocation ? `Edit ${editingLocation.name}` : 'New Storage Location'}
+            </h2>
+            <p className="mt-0.5 text-sm text-slate-600 leading-relaxed">
+              {editingLocation
+                ? 'Adjust the card limit, room, slot label, or overflow box.'
+                : 'Set up a cabinet, binder, row box, or bulk crate with automatic numbered slots.'}
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={onClose}
+            aria-label="Close location form"
+            className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-800 transition-colors"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        {/* Scrollable Form Body */}
+        <form
+          id="location-drawer-form"
+          onSubmit={handleSubmit}
+          noValidate
+          className="flex-1 min-h-0 overflow-y-auto overscroll-contain-strict px-6 py-5 pb-8 space-y-5"
+        >
+          {/* 1. Location Name */}
+          <div>
+            <label
+              htmlFor="loc-form-name"
+              className="block text-sm font-semibold text-slate-900"
+            >
+              Location Name <span className="text-red-600">*</span>
+            </label>
+            <p className="mt-0.5 text-xs text-slate-500">
+              Give this box or binder a clear name staff will recognize right away.
+            </p>
+            <input
+              ref={nameInputRef}
+              id="loc-form-name"
+              type="text"
+              required
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="e.g., Singles Cabinet C, Weekend Show Binder, Bulk Box 02"
+              className={`mt-2 w-full min-h-[44px] rounded-lg border bg-white px-3.5 py-2.5 text-base md:text-sm text-slate-900 focus:outline-none transition-colors ${
+                submittedOnce && validation.nameError
+                  ? 'border-red-400 focus:border-red-600'
+                  : 'border-slate-300 focus:border-blue-600'
+              }`}
+            />
+            {submittedOnce && validation.nameError && (
+              <p className="mt-1.5 flex items-start gap-1.5 text-xs font-medium text-red-700">
+                <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                <span>{validation.nameError}</span>
+              </p>
+            )}
+          </div>
+
+          {/* 2. Type (optional quick selector) */}
+          <div>
+            <span className="block text-sm font-semibold text-slate-900">
+              Type <span className="font-normal text-slate-500">(optional)</span>
+            </span>
+            <p className="mt-0.5 text-xs text-slate-500">
+              Pick a container style to pre-select a typical card limit.
+            </p>
+            <div className="mt-2 grid grid-cols-2 sm:grid-cols-4 gap-2">
+              {LOCATION_TYPE_OPTIONS.map((opt) => {
+                const active = selectedType === opt.type;
+                return (
+                  <button
+                    key={opt.type}
+                    type="button"
+                    onClick={() => handleSelectType(opt.type)}
+                    className={`min-h-[44px] rounded-lg border px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+                      active
+                        ? 'border-blue-600 bg-blue-50 text-blue-700'
+                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    {opt.type}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 3. Room / Area */}
+          <div>
+            <label
+              htmlFor="loc-form-zone"
+              className="block text-sm font-semibold text-slate-900"
+            >
+              Room / Area
+            </label>
+            <p className="mt-0.5 text-xs text-slate-500">
+              Where this container sits in your shop or event kit so pickers can walk right to it.
+            </p>
+            <input
+              id="loc-form-zone"
+              type="text"
+              list="deckledger-room-suggestions"
+              value={zone}
+              onChange={(e) => setZone(e.target.value)}
+              placeholder="e.g., Floor Vault, Backroom, Show Kit"
+              className="mt-2 w-full min-h-[44px] rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-base md:text-sm text-slate-900 focus:border-blue-600 focus:outline-none transition-colors"
+            />
+            <datalist id="deckledger-room-suggestions">
+              {roomSuggestions.map((room) => (
+                <option key={room} value={room} />
+              ))}
+            </datalist>
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {roomSuggestions.map((room) => {
+                const isSelected = zone.trim().toLowerCase() === room.toLowerCase();
+                return (
+                  <button
+                    key={room}
+                    type="button"
+                    onClick={() => setZone(room)}
+                    className={`min-h-[36px] rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                      isSelected
+                        ? 'border-blue-600 bg-blue-50 text-blue-700'
+                        : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    {room}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 4. Short Slot Label (Prefix) */}
+          <div>
+            <label
+              htmlFor="loc-form-prefix"
+              className="block text-sm font-semibold text-slate-900"
+            >
+              Short Slot Label (Prefix) <span className="text-red-600">*</span>
+            </label>
+            <p className="mt-0.5 text-xs text-slate-500">
+              Short code printed on slots (e.g., <span className="font-mono-tabular font-semibold text-slate-700">A</span>,{' '}
+              <span className="font-mono-tabular font-semibold text-slate-700">B</span>,{' '}
+              <span className="font-mono-tabular font-semibold text-slate-700">BLK</span>,{' '}
+              <span className="font-mono-tabular font-semibold text-slate-700">SHOW</span>). Auto-uppercases with no spaces.
+            </p>
+            <input
+              id="loc-form-prefix"
+              type="text"
+              required
+              maxLength={12}
+              value={prefix}
+              onChange={(e) => setPrefix(sanitizeSlotPrefix(e.target.value))}
+              placeholder="e.g., C or SHOW"
+              className={`mt-2 w-full min-h-[44px] rounded-lg border bg-white px-3.5 py-2.5 font-mono-tabular text-base md:text-sm font-semibold uppercase tracking-wide text-slate-900 focus:outline-none transition-colors ${
+                submittedOnce && validation.prefixError
+                  ? 'border-red-400 focus:border-red-600'
+                  : 'border-slate-300 focus:border-blue-600'
+              }`}
+            />
+            {submittedOnce && validation.prefixError && (
+              <p className="mt-1.5 flex items-start gap-1.5 text-xs font-medium text-red-700">
+                <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                <span>{validation.prefixError}</span>
+              </p>
+            )}
+            {prefixChangedWithCards && (
+              <div className="mt-2 flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-900 leading-relaxed">
+                <Info className="h-4 w-4 shrink-0 text-amber-600 mt-0.5" />
+                <span>
+                  Heads up: {storedCardsInBox.toLocaleString('en-US')}{' '}
+                  {storedCardsInBox === 1 ? 'card' : 'cards'} already stored in this box will keep{' '}
+                  {storedCardsInBox === 1 ? 'its' : 'their'} existing slot labels. Newly assigned
+                  cards will start using <span className="font-mono-tabular font-semibold">{prefix || 'the new label'}</span>.
+                </span>
+              </div>
+            )}
+          </div>
+
+          {/* 5. Card Limit (Capacity) */}
+          <div>
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <label
+                htmlFor="loc-form-capacity"
+                className="block text-sm font-semibold text-slate-900"
+              >
+                Card Limit (Capacity) <span className="text-red-600">*</span>
+              </label>
+              {editingLocation && storedCardsInBox > 0 && (
+                <span className="text-xs font-medium text-slate-600 tabular-nums">
+                  Currently stored: {storedCardsInBox.toLocaleString('en-US')}
+                </span>
+              )}
+            </div>
+            <p className="mt-0.5 text-xs text-slate-500">
+              Maximum number of cards that fit in this box before DeckLedger flags it as Full.
+            </p>
+
+            {/* One-tap preset buttons */}
+            <div className="mt-2 grid grid-cols-2 sm:grid-cols-5 gap-2">
+              {CAPACITY_PRESETS.map((preset) => {
+                const isSelected = !customCapacityMode && parsedCapacity === preset.value;
+                const belowStored = Boolean(editingLocation) && preset.value < validation.minAllowedCapacity;
+                return (
+                  <button
+                    key={preset.value}
+                    type="button"
+                    disabled={belowStored}
+                    onClick={() => handleSelectCapacityPreset(preset.value)}
+                    className={`flex flex-col items-center justify-center min-h-[48px] rounded-lg border px-2 py-1.5 text-center transition-colors ${
+                      isSelected
+                        ? 'border-blue-600 bg-blue-50 text-blue-800'
+                        : belowStored
+                          ? 'border-slate-200 bg-slate-50 text-slate-400 cursor-not-allowed'
+                          : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50'
+                    }`}
+                  >
+                    <span className="font-mono-tabular text-xs font-bold">{preset.label}</span>
+                    <span className="text-[11px] text-slate-500 leading-tight whitespace-nowrap">
+                      {preset.subtitle}
+                    </span>
+                  </button>
+                );
+              })}
+              <button
+                type="button"
+                onClick={() => handleSelectCapacityPreset('custom')}
+                className={`flex flex-col items-center justify-center min-h-[48px] rounded-lg border px-2 py-1.5 text-center transition-colors ${
+                  customCapacityMode
+                    ? 'border-blue-600 bg-blue-50 text-blue-800'
+                    : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50'
+                }`}
+              >
+                <span className="text-xs font-bold">Custom</span>
+                <span className="text-[11px] text-slate-500 leading-tight">Any size</span>
+              </button>
+            </div>
+
+            <input
+              ref={capacityInputRef}
+              id="loc-form-capacity"
+              type="number"
+              inputMode="numeric"
+              min={validation.minAllowedCapacity}
+              step={1}
+              required
+              value={capacityInput}
+              onChange={(e) => {
+                const nextVal = e.target.value;
+                setCapacityInput(nextVal);
+                const num = Number.parseInt(nextVal, 10);
+                setCustomCapacityMode(!CAPACITY_PRESETS.some((p) => p.value === num));
+              }}
+              aria-label="Card Limit"
+              className={`mt-2.5 w-full min-h-[44px] rounded-lg border bg-white px-3.5 py-2.5 font-mono-tabular text-base md:text-sm font-semibold text-slate-900 focus:outline-none transition-colors ${
+                validation.capacityError
+                  ? 'border-red-400 focus:border-red-600'
+                  : 'border-slate-300 focus:border-blue-600'
+              }`}
+            />
+            {validation.capacityError && (
+              <p className="mt-1.5 flex items-start gap-1.5 text-xs font-medium text-red-700 leading-relaxed">
+                <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                <span>{validation.capacityError}</span>
+              </p>
+            )}
+          </div>
+
+          {/* 6. When Full, Roll Over To */}
+          <div>
+            <label
+              htmlFor="loc-form-rollover"
+              className="block text-sm font-semibold text-slate-900"
+            >
+              When Full, Roll Over To <span className="font-normal text-slate-500">(optional)</span>
+            </label>
+            <p className="mt-0.5 text-xs text-slate-500">
+              Automatically continue assigning slots into another box when{' '}
+              <span className="font-mono-tabular font-semibold text-slate-700">
+                {displayPrefixForRolloverCopy}
+              </span>{' '}
+              reaches its card limit.
+            </p>
+            <select
+              id="loc-form-rollover"
+              value={rolloverSelect}
+              onChange={(e) => setRolloverSelect(e.target.value)}
+              className="mt-2 w-full min-h-[44px] rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-base md:text-sm text-slate-900 focus:border-blue-600 focus:outline-none transition-colors"
+            >
+              <option value="">No automatic rollover</option>
+              {otherLocations.map((loc) => (
+                <option key={loc.id} value={sanitizeSlotPrefix(loc.prefix)}>
+                  Continue into {loc.prefix} ({loc.name}) when {displayPrefixForRolloverCopy} is full
+                </option>
+              ))}
+              <option value={CUSTOM_ROLLOVER_VALUE}>Enter a new rollover label...</option>
+            </select>
+
+            {rolloverSelect === CUSTOM_ROLLOVER_VALUE && (
+              <div className="mt-2">
+                <label
+                  htmlFor="loc-form-custom-rollover"
+                  className="block text-xs font-medium text-slate-700 mb-1"
+                >
+                  New Rollover Slot Label
+                </label>
+                <input
+                  id="loc-form-custom-rollover"
+                  type="text"
+                  maxLength={12}
+                  value={customRolloverPrefix}
+                  onChange={(e) => setCustomRolloverPrefix(sanitizeSlotPrefix(e.target.value))}
+                  placeholder="e.g., D or BLK2"
+                  className="w-full min-h-[44px] rounded-lg border border-slate-300 bg-white px-3.5 py-2 font-mono-tabular text-base md:text-sm font-semibold uppercase text-slate-900 focus:border-blue-600 focus:outline-none"
+                />
+              </div>
+            )}
+
+            {validation.rolloverError && (
+              <p className="mt-1.5 flex items-start gap-1.5 text-xs font-medium text-red-700">
+                <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                <span>{validation.rolloverError}</span>
+              </p>
+            )}
+          </div>
+
+          {/* 7. Live Slot Preview Box */}
+          <div className="rounded-2xl border border-emerald-200/80 bg-emerald-50/40 px-4 py-3.5 space-y-1.5">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-800">
+              <Layers className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+              <span>Live Slot Preview</span>
+            </div>
+            <p className="text-sm text-slate-800 leading-relaxed">
+              First slot:{' '}
+              <strong className="tabular-nums font-bold text-slate-950">
+                {preview.firstSlot}
+              </strong>{' '}
+              <span aria-hidden="true" className="text-slate-400">
+                ·
+              </span>{' '}
+              Last slot:{' '}
+              <strong className="tabular-nums font-bold text-slate-950">
+                {preview.lastSlot}
+              </strong>{' '}
+              <span aria-hidden="true" className="text-slate-400">
+                ·
+              </span>{' '}
+              Fits{' '}
+              <strong className="tabular-nums font-bold text-slate-950">
+                {preview.fitsCount.toLocaleString('en-US')}{' '}
+                {preview.fitsCount === 1 ? 'card' : 'cards'}
+              </strong>
+              .
+            </p>
+            {preview.rolloverSlot && (
+              <p className="text-xs text-slate-600 leading-relaxed">
+                When full, rolls over to{' '}
+                <strong className="tabular-nums font-semibold text-amber-800">
+                  {preview.rolloverSlot}
+                </strong>
+                .
+              </p>
+            )}
+          </div>
+        </form>
+
+        {/* Sticky Footer */}
+        <div className="shrink-0 flex items-center justify-end gap-3 border-t border-slate-200 bg-white px-6 py-4 pb-safe">
+          <button
+            type="button"
+            disabled={saving}
+            onClick={onClose}
+            className="min-h-[44px] rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 motion-safe:transition-colors whitespace-nowrap"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            form="location-drawer-form"
+            disabled={saving || Boolean(validation.capacityError) || Boolean(validation.rolloverError)}
+            className="min-h-[44px] rounded-xl bg-emerald-600 px-5 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 motion-safe:transition-colors whitespace-nowrap"
+          >
+            {saving
+              ? 'Saving...'
+              : editingLocation
+                ? 'Save Changes'
+                : 'Save Location'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

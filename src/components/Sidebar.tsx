@@ -1,0 +1,340 @@
+import {
+  Activity,
+  BarChart3,
+  BellRing,
+  Boxes,
+  Camera,
+  CreditCard,
+  Eraser,
+  Filter,
+  HandCoins,
+  HelpCircle,
+  History,
+  Layers,
+  LayoutDashboard,
+  MapPin,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Settings,
+  ShoppingCart,
+  SlidersHorizontal,
+  Store,
+  Tag,
+  X,
+} from 'lucide-react';
+import {useRef, type ComponentType, type TouchEvent} from 'react';
+import {
+  SETTINGS_NAV_ITEM,
+  SIDEBAR_SECTIONS,
+  type NavViewId,
+  type PlanTier,
+} from '@/src/types/domain';
+
+interface SidebarProps {
+  activeView: NavViewId;
+  onSelectView: (view: NavViewId) => void;
+  orgName: string;
+  planTier: PlanTier;
+  actionCount: number;
+  mobileOpen: boolean;
+  onCloseMobile: () => void;
+  tabletExpanded?: boolean;
+  onToggleTabletExpanded?: () => void;
+}
+
+const VIEW_ICONS: Record<NavViewId, ComponentType<{className?: string}>> = {
+  dashboard: LayoutDashboard,
+  action_center: BellRing,
+  analytics: BarChart3,
+  scanning: Camera,
+  scan_sift: Filter,
+  scan_history: History,
+  inventory: Boxes,
+  locations: MapPin,
+  inventory_cleanup: Eraser,
+  listings: Tag,
+  orders: ShoppingCart,
+  buylist: HandCoins,
+  price_rules: SlidersHorizontal,
+  marketplaces: Store,
+  activity_log: Activity,
+  settings: Settings,
+  pricing: CreditCard,
+  help_support: HelpCircle,
+};
+
+export function Sidebar({
+  activeView,
+  onSelectView,
+  orgName,
+  planTier,
+  actionCount,
+  mobileOpen,
+  onCloseMobile,
+  tabletExpanded = false,
+  onToggleTabletExpanded,
+}: SidebarProps) {
+  const planLabel = planTier.charAt(0).toUpperCase() + planTier.slice(1);
+  const touchStartXRef = useRef<number | null>(null);
+
+  const handleDrawerTouchStart = (e: TouchEvent<HTMLElement>) => {
+    touchStartXRef.current = e.touches[0]?.clientX ?? null;
+  };
+
+  const handleDrawerTouchEnd = (e: TouchEvent<HTMLElement>) => {
+    const startX = touchStartXRef.current;
+    const endX = e.changedTouches[0]?.clientX ?? null;
+    touchStartXRef.current = null;
+    if (startX !== null && endX !== null && startX - endX > 64) {
+      onCloseMobile();
+    }
+  };
+
+  const renderFullNav = (mode: 'desktop' | 'drawer' | 'tablet-expanded') => (
+    <div
+      className={`flex h-full flex-col bg-white border-r border-slate-200 ${
+        mode === 'drawer' ? 'pt-safe pb-safe pl-safe' : ''
+      }`}
+    >
+      <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-slate-200 min-h-[52px]">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-emerald-600 text-white shadow-xs">
+            <Layers className="h-4 w-4" />
+          </div>
+          <span className="text-base font-bold tracking-tight text-slate-900 whitespace-nowrap">
+            DeckLedger
+          </span>
+        </div>
+
+        {mode === 'drawer' && (
+          <button
+            type="button"
+            onClick={onCloseMobile}
+            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+            aria-label="Close navigation"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        )}
+
+        {mode === 'tablet-expanded' && onToggleTabletExpanded && (
+          <button
+            type="button"
+            onClick={onToggleTabletExpanded}
+            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+            aria-label="Collapse sidebar to icon rail"
+            title="Collapse sidebar"
+          >
+            <PanelLeftClose className="h-4 w-4" />
+          </button>
+        )}
+      </div>
+
+      <div className="px-4 py-2.5 border-b border-slate-100 bg-slate-50/70">
+        <div className="text-xs font-semibold text-slate-900 leading-snug">{orgName}</div>
+        <div className="mt-0.5 text-[11px] text-slate-500">
+          <span>{planLabel} Plan</span>
+          <span className="mx-1.5" aria-hidden="true">·</span>
+          <span>Shop Workspace</span>
+        </div>
+      </div>
+
+      <nav
+        className="flex-1 overflow-y-auto overscroll-contain-strict px-3 py-2.5 space-y-3"
+        aria-label="Workspace navigation"
+      >
+        {SIDEBAR_SECTIONS.map((section) => (
+          <div key={section.key}>
+            <div className="px-2.5 mb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+              {section.label}
+            </div>
+            <ul className="space-y-0.5">
+              {section.items.map((item) => {
+                const Icon = VIEW_ICONS[item.id];
+                const isActive = activeView === item.id;
+                return (
+                  <li key={item.id}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSelectView(item.id);
+                        onCloseMobile();
+                      }}
+                      className={`w-full flex items-center justify-between gap-2 px-3 rounded-xl text-sm motion-safe:transition-colors motion-safe:duration-150 whitespace-nowrap ${
+                        mode === 'drawer' ? 'min-h-[44px] py-2' : 'min-h-[32px] py-1.5'
+                      } ${
+                        isActive
+                          ? 'bg-emerald-50 text-emerald-700 font-semibold'
+                          : 'font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <Icon
+                          className={`h-4 w-4 shrink-0 ${
+                            isActive ? 'text-emerald-600' : 'text-slate-400'
+                          }`}
+                        />
+                        <span>{item.label}</span>
+                      </span>
+                      {item.id === 'action_center' && actionCount > 0 && (
+                        <span className="rounded-full border border-amber-200/70 bg-amber-100 px-2 py-0.5 tabular-nums text-[11px] font-semibold leading-none text-amber-800">
+                          {actionCount}
+                        </span>
+                      )}
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        ))}
+      </nav>
+
+      <div className="shrink-0 border-t border-slate-200/80 px-3 py-2.5">
+        <button
+          type="button"
+          onClick={() => {
+            onSelectView(SETTINGS_NAV_ITEM.id);
+            onCloseMobile();
+          }}
+          className={`w-full flex items-center gap-2.5 px-3 rounded-xl text-sm motion-safe:transition-colors motion-safe:duration-150 whitespace-nowrap ${
+            mode === 'drawer' ? 'min-h-[44px] py-2' : 'min-h-[36px] py-1.5'
+          } ${
+            activeView === SETTINGS_NAV_ITEM.id
+              ? 'bg-emerald-50 text-emerald-700 font-semibold'
+              : 'font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+          }`}
+        >
+          <Settings
+            className={`h-4 w-4 shrink-0 ${
+              activeView === SETTINGS_NAV_ITEM.id ? 'text-emerald-600' : 'text-slate-400'
+            }`}
+          />
+          <span>{SETTINGS_NAV_ITEM.label}</span>
+        </button>
+      </div>
+    </div>
+  );
+
+  const tabletRailNav = (
+    <div className="flex h-full flex-col items-center bg-white border-r border-slate-200">
+      <div className="flex flex-col items-center gap-2 py-3 border-b border-slate-200 w-full">
+        <div
+          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-600 text-white"
+          title="DeckLedger"
+        >
+          <Layers className="h-4 w-4" />
+        </div>
+        {onToggleTabletExpanded && (
+          <button
+            type="button"
+            onClick={onToggleTabletExpanded}
+            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors"
+            aria-label="Expand sidebar navigation"
+            title="Expand sidebar"
+          >
+            <PanelLeftOpen className="h-4 w-4" />
+          </button>
+        )}
+      </div>
+
+      <nav
+        className="flex-1 w-full overflow-y-auto overscroll-contain-strict py-3 px-2 space-y-3"
+        aria-label="Tablet workspace navigation"
+      >
+        {SIDEBAR_SECTIONS.map((section, secIdx) => (
+          <div
+            key={section.key}
+            className={secIdx > 0 ? 'pt-2 border-t border-slate-100' : undefined}
+          >
+            <ul className="flex flex-col items-center gap-1">
+              {section.items.map((item) => {
+                const Icon = VIEW_ICONS[item.id];
+                const isActive = activeView === item.id;
+                return (
+                  <li key={item.id}>
+                    <button
+                      type="button"
+                      onClick={() => onSelectView(item.id)}
+                      title={item.label}
+                      aria-label={item.label}
+                      aria-current={isActive ? 'page' : undefined}
+                      className={`relative inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl motion-safe:transition-colors motion-safe:duration-150 ${
+                        isActive
+                          ? 'bg-emerald-50 text-emerald-700'
+                          : 'text-slate-500 hover:bg-slate-100 hover:text-slate-900'
+                      }`}
+                    >
+                      <Icon className="h-5 w-5 shrink-0" />
+                      {item.id === 'action_center' && actionCount > 0 && (
+                        <span className="absolute right-1 top-1 min-w-[16px] rounded-full bg-amber-500 px-1 text-center tabular-nums text-[10px] font-bold leading-4 text-white">
+                          {actionCount > 9 ? '9+' : actionCount}
+                        </span>
+                      )}
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        ))}
+      </nav>
+
+      <div className="shrink-0 w-full border-t border-slate-200/80 py-2.5 px-2 flex justify-center">
+        <button
+          type="button"
+          onClick={() => onSelectView(SETTINGS_NAV_ITEM.id)}
+          title={SETTINGS_NAV_ITEM.label}
+          aria-label={SETTINGS_NAV_ITEM.label}
+          aria-current={activeView === SETTINGS_NAV_ITEM.id ? 'page' : undefined}
+          className={`inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl motion-safe:transition-colors motion-safe:duration-150 ${
+            activeView === SETTINGS_NAV_ITEM.id
+              ? 'bg-emerald-50 text-emerald-700'
+              : 'text-slate-500 hover:bg-slate-100 hover:text-slate-900'
+          }`}
+        >
+          <Settings className="h-5 w-5 shrink-0" />
+        </button>
+      </div>
+    </div>
+  );
+
+  return (
+    <>
+      {/* Desktop (1280px+): always full 256px sidebar */}
+      <aside className="hidden xl:block w-64 shrink-0">{renderFullNav('desktop')}</aside>
+
+      {/* Tablet (768px–1279px): collapsible icon rail (64px) <-> expanded sidebar (256px) */}
+      <aside
+        className={`hidden md:block xl:hidden shrink-0 transition-[width] duration-200 ${
+          tabletExpanded ? 'w-64' : 'w-[68px]'
+        }`}
+      >
+        {tabletExpanded ? renderFullNav('tablet-expanded') : tabletRailNav}
+      </aside>
+
+      {/* Phone (< 768px): slide-out navigation drawer */}
+      {mobileOpen && (
+        <div
+          className="fixed inset-0 z-50 flex md:hidden overscroll-contain-strict"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Navigation menu"
+        >
+          <div
+            className="fixed inset-0 bg-slate-900/40 backdrop-blur-[1px]"
+            onClick={onCloseMobile}
+            aria-hidden="true"
+          />
+          <aside
+            onTouchStart={handleDrawerTouchStart}
+            onTouchEnd={handleDrawerTouchEnd}
+            className="relative z-50 w-72 max-w-[85vw] h-full shadow-xl"
+          >
+            {renderFullNav('drawer')}
+          </aside>
+        </div>
+      )}
+    </>
+  );
+}
