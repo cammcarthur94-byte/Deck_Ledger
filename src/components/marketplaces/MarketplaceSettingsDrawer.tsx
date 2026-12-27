@@ -1,5 +1,5 @@
-import {Loader2, RefreshCw, X} from 'lucide-react';
-import {useEffect, useState} from 'react';
+import {Copy, Loader2, Plus, RefreshCw, Sparkles, Star, Trash2, X} from 'lucide-react';
+import {useEffect, useMemo, useRef, useState} from 'react';
 import {MarketplaceLogo} from '@/src/components/ui/MarketplaceLogo';
 import {
   getDefaultMarketplaceSettings,
@@ -12,16 +12,40 @@ import {
   type WixChannelSettings,
 } from '@/src/lib/marketplaces/settings';
 import {getSupabaseAuthHeaders} from '@/src/lib/supabaseClient';
-import type {MarketplaceConnectionSafe, MarketplacePlatform} from '@/src/types/domain';
+import {buildDefaultTemplateForPlatform} from '@/src/lib/templates/defaults';
+import {
+  inventoryItemToTemplateInput,
+  LISTING_MERGE_TOKENS,
+  renderListingTemplate,
+} from '@/src/lib/templates/renderer';
+import type {
+  InventoryItem,
+  ListingTemplate,
+  MarketplaceConnectionSafe,
+  MarketplacePlatform,
+} from '@/src/types/domain';
 
 interface MarketplaceSettingsDrawerProps {
   open: boolean;
   orgId: string;
   connection: MarketplaceConnectionSafe | null;
+  templates: ListingTemplate[];
+  inventoryItems: InventoryItem[];
   onClose: () => void;
   onSave: (connection: MarketplaceConnectionSafe, settings: MarketplaceChannelSettings) => Promise<void>;
+  onSaveTemplate: (template: ListingTemplate) => Promise<void>;
+  onDeleteTemplate: (templateId: string) => Promise<void>;
+  onSetDefaultTemplate: (template: ListingTemplate) => Promise<void>;
   onOpenPriceRules?: () => void;
+  onNotify?: (message: string, tone?: 'success' | 'error' | 'info') => void;
 }
+
+const PLATFORM_NAMES: Record<MarketplacePlatform, string> = {
+  ebay: 'eBay',
+  shopify: 'Shopify',
+  square: 'Square',
+  wix: 'Wix',
+};
 
 const PLATFORM_TITLES: Record<MarketplacePlatform, string> = {
   ebay: 'eBay Settings',
@@ -41,10 +65,17 @@ export function MarketplaceSettingsDrawer({
   open,
   orgId,
   connection,
+  templates,
+  inventoryItems,
   onClose,
   onSave,
+  onSaveTemplate,
+  onDeleteTemplate,
+  onSetDefaultTemplate,
   onOpenPriceRules,
+  onNotify,
 }: MarketplaceSettingsDrawerProps) {
+  const [activeTab, setActiveTab] = useState<'general' | 'templates'>('general');
   const [draft, setDraft] = useState<MarketplaceChannelSettings | null>(null);
   const [saving, setSaving] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
@@ -52,11 +83,26 @@ export function MarketplaceSettingsDrawer({
   const [policiesNote, setPoliciesNote] = useState<string | null>(null);
   const [ebayPolicies, setEbayPolicies] = useState<EbayBusinessPoliciesPayload | null>(null);
 
+  // Tab 2: Selling Templates state
+  const [editingTemplate, setEditingTemplate] = useState<ListingTemplate | null>(null);
+  const [templateError, setTemplateError] = useState<string | null>(null);
+  const [savingTemplate, setSavingTemplate] = useState(false);
+  const [previewCardId, setPreviewCardId] = useState<string>(inventoryItems[0]?.id ?? '');
+  const [activeTemplateField, setActiveTemplateField] = useState<'title' | 'description' | 'tags'>(
+    'title',
+  );
+  const titleInputRef = useRef<HTMLInputElement | null>(null);
+  const descInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const tagsInputRef = useRef<HTMLInputElement | null>(null);
+
   useEffect(() => {
     if (!open || !connection) {
       setDraft(null);
       setValidationError(null);
       setPoliciesNote(null);
+      setEditingTemplate(null);
+      setTemplateError(null);
+      setActiveTab('general');
       return;
     }
     const base = getDefaultMarketplaceSettings(connection.platform);
@@ -65,7 +111,51 @@ export function MarketplaceSettingsDrawer({
     setDraft({...base, ...existing} as MarketplaceChannelSettings);
     setValidationError(null);
     setPoliciesNote(null);
+    setEditingTemplate(null);
+    setTemplateError(null);
+    setActiveTab('general');
   }, [open, orgId, connection]);
+
+  const channelTemplates = useMemo(() => {
+    if (!connection) return [];
+    return templates.filter((t) => t.platform === connection.platform);
+  }, [templates, connection]);
+
+  const previewCard = useMemo<InventoryItem>(() => {
+    const found = inventoryItems.find((i) => i.id === previewCardId) ?? inventoryItems[0];
+    if (found) return found;
+    const now = new Date().toISOString();
+    return {
+      id: 'sample-preview',
+      org_id: orgId,
+      sku: 'PKM-PRE-161',
+      category: 'Pokémon',
+      title: 'Umbreon ex SIR',
+      set_name: 'Prismatic Evolutions',
+      card_number: '161/131',
+      condition: 'NM',
+      finish: 'Holo',
+      grading_company: null,
+      grade_value: null,
+      quantity: 1,
+      is_bulk: false,
+      cost_basis: 480,
+      market_price: 825,
+      list_price: 839.99,
+      location_id: null,
+      location_slot: 'A-049',
+      image_url: null,
+      status: 'listed',
+      notes: 'Pack fresh single',
+      created_at: now,
+      updated_at: now,
+    };
+  }, [inventoryItems, previewCardId, orgId]);
+
+  const renderedTemplatePreview = useMemo(() => {
+    if (!editingTemplate) return null;
+    return renderListingTemplate(editingTemplate, inventoryItemToTemplateInput(previewCard));
+  }, [editingTemplate, previewCard]);
 
   useEffect(() => {
     if (!open) return;
@@ -160,6 +250,93 @@ export function MarketplaceSettingsDrawer({
     }
   };
 
+  const openNewTemplate = () => {
+    const platform = connection.platform;
+    const base = buildDefaultTemplateForPlatform(orgId, platform, {
+      id: crypto.randomUUID(),
+      name: `${PLATFORM_NAMES[platform]} Custom Template`,
+      is_default: !channelTemplates.some((t) => t.is_default),
+    });
+    setTemplateError(null);
+    setEditingTemplate(base);
+  };
+
+  const handleDuplicateTemplate = async (tpl: ListingTemplate) => {
+    const now = new Date().toISOString();
+    await onSaveTemplate({
+      ...tpl,
+      id: crypto.randomUUID(),
+      name: `${tpl.name} (Copy)`,
+      is_default: false,
+      created_at: now,
+      updated_at: now,
+    });
+    onNotify?.(`Duplicated "${tpl.name}".`, 'success');
+  };
+
+  const insertTokenAtCursor = (token: string) => {
+    if (!editingTemplate) return;
+    if (activeTemplateField === 'title') {
+      const el = titleInputRef.current;
+      const start = el?.selectionStart ?? editingTemplate.title_template.length;
+      const end = el?.selectionEnd ?? editingTemplate.title_template.length;
+      const next =
+        editingTemplate.title_template.slice(0, start) +
+        token +
+        editingTemplate.title_template.slice(end);
+      setEditingTemplate({...editingTemplate, title_template: next});
+      requestAnimationFrame(() => el?.focus());
+    } else if (activeTemplateField === 'description') {
+      const el = descInputRef.current;
+      const start = el?.selectionStart ?? editingTemplate.description_template.length;
+      const end = el?.selectionEnd ?? editingTemplate.description_template.length;
+      const next =
+        editingTemplate.description_template.slice(0, start) +
+        token +
+        editingTemplate.description_template.slice(end);
+      setEditingTemplate({...editingTemplate, description_template: next});
+      requestAnimationFrame(() => el?.focus());
+    } else {
+      const el = tagsInputRef.current;
+      const start = el?.selectionStart ?? editingTemplate.tags_template.length;
+      const end = el?.selectionEnd ?? editingTemplate.tags_template.length;
+      const next =
+        editingTemplate.tags_template.slice(0, start) +
+        token +
+        editingTemplate.tags_template.slice(end);
+      setEditingTemplate({...editingTemplate, tags_template: next});
+      requestAnimationFrame(() => el?.focus());
+    }
+  };
+
+  const handleSaveTemplateDraft = async () => {
+    if (!editingTemplate) return;
+    setTemplateError(null);
+    if (!editingTemplate.name.trim()) {
+      setTemplateError('Please enter a template name.');
+      return;
+    }
+    if (!editingTemplate.title_template.trim()) {
+      setTemplateError('Please enter a listing title format.');
+      return;
+    }
+    setSavingTemplate(true);
+    try {
+      const now = new Date().toISOString();
+      await onSaveTemplate({
+        ...editingTemplate,
+        name: editingTemplate.name.trim(),
+        updated_at: now,
+      });
+      onNotify?.(`Saved "${editingTemplate.name.trim()}" template.`, 'success');
+      setEditingTemplate(null);
+    } catch (err) {
+      setTemplateError(err instanceof Error ? err.message : 'Could not save template.');
+    } finally {
+      setSavingTemplate(false);
+    }
+  };
+
   const isLive = connection.mode === 'live';
 
   return (
@@ -173,7 +350,7 @@ export function MarketplaceSettingsDrawer({
         role="dialog"
         aria-modal="true"
         aria-labelledby="marketplace-settings-title"
-        className="relative z-10 flex h-full w-full max-w-lg flex-col bg-white shadow-2xl border-l border-slate-200 motion-safe:transition-transform duration-200"
+        className="relative z-10 flex h-full w-full max-w-2xl flex-col bg-white shadow-2xl border-l border-slate-200 motion-safe:transition-transform duration-200"
       >
         <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-5 py-4">
           <div className="flex items-center gap-3 min-w-0">
@@ -200,15 +377,48 @@ export function MarketplaceSettingsDrawer({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="flex flex-1 flex-col overflow-hidden">
-          <div className="flex-1 overflow-y-auto px-5 py-5 space-y-6">
-            {validationError && (
-              <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-800">
-                {validationError}
-              </div>
-            )}
+        {/* Drawer Tabs */}
+        <div className="flex items-center gap-1 border-b border-slate-200 bg-slate-50/70 px-5 pt-2">
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('general');
+              setEditingTemplate(null);
+            }}
+            className={`min-h-[44px] sm:min-h-[38px] border-b-2 px-3.5 text-xs font-semibold transition-colors ${
+              activeTab === 'general'
+                ? 'border-emerald-600 text-emerald-700'
+                : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            General Settings
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('templates')}
+            className={`inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 border-b-2 px-3.5 text-xs font-semibold transition-colors ${
+              activeTab === 'templates'
+                ? 'border-emerald-600 text-emerald-700'
+                : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            <span>Selling Templates</span>
+            <span className="rounded-full bg-slate-200/80 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 tabular-nums">
+              {channelTemplates.length}
+            </span>
+          </button>
+        </div>
 
-            {connection.platform === 'ebay' && (() => {
+        {activeTab === 'general' ? (
+          <form onSubmit={handleSubmit} className="flex flex-1 flex-col overflow-hidden">
+            <div className="flex-1 overflow-y-auto px-5 py-5 space-y-6">
+              {validationError && (
+                <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-800">
+                  {validationError}
+                </div>
+              )}
+
+              {connection.platform === 'ebay' && (() => {
               const d = draft as EbayChannelSettings;
               const fulfillmentOptions = ebayPolicies?.fulfillmentPolicies ?? [
                 {id: 'default-tracked-singles', name: 'Tracked Singles & PWE Default'},
@@ -800,6 +1010,349 @@ export function MarketplaceSettingsDrawer({
             </button>
           </div>
         </form>
+        ) : (
+          <div className="flex flex-1 flex-col overflow-hidden">
+            <div className="flex-1 overflow-y-auto px-5 py-5 space-y-4">
+              {!editingTemplate ? (
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h3 className="text-sm font-semibold text-slate-900">
+                        {PLATFORM_NAMES[connection.platform]} Selling Templates
+                      </h3>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        Configure default titles, descriptions, tags, and notes for{' '}
+                        {PLATFORM_NAMES[connection.platform]} listings.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={openNewTemplate}
+                      className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 whitespace-nowrap"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      <span>New {PLATFORM_NAMES[connection.platform]} Template</span>
+                    </button>
+                  </div>
+
+                  {channelTemplates.length === 0 ? (
+                    <div className="rounded-2xl border border-dashed border-slate-300 bg-slate-50/70 p-8 text-center space-y-3">
+                      <p className="text-sm font-semibold text-slate-800">
+                        No {PLATFORM_NAMES[connection.platform]} templates yet
+                      </p>
+                      <p className="text-xs text-slate-500 max-w-sm mx-auto">
+                        Create a reusable template with card placeholders so every{' '}
+                        {PLATFORM_NAMES[connection.platform]} listing formats titles and descriptions
+                        automatically.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={openNewTemplate}
+                        className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        <span>+ New {PLATFORM_NAMES[connection.platform]} Template</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {channelTemplates.map((tpl) => (
+                        <div
+                          key={tpl.id}
+                          className="rounded-2xl border border-slate-200 bg-white p-4 space-y-2.5"
+                        >
+                          <div className="flex flex-wrap items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="text-sm font-semibold text-slate-900">
+                                  {tpl.name}
+                                </span>
+                                {tpl.is_default && (
+                                  <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
+                                    <Star className="h-3 w-3 fill-emerald-600 text-emerald-600" />
+                                    <span>Default</span>
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-xs text-slate-500 mt-1 break-all">
+                                {tpl.title_template}
+                              </p>
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2 pt-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setTemplateError(null);
+                                setEditingTemplate(tpl);
+                              }}
+                              className="inline-flex min-h-[36px] items-center rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                            >
+                              Edit
+                            </button>
+                            {!tpl.is_default && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  void onSetDefaultTemplate(tpl);
+                                  onNotify?.(`"${tpl.name}" set as default.`, 'success');
+                                }}
+                                className="inline-flex min-h-[36px] items-center rounded-lg border border-emerald-200 bg-emerald-50 px-3 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
+                              >
+                                Set Default
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => void handleDuplicateTemplate(tpl)}
+                              className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                            >
+                              <Copy className="h-3.5 w-3.5" />
+                              <span>Duplicate</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void onDeleteTemplate(tpl.id);
+                                onNotify?.(`Deleted "${tpl.name}".`, 'info');
+                              }}
+                              className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-red-200 bg-white px-3 text-xs font-semibold text-red-700 hover:bg-red-50 ml-auto"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              <span>Delete</span>
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div className="space-y-4">
+                  {templateError && (
+                    <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-800">
+                      {templateError}
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <label className="block text-xs font-medium text-slate-700">
+                      Template Name
+                      <input
+                        type="text"
+                        value={editingTemplate.name}
+                        onChange={(e) =>
+                          setEditingTemplate({...editingTemplate, name: e.target.value})
+                        }
+                        className="mt-1 w-full min-h-[44px] sm:min-h-[38px] rounded-xl border border-slate-200 px-3 text-xs text-slate-800 focus:border-emerald-600 focus:outline-none"
+                      />
+                    </label>
+                    <label className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 px-3.5 py-2.5 text-xs font-medium text-slate-700 cursor-pointer self-end min-h-[44px] sm:min-h-[38px]">
+                      <span>Set as default for {PLATFORM_NAMES[connection.platform]}</span>
+                      <input
+                        type="checkbox"
+                        checked={editingTemplate.is_default}
+                        onChange={(e) =>
+                          setEditingTemplate({...editingTemplate, is_default: e.target.checked})
+                        }
+                        className="h-4 w-4 accent-emerald-600"
+                      />
+                    </label>
+                  </div>
+
+                  {/* Click-to-insert dynamic card placeholders */}
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-600">
+                        <Sparkles className="h-3.5 w-3.5 text-emerald-600" />
+                        <span>Insert Card Placeholder (into {activeTemplateField})</span>
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {LISTING_MERGE_TOKENS.map((token) => (
+                        <button
+                          key={token}
+                          type="button"
+                          onClick={() => insertTokenAtCursor(token)}
+                          className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-mono text-slate-700 hover:border-emerald-400 hover:bg-emerald-50 hover:text-emerald-800 transition-colors"
+                        >
+                          {token}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <label className="block text-xs font-medium text-slate-700">
+                    <div className="flex items-center justify-between">
+                      <span>Listing Title Format</span>
+                      <span className="text-[11px] text-slate-400 tabular-nums">
+                        Max {editingTemplate.max_title_length} chars
+                      </span>
+                    </div>
+                    <input
+                      ref={titleInputRef}
+                      type="text"
+                      value={editingTemplate.title_template}
+                      onFocus={() => setActiveTemplateField('title')}
+                      onChange={(e) =>
+                        setEditingTemplate({...editingTemplate, title_template: e.target.value})
+                      }
+                      className="mt-1 w-full min-h-[44px] sm:min-h-[38px] rounded-xl border border-slate-200 px-3 text-xs text-slate-800 focus:border-emerald-600 focus:outline-none"
+                    />
+                  </label>
+
+                  <label className="block text-xs font-medium text-slate-700">
+                    Description / HTML Body
+                    <textarea
+                      ref={descInputRef}
+                      rows={5}
+                      value={editingTemplate.description_template}
+                      onFocus={() => setActiveTemplateField('description')}
+                      onChange={(e) =>
+                        setEditingTemplate({
+                          ...editingTemplate,
+                          description_template: e.target.value,
+                        })
+                      }
+                      className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-800 focus:border-emerald-600 focus:outline-none"
+                    />
+                  </label>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <label className="block text-xs font-medium text-slate-700">
+                      Default Tags
+                      <input
+                        ref={tagsInputRef}
+                        type="text"
+                        value={editingTemplate.tags_template}
+                        onFocus={() => setActiveTemplateField('tags')}
+                        onChange={(e) =>
+                          setEditingTemplate({...editingTemplate, tags_template: e.target.value})
+                        }
+                        placeholder="e.g. {{game}}, {{set_name}}, {{finish}}"
+                        className="mt-1 w-full min-h-[44px] sm:min-h-[38px] rounded-xl border border-slate-200 px-3 text-xs text-slate-800 focus:border-emerald-600 focus:outline-none"
+                      />
+                    </label>
+                    <label className="block text-xs font-medium text-slate-700">
+                      Default Category / Collection
+                      <input
+                        type="text"
+                        value={String(editingTemplate.category_config?.default_category ?? '')}
+                        onChange={(e) =>
+                          setEditingTemplate({
+                            ...editingTemplate,
+                            category_config: {
+                              ...(editingTemplate.category_config ?? {}),
+                              default_category: e.target.value,
+                            },
+                          })
+                        }
+                        placeholder="e.g. Trading Card Singles"
+                        className="mt-1 w-full min-h-[44px] sm:min-h-[38px] rounded-xl border border-slate-200 px-3 text-xs text-slate-800 focus:border-emerald-600 focus:outline-none"
+                      />
+                    </label>
+                  </div>
+
+                  <label className="block text-xs font-medium text-slate-700">
+                    Shipping &amp; Return Note
+                    <input
+                      type="text"
+                      value={String(editingTemplate.shipping_config?.handling_note ?? '')}
+                      onChange={(e) =>
+                        setEditingTemplate({
+                          ...editingTemplate,
+                          shipping_config: {
+                            ...(editingTemplate.shipping_config ?? {}),
+                            handling_note: e.target.value,
+                          },
+                        })
+                      }
+                      placeholder="e.g. Ships sleeved in a toploader within 1 business day"
+                      className="mt-1 w-full min-h-[44px] sm:min-h-[38px] rounded-xl border border-slate-200 px-3 text-xs text-slate-800 focus:border-emerald-600 focus:outline-none"
+                    />
+                  </label>
+
+                  {/* Live Preview */}
+                  {renderedTemplatePreview && (
+                    <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-slate-800">Live Preview</span>
+                        {inventoryItems.length > 0 && (
+                          <select
+                            value={previewCard.id}
+                            onChange={(e) => setPreviewCardId(e.target.value)}
+                            aria-label="Sample card for preview"
+                            className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] text-slate-700"
+                          >
+                            {inventoryItems.slice(0, 12).map((item) => (
+                              <option key={item.id} value={item.id}>
+                                {item.title} ({item.condition})
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                      </div>
+                      <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-1.5">
+                        <p className="text-xs font-semibold text-slate-900">
+                          {renderedTemplatePreview.title}
+                        </p>
+                        <p className="text-[11px] text-slate-600 whitespace-pre-line">
+                          {renderedTemplatePreview.description}
+                        </p>
+                        {renderedTemplatePreview.tags.length > 0 && (
+                          <div className="flex flex-wrap gap-1 pt-1">
+                            {renderedTemplatePreview.tags.map((tag) => (
+                              <span
+                                key={tag}
+                                className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-600"
+                              >
+                                {tag}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="sticky bottom-0 flex items-center justify-end gap-2.5 border-t border-slate-200 bg-white px-5 py-3.5">
+              {editingTemplate ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingTemplate(null);
+                      setTemplateError(null);
+                    }}
+                    className="inline-flex min-h-[44px] sm:min-h-[38px] items-center rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    Back to Templates
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingTemplate}
+                    onClick={() => void handleSaveTemplateDraft()}
+                    className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                  >
+                    {savingTemplate && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                    <span>{savingTemplate ? 'Saving...' : 'Save Template'}</span>
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="inline-flex min-h-[44px] sm:min-h-[38px] items-center rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Done
+                </button>
+              )}
+            </div>
+          </div>
+        )}
       </aside>
     </div>
   );

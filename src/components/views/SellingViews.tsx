@@ -1269,12 +1269,18 @@ export function SellingViews({
         open={Boolean(settingsConnection)}
         orgId={workspace.organization.id}
         connection={settingsConnection}
+        templates={workspace.listingTemplates}
+        inventoryItems={workspace.inventoryItems}
         onClose={() => setSettingsConnection(null)}
         onOpenPriceRules={onOpenPriceRules}
         onSave={async (conn, settings) => {
           await onSaveConnectionSettings(conn, settings);
           showToast(`${PLATFORM_NAMES[conn.platform]} settings saved.`, 'success');
         }}
+        onSaveTemplate={onSaveTemplate}
+        onDeleteTemplate={onDeleteTemplate}
+        onSetDefaultTemplate={onSetDefaultTemplate}
+        onNotify={(msg, tone) => showToast(msg, tone)}
       />
     </div>
   );
