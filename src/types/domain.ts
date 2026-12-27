@@ -716,7 +716,7 @@ export interface WorkspaceDiff {
   platformFeeConfigs?: {upserts?: PlatformFeeConfig[]};
   listingTemplates?: {upserts?: ListingTemplate[]; deleteIds?: string[]};
   inventoryItems?: {upserts?: InventoryItem[]; deleteIds?: string[]};
-  marketplaceConnections?: {upserts?: MarketplaceConnectionSafe[]};
+  marketplaceConnections?: {upserts?: MarketplaceConnectionSafe[]; deleteIds?: string[]};
   marketplaceListings?: {upserts?: MarketplaceListing[]; deleteIds?: string[]};
   repricingRules?: {upserts?: RepricingRule[]; deleteIds?: string[]};
   repricingProposals?: {upserts?: RepricingProposal[]; deleteIds?: string[]};

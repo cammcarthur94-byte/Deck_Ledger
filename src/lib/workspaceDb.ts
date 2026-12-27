@@ -386,8 +386,12 @@ export async function persistWorkspaceDiff(
     if (diff.inventoryItems) {
       store.inventoryItems = mergeById(store.inventoryItems, diff.inventoryItems.upserts, diff.inventoryItems.deleteIds);
     }
-    if (diff.marketplaceConnections?.upserts) {
-      store.marketplaceConnections = mergeById(store.marketplaceConnections, diff.marketplaceConnections.upserts);
+    if (diff.marketplaceConnections) {
+      store.marketplaceConnections = mergeById(
+        store.marketplaceConnections,
+        diff.marketplaceConnections.upserts,
+        diff.marketplaceConnections.deleteIds,
+      );
     }
     if (diff.marketplaceListings) {
       const recalculated = diff.marketplaceListings.upserts?.map((listing) => {
@@ -530,6 +534,15 @@ export async function persistWorkspaceDiff(
       .from('inventory_items')
       .upsert(sanitizedInventory, {onConflict: 'id'});
     assertOk(res, 'Failed to upsert inventory_items');
+  }
+
+  if (diff.marketplaceConnections?.deleteIds?.length) {
+    const res = await supabase
+      .from('marketplace_connections')
+      .delete()
+      .eq('org_id', orgId)
+      .in('id', diff.marketplaceConnections.deleteIds);
+    assertOk(res, 'Failed to delete marketplace_connections');
   }
 
   if (diff.marketplaceConnections?.upserts?.length) {

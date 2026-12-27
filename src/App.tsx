@@ -1602,6 +1602,44 @@ export default function App() {
     await reloadCurrentOrg();
   };
 
+  const handleAddConnection = async (platform: MarketplacePlatform) => {
+    if (!workspace) {
+      return;
+    }
+    const existing = workspace.marketplaceConnections.find((c) => c.platform === platform);
+    if (existing) {
+      return;
+    }
+    const now = new Date().toISOString();
+    const newConn: MarketplaceConnectionSafe = {
+      id: crypto.randomUUID(),
+      org_id: workspace.organization.id,
+      platform,
+      account_label: `${workspace.organization.slug}-${platform}`,
+      external_store_id: null,
+      status: 'connected',
+      mode: 'simulated',
+      token_expires_at: null,
+      last_synced_at: now,
+      created_at: now,
+      updated_at: now,
+    };
+    await persistWorkspaceDiff(workspace.organization.id, {
+      marketplaceConnections: {upserts: [newConn]},
+    });
+    await reloadCurrentOrg();
+  };
+
+  const handleRemoveConnection = async (conn: MarketplaceConnectionSafe) => {
+    if (!workspace) {
+      return;
+    }
+    await persistWorkspaceDiff(workspace.organization.id, {
+      marketplaceConnections: {deleteIds: [conn.id]},
+    });
+    await reloadCurrentOrg();
+  };
+
   const handleToggleConnection = async (conn: MarketplaceConnectionSafe) => {
     if (!workspace) {
       return;
@@ -1687,21 +1725,34 @@ export default function App() {
         }
         if (runtimeMode === 'demo') {
           const existing = workspace.marketplaceConnections.find((c) => c.platform === platform);
-          if (existing) {
-            await persistWorkspaceDiff(workspace.organization.id, {
-              marketplaceConnections: {
-                upserts: [
-                  {
-                    ...existing,
-                    status: 'connected',
-                    account_label: shopDomain || `${workspace.organization.slug}-${platform}`,
-                    last_synced_at: new Date().toISOString(),
-                    updated_at: new Date().toISOString(),
-                  },
-                ],
-              },
-            });
-          }
+          const now = new Date().toISOString();
+          await persistWorkspaceDiff(workspace.organization.id, {
+            marketplaceConnections: {
+              upserts: [
+                existing
+                  ? {
+                      ...existing,
+                      status: 'connected',
+                      account_label: shopDomain || `${workspace.organization.slug}-${platform}`,
+                      last_synced_at: now,
+                      updated_at: now,
+                    }
+                  : {
+                      id: crypto.randomUUID(),
+                      org_id: workspace.organization.id,
+                      platform,
+                      account_label: shopDomain || `${workspace.organization.slug}-${platform}`,
+                      external_store_id: shopDomain || null,
+                      status: 'connected',
+                      mode: 'simulated',
+                      token_expires_at: null,
+                      last_synced_at: now,
+                      created_at: now,
+                      updated_at: now,
+                    },
+              ],
+            },
+          });
         }
         await reloadCurrentOrg();
       }
@@ -2876,6 +2927,8 @@ export default function App() {
                   onRejectProposal={handleRejectProposal}
                   onClearManualOverride={handleClearManualOverride}
                   onToggleConnection={handleToggleConnection}
+                  onAddConnection={handleAddConnection}
+                  onRemoveConnection={handleRemoveConnection}
                   onConnectOAuth={handleConnectOAuth}
                   onVerifyConnections={handleVerifyConnections}
                   onRetrySyncJob={handleRetrySyncJob}

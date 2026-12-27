@@ -547,7 +547,7 @@ export function DataTable<T>({
                   setPage(1);
                 }}
                 placeholder={searchPlaceholder}
-                className="w-full min-h-[44px] md:min-h-[38px] rounded-lg border border-slate-200 bg-white pl-9 pr-10 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none transition-colors"
+                className="w-full min-h-[44px] md:min-h-[38px] rounded-lg border border-slate-200 bg-white pl-9 pr-10 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none transition-colors"
               />
               {search && (
                 <button
@@ -574,7 +574,7 @@ export function DataTable<T>({
                     setFilterValues((prev) => ({...prev, [filter.id]: e.target.value}));
                     setPage(1);
                   }}
-                  className="min-h-[44px] md:min-h-[38px] rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800 focus:border-blue-600 focus:outline-none whitespace-nowrap"
+                  className="min-h-[44px] md:min-h-[38px] rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800 focus:border-emerald-600 focus:outline-none whitespace-nowrap"
                 >
                   <option value="all">All {filter.label}</option>
                   {filter.options.map((opt) => (
@@ -603,7 +603,7 @@ export function DataTable<T>({
                     }
                     setPage(1);
                   }}
-                  className="min-h-[44px] rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800 focus:border-blue-600 focus:outline-none whitespace-nowrap"
+                  className="min-h-[44px] rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800 focus:border-emerald-600 focus:outline-none whitespace-nowrap"
                 >
                   <option value="">Sort: Default</option>
                   {sortableColumns.map((col) => (
@@ -772,7 +772,7 @@ export function DataTable<T>({
                     setSearch('');
                     setPage(1);
                   }}
-                  className="inline-flex min-h-[36px] md:min-h-[28px] items-center gap-1.5 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1 font-medium text-blue-800 hover:bg-blue-100 whitespace-nowrap transition-colors"
+                  className="inline-flex min-h-[36px] md:min-h-[28px] items-center gap-1.5 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 font-medium text-emerald-800 hover:bg-emerald-100 whitespace-nowrap transition-colors"
                 >
                   <span>Search: &ldquo;{search.trim()}&rdquo;</span>
                   <X className="h-3.5 w-3.5" />
@@ -786,7 +786,7 @@ export function DataTable<T>({
                     setFilterValues((prev) => ({...prev, [af.id]: 'all'}));
                     setPage(1);
                   }}
-                  className="inline-flex min-h-[36px] md:min-h-[28px] items-center gap-1.5 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1 font-medium text-blue-800 hover:bg-blue-100 whitespace-nowrap transition-colors"
+                  className="inline-flex min-h-[36px] md:min-h-[28px] items-center gap-1.5 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 font-medium text-emerald-800 hover:bg-emerald-100 whitespace-nowrap transition-colors"
                 >
                   <span>
                     {af.label}: {af.valueLabel}
@@ -797,7 +797,7 @@ export function DataTable<T>({
               <button
                 type="button"
                 onClick={clearAllFilters}
-                className="ml-1 min-h-[36px] md:min-h-[28px] px-1 text-xs font-semibold text-blue-700 hover:underline whitespace-nowrap"
+                className="ml-1 min-h-[36px] md:min-h-[28px] px-1 text-xs font-semibold text-emerald-700 hover:underline whitespace-nowrap"
               >
                 Clear Filters
               </button>
