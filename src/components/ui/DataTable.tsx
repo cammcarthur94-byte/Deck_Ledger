@@ -102,6 +102,14 @@ export interface DataTableProps<T> {
   columnMenuExtra?: ReactNode;
   /** Optional quick-filter chips bar rendered inside the controls area. */
   quickFilterBar?: ReactNode;
+  /** Render filters in a sticky left sidebar ('sidebar') or classic top bar ('top', default). */
+  filterLayout?: 'top' | 'sidebar';
+  /** Optional quick-status pills rendered inside the left filter sidebar. */
+  sidebarQuickFilters?: ReactNode;
+  /** Count of active external filters (e.g. quickFilter) for sidebar/button badges. */
+  externalActiveFilterCount?: number;
+  /** Optional bulk-edit bar rendered right above the table, receiving currently filtered rows. */
+  renderBulkBar?: (ctx: {filteredRows: T[]; totalFilteredCount: number}) => ReactNode;
   /** Notifies parent when row density changes between comfortable and compact. */
   onDensityChange?: (density: TableDensity) => void;
   /** Optional callback when "Reset to Default" is clicked in the Customize menu. */
@@ -206,6 +214,10 @@ export function DataTable<T>({
   storageKey,
   columnMenuExtra,
   quickFilterBar,
+  filterLayout = 'top',
+  sidebarQuickFilters,
+  externalActiveFilterCount = 0,
+  renderBulkBar,
   onDensityChange,
   onResetColumns,
 }: DataTableProps<T>) {
@@ -255,6 +267,8 @@ export function DataTable<T>({
   const [pageSize, setPageSize] = useState(defaultPageSize);
   const [page, setPage] = useState(1);
   const [columnMenuOpen, setColumnMenuOpen] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [mobileFilterDrawerOpen, setMobileFilterDrawerOpen] = useState(false);
   const columnMenuRef = useRef<HTMLDivElement>(null);
 
   const [visibleColumnIds, setVisibleColumnIds] = useState<Record<string, boolean>>(() => {
@@ -516,7 +530,115 @@ export function DataTable<T>({
     );
   };
 
-  return (
+  const isSidebarLayout = filterLayout === 'sidebar';
+  const totalActiveFilterCount =
+    activeFilters.length + (search.trim() ? 1 : 0) + externalActiveFilterCount;
+
+  const renderSidebarFilterControls = () => (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <SlidersHorizontal className="h-4 w-4 text-slate-500" />
+          <span className="text-sm font-semibold text-slate-900">Filters</span>
+          {totalActiveFilterCount > 0 && (
+            <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-emerald-100 px-1.5 text-[11px] font-bold tabular-nums text-emerald-800">
+              {totalActiveFilterCount}
+            </span>
+          )}
+        </div>
+        {totalActiveFilterCount > 0 && (
+          <button
+            type="button"
+            onClick={clearAllFilters}
+            className="text-xs font-semibold text-emerald-700 hover:text-emerald-800 hover:underline whitespace-nowrap"
+          >
+            Clear all filters
+          </button>
+        )}
+      </div>
+
+      <div className="relative">
+        <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+        <input
+          ref={searchInputRef}
+          type="text"
+          value={search}
+          onChange={(e) => {
+            setSearch(e.target.value);
+            setPage(1);
+          }}
+          placeholder={searchPlaceholder}
+          className="w-full min-h-[40px] rounded-xl border border-slate-200 bg-white pl-9 pr-8 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none transition-colors"
+        />
+        {search && (
+          <button
+            type="button"
+            onClick={() => {
+              setSearch('');
+              setPage(1);
+            }}
+            aria-label="Clear search"
+            className="absolute right-1 top-1/2 -translate-y-1/2 inline-flex min-h-[34px] min-w-[34px] items-center justify-center rounded-md text-slate-400 hover:text-slate-700"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        )}
+      </div>
+
+      {sidebarQuickFilters && (
+        <div className="space-y-1.5 border-t border-slate-100 pt-3">
+          {sidebarQuickFilters}
+        </div>
+      )}
+
+      <div className="space-y-3 border-t border-slate-100 pt-3">
+        {filters.map((filter) => {
+          const val = filterValues[filter.id] ?? 'all';
+          const isActive = val !== 'all' && val !== '';
+          return (
+            <div key={filter.id} className="space-y-1">
+              <div className="flex items-center justify-between">
+                <label
+                  htmlFor={`sidebar-filter-${filter.id}`}
+                  className="text-xs font-semibold text-slate-700"
+                >
+                  {filter.label}
+                </label>
+                {isActive && (
+                  <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-emerald-100 px-1 text-[10px] font-bold tabular-nums text-emerald-800">
+                    1
+                  </span>
+                )}
+              </div>
+              <select
+                id={`sidebar-filter-${filter.id}`}
+                aria-label={filter.label}
+                value={val}
+                onChange={(e) => {
+                  setFilterValues((prev) => ({...prev, [filter.id]: e.target.value}));
+                  setPage(1);
+                }}
+                className="w-full min-h-[38px] rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-emerald-600 focus:outline-none"
+              >
+                <option value="all">All {filter.label}</option>
+                {filter.options.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+
+  const activeSortColumn = sortState
+    ? columns.find((c) => c.id === sortState.columnId)
+    : null;
+
+  const tableCardContent = (
     <div className="rounded-2xl border border-slate-200/80 bg-white shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] overflow-hidden">
       {(title || subtitle || toolbarLeft || toolbarRight) && (
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 sm:px-5 py-4">
@@ -533,7 +655,142 @@ export function DataTable<T>({
         </div>
       )}
 
-      {showControlsBar && (
+      {showControlsBar && isSidebarLayout && (
+        <div className="border-b border-slate-200 bg-slate-50/50 px-4 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setSidebarOpen((prev) => !prev)}
+              className="hidden lg:inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/40 whitespace-nowrap motion-safe:transition-colors"
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5 text-slate-500" />
+              <span>
+                {sidebarOpen
+                  ? 'Hide Filters'
+                  : totalActiveFilterCount > 0
+                    ? `Filters (${totalActiveFilterCount})`
+                    : 'Show Filters'}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setMobileFilterDrawerOpen(true)}
+              className="lg:hidden inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5 text-slate-500" />
+              <span>
+                {totalActiveFilterCount > 0
+                  ? `Filters (${totalActiveFilterCount})`
+                  : 'Filters'}
+              </span>
+            </button>
+            <span className="text-xs font-medium text-slate-600 tabular-nums">
+              Showing {totalCount} of {rows.length} cards
+              {activeSortColumn && (
+                <span className="text-slate-400">
+                  {' '}
+                  · Sorted by {activeSortColumn.header} (
+                  {sortState?.direction === 'asc' ? '↑' : '↓'})
+                </span>
+              )}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Density toggle */}
+            <div className="hidden md:inline-flex rounded-xl border border-slate-200 bg-white p-0.5 text-xs">
+              <button
+                type="button"
+                onClick={() => setDensity('comfortable')}
+                className={`rounded-lg px-2.5 py-1 font-semibold whitespace-nowrap motion-safe:transition-colors ${
+                  density === 'comfortable'
+                    ? 'bg-slate-900 text-white'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Comfortable
+              </button>
+              <button
+                type="button"
+                onClick={() => setDensity('compact')}
+                className={`rounded-lg px-2.5 py-1 font-semibold whitespace-nowrap motion-safe:transition-colors ${
+                  density === 'compact'
+                    ? 'bg-slate-900 text-white'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Compact
+              </button>
+            </div>
+
+            {(hideableColumns.length > 0 || columnMenuExtra) && (
+              <div ref={columnMenuRef} className="relative hidden md:block">
+                <button
+                  type="button"
+                  onClick={() => setColumnMenuOpen((prev) => !prev)}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/40 whitespace-nowrap motion-safe:transition-colors"
+                  aria-expanded={columnMenuOpen}
+                >
+                  <Columns3 className="h-3.5 w-3.5 text-slate-500" />
+                  <span>Customize</span>
+                </button>
+                {columnMenuOpen && (
+                  <div className="animate-modal-in absolute right-0 z-30 mt-1.5 w-60 rounded-2xl border border-slate-200 bg-white p-2.5 shadow-lg">
+                    <div className="flex items-center justify-between px-2 py-1">
+                      <span className="text-xs font-semibold text-slate-500">
+                        Visible Columns
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleResetColumns}
+                        className="text-[11px] font-semibold text-emerald-700 hover:underline whitespace-nowrap"
+                      >
+                        Reset to Default
+                      </button>
+                    </div>
+                    {columnMenuExtra && (
+                      <div className="mt-1 border-b border-slate-100 pb-2 mb-1">
+                        {columnMenuExtra}
+                      </div>
+                    )}
+                    <div className="mt-1 space-y-0.5 max-h-64 overflow-y-auto">
+                      {hideableColumns.map((col) => {
+                        const checked = visibleColumnIds[col.id] !== false;
+                        return (
+                          <label
+                            key={col.id}
+                            className="flex min-h-[36px] items-center gap-2 rounded-lg px-2 py-1.5 text-sm text-slate-700 hover:bg-slate-50 cursor-pointer"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) => {
+                                const nextChecked = e.target.checked;
+                                const currentCount = visibleColumns.length;
+                                if (!nextChecked && currentCount <= 2) {
+                                  return;
+                                }
+                                setVisibleColumnIds((prev) => ({
+                                  ...prev,
+                                  [col.id]: nextChecked,
+                                }));
+                              }}
+                              className="h-4 w-4 rounded border-slate-300 text-emerald-600"
+                            />
+                            <span className="whitespace-nowrap">{col.header}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {showControlsBar && !isSidebarLayout && (
         <div className="border-b border-slate-200 bg-slate-50/50 px-4 sm:px-5 py-3.5 space-y-3">
           <div className="flex flex-wrap items-center gap-2.5">
             <div className="relative flex-1 min-w-[200px]">
@@ -806,6 +1063,8 @@ export function DataTable<T>({
         </div>
       )}
 
+      {renderBulkBar?.({filteredRows: sortedRows, totalFilteredCount: totalCount})}
+
       {pagedRows.length === 0 ? (
         <div className="px-6 py-12 text-center space-y-2">
           <div className="text-sm font-semibold text-slate-900">
@@ -1065,6 +1324,53 @@ export function DataTable<T>({
       {mobileBulkBar && (
         <div className="fixed left-3 right-3 bottom-[calc(4rem+var(--safe-bottom))] md:left-auto md:right-6 md:bottom-5 z-30 rounded-xl border border-slate-200 bg-white/95 backdrop-blur-md shadow-lg px-3.5 py-2.5 animate-sheet-up print:hidden">
           {mobileBulkBar}
+        </div>
+      )}
+    </div>
+  );
+
+  if (!isSidebarLayout) {
+    return tableCardContent;
+  }
+
+  return (
+    <div className="flex flex-col lg:flex-row lg:items-start gap-4">
+      {sidebarOpen && (
+        <aside
+          aria-label="Table filters"
+          className="hidden lg:block w-[252px] shrink-0 sticky top-4 rounded-2xl border border-slate-200/80 bg-white p-4 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]"
+        >
+          {renderSidebarFilterControls()}
+        </aside>
+      )}
+
+      <div className="flex-1 min-w-0">{tableCardContent}</div>
+
+      {mobileFilterDrawerOpen && (
+        <div
+          className="fixed inset-0 z-50 flex lg:hidden bg-slate-900/40 backdrop-blur-[1px]"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Table filters drawer"
+          onClick={() => setMobileFilterDrawerOpen(false)}
+        >
+          <div
+            className="w-80 max-w-[85vw] h-full overflow-y-auto bg-white p-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between pb-3 mb-3 border-b border-slate-100">
+              <span className="text-sm font-bold text-slate-900">Filter Cards</span>
+              <button
+                type="button"
+                onClick={() => setMobileFilterDrawerOpen(false)}
+                aria-label="Close filters"
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            {renderSidebarFilterControls()}
+          </div>
         </div>
       )}
     </div>

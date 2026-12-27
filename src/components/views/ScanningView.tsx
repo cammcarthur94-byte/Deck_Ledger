@@ -42,6 +42,13 @@ import {
 } from '@/src/components/ui/CardTableCells';
 import {CommitNumberInput} from '@/src/components/ui/CommitNumberInput';
 import {
+  BULK_FIELD_LABELS,
+  BulkEditBar,
+  formatBulkValuePreview,
+  InlineBulkApplyFooter,
+  type BulkEditApplyPayload,
+} from '@/src/components/ui/BulkEditControls';
+import {
   DataTable,
   type DataTableColumn,
   type DataTableFilterDef,
@@ -112,6 +119,8 @@ export interface ScanQueueItem {
   result: GeminiCardScanResult;
   scanMeta?: ScanMeta;
   destinationLocationId?: string | null;
+  costBasis?: number | null;
+  listPrice?: number | null;
   sorterBinCode?: string;
   sorterBinName?: string;
 }
@@ -374,6 +383,8 @@ function scanItemToQueueItem(item: ScanItem): ScanQueueItem {
       : [],
     destinationLocationId:
       typeof raw.destinationLocationId === 'string' ? raw.destinationLocationId : null,
+    costBasis: typeof raw.costBasis === 'number' ? raw.costBasis : null,
+    listPrice: typeof raw.listPrice === 'number' ? raw.listPrice : null,
     sorterBinCode: typeof raw.sorter_bin_code === 'string' ? raw.sorter_bin_code : undefined,
     sorterBinName: typeof raw.sorter_bin_name === 'string' ? raw.sorter_bin_name : undefined,
     result: {
@@ -565,6 +576,9 @@ export function ScanningView({
   const [newLocPrefix, setNewLocPrefix] = useState('');
   const [newLocZone, setNewLocZone] = useState('Counter');
   const [creatingLocationBusy, setCreatingLocationBusy] = useState(false);
+  const [bulkEditOpen, setBulkEditOpen] = useState(false);
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const latestFilteredQueueRef = useRef<ScanQueueItem[]>([]);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -1079,6 +1093,8 @@ export function ScanningView({
             language: row.result.language,
             languageConfidence: row.result.languageConfidence,
             destinationLocationId: row.destinationLocationId ?? null,
+            costBasis: row.costBasis ?? null,
+            listPrice: row.listPrice ?? null,
           },
           image_url:
             (
@@ -1606,6 +1622,214 @@ export function ScanningView({
     });
   };
 
+  const buildScanItemsFromQueue = (rows: ScanQueueItem[]): ScanItem[] => {
+    const now = new Date().toISOString();
+    return rows.map((row) => ({
+      id: row.scanItemId ?? row.id,
+      org_id: workspace.organization.id,
+      session_id: activeSession?.id ?? row.sessionId ?? '',
+      batch_id: activeSession?.id ?? row.sessionId ?? '',
+      inventory_item_id: null,
+      assigned_bin_id: null,
+      category: row.result.game,
+      title: row.result.cardName,
+      set_name: row.result.setName ?? '',
+      card_number: row.result.collectorNumber ?? '',
+      condition: row.result.conditionEstimate || 'NM',
+      confidence: row.result.confidence,
+      estimated_price: row.result.marketPrice ?? 0,
+      status:
+        row.result.needsFinishReview || row.result.finish === 'unknown'
+          ? 'manual_review'
+          : 'confirmed',
+      raw_ai_payload: {
+        finish: row.result.finish,
+        allowedFinishes: row.result.allowedFinishes,
+        rarity: row.result.rarity,
+        year: row.result.year,
+        setCode: row.result.setCode,
+        card_number_numerator:
+          row.result.cardNumberNumerator ?? row.result.collectorNumber?.split('/')[0] ?? null,
+        card_number_denominator:
+          row.result.cardNumberDenominator ??
+          (row.result.collectorNumber?.includes('/')
+            ? row.result.collectorNumber.split('/')[1] || null
+            : null),
+        catalog_verified: Boolean(row.result.catalogVerified),
+        verification_method: row.result.verificationMethod ?? 'needs_review',
+        official_image_url: row.result.officialImageUrl ?? null,
+        suggested_matches: row.result.suggestedMatches ?? row.result.candidatePrintings ?? [],
+        marketQuote: row.result.marketQuote ?? null,
+        language: row.result.language,
+        languageConfidence: row.result.languageConfidence,
+        destinationLocationId: row.destinationLocationId ?? null,
+        costBasis: row.costBasis ?? null,
+        listPrice: row.listPrice ?? null,
+      },
+      image_url:
+        (
+          row.cropPreviews.find((c) => c.region === 'full') ??
+          row.cropPreviews.find((c) => c.region !== 'composite') ??
+          row.cropPreviews[0]
+        )?.dataUrl ?? null,
+      created_at: now,
+      updated_at: now,
+    }));
+  };
+
+  const handleBulkApplyScanning = async (
+    payload: BulkEditApplyPayload,
+    filteredRows: ScanQueueItem[],
+  ) => {
+    const targetRows =
+      payload.targetScope === 'selected'
+        ? filteredRows.filter((q) => q.selected)
+        : filteredRows;
+    if (targetRows.length === 0) return;
+
+    const targetIdSet = new Set(targetRows.map((r) => r.id));
+    const previousSnapshot = new Map<string, ScanQueueItem>();
+    for (const r of targetRows) previousSnapshot.set(r.id, r);
+
+    let skippedMissingMarket = 0;
+    const updatedRows: ScanQueueItem[] = [];
+    const nextQueue = queue.map((row) => {
+      if (!targetIdSet.has(row.id)) return row;
+      if (payload.field === 'cost_basis' || payload.field === 'list_price') {
+        const parsedVal = Number(payload.value);
+        if (!Number.isFinite(parsedVal) || parsedVal < 0) return row;
+        let resolvedAmount = parsedVal;
+        if (payload.pricingMode === 'pct_market') {
+          const rawUsd =
+            typeof row.result.marketPrice === 'number' && row.result.marketPrice > 0
+              ? row.result.marketPrice
+              : null;
+          const marketDisp =
+            rawUsd !== null
+              ? (convertAmount(rawUsd, 'USD', currency, currencyCtx.fxRates, 0) ?? rawUsd)
+              : null;
+          if (marketDisp === null || marketDisp <= 0) {
+            skippedMissingMarket += 1;
+            return row;
+          }
+          resolvedAmount = Math.round(marketDisp * (parsedVal / 100) * 100) / 100;
+        }
+        const nextRow =
+          payload.field === 'cost_basis'
+            ? {...row, costBasis: resolvedAmount}
+            : {...row, listPrice: resolvedAmount};
+        updatedRows.push(nextRow);
+        return nextRow;
+      }
+      if (payload.field === 'condition') {
+        const nextRow = {
+          ...row,
+          result: {...row.result, conditionEstimate: payload.value || 'NM'},
+        };
+        updatedRows.push(nextRow);
+        return nextRow;
+      }
+      if (payload.field === 'finish') {
+        const finishVal = (payload.value || 'normal') as NormalizedFinish;
+        const nextRow = {
+          ...row,
+          result: {
+            ...row.result,
+            finish: finishVal,
+            needsFinishReview: false,
+          },
+        };
+        updatedRows.push(nextRow);
+        return nextRow;
+      }
+      if (payload.field === 'language') {
+        const nextRow = {
+          ...row,
+          result: {
+            ...row.result,
+            language: normalizeLanguage(payload.value || 'EN'),
+            languageConfidence: 100,
+          },
+        };
+        updatedRows.push(nextRow);
+        return nextRow;
+      }
+      if (payload.field === 'location_id') {
+        const nextRow = {
+          ...row,
+          destinationLocationId: payload.value || null,
+        };
+        updatedRows.push(nextRow);
+        return nextRow;
+      }
+      return row;
+    });
+
+    if (updatedRows.length === 0) {
+      pushToast({
+        tone: 'info',
+        title: 'No cards updated',
+        description:
+          skippedMissingMarket > 0
+            ? 'All target cards were missing a market price for % of market calculation.'
+            : 'No matching cards found.',
+      });
+      return;
+    }
+
+    setBulkBusy(true);
+    try {
+      setQueue(nextQueue);
+      if (activeSession && onSaveScanItems) {
+        await onSaveScanItems(buildScanItemsFromQueue(updatedRows));
+      }
+      const currencySymbol = currency === 'CAD' ? 'CA$' : currency === 'EUR' ? '€' : '$';
+      const valuePreview = formatBulkValuePreview(
+        payload.field,
+        payload.value,
+        payload.pricingMode,
+        currencySymbol,
+        workspace.storageLocations,
+      );
+      const scopeLabel =
+        payload.targetScope === 'selected'
+          ? `${updatedRows.length} selected ${updatedRows.length === 1 ? 'card' : 'cards'}`
+          : `${updatedRows.length} ${updatedRows.length === 1 ? 'card' : 'cards'}`;
+      pushToast({
+        tone: 'success',
+        title: `Updated ${BULK_FIELD_LABELS[payload.field]} to ${valuePreview} for ${scopeLabel}`,
+        description:
+          skippedMissingMarket > 0
+            ? `Skipped ${skippedMissingMarket} ${skippedMissingMarket === 1 ? 'card' : 'cards'} without a market price.`
+            : undefined,
+        action: {
+          label: 'Undo',
+          onClick: () => {
+            const revertedRows = Array.from(previousSnapshot.values());
+            setQueue((curr) =>
+              curr.map((r) => previousSnapshot.get(r.id) ?? r),
+            );
+            if (activeSession && onSaveScanItems) {
+              void onSaveScanItems(buildScanItemsFromQueue(revertedRows));
+            }
+            pushToast({
+              tone: 'info',
+              title: `Reverted ${BULK_FIELD_LABELS[payload.field]} for ${revertedRows.length} cards`,
+            });
+          },
+        },
+      });
+    } catch (err) {
+      pushToast({
+        tone: 'error',
+        title: 'Bulk update failed',
+        description: err instanceof Error ? err.message : 'Could not save bulk changes.',
+      });
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
   const selectedCount = queue.filter((q) => q.selected).length;
   const readyToCommitCount = queue.filter((q) => !isRowNeedsReview(q)).length;
   const commitTargetCount = selectedCount > 0 ? selectedCount : readyToCommitCount;
@@ -2035,6 +2259,34 @@ export function ScanningView({
             openSignal={dropdownOpenSignal[`${row.id}:finish`]}
             onSelect={(finish) => handleSelectFinish(row.id, finish)}
           />
+          {activeRowId === row.id && activeCol === 'finish' && (
+            <InlineBulkApplyFooter
+              selectedCount={selectedCount}
+              filteredCount={latestFilteredQueueRef.current.length}
+              onApplySelected={() =>
+                void handleBulkApplyScanning(
+                  {
+                    field: 'finish',
+                    value: row.result.finish,
+                    pricingMode: 'flat',
+                    targetScope: 'selected',
+                  },
+                  latestFilteredQueueRef.current,
+                )
+              }
+              onApplyAllFiltered={() =>
+                void handleBulkApplyScanning(
+                  {
+                    field: 'finish',
+                    value: row.result.finish,
+                    pricingMode: 'flat',
+                    targetScope: 'all_filtered',
+                  },
+                  latestFilteredQueueRef.current,
+                )
+              }
+            />
+          )}
           <InlineSavedCheck visible={Boolean(savedRowIds[row.id])} label="Saved" />
         </div>
       ),
@@ -2827,34 +3079,56 @@ export function ScanningView({
           onVisibleRowIdsChange={handleVisibleRowIdsChange}
           searchPlaceholder="Search name, set, or #..."
           filters={queueFilters}
+          filterLayout="sidebar"
+          externalActiveFilterCount={quickFilter !== 'all' ? 1 : 0}
           hasExternalFilter={quickFilter !== 'all'}
           onClearExternalFilters={() => setQuickFilter('all')}
-          quickFilterBar={
-            <>
-              {(
-                [
-                  {id: 'all', label: 'All'},
-                  {id: 'needs_review', label: 'Needs Review'},
-                  {id: 'needs_finish', label: 'Needs Finish'},
-                  {id: 'missing_price', label: 'Missing Price'},
-                  {id: 'ready', label: 'Ready to Confirm'},
-                ] as const
-              ).map((chip) => (
-                <button
-                  key={chip.id}
-                  type="button"
-                  onClick={() => setQuickFilter(chip.id)}
-                  className={`inline-flex min-h-[36px] md:min-h-[30px] items-center rounded-full border px-3 py-1 text-xs font-semibold whitespace-nowrap motion-safe:transition-colors ${
-                    quickFilter === chip.id
-                      ? 'border-emerald-600 bg-emerald-600 text-white'
-                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900'
-                  }`}
-                >
-                  {chip.label}
-                </button>
-              ))}
-            </>
+          sidebarQuickFilters={
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                Queue Status
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {(
+                  [
+                    {id: 'all', label: 'All'},
+                    {id: 'needs_review', label: 'Needs Review'},
+                    {id: 'needs_finish', label: 'Needs Finish'},
+                    {id: 'missing_price', label: 'Missing Price'},
+                    {id: 'ready', label: 'Ready to Confirm'},
+                  ] as const
+                ).map((chip) => (
+                  <button
+                    key={chip.id}
+                    type="button"
+                    onClick={() => setQuickFilter(chip.id)}
+                    className={`inline-flex min-h-[30px] items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold whitespace-nowrap motion-safe:transition-colors ${
+                      quickFilter === chip.id
+                        ? 'border-emerald-600 bg-emerald-600 text-white'
+                        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                    }`}
+                  >
+                    {chip.label}
+                  </button>
+                ))}
+              </div>
+            </div>
           }
+          renderBulkBar={({filteredRows, totalFilteredCount}) => {
+            latestFilteredQueueRef.current = filteredRows;
+            return (
+              <BulkEditBar
+                selectedCount={selectedCount}
+                filteredCount={totalFilteredCount}
+                locations={workspace.storageLocations}
+                currencySymbol={currency === 'CAD' ? 'CA$' : currency === 'EUR' ? '€' : '$'}
+                open={bulkEditOpen}
+                onToggleOpen={() => setBulkEditOpen((prev) => !prev)}
+                busy={bulkBusy}
+                onApply={(payload) => handleBulkApplyScanning(payload, filteredRows)}
+              />
+            );
+          }}
           defaultDensity="comfortable"
           defaultPageSize={25}
           emptyTitle="No cards in this session yet"

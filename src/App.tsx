@@ -742,6 +742,20 @@ export default function App() {
     await reloadCurrentOrg();
   };
 
+  const handleBulkUpdateInventoryItems = async (items: InventoryItem[]) => {
+    if (!workspace || items.length === 0) {
+      return;
+    }
+    const orgId = workspace.organization.id;
+    const now = new Date().toISOString();
+    await persistWorkspaceDiff(orgId, {
+      inventoryItems: {
+        upserts: items.map((item) => ({...item, updated_at: now})),
+      },
+    });
+    await reloadCurrentOrg();
+  };
+
   const handleDeleteInventoryItem = async (itemId: string) => {
     if (!workspace) {
       return;
@@ -2872,12 +2886,19 @@ export default function App() {
         grade_value: null,
         quantity: 1,
         is_bulk: false,
-        cost_basis: 0,
+        cost_basis:
+          typeof entry.costBasis === 'number' && Number.isFinite(entry.costBasis)
+            ? entry.costBasis
+            : 0,
         market_price: resolvedMarket,
         market_price_usd: resolvedMarket,
         source_currency: 'USD',
-        list_price: 0,
-        manual_price_override: false,
+        list_price:
+          typeof entry.listPrice === 'number' && Number.isFinite(entry.listPrice)
+            ? entry.listPrice
+            : 0,
+        manual_price_override:
+          typeof entry.listPrice === 'number' && entry.listPrice > 0,
         location_id: alloc?.locationId ?? null,
         location_slot: alloc?.slotCode ?? null,
         image_url:
@@ -3084,6 +3105,7 @@ export default function App() {
                   onOpenPhotoStudio={(item) => setPhotoStudioItem(item)}
                   onOpenLocationTransfer={() => setLocationTransferOpen(true)}
                   onUpdateInventoryItem={handleUpdateInventoryItem}
+                  onBulkUpdateInventoryItems={handleBulkUpdateInventoryItems}
                   onDeleteInventoryItem={handleDeleteInventoryItem}
                   onAllocateNextSlot={handleAllocateNextSlot}
                   onCreateLocation={handleCreateLocation}

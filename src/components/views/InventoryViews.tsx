@@ -30,6 +30,14 @@ import {
 } from '@/src/components/ui/CardTableCells';
 import {CommitNumberInput} from '@/src/components/ui/CommitNumberInput';
 import {
+  BULK_FIELD_LABELS,
+  BulkConfirmModal,
+  BulkEditBar,
+  formatBulkValuePreview,
+  InlineBulkApplyFooter,
+  type BulkEditApplyPayload,
+} from '@/src/components/ui/BulkEditControls';
+import {
   CARD_LANGUAGE_OPTIONS,
   getLanguageLabel,
   getLanguageShortBadge,
@@ -104,6 +112,7 @@ interface InventoryViewsProps {
   onOpenPhotoStudio?: (item: InventoryItem) => void;
   onOpenLocationTransfer?: () => void;
   onUpdateInventoryItem: (item: InventoryItem) => Promise<void>;
+  onBulkUpdateInventoryItems?: (items: InventoryItem[]) => Promise<void>;
   onDeleteInventoryItem: (itemId: string) => Promise<void>;
   onAllocateNextSlot: (locationId: string) => Promise<string>;
   onCreateLocation: (payload: {
@@ -160,6 +169,7 @@ export function InventoryViews({
   onOpenPhotoStudio,
   onOpenLocationTransfer,
   onUpdateInventoryItem,
+  onBulkUpdateInventoryItems,
   onDeleteInventoryItem,
   onAllocateNextSlot,
   onCreateLocation,
@@ -195,6 +205,15 @@ export function InventoryViews({
   });
   const [qtyPopoverId, setQtyPopoverId] = useState<string | null>(null);
   const priceInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const [selectedInvIds, setSelectedInvIds] = useState<Record<string, boolean>>({});
+  const [bulkEditOpen, setBulkEditOpen] = useState(false);
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [focusedPriceItemId, setFocusedPriceItemId] = useState<string | null>(null);
+  const [inlineConfirmState, setInlineConfirmState] = useState<{
+    payload: BulkEditApplyPayload;
+    targetRows: InventoryItem[];
+  } | null>(null);
+  const latestFilteredInvRef = useRef<InventoryItem[]>([]);
 
   const toggleSplitPriceCost = (next: boolean) => {
     setSplitPriceCost(next);
@@ -592,7 +611,172 @@ export function InventoryViews({
       },
     ];
 
+    const selectedIdsList = quickFilteredInventory
+      .filter((i) => selectedInvIds[i.id])
+      .map((i) => i.id);
+
+    const persistInventoryBatch = async (updated: InventoryItem[]) => {
+      if (updated.length === 0) return;
+      if (onBulkUpdateInventoryItems) {
+        await onBulkUpdateInventoryItems(updated);
+      } else {
+        await Promise.all(updated.map((item) => onUpdateInventoryItem(item)));
+      }
+    };
+
+    const handleBulkApplyInventory = async (
+      payload: BulkEditApplyPayload,
+      filteredRows: InventoryItem[],
+    ) => {
+      const targetRows =
+        payload.targetScope === 'selected'
+          ? filteredRows.filter((i) => selectedInvIds[i.id])
+          : filteredRows;
+      if (targetRows.length === 0) return;
+
+      const previousItems: InventoryItem[] = [];
+      const updatedItems: InventoryItem[] = [];
+      let skippedMissingMarket = 0;
+
+      for (const item of targetRows) {
+        let nextItem: InventoryItem | null = null;
+        if (payload.field === 'cost_basis' || payload.field === 'list_price') {
+          const parsedVal = Number(payload.value);
+          if (!Number.isFinite(parsedVal) || parsedVal < 0) continue;
+          let resolvedAmount = parsedVal;
+          if (payload.pricingMode === 'pct_market') {
+            const marketDisp = getDisplayMarketPrice(item, currencyCtx).amount;
+            if (marketDisp === null || marketDisp <= 0) {
+              skippedMissingMarket += 1;
+              continue;
+            }
+            resolvedAmount = Math.round(marketDisp * (parsedVal / 100) * 100) / 100;
+          }
+          nextItem =
+            payload.field === 'cost_basis'
+              ? {...item, cost_basis: resolvedAmount}
+              : {...item, list_price: resolvedAmount, manual_price_override: true};
+        } else if (payload.field === 'condition') {
+          nextItem = {...item, condition: payload.value || 'NM'};
+        } else if (payload.field === 'finish') {
+          nextItem = {...item, finish: payload.value || 'normal'};
+        } else if (payload.field === 'language') {
+          nextItem = {...item, language: normalizeLanguage(payload.value || 'EN')};
+        } else if (payload.field === 'location_id') {
+          const locId = payload.value || null;
+          const loc = workspace.storageLocations.find((l) => l.id === locId);
+          nextItem = {
+            ...item,
+            location_id: locId,
+            location_slot: loc ? item.location_slot || `${loc.prefix}-001` : null,
+          };
+        }
+        if (nextItem) {
+          previousItems.push(item);
+          updatedItems.push(nextItem);
+        }
+      }
+
+      if (updatedItems.length === 0) {
+        pushToast({
+          tone: 'info',
+          title: 'No cards updated',
+          description:
+            skippedMissingMarket > 0
+              ? 'All target cards were missing a market price for % of market calculation.'
+              : 'No matching cards found.',
+        });
+        return;
+      }
+
+      setBulkBusy(true);
+      try {
+        await persistInventoryBatch(updatedItems);
+        const currencySymbol = currency === 'CAD' ? 'CA$' : currency === 'EUR' ? '€' : '$';
+        const valuePreview = formatBulkValuePreview(
+          payload.field,
+          payload.value,
+          payload.pricingMode,
+          currencySymbol,
+          workspace.storageLocations,
+        );
+        const scopeLabel =
+          payload.targetScope === 'selected'
+            ? `${updatedItems.length} selected ${updatedItems.length === 1 ? 'card' : 'cards'}`
+            : `${updatedItems.length} ${updatedItems.length === 1 ? 'card' : 'cards'}`;
+        pushToast({
+          tone: 'success',
+          title: `Updated ${BULK_FIELD_LABELS[payload.field]} to ${valuePreview} for ${scopeLabel}`,
+          description:
+            skippedMissingMarket > 0
+              ? `Skipped ${skippedMissingMarket} ${skippedMissingMarket === 1 ? 'card' : 'cards'} without a market price.`
+              : undefined,
+          action: {
+            label: 'Undo',
+            onClick: () => {
+              void persistInventoryBatch(previousItems).then(() => {
+                pushToast({
+                  tone: 'info',
+                  title: `Reverted ${BULK_FIELD_LABELS[payload.field]} for ${previousItems.length} cards`,
+                });
+              });
+            },
+          },
+        });
+      } catch (err) {
+        pushToast({
+          tone: 'error',
+          title: 'Bulk update failed',
+          description: err instanceof Error ? err.message : 'Could not save bulk changes.',
+        });
+      } finally {
+        setBulkBusy(false);
+      }
+    };
+
+    const requestInlineBulkApply = (
+      field: BulkEditApplyPayload['field'],
+      rawValue: string,
+      targetScope: 'selected' | 'all_filtered',
+    ) => {
+      const filteredRows = latestFilteredInvRef.current;
+      const targetRows =
+        targetScope === 'selected'
+          ? filteredRows.filter((i) => selectedInvIds[i.id])
+          : filteredRows;
+      const payload: BulkEditApplyPayload = {
+        field,
+        value: rawValue,
+        pricingMode: 'flat',
+        targetScope,
+      };
+      if (targetScope === 'all_filtered' && targetRows.length > 10) {
+        setInlineConfirmState({payload, targetRows});
+        return;
+      }
+      void handleBulkApplyInventory(payload, filteredRows);
+    };
+
     const invColumns: DataTableColumn<InventoryItem>[] = [
+      {
+        id: 'select',
+        header: 'Sel',
+        sortable: false,
+        hideable: false,
+        render: (item) => (
+          <input
+            type="checkbox"
+            checked={Boolean(selectedInvIds[item.id])}
+            aria-label={`Select ${item.title}`}
+            onClick={(e) => e.stopPropagation()}
+            onChange={(e) => {
+              const checked = e.target.checked;
+              setSelectedInvIds((prev) => ({...prev, [item.id]: checked}));
+            }}
+            className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+          />
+        ),
+      },
       {
         id: 'image',
         header: 'Image',
@@ -895,6 +1079,12 @@ export function InventoryViews({
                       blankWhenZero
                       placeholder="—"
                       value={item.list_price}
+                      onFocus={() => setFocusedPriceItemId(item.id)}
+                      onBlur={() =>
+                        window.setTimeout(() => {
+                          setFocusedPriceItemId((curr) => (curr === item.id ? null : curr));
+                        }, 150)
+                      }
                       onCommit={(nextPrice) => {
                         const guard = evaluatePriceGuard(
                           {
@@ -939,6 +1129,26 @@ export function InventoryViews({
                     )}
                   </div>
                   {renderRepricingRuleHint(item)}
+                  {focusedPriceItemId === item.id && (
+                    <InlineBulkApplyFooter
+                      selectedCount={selectedIdsList.length}
+                      filteredCount={latestFilteredInvRef.current.length}
+                      onApplySelected={() =>
+                        requestInlineBulkApply(
+                          'list_price',
+                          String(priceInputRefs.current[item.id]?.value || item.list_price),
+                          'selected',
+                        )
+                      }
+                      onApplyAllFiltered={() =>
+                        requestInlineBulkApply(
+                          'list_price',
+                          String(priceInputRefs.current[item.id]?.value || item.list_price),
+                          'all_filtered',
+                        )
+                      }
+                    />
+                  )}
                 </div>
               ),
             },
@@ -983,6 +1193,12 @@ export function InventoryViews({
                       blankWhenZero
                       placeholder="—"
                       value={item.list_price}
+                      onFocus={() => setFocusedPriceItemId(item.id)}
+                      onBlur={() =>
+                        window.setTimeout(() => {
+                          setFocusedPriceItemId((curr) => (curr === item.id ? null : curr));
+                        }, 150)
+                      }
                       onCommit={(nextPrice) => {
                         const guard = evaluatePriceGuard(
                           {
@@ -1032,6 +1248,26 @@ export function InventoryViews({
                       Cost: {formatMoney(item.cost_basis, currency) ?? '—'}
                     </span>
                   </div>
+                  {focusedPriceItemId === item.id && (
+                    <InlineBulkApplyFooter
+                      selectedCount={selectedIdsList.length}
+                      filteredCount={latestFilteredInvRef.current.length}
+                      onApplySelected={() =>
+                        requestInlineBulkApply(
+                          'list_price',
+                          String(priceInputRefs.current[item.id]?.value || item.list_price),
+                          'selected',
+                        )
+                      }
+                      onApplyAllFiltered={() =>
+                        requestInlineBulkApply(
+                          'list_price',
+                          String(priceInputRefs.current[item.id]?.value || item.list_price),
+                          'all_filtered',
+                        )
+                      }
+                    />
+                  )}
                 </div>
               ),
             },
@@ -1246,33 +1482,55 @@ export function InventoryViews({
             </label>
           }
           onResetColumns={() => toggleSplitPriceCost(false)}
-          quickFilterBar={
-            <>
-              {(
-                [
-                  {id: 'all', label: 'All'},
-                  {id: 'listed', label: 'Listed'},
-                  {id: 'unlisted', label: 'Unlisted'},
-                  {id: 'needs_price', label: 'Needs Price'},
-                  {id: 'aging_90', label: 'Aging 90d+'},
-                  {id: 'price_alert', label: 'Price Alerts'},
-                ] as const
-              ).map((chip) => (
-                <button
-                  key={chip.id}
-                  type="button"
-                  onClick={() => setQuickFilter(chip.id)}
-                  className={`inline-flex min-h-[36px] md:min-h-[30px] items-center rounded-full border px-3 py-1 text-xs font-semibold whitespace-nowrap motion-safe:transition-colors ${
-                    quickFilter === chip.id
-                      ? 'border-emerald-600 bg-emerald-600 text-white'
-                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900'
-                  }`}
-                >
-                  {chip.label}
-                </button>
-              ))}
-            </>
+          filterLayout="sidebar"
+          externalActiveFilterCount={quickFilter !== 'all' ? 1 : 0}
+          sidebarQuickFilters={
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                Status
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {(
+                  [
+                    {id: 'all', label: 'All'},
+                    {id: 'listed', label: 'Listed'},
+                    {id: 'unlisted', label: 'Unlisted'},
+                    {id: 'needs_price', label: 'Needs Price'},
+                    {id: 'aging_90', label: 'Aging 90d+'},
+                    {id: 'price_alert', label: 'Price Alerts'},
+                  ] as const
+                ).map((chip) => (
+                  <button
+                    key={chip.id}
+                    type="button"
+                    onClick={() => setQuickFilter(chip.id)}
+                    className={`inline-flex min-h-[30px] items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold whitespace-nowrap motion-safe:transition-colors ${
+                      quickFilter === chip.id
+                        ? 'border-emerald-600 bg-emerald-600 text-white'
+                        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                    }`}
+                  >
+                    {chip.label}
+                  </button>
+                ))}
+              </div>
+            </div>
           }
+          renderBulkBar={({filteredRows, totalFilteredCount}) => {
+            latestFilteredInvRef.current = filteredRows;
+            return (
+              <BulkEditBar
+                selectedCount={selectedIdsList.length}
+                filteredCount={totalFilteredCount}
+                locations={workspace.storageLocations}
+                currencySymbol={currency === 'CAD' ? 'CA$' : currency === 'EUR' ? '€' : '$'}
+                open={bulkEditOpen}
+                onToggleOpen={() => setBulkEditOpen((prev) => !prev)}
+                busy={bulkBusy}
+                onApply={(payload) => handleBulkApplyInventory(payload, filteredRows)}
+              />
+            );
+          }}
           getRowId={(item) => item.id}
           searchPlaceholder="Search cards, SKU, set, or slot..."
           filters={invFilters}
@@ -1338,6 +1596,33 @@ export function InventoryViews({
               </button>
             </>
           }
+        />
+
+        <BulkConfirmModal
+          open={Boolean(inlineConfirmState)}
+          fieldLabel={
+            inlineConfirmState ? BULK_FIELD_LABELS[inlineConfirmState.payload.field] : ''
+          }
+          valuePreview={
+            inlineConfirmState
+              ? formatBulkValuePreview(
+                  inlineConfirmState.payload.field,
+                  inlineConfirmState.payload.value,
+                  inlineConfirmState.payload.pricingMode,
+                  currency === 'CAD' ? 'CA$' : currency === 'EUR' ? '€' : '$',
+                  workspace.storageLocations,
+                )
+              : ''
+          }
+          rowCount={inlineConfirmState?.targetRows.length ?? 0}
+          busy={bulkBusy}
+          onCancel={() => setInlineConfirmState(null)}
+          onConfirm={() => {
+            if (!inlineConfirmState) return;
+            const {payload} = inlineConfirmState;
+            setInlineConfirmState(null);
+            void handleBulkApplyInventory(payload, latestFilteredInvRef.current);
+          }}
         />
 
         <CardImageLightboxModal
