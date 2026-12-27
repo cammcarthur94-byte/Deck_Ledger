@@ -635,9 +635,16 @@ export async function persistWorkspaceDiff(
   }
 
   if (diff.scanItems?.upserts?.length) {
-    const res = await supabase
+    const rows = diff.scanItems.upserts.map((r) => ({...r, org_id: orgId}));
+    let res = await supabase
       .from('scan_items')
-      .upsert(diff.scanItems.upserts.map((r) => ({...r, org_id: orgId})), {onConflict: 'id'});
+      .upsert(rows, {onConflict: 'id'});
+    if (res.error && /batch_id|diagnostic_reason/i.test(res.error.message)) {
+      const legacyRows = rows.map(({batch_id: _b, diagnostic_reason: _d, ...rest}) => rest);
+      res = await supabase
+        .from('scan_items')
+        .upsert(legacyRows, {onConflict: 'id'});
+    }
     assertOk(res, 'Failed to upsert scan_items');
   }
 

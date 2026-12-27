@@ -447,7 +447,7 @@ interface ScanningViewProps {
 }
 
 const CLIENT_SCAN_CONCURRENCY = 1;
-const SCAN_UPLOAD_TIMEOUT_MS = 45_000;
+const SCAN_UPLOAD_TIMEOUT_MS = 90_000;
 
 export function ScanningView({
   workspace,
@@ -903,7 +903,10 @@ export function ScanningView({
 
     setStatusMessage(`Identifying card details… (${file.name})`);
     const controller = new AbortController();
-    const timeoutId = window.setTimeout(() => controller.abort(), SCAN_UPLOAD_TIMEOUT_MS);
+    const timeoutId = window.setTimeout(
+      () => controller.abort(new Error('Card scan timed out after 90 seconds. Please try again.')),
+      SCAN_UPLOAD_TIMEOUT_MS,
+    );
     let response: Response;
     try {
       const authHeaders = await getSupabaseAuthHeaders();
@@ -933,6 +936,11 @@ export function ScanningView({
               }),
         }),
       });
+    } catch (fetchErr) {
+      if (fetchErr instanceof Error && fetchErr.name === 'AbortError') {
+        throw new Error('Card scan timed out after 90 seconds. Please try again.');
+      }
+      throw fetchErr;
     } finally {
       window.clearTimeout(timeoutId);
     }
@@ -1025,7 +1033,16 @@ export function ScanningView({
           created_at: now,
           updated_at: now,
         }));
-        await onSaveScanItems(scanItems);
+        try {
+          await onSaveScanItems(scanItems);
+        } catch (saveErr) {
+          pushToast({
+            tone: 'error',
+            title: 'Scanned card could not be saved to database',
+            description:
+              saveErr instanceof Error ? saveErr.message : 'Failed to save scan_items row.',
+          });
+        }
       }
       setStatusMessage(null);
       pushToast({

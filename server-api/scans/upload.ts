@@ -146,7 +146,7 @@ export default async function handler(req: Request, res: Response) {
   };
 
   if (supabase) {
-    const {error: insertErr} = await supabase.from('scan_items').insert({
+    let {error: insertErr} = await supabase.from('scan_items').insert({
       id: processingRow.id,
       org_id: processingRow.org_id,
       session_id: processingRow.session_id,
@@ -162,6 +162,24 @@ export default async function handler(req: Request, res: Response) {
       raw_ai_payload: processingRow.raw_ai_payload,
       image_url: processingRow.image_url,
     });
+    if (insertErr && /batch_id|scan_items_status_check/i.test(insertErr.message)) {
+      const fallbackInsert = await supabase.from('scan_items').insert({
+        id: processingRow.id,
+        org_id: processingRow.org_id,
+        session_id: processingRow.session_id,
+        category: processingRow.category,
+        title: processingRow.title,
+        set_name: processingRow.set_name,
+        card_number: processingRow.card_number,
+        condition: processingRow.condition,
+        confidence: processingRow.confidence,
+        estimated_price: processingRow.estimated_price,
+        status: 'pending',
+        raw_ai_payload: processingRow.raw_ai_payload,
+        image_url: processingRow.image_url,
+      });
+      insertErr = fallbackInsert.error;
+    }
     if (insertErr) {
       console.error('[DeckLedger:ScanUpload] scan_items insert failed', {
         scanItemId: processingRow.id,
@@ -340,7 +358,7 @@ export default async function handler(req: Request, res: Response) {
     };
 
     if (supabase) {
-      const {error: updateErr} = await supabase
+      let {error: updateErr} = await supabase
         .from('scan_items')
         .update({
           category: updatedPayload.category,
@@ -356,6 +374,25 @@ export default async function handler(req: Request, res: Response) {
           updated_at: updatedPayload.updated_at,
         })
         .eq('id', scanItemId);
+      if (updateErr && /diagnostic_reason|scan_items_status_check/i.test(updateErr.message)) {
+        const legacyStatus = updatedPayload.status === 'matched' ? 'confirmed' : 'manual_review';
+        const fallbackUpdate = await supabase
+          .from('scan_items')
+          .update({
+            category: updatedPayload.category,
+            title: updatedPayload.title,
+            set_name: updatedPayload.set_name,
+            card_number: updatedPayload.card_number,
+            condition: updatedPayload.condition,
+            confidence: updatedPayload.confidence,
+            estimated_price: updatedPayload.estimated_price,
+            status: legacyStatus,
+            raw_ai_payload: updatedPayload.raw_ai_payload,
+            updated_at: updatedPayload.updated_at,
+          })
+          .eq('id', scanItemId);
+        updateErr = fallbackUpdate.error;
+      }
       if (updateErr) {
         console.error('[DeckLedger:ScanUpload] scan_items update failed', {
           scanItemId,

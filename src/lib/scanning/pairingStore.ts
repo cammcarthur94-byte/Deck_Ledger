@@ -162,11 +162,20 @@ export async function listBatchScanItems(params: {
   supabase?: SupabaseClient | null;
 }): Promise<ScanItem[]> {
   if (params.supabase) {
-    const {data, error} = await params.supabase
+    let {data, error} = await params.supabase
       .from('scan_items')
       .select('*')
       .or(`batch_id.eq.${params.batchId},session_id.eq.${params.batchId}`)
       .order('created_at', {ascending: false});
+    if (error && /batch_id/i.test(error.message)) {
+      const fallback = await params.supabase
+        .from('scan_items')
+        .select('*')
+        .eq('session_id', params.batchId)
+        .order('created_at', {ascending: false});
+      data = fallback.data;
+      error = fallback.error;
+    }
     if (error) {
       throw new Error(`Could not load batch scan items: ${error.message}`);
     }

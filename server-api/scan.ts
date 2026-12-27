@@ -13,6 +13,20 @@ import {
   recordCompletedScanInMemory,
 } from '../src/lib/scanning/scanGuardrails';
 
+async function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new GeminiScannerError(message, 504)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 export default async function handler(req: Request, res: Response) {
   if (req.method !== 'POST') {
     res.status(405).json({error: 'Method not allowed'});
@@ -103,12 +117,16 @@ export default async function handler(req: Request, res: Response) {
   }
 
   try {
-    const result = await runCardScan({
-      crops: validation.data.crops,
-      isComposite: validation.data.isComposite,
-      includedRegions: validation.data.includedRegions,
-      catalogFinishes: validation.data.catalogFinishes,
-    });
+    const result = await withTimeout(
+      runCardScan({
+        crops: validation.data.crops,
+        isComposite: validation.data.isComposite,
+        includedRegions: validation.data.includedRegions,
+        catalogFinishes: validation.data.catalogFinishes,
+      }),
+      25_000,
+      'Card recognition timed out after 25s. Please try again.',
+    );
 
     const payload = {
       mode: validation.data.mode,

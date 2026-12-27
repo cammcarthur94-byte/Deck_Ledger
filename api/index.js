@@ -7530,6 +7530,19 @@ async function handler15(req, res) {
 }
 
 // server-api/scan.ts
+async function withTimeout(promise, ms, message) {
+  let timer;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new GeminiScannerError(message, 504)), ms);
+      })
+    ]);
+  } finally {
+    if (timer !== void 0) clearTimeout(timer);
+  }
+}
 async function handler16(req, res) {
   if (req.method !== "POST") {
     res.status(405).json({ error: "Method not allowed" });
@@ -7604,12 +7617,16 @@ async function handler16(req, res) {
     return;
   }
   try {
-    const result = await runCardScan({
-      crops: validation.data.crops,
-      isComposite: validation.data.isComposite,
-      includedRegions: validation.data.includedRegions,
-      catalogFinishes: validation.data.catalogFinishes
-    });
+    const result = await withTimeout(
+      runCardScan({
+        crops: validation.data.crops,
+        isComposite: validation.data.isComposite,
+        includedRegions: validation.data.includedRegions,
+        catalogFinishes: validation.data.catalogFinishes
+      }),
+      25e3,
+      "Card recognition timed out after 25s. Please try again."
+    );
     const payload = {
       mode: validation.data.mode,
       cropsSent: validation.data.isComposite ? validation.data.includedRegions ?? ["composite"] : validation.data.crops.map((c) => c.region),
@@ -7764,7 +7781,12 @@ function upsertInMemoryBatchScanItem(batchId, item) {
 }
 async function listBatchScanItems(params) {
   if (params.supabase) {
-    const { data, error } = await params.supabase.from("scan_items").select("*").or(`batch_id.eq.${params.batchId},session_id.eq.${params.batchId}`).order("created_at", { ascending: false });
+    let { data, error } = await params.supabase.from("scan_items").select("*").or(`batch_id.eq.${params.batchId},session_id.eq.${params.batchId}`).order("created_at", { ascending: false });
+    if (error && /batch_id/i.test(error.message)) {
+      const fallback = await params.supabase.from("scan_items").select("*").eq("session_id", params.batchId).order("created_at", { ascending: false });
+      data = fallback.data;
+      error = fallback.error;
+    }
     if (error) {
       throw new Error(`Could not load batch scan items: ${error.message}`);
     }
@@ -7962,7 +7984,7 @@ async function handler18(req, res) {
 
 // server-api/scans/upload.ts
 var GEMINI_TIMEOUT_MS = 12e3;
-async function withTimeout(promise, ms, message) {
+async function withTimeout2(promise, ms, message) {
   let timer;
   try {
     return await Promise.race([
@@ -8056,7 +8078,7 @@ async function handler19(req, res) {
     updated_at: nowIso
   };
   if (supabase) {
-    const { error: insertErr } = await supabase.from("scan_items").insert({
+    let { error: insertErr } = await supabase.from("scan_items").insert({
       id: processingRow.id,
       org_id: processingRow.org_id,
       session_id: processingRow.session_id,
@@ -8072,6 +8094,24 @@ async function handler19(req, res) {
       raw_ai_payload: processingRow.raw_ai_payload,
       image_url: processingRow.image_url
     });
+    if (insertErr && /batch_id|scan_items_status_check/i.test(insertErr.message)) {
+      const fallbackInsert = await supabase.from("scan_items").insert({
+        id: processingRow.id,
+        org_id: processingRow.org_id,
+        session_id: processingRow.session_id,
+        category: processingRow.category,
+        title: processingRow.title,
+        set_name: processingRow.set_name,
+        card_number: processingRow.card_number,
+        condition: processingRow.condition,
+        confidence: processingRow.confidence,
+        estimated_price: processingRow.estimated_price,
+        status: "pending",
+        raw_ai_payload: processingRow.raw_ai_payload,
+        image_url: processingRow.image_url
+      });
+      insertErr = fallbackInsert.error;
+    }
     if (insertErr) {
       console.error("[DeckLedger:ScanUpload] scan_items insert failed", {
         scanItemId: processingRow.id,
@@ -8109,7 +8149,7 @@ async function handler19(req, res) {
   try {
     let aiResult;
     try {
-      aiResult = await withTimeout(
+      aiResult = await withTimeout2(
         runCardScan({
           crops: validation.data.crops,
           backImage: validation.data.backImage,
@@ -8126,7 +8166,7 @@ async function handler19(req, res) {
     } catch (firstErr) {
       const retryable = firstErr instanceof GeminiScannerError ? firstErr.status >= 500 || firstErr.status === 429 : true;
       if (!retryable) throw firstErr;
-      aiResult = await withTimeout(
+      aiResult = await withTimeout2(
         runCardScan({
           crops: validation.data.crops,
           backImage: validation.data.backImage,
@@ -8217,7 +8257,7 @@ async function handler19(req, res) {
       updated_at: (/* @__PURE__ */ new Date()).toISOString()
     };
     if (supabase) {
-      const { error: updateErr } = await supabase.from("scan_items").update({
+      let { error: updateErr } = await supabase.from("scan_items").update({
         category: updatedPayload.category,
         title: updatedPayload.title,
         set_name: updatedPayload.set_name,
@@ -8230,6 +8270,22 @@ async function handler19(req, res) {
         raw_ai_payload: updatedPayload.raw_ai_payload,
         updated_at: updatedPayload.updated_at
       }).eq("id", scanItemId);
+      if (updateErr && /diagnostic_reason|scan_items_status_check/i.test(updateErr.message)) {
+        const legacyStatus = updatedPayload.status === "matched" ? "confirmed" : "manual_review";
+        const fallbackUpdate = await supabase.from("scan_items").update({
+          category: updatedPayload.category,
+          title: updatedPayload.title,
+          set_name: updatedPayload.set_name,
+          card_number: updatedPayload.card_number,
+          condition: updatedPayload.condition,
+          confidence: updatedPayload.confidence,
+          estimated_price: updatedPayload.estimated_price,
+          status: legacyStatus,
+          raw_ai_payload: updatedPayload.raw_ai_payload,
+          updated_at: updatedPayload.updated_at
+        }).eq("id", scanItemId);
+        updateErr = fallbackUpdate.error;
+      }
       if (updateErr) {
         console.error("[DeckLedger:ScanUpload] scan_items update failed", {
           scanItemId,
