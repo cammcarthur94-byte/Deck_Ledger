@@ -248,6 +248,14 @@ function getInitialPublicBinderToken(): string | null {
 export default function App() {
   const {pushToast} = useToast();
   const runtimeMode = getRuntimeMode();
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.has('code') && params.has('state') && window.opener && !window.opener.closed) {
+      window.location.replace(`/api/marketplaces/oauth/callback${window.location.search}`);
+    }
+  }, []);
   const pairRoute = useMemo(() => getPairRouteState(), []);
   const initialRoute = useMemo(() => getInitialRouteState(), []);
   const [activeView, setActiveView] = useState<NavViewId>(initialRoute.view);
@@ -1718,6 +1726,18 @@ export default function App() {
       'width=540,height=680',
     );
     const onMessage = async (ev: MessageEvent) => {
+      if (ev.data?.type === 'OAUTH_AUTH_ERROR') {
+        window.removeEventListener('message', onMessage);
+        if (popup && !popup.closed) {
+          popup.close();
+        }
+        pushToast({
+          tone: 'error',
+          title: `${platform} connection failed`,
+          description: String(ev.data?.message || 'OAuth authorization could not be completed.'),
+        });
+        return;
+      }
       if (ev.data?.type === 'OAUTH_AUTH_SUCCESS' && ev.data?.platform === platform) {
         window.removeEventListener('message', onMessage);
         if (popup && !popup.closed) {

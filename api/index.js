@@ -1727,6 +1727,32 @@ function getBaseAppUrl() {
     ""
   );
 }
+var OAUTH_STATE_SECRET = process.env.MARKETPLACE_ENCRYPTION_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || "deckledger-dev-oauth-secret";
+function signOAuthState(payload) {
+  const json = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+  const sig = crypto3.createHmac("sha256", OAUTH_STATE_SECRET).update(json).digest("base64url");
+  return `${json}.${sig}`;
+}
+function verifySignedOAuthState(token) {
+  const parts = token.split(".");
+  if (parts.length !== 2) return null;
+  const [json, sig] = parts;
+  const expectedSig = crypto3.createHmac("sha256", OAUTH_STATE_SECRET).update(json).digest("base64url");
+  const sigBuf = Buffer.from(sig, "utf8");
+  const expectedBuf = Buffer.from(expectedSig, "utf8");
+  if (sigBuf.length !== expectedBuf.length || !crypto3.timingSafeEqual(sigBuf, expectedBuf)) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(Buffer.from(json, "base64url").toString("utf8"));
+    if (!parsed || typeof parsed.expiresAt !== "number" || parsed.expiresAt <= Date.now()) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
 async function handler7(req, res) {
   if (req.method !== "GET" && req.method !== "POST") {
     res.status(405).json({ error: "Method not allowed" });
@@ -1743,16 +1769,17 @@ async function handler7(req, res) {
     return;
   }
   const platform = platformRaw;
-  const state = crypto3.randomBytes(24).toString("hex");
   const nonce = crypto3.randomBytes(16).toString("hex");
-  const store = getOAuthStateStore();
-  store.set(state, {
+  const entry = {
     orgId: orgId || "demo-org",
     platform,
     nonce,
     shopDomain: shopDomain || void 0,
     expiresAt: Date.now() + 10 * 60 * 1e3
-  });
+  };
+  const state = signOAuthState(entry);
+  const store = getOAuthStateStore();
+  store.set(state, entry);
   res.setHeader(
     "Set-Cookie",
     `dl_oauth_nonce=${nonce}; Path=/; HttpOnly; Secure; SameSite=None; Max-Age=600`
@@ -1770,9 +1797,16 @@ async function handler7(req, res) {
     )}&state=${encodeURIComponent(state)}`;
   } else if (platform === "ebay" && process.env.EBAY_CLIENT_ID) {
     const ruName = process.env.EBAY_RUNAME || redirectUri;
+    const ebayScopes = [
+      "https://api.ebay.com/oauth/api_scope",
+      "https://api.ebay.com/oauth/api_scope/sell.inventory",
+      "https://api.ebay.com/oauth/api_scope/sell.fulfillment"
+    ].join(" ");
     authorizeUrl = `https://auth.ebay.com/oauth2/authorize?client_id=${encodeURIComponent(
       process.env.EBAY_CLIENT_ID
-    )}&response_type=code&redirect_uri=${encodeURIComponent(ruName)}&state=${encodeURIComponent(state)}`;
+    )}&response_type=code&redirect_uri=${encodeURIComponent(
+      ruName
+    )}&scope=${encodeURIComponent(ebayScopes)}&state=${encodeURIComponent(state)}`;
   } else if (platform === "square" && process.env.SQUARE_APPLICATION_ID) {
     authorizeUrl = `https://connect.squareup.com/oauth2/authorize?client_id=${encodeURIComponent(
       process.env.SQUARE_APPLICATION_ID
@@ -1836,17 +1870,18 @@ async function handler8(req, res) {
   const state = String(req.query.state ?? "");
   const code = String(req.query.code ?? "");
   const store = getOAuthStateStore();
-  const entry = state ? store.get(state) : void 0;
+  const entry = state ? verifySignedOAuthState(state) ?? store.get(state) : void 0;
   const cookies = parseCookies(req.headers.cookie);
   res.setHeader(
     "Set-Cookie",
     "dl_oauth_nonce=; Path=/; HttpOnly; Secure; SameSite=None; Max-Age=0"
   );
-  if (!entry || entry.expiresAt <= Date.now() || cookies.dl_oauth_nonce !== entry.nonce) {
+  const cookieNonceValid = !cookies.dl_oauth_nonce || cookies.dl_oauth_nonce === entry?.nonce;
+  if (!entry || entry.expiresAt <= Date.now() || !cookieNonceValid) {
     res.status(400).send(
       renderPopupHtml({
         type: "OAUTH_AUTH_ERROR",
-        platform: "unknown",
+        platform: entry?.platform ?? "unknown",
         mode: "simulated",
         message: "Invalid or expired OAuth CSRF state. Please retry from Marketplaces."
       })
@@ -1856,7 +1891,7 @@ async function handler8(req, res) {
   store.delete(state);
   const supabase = getServiceSupabase();
   let storedLive = false;
-  if (supabase && code && code !== "stub_sandbox_code") {
+  if (supabase && code && code !== "stub_sandbox_code" && process.env.MARKETPLACE_ENCRYPTION_KEY) {
     if (entry.platform === "shopify" && entry.shopDomain && process.env.SHOPIFY_CLIENT_ID && process.env.SHOPIFY_CLIENT_SECRET) {
       const cleanShop = entry.shopDomain.replace(/^https?:\/\//i, "").replace(/\/+$/, "");
       const tokenRes = await fetch(`https://${cleanShop}/admin/oauth/access_token`, {
@@ -1868,10 +1903,9 @@ async function handler8(req, res) {
           code
         })
       });
-      if (tokenRes.ok && process.env.MARKETPLACE_ENCRYPTION_KEY) {
+      if (tokenRes.ok) {
         const tokenJson = await tokenRes.json();
         if (tokenJson.access_token) {
-          const encryptedAccessToken = encryptToken(tokenJson.access_token);
           await supabase.from("marketplace_connections").upsert(
             {
               org_id: entry.orgId,
@@ -1880,7 +1914,109 @@ async function handler8(req, res) {
               external_store_id: cleanShop,
               status: "connected",
               mode: "live",
-              encrypted_access_token: encryptedAccessToken,
+              encrypted_access_token: encryptToken(tokenJson.access_token),
+              last_synced_at: (/* @__PURE__ */ new Date()).toISOString()
+            },
+            { onConflict: "org_id,platform" }
+          );
+          storedLive = true;
+        }
+      }
+    } else if (entry.platform === "ebay" && process.env.EBAY_CLIENT_ID && process.env.EBAY_CLIENT_SECRET) {
+      const basicAuth = Buffer.from(
+        `${process.env.EBAY_CLIENT_ID}:${process.env.EBAY_CLIENT_SECRET}`,
+        "utf8"
+      ).toString("base64");
+      const ruName = process.env.EBAY_RUNAME || "";
+      const tokenRes = await fetch("https://api.ebay.com/identity/v1/oauth2/token", {
+        method: "POST",
+        headers: {
+          Authorization: `Basic ${basicAuth}`,
+          "Content-Type": "application/x-www-form-urlencoded"
+        },
+        body: new URLSearchParams({
+          grant_type: "authorization_code",
+          code,
+          redirect_uri: ruName
+        }).toString()
+      });
+      if (tokenRes.ok) {
+        const tokenJson = await tokenRes.json();
+        if (tokenJson.access_token) {
+          const expiresAt = tokenJson.expires_in ? new Date(Date.now() + tokenJson.expires_in * 1e3).toISOString() : null;
+          await supabase.from("marketplace_connections").upsert(
+            {
+              org_id: entry.orgId,
+              platform: "ebay",
+              account_label: "eBay Seller Account",
+              external_store_id: ruName || null,
+              status: "connected",
+              mode: "live",
+              encrypted_access_token: encryptToken(tokenJson.access_token),
+              encrypted_refresh_token: tokenJson.refresh_token ? encryptToken(tokenJson.refresh_token) : null,
+              token_expires_at: expiresAt,
+              last_synced_at: (/* @__PURE__ */ new Date()).toISOString()
+            },
+            { onConflict: "org_id,platform" }
+          );
+          storedLive = true;
+        }
+      }
+    } else if (entry.platform === "square" && process.env.SQUARE_APPLICATION_ID && process.env.SQUARE_APPLICATION_SECRET) {
+      const tokenRes = await fetch("https://connect.squareup.com/oauth2/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          client_id: process.env.SQUARE_APPLICATION_ID,
+          client_secret: process.env.SQUARE_APPLICATION_SECRET,
+          code,
+          grant_type: "authorization_code"
+        })
+      });
+      if (tokenRes.ok) {
+        const tokenJson = await tokenRes.json();
+        if (tokenJson.access_token) {
+          await supabase.from("marketplace_connections").upsert(
+            {
+              org_id: entry.orgId,
+              platform: "square",
+              account_label: tokenJson.merchant_id || "Square POS",
+              external_store_id: tokenJson.merchant_id || null,
+              status: "connected",
+              mode: "live",
+              encrypted_access_token: encryptToken(tokenJson.access_token),
+              encrypted_refresh_token: tokenJson.refresh_token ? encryptToken(tokenJson.refresh_token) : null,
+              token_expires_at: tokenJson.expires_at ?? null,
+              last_synced_at: (/* @__PURE__ */ new Date()).toISOString()
+            },
+            { onConflict: "org_id,platform" }
+          );
+          storedLive = true;
+        }
+      }
+    } else if (entry.platform === "wix" && process.env.WIX_APP_ID && process.env.WIX_APP_SECRET) {
+      const tokenRes = await fetch("https://www.wixapis.com/oauth/access", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          grant_type: "authorization_code",
+          client_id: process.env.WIX_APP_ID,
+          client_secret: process.env.WIX_APP_SECRET,
+          code
+        })
+      });
+      if (tokenRes.ok) {
+        const tokenJson = await tokenRes.json();
+        if (tokenJson.access_token) {
+          await supabase.from("marketplace_connections").upsert(
+            {
+              org_id: entry.orgId,
+              platform: "wix",
+              account_label: "Wix Store",
+              status: "connected",
+              mode: "live",
+              encrypted_access_token: encryptToken(tokenJson.access_token),
+              encrypted_refresh_token: tokenJson.refresh_token ? encryptToken(tokenJson.refresh_token) : null,
               last_synced_at: (/* @__PURE__ */ new Date()).toISOString()
             },
             { onConflict: "org_id,platform" }

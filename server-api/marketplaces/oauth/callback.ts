@@ -1,7 +1,7 @@
 import type {Request, Response} from 'express';
 import {encryptToken} from '../../../src/lib/security/marketplaceCrypto';
 import {getServiceSupabase} from '../../../src/lib/marketplaces/serverClient';
-import {getOAuthStateStore} from './connect';
+import {getOAuthStateStore, verifySignedOAuthState} from './connect';
 
 function parseCookies(cookieHeader: string | undefined): Record<string, string> {
   if (!cookieHeader) {
@@ -48,7 +48,7 @@ export default async function handler(req: Request, res: Response) {
   const state = String(req.query.state ?? '');
   const code = String(req.query.code ?? '');
   const store = getOAuthStateStore();
-  const entry = state ? store.get(state) : undefined;
+  const entry = state ? (verifySignedOAuthState(state) ?? store.get(state)) : undefined;
   const cookies = parseCookies(req.headers.cookie);
 
   // Clear CSRF nonce cookie
@@ -57,11 +57,12 @@ export default async function handler(req: Request, res: Response) {
     'dl_oauth_nonce=; Path=/; HttpOnly; Secure; SameSite=None; Max-Age=0',
   );
 
-  if (!entry || entry.expiresAt <= Date.now() || cookies.dl_oauth_nonce !== entry.nonce) {
+  const cookieNonceValid = !cookies.dl_oauth_nonce || cookies.dl_oauth_nonce === entry?.nonce;
+  if (!entry || entry.expiresAt <= Date.now() || !cookieNonceValid) {
     res.status(400).send(
       renderPopupHtml({
         type: 'OAUTH_AUTH_ERROR',
-        platform: 'unknown',
+        platform: entry?.platform ?? 'unknown',
         mode: 'simulated',
         message: 'Invalid or expired OAuth CSRF state. Please retry from Marketplaces.',
       }),
@@ -73,8 +74,7 @@ export default async function handler(req: Request, res: Response) {
   const supabase = getServiceSupabase();
   let storedLive = false;
 
-  if (supabase && code && code !== 'stub_sandbox_code') {
-    // Perform real Shopify token exchange when provider secrets exist
+  if (supabase && code && code !== 'stub_sandbox_code' && process.env.MARKETPLACE_ENCRYPTION_KEY) {
     if (entry.platform === 'shopify' && entry.shopDomain && process.env.SHOPIFY_CLIENT_ID && process.env.SHOPIFY_CLIENT_SECRET) {
       const cleanShop = entry.shopDomain.replace(/^https?:\/\//i, '').replace(/\/+$/, '');
       const tokenRes = await fetch(`https://${cleanShop}/admin/oauth/access_token`, {
@@ -86,10 +86,9 @@ export default async function handler(req: Request, res: Response) {
           code,
         }),
       });
-      if (tokenRes.ok && process.env.MARKETPLACE_ENCRYPTION_KEY) {
+      if (tokenRes.ok) {
         const tokenJson = (await tokenRes.json()) as {access_token?: string};
         if (tokenJson.access_token) {
-          const encryptedAccessToken = encryptToken(tokenJson.access_token);
           await supabase.from('marketplace_connections').upsert(
             {
               org_id: entry.orgId,
@@ -98,7 +97,129 @@ export default async function handler(req: Request, res: Response) {
               external_store_id: cleanShop,
               status: 'connected',
               mode: 'live',
-              encrypted_access_token: encryptedAccessToken,
+              encrypted_access_token: encryptToken(tokenJson.access_token),
+              last_synced_at: new Date().toISOString(),
+            },
+            {onConflict: 'org_id,platform'},
+          );
+          storedLive = true;
+        }
+      }
+    } else if (entry.platform === 'ebay' && process.env.EBAY_CLIENT_ID && process.env.EBAY_CLIENT_SECRET) {
+      const basicAuth = Buffer.from(
+        `${process.env.EBAY_CLIENT_ID}:${process.env.EBAY_CLIENT_SECRET}`,
+        'utf8',
+      ).toString('base64');
+      const ruName = process.env.EBAY_RUNAME || '';
+      const tokenRes = await fetch('https://api.ebay.com/identity/v1/oauth2/token', {
+        method: 'POST',
+        headers: {
+          Authorization: `Basic ${basicAuth}`,
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: new URLSearchParams({
+          grant_type: 'authorization_code',
+          code,
+          redirect_uri: ruName,
+        }).toString(),
+      });
+      if (tokenRes.ok) {
+        const tokenJson = (await tokenRes.json()) as {
+          access_token?: string;
+          refresh_token?: string;
+          expires_in?: number;
+        };
+        if (tokenJson.access_token) {
+          const expiresAt = tokenJson.expires_in
+            ? new Date(Date.now() + tokenJson.expires_in * 1000).toISOString()
+            : null;
+          await supabase.from('marketplace_connections').upsert(
+            {
+              org_id: entry.orgId,
+              platform: 'ebay',
+              account_label: 'eBay Seller Account',
+              external_store_id: ruName || null,
+              status: 'connected',
+              mode: 'live',
+              encrypted_access_token: encryptToken(tokenJson.access_token),
+              encrypted_refresh_token: tokenJson.refresh_token
+                ? encryptToken(tokenJson.refresh_token)
+                : null,
+              token_expires_at: expiresAt,
+              last_synced_at: new Date().toISOString(),
+            },
+            {onConflict: 'org_id,platform'},
+          );
+          storedLive = true;
+        }
+      }
+    } else if (entry.platform === 'square' && process.env.SQUARE_APPLICATION_ID && process.env.SQUARE_APPLICATION_SECRET) {
+      const tokenRes = await fetch('https://connect.squareup.com/oauth2/token', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          client_id: process.env.SQUARE_APPLICATION_ID,
+          client_secret: process.env.SQUARE_APPLICATION_SECRET,
+          code,
+          grant_type: 'authorization_code',
+        }),
+      });
+      if (tokenRes.ok) {
+        const tokenJson = (await tokenRes.json()) as {
+          access_token?: string;
+          refresh_token?: string;
+          merchant_id?: string;
+          expires_at?: string;
+        };
+        if (tokenJson.access_token) {
+          await supabase.from('marketplace_connections').upsert(
+            {
+              org_id: entry.orgId,
+              platform: 'square',
+              account_label: tokenJson.merchant_id || 'Square POS',
+              external_store_id: tokenJson.merchant_id || null,
+              status: 'connected',
+              mode: 'live',
+              encrypted_access_token: encryptToken(tokenJson.access_token),
+              encrypted_refresh_token: tokenJson.refresh_token
+                ? encryptToken(tokenJson.refresh_token)
+                : null,
+              token_expires_at: tokenJson.expires_at ?? null,
+              last_synced_at: new Date().toISOString(),
+            },
+            {onConflict: 'org_id,platform'},
+          );
+          storedLive = true;
+        }
+      }
+    } else if (entry.platform === 'wix' && process.env.WIX_APP_ID && process.env.WIX_APP_SECRET) {
+      const tokenRes = await fetch('https://www.wixapis.com/oauth/access', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          grant_type: 'authorization_code',
+          client_id: process.env.WIX_APP_ID,
+          client_secret: process.env.WIX_APP_SECRET,
+          code,
+        }),
+      });
+      if (tokenRes.ok) {
+        const tokenJson = (await tokenRes.json()) as {
+          access_token?: string;
+          refresh_token?: string;
+        };
+        if (tokenJson.access_token) {
+          await supabase.from('marketplace_connections').upsert(
+            {
+              org_id: entry.orgId,
+              platform: 'wix',
+              account_label: 'Wix Store',
+              status: 'connected',
+              mode: 'live',
+              encrypted_access_token: encryptToken(tokenJson.access_token),
+              encrypted_refresh_token: tokenJson.refresh_token
+                ? encryptToken(tokenJson.refresh_token)
+                : null,
               last_synced_at: new Date().toISOString(),
             },
             {onConflict: 'org_id,platform'},
