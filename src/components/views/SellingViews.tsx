@@ -17,7 +17,17 @@ import {
   CreateListingModal,
   type MultiChannelCreatePayload,
 } from '@/src/components/CreateListingModal';
+import {
+  MarketplaceConnectModal,
+  type CredentialConnectPayload,
+  type CredentialConnectPlatform,
+} from '@/src/components/marketplaces/MarketplaceConnectModal';
 import {MarketplaceSettingsDrawer} from '@/src/components/marketplaces/MarketplaceSettingsDrawer';
+import {
+  buildCardmarketInventoryCsv,
+  buildTcgplayerInventoryCsv,
+  downloadCsvFile,
+} from '@/src/lib/marketplaces/csvExport';
 import {
   CardImageLightboxModal,
   CardThumbnailCell,
@@ -108,6 +118,7 @@ interface SellingViewsProps {
   ) => Promise<void>;
   onOpenPriceRules?: () => void;
   onConnectOAuth: (platform: MarketplacePlatform, shopDomain?: string) => Promise<void>;
+  onConnectCredentials?: (payload: CredentialConnectPayload) => Promise<void>;
   onVerifyConnections: (
     platform?: MarketplacePlatform,
   ) => Promise<MarketplaceConnectionHealth[]>;
@@ -122,6 +133,17 @@ const PLATFORM_NAMES: Record<MarketplacePlatform, string> = {
   shopify: 'Shopify',
   wix: 'Wix',
   square: 'Square',
+  mana_pool: 'Mana Pool',
+  woocommerce: 'WooCommerce',
+  tcgplayer: 'TCGplayer',
+  cardmarket: 'Cardmarket',
+};
+
+const PLATFORM_TAGS: Partial<Record<MarketplacePlatform, string>> = {
+  tcgplayer: 'CSV + Legacy API',
+  mana_pool: 'Live API',
+  cardmarket: 'CSV + Approved API',
+  woocommerce: 'Live API',
 };
 
 const SYNC_STATUS_LABELS: Record<MarketplaceSyncQueueItem['status'], string> = {
@@ -198,6 +220,7 @@ export function SellingViews({
   onSaveConnectionSettings,
   onOpenPriceRules,
   onConnectOAuth,
+  onConnectCredentials,
   onVerifyConnections,
   onRetrySyncJob,
   onSaveTemplate,
@@ -217,6 +240,8 @@ export function SellingViews({
   const [shopifyDomainInput, setShopifyDomainInput] = useState('');
   const [settingsConnection, setSettingsConnection] =
     useState<MarketplaceConnectionSafe | null>(null);
+  const [connectModalPlatform, setConnectModalPlatform] =
+    useState<CredentialConnectPlatform | null>(null);
   const [openMenuPlatform, setOpenMenuPlatform] = useState<MarketplacePlatform | null>(null);
   const [expandedDetailsByPlatform, setExpandedDetailsByPlatform] = useState<
     Partial<Record<MarketplacePlatform, boolean>>
@@ -868,6 +893,10 @@ export function SellingViews({
         {value: 'shopify', label: 'Shopify'},
         {value: 'wix', label: 'Wix'},
         {value: 'square', label: 'Square'},
+        {value: 'mana_pool', label: 'Mana Pool'},
+        {value: 'woocommerce', label: 'WooCommerce'},
+        {value: 'tcgplayer', label: 'TCGplayer'},
+        {value: 'cardmarket', label: 'Cardmarket'},
       ],
       predicate: (row, val) => row.platform === val,
     },
@@ -972,7 +1001,18 @@ export function SellingViews({
       )}
 
       <div ref={menuContainerRef} className="grid grid-cols-1 md:grid-cols-2 gap-4 items-stretch">
-        {(['ebay', 'shopify', 'square', 'wix'] as MarketplacePlatform[]).map((platform) => {
+        {(
+          [
+            'ebay',
+            'shopify',
+            'square',
+            'wix',
+            'mana_pool',
+            'woocommerce',
+            'tcgplayer',
+            'cardmarket',
+          ] as MarketplacePlatform[]
+        ).map((platform) => {
           const conn =
             workspace.marketplaceConnections.find((c) => c.platform === platform) ?? null;
           const isActive = conn?.status === 'connected';
@@ -984,6 +1024,10 @@ export function SellingViews({
                 String(health?.badge) === 'Auth Error' ||
                 /HTTP \d+|expired|invalid/i.test(health?.message ?? '')),
           );
+          const isCsvChannel =
+            (platform === 'tcgplayer' || platform === 'cardmarket') &&
+            conn?.mode === 'live' &&
+            (conn.settings as {connectionMode?: string} | undefined)?.connectionMode !== 'api';
 
           let pillLabel = 'Not Connected';
           let pillClass = 'border-slate-200 bg-slate-50 text-slate-600';
@@ -991,6 +1035,9 @@ export function SellingViews({
             if (needsReconnect) {
               pillLabel = 'Needs Reconnect';
               pillClass = 'border-amber-200 bg-amber-50 text-amber-800';
+            } else if (isCsvChannel) {
+              pillLabel = 'CSV Mode';
+              pillClass = 'border-emerald-200 bg-emerald-50 text-emerald-700';
             } else if (conn.mode === 'live') {
               pillLabel = 'Connected';
               pillClass = 'border-emerald-200 bg-emerald-50 text-emerald-700';
@@ -1012,11 +1059,16 @@ export function SellingViews({
             shopify: 'Enter your store domain below to connect your Shopify storefront.',
             square: 'Keep POS inventory quantities and in-store orders in sync with Square.',
             wix: 'Publish card inventory and sync order updates with your Wix store.',
+            mana_pool: 'Sync TCG singles inventory, pricing, and orders directly via Mana Pool API.',
+            woocommerce: 'Publish cards and manage stock on your WordPress WooCommerce storefront.',
+            tcgplayer: 'Export TCGplayer-formatted inventory CSVs or link approved Legacy API keys.',
+            cardmarket: 'Export Cardmarket-ready European inventory CSVs or connect Approved API 2.0.',
           };
 
           const rawTechnicalDetail = health?.message ?? null;
           const showPlainEnglishError = Boolean(conn && needsReconnect);
           const detailsExpanded = Boolean(expandedDetailsByPlatform[platform]);
+          const capabilityTag = PLATFORM_TAGS[platform];
 
           return (
             <div
@@ -1037,6 +1089,11 @@ export function SellingViews({
                         >
                           {pillLabel}
                         </span>
+                        {capabilityTag && (
+                          <span className="inline-flex items-center rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-medium text-slate-500 whitespace-nowrap">
+                            {capabilityTag}
+                          </span>
+                        )}
                       </div>
                       <p className="text-xs text-slate-500 mt-0.5">
                         {conn
@@ -1182,6 +1239,30 @@ export function SellingViews({
                             >
                               Check Status
                             </button>
+                            {(platform === 'tcgplayer' || platform === 'cardmarket') && (
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  setOpenMenuPlatform(null);
+                                  const csv =
+                                    platform === 'tcgplayer'
+                                      ? buildTcgplayerInventoryCsv(workspace.inventoryItems)
+                                      : buildCardmarketInventoryCsv(workspace.inventoryItems);
+                                  downloadCsvFile(
+                                    `deckledger-${platform}-inventory.csv`,
+                                    csv,
+                                  );
+                                  showToast(
+                                    `Exported ${PLATFORM_NAMES[platform]} inventory CSV.`,
+                                    'success',
+                                  );
+                                }}
+                                className="flex w-full min-h-[40px] items-center rounded-lg px-3 py-1.5 text-left text-xs font-medium text-slate-700 hover:bg-slate-50"
+                              >
+                                Export Inventory CSV
+                              </button>
+                            )}
                             <button
                               type="button"
                               role="menuitem"
@@ -1238,6 +1319,15 @@ export function SellingViews({
                       <button
                         type="button"
                         onClick={() => {
+                          if (
+                            platform === 'mana_pool' ||
+                            platform === 'woocommerce' ||
+                            platform === 'tcgplayer' ||
+                            platform === 'cardmarket'
+                          ) {
+                            setConnectModalPlatform(platform);
+                            return;
+                          }
                           if (platform === 'shopify' && !shopifyDomainInput.trim()) {
                             showToast('Enter your your-store.myshopify.com domain first.', 'info');
                             return;
@@ -1292,6 +1382,17 @@ export function SellingViews({
           emptyDescription="Every quantity and price update across your connected storefronts is up to date."
         />
       </div>
+
+      <MarketplaceConnectModal
+        open={Boolean(connectModalPlatform)}
+        platform={connectModalPlatform}
+        onClose={() => setConnectModalPlatform(null)}
+        onSubmit={async (payload) => {
+          if (!onConnectCredentials) return;
+          await onConnectCredentials(payload);
+          showToast(`${PLATFORM_NAMES[payload.platform]} connected.`, 'success');
+        }}
+      />
     </div>
   );
 }

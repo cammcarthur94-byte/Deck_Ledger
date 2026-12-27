@@ -6,7 +6,15 @@ export type SupportedCurrency = 'CAD' | 'USD' | 'EUR';
 
 export type FxRatesMap = Record<SupportedCurrency, number>;
 
-export type MarketplacePlatform = 'ebay' | 'shopify' | 'wix' | 'square';
+export type MarketplacePlatform =
+  | 'ebay'
+  | 'shopify'
+  | 'wix'
+  | 'square'
+  | 'mana_pool'
+  | 'woocommerce'
+  | 'tcgplayer'
+  | 'cardmarket';
 
 export type OrderPlatform = MarketplacePlatform | 'manual';
 

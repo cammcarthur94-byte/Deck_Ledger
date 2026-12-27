@@ -175,8 +175,21 @@ export function ScanSiftView({
       shopify: '',
       wix: '',
       square: '',
+      mana_pool: '',
+      woocommerce: '',
+      tcgplayer: '',
+      cardmarket: '',
     };
-    for (const p of ['ebay', 'shopify', 'wix', 'square'] as const) {
+    for (const p of [
+      'ebay',
+      'shopify',
+      'wix',
+      'square',
+      'mana_pool',
+      'woocommerce',
+      'tcgplayer',
+      'cardmarket',
+    ] as const) {
       const def =
         workspace.listingTemplates.find((t) => t.platform === p && t.is_default) ??
         workspace.listingTemplates.find((t) => t.platform === p);

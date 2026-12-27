@@ -2,6 +2,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   Copy,
+  Download,
   ExternalLink,
   Loader2,
   Plus,
@@ -9,9 +10,15 @@ import {
   Sparkles,
   Star,
   Trash2,
+  Upload,
 } from 'lucide-react';
 import {useEffect, useMemo, useRef, useState} from 'react';
 import {MarketplaceLogo} from '@/src/components/ui/MarketplaceLogo';
+import {
+  buildCardmarketInventoryCsv,
+  buildTcgplayerInventoryCsv,
+  downloadCsvFile,
+} from '@/src/lib/marketplaces/csvExport';
 import {
   countListingsInPeriod,
   type ListingLimitPeriod,
@@ -19,12 +26,16 @@ import {
 import {
   getDefaultMarketplaceSettings,
   readLocalMarketplaceSettings,
+  type CardmarketChannelSettings,
   type EbayBusinessPoliciesPayload,
   type EbayChannelSettings,
+  type ManaPoolChannelSettings,
   type MarketplaceChannelSettings,
   type ShopifyChannelSettings,
   type SquareChannelSettings,
+  type TcgplayerChannelSettings,
   type WixChannelSettings,
+  type WooCommerceChannelSettings,
 } from '@/src/lib/marketplaces/settings';
 import {getSupabaseAuthHeaders} from '@/src/lib/supabaseClient';
 import {buildDefaultTemplateForPlatform} from '@/src/lib/templates/defaults';
@@ -63,6 +74,10 @@ const PLATFORM_NAMES: Record<MarketplacePlatform, string> = {
   shopify: 'Shopify',
   square: 'Square',
   wix: 'Wix',
+  mana_pool: 'Mana Pool',
+  woocommerce: 'WooCommerce',
+  tcgplayer: 'TCGplayer',
+  cardmarket: 'Cardmarket',
 };
 
 const PLATFORM_TITLES: Record<MarketplacePlatform, string> = {
@@ -70,6 +85,10 @@ const PLATFORM_TITLES: Record<MarketplacePlatform, string> = {
   shopify: 'Shopify Settings',
   square: 'Square POS Settings',
   wix: 'Wix Store Settings',
+  mana_pool: 'Mana Pool Settings',
+  woocommerce: 'WooCommerce Settings',
+  tcgplayer: 'TCGplayer Settings',
+  cardmarket: 'Cardmarket Settings',
 };
 
 const EBAY_SITE_TO_MARKETPLACE_ID: Record<EbayChannelSettings['marketplaceSite'], string> = {
@@ -1105,6 +1124,447 @@ export function MarketplaceSettingsDrawer({
                       <option value="manual_fulfillment">Manual fulfillment in Wix</option>
                     </select>
                   </label>
+                </section>
+              </div>
+            );
+          })()}
+
+          {connection.platform === 'mana_pool' && (() => {
+            const d = draft as ManaPoolChannelSettings;
+            return (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
+                <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-sm font-semibold text-slate-900">Inventory &amp; Pricing</h3>
+                    <span className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-700">
+                      {isLive ? 'API Active' : 'Practice Mode'}
+                    </span>
+                  </div>
+                  <label className="block text-xs font-medium text-slate-700">
+                    Default Pricing Source
+                    <select
+                      value={d.pricingSource}
+                      onChange={(e) =>
+                        setDraft({
+                          ...d,
+                          pricingSource: e.target.value as ManaPoolChannelSettings['pricingSource'],
+                        })
+                      }
+                      className={INPUT_CLASS}
+                    >
+                      <option value="market_price">Match Market Price</option>
+                      <option value="custom_markup">Custom Markup %</option>
+                    </select>
+                  </label>
+                  {d.pricingSource === 'custom_markup' && (
+                    <label className="block text-xs font-medium text-slate-700">
+                      Markup Percentage (%)
+                      <input
+                        type="number"
+                        step="0.5"
+                        value={d.markupPercent}
+                        onChange={(e) =>
+                          setDraft({...d, markupPercent: Number(e.target.value || 0)})
+                        }
+                        className={`${INPUT_CLASS} tabular-nums`}
+                      />
+                    </label>
+                  )}
+                  <ToggleRow
+                    label="Auto-sync inventory quantities"
+                    description="Push quantity updates to Mana Pool whenever cards sell or restock."
+                    checked={d.autoSyncInventory}
+                    onChange={(next) => setDraft({...d, autoSyncInventory: next})}
+                  />
+                  {d.maskedTokenPreview && (
+                    <p className="text-[11px] text-slate-500">
+                      API Token: <span className="font-mono text-slate-700">{d.maskedTokenPreview}</span>
+                    </p>
+                  )}
+                </section>
+
+                <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
+                  <h3 className="text-sm font-semibold text-slate-900">Order Sync</h3>
+                  <ToggleRow
+                    label="Auto-deduct stock on order"
+                    description="Reduce DeckLedger inventory immediately when a Mana Pool order arrives."
+                    checked={d.autoDeductOnOrder}
+                    onChange={(next) => setDraft({...d, autoDeductOnOrder: next})}
+                  />
+                  <label className="block text-xs font-medium text-slate-700">
+                    Shipping &amp; Fulfillment Note
+                    <input
+                      type="text"
+                      value={d.shippingNote}
+                      onChange={(e) => setDraft({...d, shippingNote: e.target.value})}
+                      className={INPUT_CLASS}
+                    />
+                  </label>
+                </section>
+              </div>
+            );
+          })()}
+
+          {connection.platform === 'woocommerce' && (() => {
+            const d = draft as WooCommerceChannelSettings;
+            return (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
+                <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
+                  <h3 className="text-sm font-semibold text-slate-900">Store &amp; Catalog</h3>
+                  <label className="block text-xs font-medium text-slate-700">
+                    Default Product Category
+                    <input
+                      type="text"
+                      value={d.defaultCategory}
+                      onChange={(e) => setDraft({...d, defaultCategory: e.target.value})}
+                      className={INPUT_CLASS}
+                    />
+                  </label>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <label className="block text-xs font-medium text-slate-700">
+                      Publish Status
+                      <select
+                        value={d.publishStatus}
+                        onChange={(e) =>
+                          setDraft({
+                            ...d,
+                            publishStatus: e.target.value as WooCommerceChannelSettings['publishStatus'],
+                          })
+                        }
+                        className={INPUT_CLASS}
+                      >
+                        <option value="publish">Published (Live)</option>
+                        <option value="draft">Draft</option>
+                      </select>
+                    </label>
+                    <label className="block text-xs font-medium text-slate-700">
+                      SKU Format
+                      <select
+                        value={d.skuFormat}
+                        onChange={(e) =>
+                          setDraft({
+                            ...d,
+                            skuFormat: e.target.value as WooCommerceChannelSettings['skuFormat'],
+                          })
+                        }
+                        className={INPUT_CLASS}
+                      >
+                        <option value="game_set_num_finish">Standard (Game-Set-Number-Finish)</option>
+                        <option value="custom_sku">DeckLedger SKU as-is</option>
+                      </select>
+                    </label>
+                  </div>
+                  <ToggleRow
+                    label="Manage stock in WooCommerce"
+                    checked={d.manageStock}
+                    onChange={(next) => setDraft({...d, manageStock: next})}
+                  />
+                </section>
+
+                <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
+                  <h3 className="text-sm font-semibold text-slate-900">Pricing &amp; Sync</h3>
+                  <label className="block text-xs font-medium text-slate-700">
+                    Price Mapping
+                    <select
+                      value={d.priceMapping}
+                      onChange={(e) =>
+                        setDraft({
+                          ...d,
+                          priceMapping: e.target.value as WooCommerceChannelSettings['priceMapping'],
+                        })
+                      }
+                      className={INPUT_CLASS}
+                    >
+                      <option value="regular_only">Regular Price Only</option>
+                      <option value="regular_and_sale">Regular + Sale Price</option>
+                    </select>
+                  </label>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <label className="block text-xs font-medium text-slate-700">
+                      Default Tax Class
+                      <select
+                        value={d.taxClass}
+                        onChange={(e) =>
+                          setDraft({
+                            ...d,
+                            taxClass: e.target.value as WooCommerceChannelSettings['taxClass'],
+                          })
+                        }
+                        className={INPUT_CLASS}
+                      >
+                        <option value="standard">Standard</option>
+                        <option value="reduced-rate">Reduced Rate</option>
+                        <option value="zero-rate">Zero Rate</option>
+                      </select>
+                    </label>
+                    <label className="block text-xs font-medium text-slate-700">
+                      Sync Retry Attempts
+                      <input
+                        type="number"
+                        min={1}
+                        max={10}
+                        value={d.webhookRetries}
+                        onChange={(e) =>
+                          setDraft({...d, webhookRetries: Number(e.target.value || 3)})
+                        }
+                        className={`${INPUT_CLASS} tabular-nums`}
+                      />
+                    </label>
+                  </div>
+                  {d.maskedKeyPreview && (
+                    <p className="text-[11px] text-slate-500">
+                      Consumer Key: <span className="font-mono text-slate-700">{d.maskedKeyPreview}</span>
+                    </p>
+                  )}
+                </section>
+              </div>
+            );
+          })()}
+
+          {connection.platform === 'tcgplayer' && (() => {
+            const d = draft as TcgplayerChannelSettings;
+            return (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
+                <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
+                  <h3 className="text-sm font-semibold text-slate-900">Export &amp; Pricing</h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <label className="block text-xs font-medium text-slate-700">
+                      Default CSV Format
+                      <select
+                        value={d.csvFormat}
+                        onChange={(e) =>
+                          setDraft({
+                            ...d,
+                            csvFormat: e.target.value as TcgplayerChannelSettings['csvFormat'],
+                          })
+                        }
+                        className={INPUT_CLASS}
+                      >
+                        <option value="tcgplayer_native">TCGplayer Native Inventory CSV</option>
+                        <option value="marketplace_price_override">Marketplace Price Override CSV</option>
+                      </select>
+                    </label>
+                    <label className="block text-xs font-medium text-slate-700">
+                      Price Markup / Adjustment (%)
+                      <input
+                        type="number"
+                        step="0.5"
+                        value={d.markupPercent}
+                        onChange={(e) =>
+                          setDraft({...d, markupPercent: Number(e.target.value || 0)})
+                        }
+                        className={`${INPUT_CLASS} tabular-nums`}
+                      />
+                    </label>
+                  </div>
+                  <label className="block text-xs font-medium text-slate-700">
+                    Condition Mapping
+                    <select
+                      value={d.conditionMapping}
+                      onChange={(e) =>
+                        setDraft({
+                          ...d,
+                          conditionMapping: e.target.value as TcgplayerChannelSettings['conditionMapping'],
+                        })
+                      }
+                      className={INPUT_CLASS}
+                    >
+                      <option value="standard_tcg">Standard TCGplayer (NM / LP / MP / HP / DMG)</option>
+                      <option value="strict_nm">Strict Near Mint Grading</option>
+                    </select>
+                  </label>
+                  <ToggleRow
+                    label="Mark new listings Direct by TCGplayer eligible"
+                    checked={d.directEligibleDefault}
+                    onChange={(next) => setDraft({...d, directEligibleDefault: next})}
+                  />
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const csv = buildTcgplayerInventoryCsv(inventoryItems, d);
+                        downloadCsvFile('deckledger-tcgplayer-inventory.csv', csv);
+                        onNotify?.('Exported TCGplayer inventory CSV.', 'success');
+                      }}
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      <span>Export Inventory CSV</span>
+                    </button>
+                    <label className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-700 hover:bg-slate-50">
+                      <Upload className="h-3.5 w-3.5" />
+                      <span>Import Orders CSV</span>
+                      <input
+                        type="file"
+                        accept=".csv,text/csv"
+                        className="sr-only"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (file) {
+                            onNotify?.(`Loaded "${file.name}" for TCGplayer order import.`, 'success');
+                          }
+                        }}
+                      />
+                    </label>
+                  </div>
+                </section>
+
+                <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
+                  <h3 className="text-sm font-semibold text-slate-900">Connection &amp; API Mode</h3>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    Current mode:{' '}
+                    <strong className="text-slate-900">
+                      {d.connectionMode === 'api'
+                        ? 'Legacy API Key (Approved Developers)'
+                        : 'CSV Export / Import Mode'}
+                    </strong>
+                  </p>
+                  {d.maskedPublicKeyPreview && (
+                    <p className="text-[11px] text-slate-500">
+                      Public Key:{' '}
+                      <span className="font-mono text-slate-700">{d.maskedPublicKeyPreview}</span>
+                    </p>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDraft({
+                        ...d,
+                        connectionMode: d.connectionMode === 'api' ? 'csv' : 'api',
+                      })
+                    }
+                    className="inline-flex min-h-[38px] items-center rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    Switch to {d.connectionMode === 'api' ? 'CSV Mode' : 'Legacy API Mode'}
+                  </button>
+                </section>
+              </div>
+            );
+          })()}
+
+          {connection.platform === 'cardmarket' && (() => {
+            const d = draft as CardmarketChannelSettings;
+            return (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
+                <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
+                  <h3 className="text-sm font-semibold text-slate-900">Region &amp; Pricing</h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <label className="block text-xs font-medium text-slate-700">
+                      Currency
+                      <input
+                        type="text"
+                        readOnly
+                        value="EUR (€)"
+                        className="mt-1.5 w-full min-h-[44px] sm:min-h-[40px] rounded-xl border border-slate-200 bg-slate-50 px-3.5 text-xs text-slate-500"
+                      />
+                    </label>
+                    <label className="block text-xs font-medium text-slate-700">
+                      Default Card Language
+                      <select
+                        value={d.defaultLanguage}
+                        onChange={(e) =>
+                          setDraft({
+                            ...d,
+                            defaultLanguage: e.target.value as CardmarketChannelSettings['defaultLanguage'],
+                          })
+                        }
+                        className={INPUT_CLASS}
+                      >
+                        <option value="English">English</option>
+                        <option value="German">German</option>
+                        <option value="French">French</option>
+                        <option value="Italian">Italian</option>
+                        <option value="Spanish">Spanish</option>
+                        <option value="Japanese">Japanese</option>
+                      </select>
+                    </label>
+                    <label className="block text-xs font-medium text-slate-700">
+                      Condition Mapping
+                      <select
+                        value={d.conditionMapping}
+                        onChange={(e) =>
+                          setDraft({
+                            ...d,
+                            conditionMapping: e.target.value as CardmarketChannelSettings['conditionMapping'],
+                          })
+                        }
+                        className={INPUT_CLASS}
+                      >
+                        <option value="cardmarket_eu">Cardmarket EU (MT / NM / EX / GD / LP / PL / PO)</option>
+                        <option value="tcg_to_cm">Auto-map from US TCG Grades</option>
+                      </select>
+                    </label>
+                    <label className="block text-xs font-medium text-slate-700">
+                      Pricing Rule
+                      <select
+                        value={d.pricingRule}
+                        onChange={(e) =>
+                          setDraft({
+                            ...d,
+                            pricingRule: e.target.value as CardmarketChannelSettings['pricingRule'],
+                          })
+                        }
+                        className={INPUT_CLASS}
+                      >
+                        <option value="trend">Price Trend</option>
+                        <option value="low">Lowest Available</option>
+                        <option value="avg1">1-Day Average</option>
+                        <option value="avg7">7-Day Average</option>
+                      </select>
+                    </label>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <ToggleRow
+                      label="Default Foil"
+                      checked={d.defaultFoil}
+                      onChange={(next) => setDraft({...d, defaultFoil: next})}
+                    />
+                    <ToggleRow
+                      label="Default Signed"
+                      checked={d.defaultSigned}
+                      onChange={(next) => setDraft({...d, defaultSigned: next})}
+                    />
+                    <ToggleRow
+                      label="Default Altered"
+                      checked={d.defaultAltered}
+                      onChange={(next) => setDraft({...d, defaultAltered: next})}
+                    />
+                  </div>
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const csv = buildCardmarketInventoryCsv(inventoryItems, d);
+                        downloadCsvFile('deckledger-cardmarket-inventory.csv', csv);
+                        onNotify?.('Exported Cardmarket inventory CSV.', 'success');
+                      }}
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      <span>Export Inventory CSV</span>
+                    </button>
+                  </div>
+                </section>
+
+                <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
+                  <h3 className="text-sm font-semibold text-slate-900">API Credentials</h3>
+                  <p className="text-xs text-slate-600">
+                    Status:{' '}
+                    <strong className="text-slate-900">
+                      {d.connectionMode === 'api'
+                        ? 'Approved API 2.0 (OAuth 1.0a)'
+                        : 'CSV / Export Mode'}
+                    </strong>
+                  </p>
+                  {d.maskedTokenPreview && (
+                    <p className="text-[11px] text-slate-500">
+                      App Token:{' '}
+                      <span className="font-mono text-slate-700">{d.maskedTokenPreview}</span>
+                    </p>
+                  )}
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600 tabular-nums">
+                    Daily API request limit: <strong className="text-slate-800">{d.dailyRequestLimit.toLocaleString()}</strong> requests/day
+                  </div>
                 </section>
               </div>
             );

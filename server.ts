@@ -10,6 +10,7 @@ import billingWebhookHandler from './server-api/billing/webhook';
 import cronSyncTcgcsvHandler from './server-api/cron/sync-tcgcsv';
 import currencyRatesHandler from './server-api/currency/rates';
 import healthHandler from './server-api/health';
+import marketplaceConnectCredentialsHandler from './server-api/marketplaces/connect-credentials';
 import marketplaceEbayPoliciesHandler from './server-api/marketplaces/ebay/policies';
 import marketplaceOAuthCallbackHandler from './server-api/marketplaces/oauth/callback';
 import marketplaceOAuthConnectHandler from './server-api/marketplaces/oauth/connect';
@@ -111,6 +112,9 @@ async function startServer() {
   });
   app.post('/api/marketplaces/ebay/policies', (req, res) => {
     void marketplaceEbayPoliciesHandler(req, res);
+  });
+  app.post('/api/marketplaces/connect-credentials', (req, res) => {
+    void marketplaceConnectCredentialsHandler(req, res);
   });
   app.post('/api/marketplaces/sync-worker', (req, res) => {
     void marketplaceSyncWorkerHandler(req, res);

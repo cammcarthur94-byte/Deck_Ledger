@@ -350,6 +350,22 @@ const CHANNEL_BADGE_INFO: Record<
     label: 'Wix',
     className: 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100',
   },
+  mana_pool: {
+    label: 'Mana Pool',
+    className: 'bg-teal-50 text-teal-800 border-teal-200 hover:bg-teal-100',
+  },
+  woocommerce: {
+    label: 'WooCommerce',
+    className: 'bg-purple-50 text-purple-800 border-purple-200 hover:bg-purple-100',
+  },
+  tcgplayer: {
+    label: 'TCGplayer',
+    className: 'bg-sky-50 text-sky-800 border-sky-200 hover:bg-sky-100',
+  },
+  cardmarket: {
+    label: 'Cardmarket',
+    className: 'bg-indigo-50 text-indigo-800 border-indigo-200 hover:bg-indigo-100',
+  },
   manual: {
     label: 'Direct',
     className: 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200/70',

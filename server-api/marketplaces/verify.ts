@@ -9,7 +9,16 @@ import {
 } from '../../src/lib/marketplaces/serverClient';
 import type {MarketplaceConnectionHealth, MarketplacePlatform} from '../../src/types/domain';
 
-const ALL_PLATFORMS: MarketplacePlatform[] = ['ebay', 'shopify', 'wix', 'square'];
+const ALL_PLATFORMS: MarketplacePlatform[] = [
+  'ebay',
+  'shopify',
+  'wix',
+  'square',
+  'mana_pool',
+  'woocommerce',
+  'tcgplayer',
+  'cardmarket',
+];
 
 export default async function handler(req: Request, res: Response) {
   if (req.method !== 'POST') {

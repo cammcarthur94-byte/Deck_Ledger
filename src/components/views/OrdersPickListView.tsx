@@ -38,6 +38,10 @@ const CHANNEL_LABELS: Record<OrderPlatform, string> = {
   shopify: 'Shopify',
   wix: 'Wix',
   square: 'Square',
+  mana_pool: 'Mana Pool',
+  woocommerce: 'WooCommerce',
+  tcgplayer: 'TCGplayer',
+  cardmarket: 'Cardmarket',
   manual: 'In-Store POS',
 };
 

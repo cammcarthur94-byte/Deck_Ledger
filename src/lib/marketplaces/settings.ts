@@ -54,11 +54,57 @@ export interface WixChannelSettings extends ChannelListingLimitSettings {
   fulfillmentStatusMapping: 'auto_fulfilled_on_ship' | 'manual_fulfillment';
 }
 
+export interface ManaPoolChannelSettings extends ChannelListingLimitSettings {
+  pricingSource: 'market_price' | 'custom_markup';
+  markupPercent: number;
+  autoSyncInventory: boolean;
+  autoDeductOnOrder: boolean;
+  shippingNote: string;
+  maskedTokenPreview?: string;
+}
+
+export interface WooCommerceChannelSettings extends ChannelListingLimitSettings {
+  defaultCategory: string;
+  publishStatus: 'publish' | 'draft';
+  manageStock: boolean;
+  skuFormat: 'game_set_num_finish' | 'custom_sku';
+  priceMapping: 'regular_only' | 'regular_and_sale';
+  taxClass: 'standard' | 'reduced-rate' | 'zero-rate';
+  webhookRetries: number;
+  maskedKeyPreview?: string;
+}
+
+export interface TcgplayerChannelSettings extends ChannelListingLimitSettings {
+  connectionMode: 'csv' | 'api';
+  csvFormat: 'tcgplayer_native' | 'marketplace_price_override';
+  markupPercent: number;
+  directEligibleDefault: boolean;
+  conditionMapping: 'standard_tcg' | 'strict_nm';
+  maskedPublicKeyPreview?: string;
+}
+
+export interface CardmarketChannelSettings extends ChannelListingLimitSettings {
+  connectionMode: 'csv' | 'api';
+  currency: 'EUR';
+  defaultLanguage: 'English' | 'German' | 'French' | 'Italian' | 'Spanish' | 'Japanese';
+  conditionMapping: 'cardmarket_eu' | 'tcg_to_cm';
+  defaultFoil: boolean;
+  defaultSigned: boolean;
+  defaultAltered: boolean;
+  pricingRule: 'trend' | 'low' | 'avg1' | 'avg7';
+  dailyRequestLimit: number;
+  maskedTokenPreview?: string;
+}
+
 export type MarketplaceChannelSettings =
   | EbayChannelSettings
   | ShopifyChannelSettings
   | SquareChannelSettings
-  | WixChannelSettings;
+  | WixChannelSettings
+  | ManaPoolChannelSettings
+  | WooCommerceChannelSettings
+  | TcgplayerChannelSettings
+  | CardmarketChannelSettings;
 
 export interface EbayPolicyOption {
   id: string;
@@ -136,6 +182,56 @@ export function getDefaultMarketplaceSettings(
         listingLimitEnabled: false,
         listingLimitPeriod: 'monthly',
         listingLimitCount: 250,
+      };
+    case 'mana_pool':
+      return {
+        pricingSource: 'market_price',
+        markupPercent: 0,
+        autoSyncInventory: true,
+        autoDeductOnOrder: true,
+        shippingNote: 'Ships within 1 business day in a top-loader.',
+        listingLimitEnabled: false,
+        listingLimitPeriod: 'monthly',
+        listingLimitCount: 500,
+      };
+    case 'woocommerce':
+      return {
+        defaultCategory: 'Trading Card Singles',
+        publishStatus: 'publish',
+        manageStock: true,
+        skuFormat: 'game_set_num_finish',
+        priceMapping: 'regular_only',
+        taxClass: 'standard',
+        webhookRetries: 3,
+        listingLimitEnabled: false,
+        listingLimitPeriod: 'monthly',
+        listingLimitCount: 500,
+      };
+    case 'tcgplayer':
+      return {
+        connectionMode: 'csv',
+        csvFormat: 'tcgplayer_native',
+        markupPercent: 0,
+        directEligibleDefault: false,
+        conditionMapping: 'standard_tcg',
+        listingLimitEnabled: false,
+        listingLimitPeriod: 'monthly',
+        listingLimitCount: 500,
+      };
+    case 'cardmarket':
+      return {
+        connectionMode: 'csv',
+        currency: 'EUR',
+        defaultLanguage: 'English',
+        conditionMapping: 'cardmarket_eu',
+        defaultFoil: false,
+        defaultSigned: false,
+        defaultAltered: false,
+        pricingRule: 'trend',
+        dailyRequestLimit: 5000,
+        listingLimitEnabled: false,
+        listingLimitPeriod: 'monthly',
+        listingLimitCount: 500,
       };
   }
 }

@@ -19,6 +19,7 @@ export function computeNextSyncRetry(
   maxAttempts = 5,
   errorMessage: string,
   now: Date = new Date(),
+  retryAfterSeconds?: number,
 ): SyncRetryTransition {
   const nextAttempts = currentAttempts + 1;
   if (nextAttempts >= maxAttempts) {
@@ -29,13 +30,21 @@ export function computeNextSyncRetry(
       lastError: errorMessage,
     };
   }
-  const delayMinutes = BACKOFF_MINUTES[Math.min(nextAttempts - 1, BACKOFF_MINUTES.length - 1)];
-  const nextTime = new Date(now.getTime() + delayMinutes * 60 * 1000);
+  const defaultDelayMinutes = BACKOFF_MINUTES[Math.min(nextAttempts - 1, BACKOFF_MINUTES.length - 1)];
+  const delayMs =
+    typeof retryAfterSeconds === 'number' && Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0
+      ? Math.ceil(retryAfterSeconds) * 1000
+      : defaultDelayMinutes * 60 * 1000;
+  const delayLabel =
+    typeof retryAfterSeconds === 'number' && Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0
+      ? `${Math.ceil(retryAfterSeconds)}s`
+      : `${defaultDelayMinutes}m`;
+  const nextTime = new Date(now.getTime() + delayMs);
   return {
     status: 'retrying',
     attempts: nextAttempts,
     nextAttemptAt: nextTime.toISOString(),
-    lastError: `${errorMessage} (retry #${nextAttempts} in ${delayMinutes}m)`,
+    lastError: `${errorMessage} (retry #${nextAttempts} in ${delayLabel})`,
   };
 }
 
@@ -94,7 +103,17 @@ export async function processSyncQueueItem(
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Marketplace sync failed';
-    const transition = computeNextSyncRetry(job.attempts, job.max_attempts || 5, msg, now);
+    const retryAfterSeconds =
+      err && typeof err === 'object' && 'retryAfterSeconds' in err
+        ? Number((err as {retryAfterSeconds?: unknown}).retryAfterSeconds)
+        : undefined;
+    const transition = computeNextSyncRetry(
+      job.attempts,
+      job.max_attempts || 5,
+      msg,
+      now,
+      Number.isFinite(retryAfterSeconds) ? retryAfterSeconds : undefined,
+    );
     return {
       ...job,
       status: transition.status,

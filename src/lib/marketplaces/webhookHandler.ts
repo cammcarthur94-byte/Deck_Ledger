@@ -39,6 +39,10 @@ const HEADER_NAME_BY_PLATFORM: Record<MarketplacePlatform, string[]> = {
   square: ['x-square-hmacsha256-signature', 'x-deckledger-signature'],
   wix: ['x-wix-signature', 'x-deckledger-signature'],
   ebay: ['x-ebay-signature', 'x-deckledger-signature'],
+  mana_pool: ['x-manapool-signature', 'x-deckledger-signature'],
+  woocommerce: ['x-wc-webhook-signature', 'x-deckledger-signature'],
+  tcgplayer: ['x-tcgplayer-signature', 'x-deckledger-signature'],
+  cardmarket: ['x-cardmarket-signature', 'x-deckledger-signature'],
 };
 
 const ENV_WEBHOOK_SECRET_BY_PLATFORM: Record<MarketplacePlatform, string> = {
@@ -46,6 +50,10 @@ const ENV_WEBHOOK_SECRET_BY_PLATFORM: Record<MarketplacePlatform, string> = {
   square: 'SQUARE_WEBHOOK_SIGNATURE_KEY',
   wix: 'WIX_WEBHOOK_SECRET',
   ebay: 'EBAY_WEBHOOK_SECRET',
+  mana_pool: 'MANAPOOL_WEBHOOK_SECRET',
+  woocommerce: 'WOOCOMMERCE_WEBHOOK_SECRET',
+  tcgplayer: 'TCGPLAYER_WEBHOOK_SECRET',
+  cardmarket: 'CARDMARKET_WEBHOOK_SECRET',
 };
 
 function getHeader(req: Request, keys: string[]): string | undefined {

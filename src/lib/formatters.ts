@@ -21,6 +21,10 @@ export const DEFAULT_PLATFORM_FEES: Record<MarketplacePlatform, {percentFee: num
   shopify: {percentFee: 2.9, fixedFee: 0.3},
   wix: {percentFee: 2.9, fixedFee: 0.3},
   square: {percentFee: 2.9, fixedFee: 0.3},
+  mana_pool: {percentFee: 8.5, fixedFee: 0.3},
+  woocommerce: {percentFee: 2.9, fixedFee: 0.3},
+  tcgplayer: {percentFee: 10.25, fixedFee: 0.3},
+  cardmarket: {percentFee: 5.0, fixedFee: 0.0},
 };
 
 export function calculatePlatformFees(

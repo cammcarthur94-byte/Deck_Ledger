@@ -5,6 +5,10 @@ export const DEFAULT_MAX_TITLE_LENGTH: Record<MarketplacePlatform, number> = {
   shopify: 255,
   wix: 100,
   square: 100,
+  mana_pool: 160,
+  woocommerce: 255,
+  tcgplayer: 160,
+  cardmarket: 160,
 };
 
 export const DEFAULT_CONDITION_MAPPING: Record<string, string> = {
@@ -106,6 +110,95 @@ export function buildDefaultTemplateForPlatform(
     };
   }
 
+  if (platform === 'mana_pool') {
+    return {
+      id: crypto.randomUUID(),
+      org_id: orgId,
+      platform: 'mana_pool',
+      name: 'Mana Pool TCG Standard',
+      is_default: true,
+      title_template: '{{card_name}} ({{set_name}} #{{collector_number}})',
+      description_template: '{{condition_mapped}} {{finish}} · {{language}} · Slot {{location_code}}',
+      tags_template: '{{game}}, {{set_name}}',
+      category_config: {default_category: 'MTG Singles'},
+      condition_mapping: baseConditionMapping,
+      shipping_config: {handling_note: 'Ships within 1 business day in a top-loader.'},
+      platform_attributes: {finish: '{{finish}}', language: '{{language}}'},
+      payload_template: {},
+      max_title_length: 160,
+      created_at: now,
+      updated_at: now,
+      ...overrides,
+    };
+  }
+
+  if (platform === 'woocommerce') {
+    return {
+      id: crypto.randomUUID(),
+      org_id: orgId,
+      platform: 'woocommerce',
+      name: 'WooCommerce Storefront Single',
+      is_default: true,
+      title_template: '{{card_name}} — {{set_name}} ({{condition_mapped}})',
+      description_template:
+        '<p><strong>{{card_name}}</strong> ({{set_name}} #{{collector_number}}). Condition: {{condition_mapped}}. Finish: {{finish}}.</p>',
+      tags_template: '{{game}}, {{set_name}}, {{finish}}',
+      category_config: {default_category: 'Trading Card Singles'},
+      condition_mapping: baseConditionMapping,
+      shipping_config: {handling_note: 'Tracked or sleeved mailer shipping.'},
+      platform_attributes: {manage_stock: true},
+      payload_template: {},
+      max_title_length: 255,
+      created_at: now,
+      updated_at: now,
+      ...overrides,
+    };
+  }
+
+  if (platform === 'tcgplayer') {
+    return {
+      id: crypto.randomUUID(),
+      org_id: orgId,
+      platform: 'tcgplayer',
+      name: 'TCGplayer Inventory Standard',
+      is_default: true,
+      title_template: '{{card_name}} [{{set_name}}] #{{collector_number}} ({{condition_mapped}})',
+      description_template: '{{condition_mapped}} {{finish}} · {{language}} · SKU {{sku}}',
+      tags_template: '{{game}}, {{set_name}}',
+      category_config: {default_category: 'Trading Card Singles'},
+      condition_mapping: baseConditionMapping,
+      shipping_config: {handling_note: 'TCGplayer standard sleeved mailer.'},
+      platform_attributes: {finish: '{{finish}}'},
+      payload_template: {},
+      max_title_length: 160,
+      created_at: now,
+      updated_at: now,
+      ...overrides,
+    };
+  }
+
+  if (platform === 'cardmarket') {
+    return {
+      id: crypto.randomUUID(),
+      org_id: orgId,
+      platform: 'cardmarket',
+      name: 'Cardmarket EU Standard',
+      is_default: true,
+      title_template: '{{card_name}} ({{set_name}} #{{collector_number}})',
+      description_template: '{{condition_mapped}} · {{language}} · {{finish}} · Slot {{location_code}}',
+      tags_template: '{{game}}, {{set_name}}',
+      category_config: {default_category: 'Singles'},
+      condition_mapping: {...baseConditionMapping, LP: 'EX', MP: 'GD', HP: 'LP', DMG: 'PO'},
+      shipping_config: {handling_note: 'Ships protected in sleeve and toploader.'},
+      platform_attributes: {currency: 'EUR'},
+      payload_template: {},
+      max_title_length: 160,
+      created_at: now,
+      updated_at: now,
+      ...overrides,
+    };
+  }
+
   return {
     id: crypto.randomUUID(),
     org_id: orgId,
@@ -135,7 +228,14 @@ export function buildDefaultTemplateForPlatform(
 }
 
 export function buildAllDefaultTemplates(orgId: string): ListingTemplate[] {
-  return (['ebay', 'shopify', 'wix', 'square'] as const).map((platform) =>
-    buildDefaultTemplateForPlatform(orgId, platform),
-  );
+  return ([
+    'ebay',
+    'shopify',
+    'wix',
+    'square',
+    'mana_pool',
+    'woocommerce',
+    'tcgplayer',
+    'cardmarket',
+  ] as const).map((platform) => buildDefaultTemplateForPlatform(orgId, platform));
 }

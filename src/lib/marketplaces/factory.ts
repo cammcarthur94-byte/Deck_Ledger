@@ -1,9 +1,13 @@
 import {
+  CardmarketAdapter,
   EbayAdapter,
+  ManaPoolAdapter,
   ShopifyAdapter,
   SimulatedAdapter,
   SquareAdapter,
+  TcgplayerAdapter,
   WixAdapter,
+  WooCommerceAdapter,
 } from '@/src/lib/marketplaces/adapters';
 import {decryptSecret} from '@/src/lib/marketplaces/crypto';
 import type {MarketplaceAdapter} from '@/src/lib/marketplaces/types';
@@ -35,6 +39,10 @@ const REQUIRED_ENV_BY_PLATFORM: Record<MarketplacePlatform, string[]> = {
   ebay: [],
   square: [],
   wix: [],
+  mana_pool: [],
+  woocommerce: [],
+  tcgplayer: [],
+  cardmarket: [],
 };
 
 export function resolveMarketplaceAdapter(
@@ -114,6 +122,14 @@ export function resolveMarketplaceAdapter(
     adapter = new SquareAdapter(creds);
   } else if (platform === 'wix') {
     adapter = new WixAdapter(creds);
+  } else if (platform === 'mana_pool') {
+    adapter = new ManaPoolAdapter(creds);
+  } else if (platform === 'woocommerce') {
+    adapter = new WooCommerceAdapter(creds);
+  } else if (platform === 'tcgplayer') {
+    adapter = new TcgplayerAdapter(creds);
+  } else if (platform === 'cardmarket') {
+    adapter = new CardmarketAdapter(creds);
   } else {
     adapter = new EbayAdapter(creds);
   }

@@ -20,7 +20,16 @@ import type {
 } from '@/src/types/domain';
 
 const DEMO_STORAGE_KEY = 'deckledger_demo_workspace_v1';
-const ALL_PLATFORMS: MarketplacePlatform[] = ['ebay', 'shopify', 'wix', 'square'];
+const ALL_PLATFORMS: MarketplacePlatform[] = [
+  'ebay',
+  'shopify',
+  'wix',
+  'square',
+  'mana_pool',
+  'woocommerce',
+  'tcgplayer',
+  'cardmarket',
+];
 
 function readDemoStore(): TenantWorkspace {
   if (typeof window !== 'undefined' && window.localStorage) {

@@ -11,6 +11,10 @@ const MONOGRAM_LABELS: Record<string, string> = {
   shopify: 'S',
   square: 'SQ',
   wix: 'W',
+  mana_pool: 'MP',
+  woocommerce: 'WOO',
+  tcgplayer: 'TCG',
+  cardmarket: 'CM',
 };
 
 export function MarketplaceLogo({
@@ -81,6 +85,54 @@ export function MarketplaceLogo({
           d="M1.2 7.5h2.2l1.6 6.2 1.7-5.8c.2-.6.6-.9 1.2-.9s1 .3 1.2.9l1.7 5.8 1.6-6.2h2.2L12.1 16c-.2.6-.7 1-1.3 1s-1.1-.4-1.3-1L8 10.7 6.5 16c-.2.6-.7 1-1.3 1s-1.1-.4-1.3-1L1.2 7.5zm14.5 0h2.1v9h-2.1v-9zm3.2 0h2.4l1.4 2.5L24 7.5h2.3l-2.4 4.3L26.5 16.5h-2.4l-1.5-2.7-1.5 2.7h-2.3l2.6-4.7L18.9 7.5z"
           transform="scale(0.88) translate(0.8, 1.4)"
         />
+      </svg>
+    );
+  } else if (key === 'mana_pool') {
+    svg = (
+      <svg viewBox="0 0 24 24" className="h-full w-full" aria-hidden="true">
+        <path
+          fill="#0D9488"
+          d="M12 2.2c-.35 0-.68.18-.88.47C8.4 6.62 5 10.62 5 14.5 5 18.64 8.13 21.8 12 21.8s7-3.16 7-7.3c0-3.88-3.4-7.88-6.12-11.83-.2-.29-.53-.47-.88-.47z"
+        />
+        <path
+          fill="#99F6E4"
+          d="M9.6 14.6c0 1.65 1.12 3 2.5 3 .42 0 .75.34.75.75s-.33.75-.75.75c-2.21 0-4-2.02-4-4.5 0-1.08.42-2.23 1.05-3.25.22-.35.68-.46 1.03-.24.35.22.46.68.24 1.03-.52.84-.82 1.71-.82 2.46z"
+        />
+      </svg>
+    );
+  } else if (key === 'woocommerce') {
+    svg = (
+      <svg viewBox="0 0 24 24" className="h-full w-full" aria-hidden="true">
+        <path
+          fill="#7F54B3"
+          d="M3.2 4.5h17.6A2.2 2.2 0 0 1 23 6.7v9.1a2.2 2.2 0 0 1-2.2 2.2h-5.6l-3.2 3.2-1.4-3.2H3.2A2.2 2.2 0 0 1 1 15.8V6.7a2.2 2.2 0 0 1 2.2-2.2z"
+        />
+        <path
+          fill="#FFFFFF"
+          d="M5.1 8.4h1.5l.8 4.4 1.2-3.4h1.3l1.2 3.4.8-4.4h1.5l-1.4 6.5h-1.4l-1.3-3.6-1.3 3.6H6.5L5.1 8.4zm10.4 1.3a2.4 2.4 0 1 1 0 4.8 2.4 2.4 0 0 1 0-4.8zm0 1.4a1 1 0 1 0 0 2 1 1 0 0 0 0-2zm4.1-1.4a2.4 2.4 0 1 1 0 4.8 2.4 2.4 0 0 1 0-4.8zm0 1.4a1 1 0 1 0 0 2 1 1 0 0 0 0-2z"
+        />
+      </svg>
+    );
+  } else if (key === 'tcgplayer') {
+    svg = (
+      <svg viewBox="0 0 24 24" className="h-full w-full" aria-hidden="true">
+        <rect x="2.5" y="3.5" width="13.5" height="17" rx="2.2" fill="#0052CC" />
+        <rect x="8" y="3.5" width="13.5" height="17" rx="2.2" fill="#0EA5E9" opacity="0.92" />
+        <path
+          fill="#FFFFFF"
+          d="M11.6 8.2h6.3v1.8h-2.2v5.8h-1.9V10h-2.2V8.2z"
+        />
+      </svg>
+    );
+  } else if (key === 'cardmarket') {
+    svg = (
+      <svg viewBox="0 0 24 24" className="h-full w-full" aria-hidden="true">
+        <path
+          fill="#1D4ED8"
+          d="M12 2.2L4.2 5.4v6.1c0 5.1 3.3 9.7 7.8 11.1 4.5-1.4 7.8-6 7.8-11.1V5.4L12 2.2z"
+        />
+        <rect x="8.3" y="7.2" width="7.4" height="9.6" rx="1.2" fill="#FFFFFF" />
+        <path fill="#F59E0B" d="M12 9.2l2.2 2.8-2.2 2.8-2.2-2.8L12 9.2z" />
       </svg>
     );
   } else {

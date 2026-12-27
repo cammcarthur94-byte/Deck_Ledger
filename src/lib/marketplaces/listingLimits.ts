@@ -17,6 +17,10 @@ const PLATFORM_LABELS: Record<MarketplacePlatform, string> = {
   shopify: 'Shopify',
   square: 'Square',
   wix: 'Wix',
+  mana_pool: 'Mana Pool',
+  woocommerce: 'WooCommerce',
+  tcgplayer: 'TCGplayer',
+  cardmarket: 'Cardmarket',
 };
 
 /**

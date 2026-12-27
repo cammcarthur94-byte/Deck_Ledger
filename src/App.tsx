@@ -10,6 +10,7 @@ import {
   CreateListingModal,
   type MultiChannelCreatePayload,
 } from '@/src/components/CreateListingModal';
+import type {CredentialConnectPayload} from '@/src/components/marketplaces/MarketplaceConnectModal';
 import {LocationTransferModal} from '@/src/components/growth/LocationTransferModal';
 import {PhotoWatermarkStudioModal} from '@/src/components/growth/PhotoWatermarkStudioModal';
 import {PublicBinderModal, PublicBinderView} from '@/src/components/growth/PublicBinderModal';
@@ -89,7 +90,13 @@ import {
   reopenSessionModel,
 } from '@/src/lib/scanning/sessions';
 import type {SorterScanHardwareResponse} from '@/src/lib/sorter/bridge';
-import {getRuntimeMode, getSupabaseClient, signInWithGoogle} from '@/src/lib/supabaseClient';
+import {
+  getRuntimeMode,
+  getSupabaseAuthHeaders,
+  getSupabaseClient,
+  isSupabaseConfigured,
+  signInWithGoogle,
+} from '@/src/lib/supabaseClient';
 import {
   inventoryItemToTemplateInput,
   renderListingTemplate,
@@ -1690,6 +1697,65 @@ export default function App() {
     await reloadCurrentOrg();
   };
 
+  const handleConnectCredentials = async (payload: CredentialConnectPayload) => {
+    if (!workspace) return;
+    const orgId = workspace.organization.id;
+    const isOfflineDemo = !isSupabaseConfigured || orgId === 'org-lighthouse-demo';
+
+    if (isOfflineDemo) {
+      const now = new Date().toISOString();
+      const existing = workspace.marketplaceConnections.find(
+        (c) => c.platform === payload.platform,
+      );
+      const label =
+        payload.platform === 'mana_pool'
+          ? payload.email || 'Mana Pool Seller'
+          : payload.platform === 'woocommerce'
+            ? (payload.storeUrl || 'WooCommerce Store').replace(/^https?:\/\//i, '')
+            : payload.platform === 'tcgplayer'
+              ? payload.tcgplayerMode === 'api'
+                ? 'TCGplayer Legacy API'
+                : 'TCGplayer CSV Export / Import'
+              : payload.cardmarketMode === 'api'
+                ? 'Cardmarket API 2.0'
+                : 'Cardmarket CSV Export';
+
+      await persistWorkspaceDiff(orgId, {
+        marketplaceConnections: {
+          upserts: [
+            {
+              id: existing?.id ?? crypto.randomUUID(),
+              org_id: orgId,
+              platform: payload.platform,
+              account_label: label,
+              external_store_id: payload.storeUrl || payload.email || 'csv-mode',
+              status: 'connected',
+              mode: 'live',
+              token_expires_at: null,
+              last_synced_at: now,
+              created_at: existing?.created_at ?? now,
+              updated_at: now,
+            },
+          ],
+        },
+      });
+      await reloadCurrentOrg();
+      return;
+    }
+
+    const authHeaders = await getSupabaseAuthHeaders();
+    const res = await fetch('/api/marketplaces/connect-credentials', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', ...authHeaders},
+      body: JSON.stringify({orgId, ...payload}),
+    });
+    const data = (await res.json()) as {error?: string};
+    if (!res.ok) {
+      throw new Error(data.error || 'Could not connect marketplace.');
+    }
+    await reloadCurrentOrg();
+  };
+
   const handleToggleConnection = async (conn: MarketplaceConnectionSafe) => {
     if (!workspace) {
       return;
@@ -2994,6 +3060,7 @@ export default function App() {
                   onSaveConnectionSettings={handleSaveConnectionSettings}
                   onOpenPriceRules={() => setActiveView('price_rules')}
                   onConnectOAuth={handleConnectOAuth}
+                  onConnectCredentials={handleConnectCredentials}
                   onVerifyConnections={handleVerifyConnections}
                   onRetrySyncJob={handleRetrySyncJob}
                   onSaveTemplate={handleSaveTemplate}

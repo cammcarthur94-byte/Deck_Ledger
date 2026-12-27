@@ -61,6 +61,10 @@ const PLATFORM_NAMES: Record<MarketplacePlatform, string> = {
   shopify: 'Shopify',
   wix: 'Wix',
   square: 'Square',
+  mana_pool: 'Mana Pool',
+  woocommerce: 'WooCommerce',
+  tcgplayer: 'TCGplayer',
+  cardmarket: 'Cardmarket',
 };
 
 const STRATEGY_LABELS: Record<RepricingStrategy, string> = {

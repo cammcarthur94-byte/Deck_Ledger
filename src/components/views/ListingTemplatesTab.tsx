@@ -43,9 +43,22 @@ const PLATFORM_LABELS: Record<MarketplacePlatform, string> = {
   shopify: 'Shopify',
   wix: 'Wix',
   square: 'Square',
+  mana_pool: 'Mana Pool',
+  woocommerce: 'WooCommerce',
+  tcgplayer: 'TCGplayer',
+  cardmarket: 'Cardmarket',
 };
 
-const PLATFORMS: MarketplacePlatform[] = ['ebay', 'shopify', 'wix', 'square'];
+const PLATFORMS: MarketplacePlatform[] = [
+  'ebay',
+  'shopify',
+  'wix',
+  'square',
+  'mana_pool',
+  'woocommerce',
+  'tcgplayer',
+  'cardmarket',
+];
 
 export function ListingTemplatesTab({
   orgId,

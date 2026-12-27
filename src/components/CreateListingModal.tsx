@@ -61,9 +61,22 @@ const PLATFORM_NAMES: Record<MarketplacePlatform, string> = {
   shopify: 'Shopify',
   wix: 'Wix',
   square: 'Square',
+  mana_pool: 'Mana Pool',
+  woocommerce: 'WooCommerce',
+  tcgplayer: 'TCGplayer',
+  cardmarket: 'Cardmarket',
 };
 
-const PLATFORMS: MarketplacePlatform[] = ['ebay', 'shopify', 'wix', 'square'];
+const PLATFORMS: MarketplacePlatform[] = [
+  'ebay',
+  'shopify',
+  'wix',
+  'square',
+  'mana_pool',
+  'woocommerce',
+  'tcgplayer',
+  'cardmarket',
+];
 
 export function CreateListingModal({
   open,
@@ -96,12 +109,25 @@ export function CreateListingModal({
   const [selectedPlatforms, setSelectedPlatforms] = useState<MarketplacePlatform[]>([]);
   const [templateByPlatform, setTemplateByPlatform] = useState<
     Record<MarketplacePlatform, string>
-  >({ebay: '', shopify: '', wix: '', square: ''});
+  >({
+    ebay: '',
+    shopify: '',
+    wix: '',
+    square: '',
+    mana_pool: '',
+    woocommerce: '',
+    tcgplayer: '',
+    cardmarket: '',
+  });
   const [priceByPlatform, setPriceByPlatform] = useState<Record<MarketplacePlatform, number>>({
     ebay: 0,
     shopify: 0,
     wix: 0,
     square: 0,
+    mana_pool: 0,
+    woocommerce: 0,
+    tcgplayer: 0,
+    cardmarket: 0,
   });
   const [previewPlatform, setPreviewPlatform] = useState<MarketplacePlatform>('ebay');
   const [pricingMode, setPricingMode] = useState<'manual' | 'rule'>('manual');
@@ -130,6 +156,10 @@ export function CreateListingModal({
       shopify: '',
       wix: '',
       square: '',
+      mana_pool: '',
+      woocommerce: '',
+      tcgplayer: '',
+      cardmarket: '',
     };
     for (const p of PLATFORMS) {
       const def =
@@ -166,6 +196,10 @@ export function CreateListingModal({
       shopify: computeSuggested('shopify'),
       wix: computeSuggested('wix'),
       square: computeSuggested('square'),
+      mana_pool: computeSuggested('mana_pool'),
+      woocommerce: computeSuggested('woocommerce'),
+      tcgplayer: computeSuggested('tcgplayer'),
+      cardmarket: computeSuggested('cardmarket'),
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedItem, ctx.baseCurrency, ctx.fxBufferPct]);
@@ -239,6 +273,10 @@ export function CreateListingModal({
       shopify: previewRulePriceForPlatform(rule, 'shopify') ?? prev.shopify,
       wix: previewRulePriceForPlatform(rule, 'wix') ?? prev.wix,
       square: previewRulePriceForPlatform(rule, 'square') ?? prev.square,
+      mana_pool: previewRulePriceForPlatform(rule, 'mana_pool') ?? prev.mana_pool,
+      woocommerce: previewRulePriceForPlatform(rule, 'woocommerce') ?? prev.woocommerce,
+      tcgplayer: previewRulePriceForPlatform(rule, 'tcgplayer') ?? prev.tcgplayer,
+      cardmarket: previewRulePriceForPlatform(rule, 'cardmarket') ?? prev.cardmarket,
     }));
   };
 
@@ -248,6 +286,10 @@ export function CreateListingModal({
       shopify: null,
       wix: null,
       square: null,
+      mana_pool: null,
+      woocommerce: null,
+      tcgplayer: null,
+      cardmarket: null,
     };
     if (!selectedItem) {
       return out;
@@ -274,6 +316,20 @@ export function CreateListingModal({
       square: winningRuleByPlatform.square
         ? (previewRulePriceForPlatform(winningRuleByPlatform.square, 'square') ?? prev.square)
         : prev.square,
+      mana_pool: winningRuleByPlatform.mana_pool
+        ? (previewRulePriceForPlatform(winningRuleByPlatform.mana_pool, 'mana_pool') ?? prev.mana_pool)
+        : prev.mana_pool,
+      woocommerce: winningRuleByPlatform.woocommerce
+        ? (previewRulePriceForPlatform(winningRuleByPlatform.woocommerce, 'woocommerce') ??
+            prev.woocommerce)
+        : prev.woocommerce,
+      tcgplayer: winningRuleByPlatform.tcgplayer
+        ? (previewRulePriceForPlatform(winningRuleByPlatform.tcgplayer, 'tcgplayer') ?? prev.tcgplayer)
+        : prev.tcgplayer,
+      cardmarket: winningRuleByPlatform.cardmarket
+        ? (previewRulePriceForPlatform(winningRuleByPlatform.cardmarket, 'cardmarket') ??
+            prev.cardmarket)
+        : prev.cardmarket,
     }));
   };
 
