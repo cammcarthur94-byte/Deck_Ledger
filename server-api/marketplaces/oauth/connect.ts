@@ -143,6 +143,8 @@ export default async function handler(req: Request, res: Response) {
   } else if (platform === 'square' && process.env.SQUARE_APPLICATION_ID) {
     authorizeUrl = `https://connect.squareup.com/oauth2/authorize?client_id=${encodeURIComponent(
       process.env.SQUARE_APPLICATION_ID,
+    )}&redirect_uri=${encodeURIComponent(
+      redirectUri,
     )}&scope=ITEMS_READ+ITEMS_WRITE+INVENTORY_READ+INVENTORY_WRITE+ORDERS_READ&state=${encodeURIComponent(
       state,
     )}`;

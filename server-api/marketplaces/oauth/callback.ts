@@ -48,6 +48,7 @@ export default async function handler(req: Request, res: Response) {
   const state = String(req.query.state ?? '');
   const code = String(req.query.code ?? '');
   const instanceId = String(req.query.instanceId ?? '');
+  const providerError = String(req.query.error_description ?? req.query.error ?? '');
   const store = getOAuthStateStore();
   const entry = state ? (verifySignedOAuthState(state) ?? store.get(state)) : undefined;
   const cookies = parseCookies(req.headers.cookie);
@@ -57,6 +58,18 @@ export default async function handler(req: Request, res: Response) {
     'Set-Cookie',
     'dl_oauth_nonce=; Path=/; HttpOnly; Secure; SameSite=None; Max-Age=0',
   );
+
+  if (providerError) {
+    res.status(400).send(
+      renderPopupHtml({
+        type: 'OAUTH_AUTH_ERROR',
+        platform: entry?.platform ?? 'unknown',
+        mode: 'simulated',
+        message: `Provider returned OAuth error: ${providerError}`,
+      }),
+    );
+    return;
+  }
 
   const cookieNonceValid = !cookies.dl_oauth_nonce || cookies.dl_oauth_nonce === entry?.nonce;
   if (!entry || entry.expiresAt <= Date.now() || !cookieNonceValid) {
@@ -74,6 +87,9 @@ export default async function handler(req: Request, res: Response) {
   store.delete(state);
   const supabase = getServiceSupabase();
   let storedLive = false;
+  let oauthError: string | null = null;
+  const baseAppUrl = (process.env.APP_URL || process.env.VITE_APP_URL || 'https://deckledger.vercel.app').replace(/\/+$/, '');
+  const redirectUri = `${baseAppUrl}/api/marketplaces/oauth/callback`;
 
   if (supabase && (code || instanceId) && code !== 'stub_sandbox_code' && process.env.MARKETPLACE_ENCRYPTION_KEY) {
     if (entry.platform === 'shopify' && entry.shopDomain && process.env.SHOPIFY_CLIENT_ID && process.env.SHOPIFY_CLIENT_SECRET) {
@@ -90,7 +106,7 @@ export default async function handler(req: Request, res: Response) {
       if (tokenRes.ok) {
         const tokenJson = (await tokenRes.json()) as {access_token?: string};
         if (tokenJson.access_token) {
-          await supabase.from('marketplace_connections').upsert(
+          const {error: upsertErr} = await supabase.from('marketplace_connections').upsert(
             {
               org_id: entry.orgId,
               platform: 'shopify',
@@ -103,8 +119,13 @@ export default async function handler(req: Request, res: Response) {
             },
             {onConflict: 'org_id,platform'},
           );
-          storedLive = true;
+          if (upsertErr) oauthError = `Supabase save failed: ${upsertErr.message}`;
+          else storedLive = true;
+        } else {
+          oauthError = 'Shopify token response missing access_token.';
         }
+      } else {
+        oauthError = `Shopify token exchange failed (${tokenRes.status}): ${(await tokenRes.text()).slice(0, 220)}`;
       }
     } else if (entry.platform === 'ebay' && process.env.EBAY_CLIENT_ID && process.env.EBAY_CLIENT_SECRET) {
       const basicAuth = Buffer.from(
@@ -134,7 +155,7 @@ export default async function handler(req: Request, res: Response) {
           const expiresAt = tokenJson.expires_in
             ? new Date(Date.now() + tokenJson.expires_in * 1000).toISOString()
             : null;
-          await supabase.from('marketplace_connections').upsert(
+          const {error: upsertErr} = await supabase.from('marketplace_connections').upsert(
             {
               org_id: entry.orgId,
               platform: 'ebay',
@@ -151,8 +172,13 @@ export default async function handler(req: Request, res: Response) {
             },
             {onConflict: 'org_id,platform'},
           );
-          storedLive = true;
+          if (upsertErr) oauthError = `Supabase save failed: ${upsertErr.message}`;
+          else storedLive = true;
+        } else {
+          oauthError = 'eBay token response missing access_token.';
         }
+      } else {
+        oauthError = `eBay token exchange failed (${tokenRes.status}): ${(await tokenRes.text()).slice(0, 220)}`;
       }
     } else if (entry.platform === 'square' && process.env.SQUARE_APPLICATION_ID && process.env.SQUARE_APPLICATION_SECRET) {
       const tokenRes = await fetch('https://connect.squareup.com/oauth2/token', {
@@ -162,6 +188,7 @@ export default async function handler(req: Request, res: Response) {
           client_id: process.env.SQUARE_APPLICATION_ID,
           client_secret: process.env.SQUARE_APPLICATION_SECRET,
           code,
+          redirect_uri: redirectUri,
           grant_type: 'authorization_code',
         }),
       });
@@ -173,7 +200,7 @@ export default async function handler(req: Request, res: Response) {
           expires_at?: string;
         };
         if (tokenJson.access_token) {
-          await supabase.from('marketplace_connections').upsert(
+          const {error: upsertErr} = await supabase.from('marketplace_connections').upsert(
             {
               org_id: entry.orgId,
               platform: 'square',
@@ -190,8 +217,13 @@ export default async function handler(req: Request, res: Response) {
             },
             {onConflict: 'org_id,platform'},
           );
-          storedLive = true;
+          if (upsertErr) oauthError = `Supabase save failed: ${upsertErr.message}`;
+          else storedLive = true;
+        } else {
+          oauthError = 'Square token response missing access_token.';
         }
+      } else {
+        oauthError = `Square token exchange failed (${tokenRes.status}): ${(await tokenRes.text()).slice(0, 220)}`;
       }
     } else if (entry.platform === 'wix' && process.env.WIX_APP_ID && process.env.WIX_APP_SECRET) {
       const tokenEndpoint = instanceId
@@ -221,7 +253,7 @@ export default async function handler(req: Request, res: Response) {
           refresh_token?: string;
         };
         if (tokenJson.access_token) {
-          await supabase.from('marketplace_connections').upsert(
+          const {error: upsertErr} = await supabase.from('marketplace_connections').upsert(
             {
               org_id: entry.orgId,
               platform: 'wix',
@@ -237,10 +269,27 @@ export default async function handler(req: Request, res: Response) {
             },
             {onConflict: 'org_id,platform'},
           );
-          storedLive = true;
+          if (upsertErr) oauthError = `Supabase save failed: ${upsertErr.message}`;
+          else storedLive = true;
+        } else {
+          oauthError = 'Wix token response missing access_token.';
         }
+      } else {
+        oauthError = `Wix token exchange failed (${tokenRes.status}): ${(await tokenRes.text()).slice(0, 220)}`;
       }
     }
+  }
+
+  if (oauthError) {
+    res.status(400).send(
+      renderPopupHtml({
+        type: 'OAUTH_AUTH_ERROR',
+        platform: entry.platform,
+        mode: 'simulated',
+        message: oauthError,
+      }),
+    );
+    return;
   }
 
   res.status(200).send(
