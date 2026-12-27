@@ -1177,12 +1177,29 @@ export function SellingViews({
                         {needsReconnect ? (
                           <button
                             type="button"
-                            onClick={() =>
-                              void onConnectOAuth(
-                                platform,
-                                platform === 'shopify' ? shopifyDomainInput.trim() : undefined,
-                              )
-                            }
+                            onClick={() => {
+                              if (
+                                platform === 'mana_pool' ||
+                                platform === 'woocommerce' ||
+                                platform === 'tcgplayer' ||
+                                platform === 'cardmarket'
+                              ) {
+                                setConnectModalPlatform(platform);
+                                return;
+                              }
+                              const resolvedShop =
+                                platform === 'shopify'
+                                  ? shopifyDomainInput.trim() || conn.external_store_id || undefined
+                                  : undefined;
+                              if (platform === 'shopify' && !resolvedShop) {
+                                showToast(
+                                  'Enter your your-store.myshopify.com domain first.',
+                                  'info',
+                                );
+                                return;
+                              }
+                              void onConnectOAuth(platform, resolvedShop);
+                            }}
                             className="inline-flex min-h-[44px] sm:min-h-[38px] items-center rounded-xl bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 whitespace-nowrap motion-safe:transition-colors"
                           >
                             Reconnect {PLATFORM_NAMES[platform]}

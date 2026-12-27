@@ -1825,6 +1825,12 @@ export default function App() {
       headers: {Accept: 'application/json'},
     });
     if (!res.ok) {
+      const errJson = (await res.json().catch(() => ({}))) as {error?: string};
+      pushToast({
+        tone: 'error',
+        title: `${platform} connection failed`,
+        description: errJson.error || `Could not start ${platform} authorization (HTTP ${res.status}).`,
+      });
       return;
     }
     const {authorizeUrl} = (await res.json()) as {authorizeUrl: string};
@@ -1833,22 +1839,58 @@ export default function App() {
       `deckledger_oauth_${platform}`,
       'width=540,height=680',
     );
-    const onMessage = async (ev: MessageEvent) => {
-      if (ev.data?.type === 'OAUTH_AUTH_ERROR') {
-        window.removeEventListener('message', onMessage);
-        if (popup && !popup.closed) {
+    if (!popup) {
+      pushToast({
+        tone: 'error',
+        title: 'Popup blocked',
+        description: 'Please allow popups for DeckLedger to connect your marketplace.',
+      });
+      return;
+    }
+
+    let handled = false;
+    let closeTimer: number | null = null;
+    let bc: BroadcastChannel | null = null;
+
+    const cleanup = () => {
+      window.removeEventListener('message', onMessage);
+      if (closeTimer !== null) {
+        window.clearInterval(closeTimer);
+        closeTimer = null;
+      }
+      if (bc) {
+        try {
+          bc.close();
+        } catch {
+          // ignore
+        }
+        bc = null;
+      }
+    };
+
+    const handleOAuthPayload = async (data: {
+      type?: string;
+      platform?: string;
+      message?: string;
+    }) => {
+      if (handled || !data?.type) return;
+      if (data.type === 'OAUTH_AUTH_ERROR') {
+        handled = true;
+        cleanup();
+        if (!popup.closed) {
           popup.close();
         }
         pushToast({
           tone: 'error',
           title: `${platform} connection failed`,
-          description: String(ev.data?.message || 'OAuth authorization could not be completed.'),
+          description: String(data.message || 'OAuth authorization could not be completed.'),
         });
         return;
       }
-      if (ev.data?.type === 'OAUTH_AUTH_SUCCESS' && ev.data?.platform === platform) {
-        window.removeEventListener('message', onMessage);
-        if (popup && !popup.closed) {
+      if (data.type === 'OAUTH_AUTH_SUCCESS' && data.platform === platform) {
+        handled = true;
+        cleanup();
+        if (!popup.closed) {
           popup.close();
         }
         if (runtimeMode === 'demo') {
@@ -1885,7 +1927,29 @@ export default function App() {
         await reloadCurrentOrg();
       }
     };
+
+    const onMessage = (ev: MessageEvent) => {
+      void handleOAuthPayload(ev.data as {type?: string; platform?: string; message?: string});
+    };
+
     window.addEventListener('message', onMessage);
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        bc = new BroadcastChannel('deckledger_oauth');
+        bc.onmessage = (ev) => {
+          void handleOAuthPayload(ev.data as {type?: string; platform?: string; message?: string});
+        };
+      } catch {
+        bc = null;
+      }
+    }
+    closeTimer = window.setInterval(() => {
+      if (popup.closed && !handled) {
+        handled = true;
+        cleanup();
+        void reloadCurrentOrg();
+      }
+    }, 600);
   };
 
   const handleRetrySyncJob = async (jobId: string) => {

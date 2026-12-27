@@ -24,9 +24,17 @@ function renderPopupHtml(payload: {type: string; platform: string; mode: string;
 <head><meta charset="utf-8"><title>DeckLedger Channel Authorization</title></head>
 <body style="font-family:system-ui,-apple-system,sans-serif;padding:24px;color:#0F172A;background:#F8FAFC;">
   <p style="font-size:14px;">${payload.message.replace(/</g, '&lt;')}</p>
+  <p style="font-size:12px;color:#64748B;">You can close this window if it does not close automatically.</p>
   <script>
     (function () {
       var data = ${safeJson};
+      try {
+        if (typeof BroadcastChannel !== 'undefined') {
+          var bc = new BroadcastChannel('deckledger_oauth');
+          bc.postMessage(data);
+          bc.close();
+        }
+      } catch (e) {}
       try {
         if (window.opener && !window.opener.closed) {
           window.opener.postMessage(data, '*');

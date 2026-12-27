@@ -2021,16 +2021,31 @@ async function handler7(req, res) {
     settings,
     updated_at: now
   };
+  const safeSelectCols = "id, org_id, platform, account_label, external_store_id, status, mode, settings, created_at, updated_at";
+  const legacySelectCols = "id, org_id, platform, account_label, external_store_id, status, mode, created_at, updated_at";
   let savedRow = null;
   if (existing && existing.id) {
-    const { data, error } = await supabase.from("marketplace_connections").update(rowPayload).eq("id", existing.id).select("id, org_id, platform, account_label, external_store_id, status, mode, settings, created_at, updated_at").single();
+    const existingId = existing.id;
+    let { data, error } = await supabase.from("marketplace_connections").update(rowPayload).eq("id", existingId).select(safeSelectCols).single();
+    if (error && /settings/i.test(error.message)) {
+      const { settings: _omit, ...legacyPayload } = rowPayload;
+      const retry = await supabase.from("marketplace_connections").update(legacyPayload).eq("id", existingId).select(legacySelectCols).single();
+      data = retry.data;
+      error = retry.error;
+    }
     if (error) {
       res.status(500).json({ error: error.message });
       return;
     }
     savedRow = data;
   } else {
-    const { data, error } = await supabase.from("marketplace_connections").insert({ ...rowPayload, created_at: now }).select("id, org_id, platform, account_label, external_store_id, status, mode, settings, created_at, updated_at").single();
+    let { data, error } = await supabase.from("marketplace_connections").insert({ ...rowPayload, created_at: now }).select(safeSelectCols).single();
+    if (error && /settings/i.test(error.message)) {
+      const { settings: _omit, ...legacyPayload } = rowPayload;
+      const retry = await supabase.from("marketplace_connections").insert({ ...legacyPayload, created_at: now }).select(legacySelectCols).single();
+      data = retry.data;
+      error = retry.error;
+    }
     if (error) {
       res.status(500).json({ error: error.message });
       return;
@@ -2398,9 +2413,17 @@ function renderPopupHtml(payload) {
 <head><meta charset="utf-8"><title>DeckLedger Channel Authorization</title></head>
 <body style="font-family:system-ui,-apple-system,sans-serif;padding:24px;color:#0F172A;background:#F8FAFC;">
   <p style="font-size:14px;">${payload.message.replace(/</g, "&lt;")}</p>
+  <p style="font-size:12px;color:#64748B;">You can close this window if it does not close automatically.</p>
   <script>
     (function () {
       var data = ${safeJson};
+      try {
+        if (typeof BroadcastChannel !== 'undefined') {
+          var bc = new BroadcastChannel('deckledger_oauth');
+          bc.postMessage(data);
+          bc.close();
+        }
+      } catch (e) {}
       try {
         if (window.opener && !window.opener.closed) {
           window.opener.postMessage(data, '*');

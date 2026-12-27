@@ -271,25 +271,52 @@ export default async function handler(req: Request, res: Response) {
     updated_at: now,
   };
 
+  const safeSelectCols =
+    'id, org_id, platform, account_label, external_store_id, status, mode, settings, created_at, updated_at';
+  const legacySelectCols =
+    'id, org_id, platform, account_label, external_store_id, status, mode, created_at, updated_at';
+
   let savedRow: Record<string, unknown> | null = null;
   if (existing && (existing as {id?: string}).id) {
-    const {data, error} = await supabase
+    const existingId = (existing as {id: string}).id;
+    let {data, error} = await supabase
       .from('marketplace_connections')
       .update(rowPayload)
-      .eq('id', (existing as {id: string}).id)
-      .select('id, org_id, platform, account_label, external_store_id, status, mode, settings, created_at, updated_at')
+      .eq('id', existingId)
+      .select(safeSelectCols)
       .single();
+    if (error && /settings/i.test(error.message)) {
+      const {settings: _omit, ...legacyPayload} = rowPayload;
+      const retry = await supabase
+        .from('marketplace_connections')
+        .update(legacyPayload)
+        .eq('id', existingId)
+        .select(legacySelectCols)
+        .single();
+      data = retry.data as typeof data;
+      error = retry.error;
+    }
     if (error) {
       res.status(500).json({error: error.message});
       return;
     }
     savedRow = data as Record<string, unknown>;
   } else {
-    const {data, error} = await supabase
+    let {data, error} = await supabase
       .from('marketplace_connections')
       .insert({...rowPayload, created_at: now})
-      .select('id, org_id, platform, account_label, external_store_id, status, mode, settings, created_at, updated_at')
+      .select(safeSelectCols)
       .single();
+    if (error && /settings/i.test(error.message)) {
+      const {settings: _omit, ...legacyPayload} = rowPayload;
+      const retry = await supabase
+        .from('marketplace_connections')
+        .insert({...legacyPayload, created_at: now})
+        .select(legacySelectCols)
+        .single();
+      data = retry.data as typeof data;
+      error = retry.error;
+    }
     if (error) {
       res.status(500).json({error: error.message});
       return;
