@@ -2539,12 +2539,14 @@ async function handler10(req, res) {
         oauthError = `eBay token exchange failed (${tokenRes.status}): ${(await tokenRes.text()).slice(0, 220)}`;
       }
     } else if (entry.platform === "square" && process.env.SQUARE_APPLICATION_ID && process.env.SQUARE_APPLICATION_SECRET) {
+      const squareAppId = process.env.SQUARE_APPLICATION_ID.trim();
+      const squareSecret = process.env.SQUARE_APPLICATION_SECRET.trim();
       const tokenRes = await fetch("https://connect.squareup.com/oauth2/token", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          client_id: process.env.SQUARE_APPLICATION_ID,
-          client_secret: process.env.SQUARE_APPLICATION_SECRET,
+          client_id: squareAppId,
+          client_secret: squareSecret,
           code,
           redirect_uri: redirectUri,
           grant_type: "authorization_code"
@@ -2574,7 +2576,12 @@ async function handler10(req, res) {
           oauthError = "Square token response missing access_token.";
         }
       } else {
-        oauthError = `Square token exchange failed (${tokenRes.status}): ${(await tokenRes.text()).slice(0, 220)}`;
+        const errBody = (await tokenRes.text()).slice(0, 220);
+        if (tokenRes.status === 401 && /service\.not_authorized/i.test(errBody)) {
+          oauthError = "Square OAuth rejected the Application Secret (401 service.not_authorized). Ensure SQUARE_APPLICATION_SECRET in Vercel is the OAuth Application Secret (starts with sq0csp-...), not a Personal Access Token (EAAAl...).";
+        } else {
+          oauthError = `Square token exchange failed (${tokenRes.status}): ${errBody}`;
+        }
       }
     } else if (entry.platform === "wix" && process.env.WIX_APP_ID && process.env.WIX_APP_SECRET) {
       const tokenEndpoint = instanceId ? "https://www.wixapis.com/oauth2/token" : "https://www.wixapis.com/oauth/access";
