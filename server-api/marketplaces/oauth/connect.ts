@@ -147,9 +147,10 @@ export default async function handler(req: Request, res: Response) {
       state,
     )}`;
   } else if (platform === 'wix' && process.env.WIX_APP_ID) {
-    authorizeUrl = `https://www.wix.com/installer/install?appId=${encodeURIComponent(
+    const postInstall = `${redirectUri}?state=${encodeURIComponent(state)}`;
+    authorizeUrl = `https://www.wix.com/app-installer?appId=${encodeURIComponent(
       process.env.WIX_APP_ID,
-    )}&redirectUrl=${encodeURIComponent(redirectUri)}&state=${encodeURIComponent(state)}`;
+    )}&postInstallationUrl=${encodeURIComponent(postInstall)}`;
   } else {
     // Provider client credentials not configured on server -> route to local OAuth callback stub
     authorizeUrl = `${redirectUri}?state=${encodeURIComponent(state)}&code=stub_sandbox_code&mode=stub${

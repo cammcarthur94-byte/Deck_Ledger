@@ -47,6 +47,7 @@ export default async function handler(req: Request, res: Response) {
 
   const state = String(req.query.state ?? '');
   const code = String(req.query.code ?? '');
+  const instanceId = String(req.query.instanceId ?? '');
   const store = getOAuthStateStore();
   const entry = state ? (verifySignedOAuthState(state) ?? store.get(state)) : undefined;
   const cookies = parseCookies(req.headers.cookie);
@@ -74,7 +75,7 @@ export default async function handler(req: Request, res: Response) {
   const supabase = getServiceSupabase();
   let storedLive = false;
 
-  if (supabase && code && code !== 'stub_sandbox_code' && process.env.MARKETPLACE_ENCRYPTION_KEY) {
+  if (supabase && (code || instanceId) && code !== 'stub_sandbox_code' && process.env.MARKETPLACE_ENCRYPTION_KEY) {
     if (entry.platform === 'shopify' && entry.shopDomain && process.env.SHOPIFY_CLIENT_ID && process.env.SHOPIFY_CLIENT_SECRET) {
       const cleanShop = entry.shopDomain.replace(/^https?:\/\//i, '').replace(/\/+$/, '');
       const tokenRes = await fetch(`https://${cleanShop}/admin/oauth/access_token`, {
@@ -193,15 +194,26 @@ export default async function handler(req: Request, res: Response) {
         }
       }
     } else if (entry.platform === 'wix' && process.env.WIX_APP_ID && process.env.WIX_APP_SECRET) {
-      const tokenRes = await fetch('https://www.wixapis.com/oauth/access', {
+      const tokenEndpoint = instanceId
+        ? 'https://www.wixapis.com/oauth2/token'
+        : 'https://www.wixapis.com/oauth/access';
+      const tokenBody = instanceId
+        ? {
+            grant_type: 'client_credentials',
+            client_id: process.env.WIX_APP_ID,
+            client_secret: process.env.WIX_APP_SECRET,
+            instance_id: instanceId,
+          }
+        : {
+            grant_type: 'authorization_code',
+            client_id: process.env.WIX_APP_ID,
+            client_secret: process.env.WIX_APP_SECRET,
+            code,
+          };
+      const tokenRes = await fetch(tokenEndpoint, {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({
-          grant_type: 'authorization_code',
-          client_id: process.env.WIX_APP_ID,
-          client_secret: process.env.WIX_APP_SECRET,
-          code,
-        }),
+        body: JSON.stringify(tokenBody),
       });
       if (tokenRes.ok) {
         const tokenJson = (await tokenRes.json()) as {
@@ -213,7 +225,8 @@ export default async function handler(req: Request, res: Response) {
             {
               org_id: entry.orgId,
               platform: 'wix',
-              account_label: 'Wix Store',
+              account_label: instanceId ? `Wix Site (${instanceId.slice(0, 8)})` : 'Wix Store',
+              external_store_id: instanceId || null,
               status: 'connected',
               mode: 'live',
               encrypted_access_token: encryptToken(tokenJson.access_token),
