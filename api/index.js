@@ -1649,7 +1649,10 @@ function getDefaultMarketplaceSettings(platform) {
         bestOfferAutoAcceptPct: 90,
         bestOfferAutoDeclinePct: 70,
         autoDelistOnSale: true,
-        applyPriceRules: true
+        applyPriceRules: true,
+        listingLimitEnabled: false,
+        listingLimitPeriod: "monthly",
+        listingLimitCount: 100
       };
     case "shopify":
       return {
@@ -1663,7 +1666,10 @@ function getDefaultMarketplaceSettings(platform) {
         publishStatus: "active",
         useCompareAtPrice: false,
         chargeTax: true,
-        skuFormat: "game_set_num_finish"
+        skuFormat: "game_set_num_finish",
+        listingLimitEnabled: false,
+        listingLimitPeriod: "monthly",
+        listingLimitCount: 250
       };
     case "square":
       return {
@@ -1672,7 +1678,10 @@ function getDefaultMarketplaceSettings(platform) {
         posVisible: true,
         chargeTax: true,
         autoDeductOnInPersonSale: true,
-        restockOnRefund: true
+        restockOnRefund: true,
+        listingLimitEnabled: false,
+        listingLimitPeriod: "monthly",
+        listingLimitCount: 250
       };
     case "wix":
       return {
@@ -1680,7 +1689,10 @@ function getDefaultMarketplaceSettings(platform) {
         trackInventory: true,
         visibility: "visible",
         packageProfile: "single_card_envelope",
-        fulfillmentStatusMapping: "auto_fulfilled_on_ship"
+        fulfillmentStatusMapping: "auto_fulfilled_on_ship",
+        listingLimitEnabled: false,
+        listingLimitPeriod: "monthly",
+        listingLimitCount: 250
       };
   }
 }

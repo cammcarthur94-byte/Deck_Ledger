@@ -13,6 +13,10 @@ import {
 import {useEffect, useMemo, useRef, useState} from 'react';
 import {MarketplaceLogo} from '@/src/components/ui/MarketplaceLogo';
 import {
+  countListingsInPeriod,
+  type ListingLimitPeriod,
+} from '@/src/lib/marketplaces/listingLimits';
+import {
   getDefaultMarketplaceSettings,
   readLocalMarketplaceSettings,
   type EbayBusinessPoliciesPayload,
@@ -33,6 +37,7 @@ import type {
   InventoryItem,
   ListingTemplate,
   MarketplaceConnectionSafe,
+  MarketplaceListing,
   MarketplacePlatform,
 } from '@/src/types/domain';
 
@@ -42,6 +47,7 @@ interface MarketplaceSettingsDrawerProps {
   connection: MarketplaceConnectionSafe | null;
   templates: ListingTemplate[];
   inventoryItems: InventoryItem[];
+  listings?: MarketplaceListing[];
   onClose: () => void;
   onSave: (connection: MarketplaceConnectionSafe, settings: MarketplaceChannelSettings) => Promise<void>;
   onSaveTemplate: (template: ListingTemplate) => Promise<void>;
@@ -118,6 +124,7 @@ export function MarketplaceSettingsDrawer({
   connection,
   templates,
   inventoryItems,
+  listings = [],
   onClose,
   onSave,
   onSaveTemplate,
@@ -347,6 +354,14 @@ export function MarketplaceSettingsDrawer({
       const d = draft as WixChannelSettings;
       if (!d.defaultCollection.trim()) {
         setValidationError('Please enter a default Wix store collection.');
+        return;
+      }
+    }
+
+    if (draft.listingLimitEnabled) {
+      const cap = Number(draft.listingLimitCount ?? 0);
+      if (!Number.isFinite(cap) || cap < 1) {
+        setValidationError('Maximum listings must be at least 1 when listing limits are enabled.');
         return;
       }
     }
@@ -1092,6 +1107,110 @@ export function MarketplaceSettingsDrawer({
                   </label>
                 </section>
               </div>
+            );
+          })()}
+
+          {/* Listing Limits Card (shared across all channels) */}
+          {(() => {
+            const limitEnabled = Boolean(draft.listingLimitEnabled);
+            const limitPeriod: ListingLimitPeriod =
+              draft.listingLimitPeriod === 'weekly' ? 'weekly' : 'monthly';
+            const limitCount = Math.max(1, Number(draft.listingLimitCount ?? 100));
+            const usedInPeriod = countListingsInPeriod(listings, connection.platform, limitPeriod);
+            const pctUsed = Math.min(100, Math.round((usedInPeriod / limitCount) * 100));
+            const periodLabel = limitPeriod === 'weekly' ? 'this week' : 'this month';
+
+            return (
+              <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold text-slate-900">Listing Limits</h3>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Optionally cap how many new listings can be published to{' '}
+                      {PLATFORM_NAMES[connection.platform]} each week or month.
+                    </p>
+                  </div>
+                  {limitEnabled && (
+                    <span
+                      className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold tabular-nums ${
+                        usedInPeriod >= limitCount
+                          ? 'border-red-200 bg-red-50 text-red-700'
+                          : 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                      }`}
+                    >
+                      {usedInPeriod} / {limitCount} used {periodLabel}
+                    </span>
+                  )}
+                </div>
+
+                <ToggleRow
+                  label={`Cap new ${PLATFORM_NAMES[connection.platform]} listings`}
+                  description="Prevent publishing once your weekly or monthly seller allowance is reached."
+                  checked={limitEnabled}
+                  onChange={(next) =>
+                    setDraft({
+                      ...draft,
+                      listingLimitEnabled: next,
+                      listingLimitPeriod: draft.listingLimitPeriod ?? 'monthly',
+                      listingLimitCount: draft.listingLimitCount ?? 100,
+                    })
+                  }
+                />
+
+                {limitEnabled && (
+                  <div className="space-y-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <label className="block text-xs font-medium text-slate-700">
+                        Limit Period
+                        <select
+                          value={limitPeriod}
+                          onChange={(e) =>
+                            setDraft({
+                              ...draft,
+                              listingLimitPeriod: e.target.value as ListingLimitPeriod,
+                            })
+                          }
+                          className={INPUT_CLASS}
+                        >
+                          <option value="monthly">Monthly (calendar month)</option>
+                          <option value="weekly">Weekly (current week)</option>
+                        </select>
+                      </label>
+                      <label className="block text-xs font-medium text-slate-700">
+                        Maximum Listings
+                        <input
+                          type="number"
+                          min={1}
+                          step={1}
+                          value={draft.listingLimitCount ?? 100}
+                          onChange={(e) =>
+                            setDraft({
+                              ...draft,
+                              listingLimitCount: Math.max(0, Math.floor(Number(e.target.value || 0))),
+                            })
+                          }
+                          className={`${INPUT_CLASS} tabular-nums`}
+                        />
+                      </label>
+                    </div>
+                    <div className="space-y-1">
+                      <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100">
+                        <div
+                          className={`h-full rounded-full motion-safe:transition-all ${
+                            usedInPeriod >= limitCount ? 'bg-red-500' : 'bg-emerald-600'
+                          }`}
+                          style={{width: `${pctUsed}%`}}
+                        />
+                      </div>
+                      <p className="text-[11px] text-slate-500 tabular-nums">
+                        {usedInPeriod >= limitCount
+                          ? `Limit reached (${usedInPeriod}/${limitCount} ${periodLabel}). New listings on ${PLATFORM_NAMES[connection.platform]} will be blocked until the next period.`
+                          : `${Math.max(0, limitCount - usedInPeriod)} listing slots remaining ${periodLabel}.`}
+                      </p>
+                    </div>
+                  </div>
+                )}
+              </section>
             );
           })()}
 

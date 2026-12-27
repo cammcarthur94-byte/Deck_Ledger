@@ -43,6 +43,8 @@ import {
   type BillingInterval,
   type BillingPlanId,
 } from '@/src/lib/billing/plans';
+import {checkChannelListingLimit} from '@/src/lib/marketplaces/listingLimits';
+import {readLocalMarketplaceSettings} from '@/src/lib/marketplaces/settings';
 import {
   ScanSiftView,
   type BinItemActionType,
@@ -1057,6 +1059,14 @@ export default function App() {
       for (const sel of fallbackSelections) {
         const conn =
           workspace.marketplaceConnections.find((c) => c.platform === sel.platform) ?? null;
+        const limitCheck = checkChannelListingLimit({
+          platform: sel.platform,
+          existingListings: workspace.marketplaceListings,
+          settings: conn?.settings ?? readLocalMarketplaceSettings(orgId, sel.platform),
+        });
+        if (!limitCheck.allowed) {
+          throw new Error(limitCheck.message ?? 'Listing limit reached for this channel.');
+        }
         const tpl =
           workspace.listingTemplates.find((t) => t.id === sel.templateId) ??
           workspace.listingTemplates.find((t) => t.platform === sel.platform && t.is_default) ??
@@ -1345,6 +1355,17 @@ export default function App() {
       const existing = workspace.marketplaceListings.find(
         (l) => l.inventory_item_id === inv.id && l.platform === ch.platform,
       );
+      const conn =
+        workspace.marketplaceConnections.find((c) => c.platform === ch.platform) ?? null;
+      const limitCheck = checkChannelListingLimit({
+        platform: ch.platform,
+        existingListings: workspace.marketplaceListings,
+        settings: conn?.settings ?? readLocalMarketplaceSettings(orgId, ch.platform),
+        isUpdatingExisting: Boolean(existing),
+      });
+      if (!limitCheck.allowed) {
+        throw new Error(limitCheck.message ?? 'Listing limit reached for this channel.');
+      }
       const calc = calculatePlatformFees(
         ch.platform,
         ch.listedPrice,

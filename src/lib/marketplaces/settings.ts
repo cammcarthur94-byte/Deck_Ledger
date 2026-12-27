@@ -1,6 +1,12 @@
 import type {MarketplacePlatform} from '@/src/types/domain';
 
-export interface EbayChannelSettings {
+export interface ChannelListingLimitSettings {
+  listingLimitEnabled?: boolean;
+  listingLimitPeriod?: 'weekly' | 'monthly';
+  listingLimitCount?: number;
+}
+
+export interface EbayChannelSettings extends ChannelListingLimitSettings {
   fulfillmentPolicyId: string;
   paymentPolicyId: string;
   returnPolicyId: string;
@@ -17,7 +23,7 @@ export interface EbayChannelSettings {
   applyPriceRules: boolean;
 }
 
-export interface ShopifyChannelSettings {
+export interface ShopifyChannelSettings extends ChannelListingLimitSettings {
   defaultLocationName: string;
   onlineStoreEnabled: boolean;
   defaultProductType: string;
@@ -31,7 +37,7 @@ export interface ShopifyChannelSettings {
   skuFormat: 'game_set_num_finish' | 'custom_sku';
 }
 
-export interface SquareChannelSettings {
+export interface SquareChannelSettings extends ChannelListingLimitSettings {
   posLocationName: string;
   defaultCategory: string;
   posVisible: boolean;
@@ -40,7 +46,7 @@ export interface SquareChannelSettings {
   restockOnRefund: boolean;
 }
 
-export interface WixChannelSettings {
+export interface WixChannelSettings extends ChannelListingLimitSettings {
   defaultCollection: string;
   trackInventory: boolean;
   visibility: 'visible' | 'hidden';
@@ -87,6 +93,9 @@ export function getDefaultMarketplaceSettings(
         bestOfferAutoDeclinePct: 70,
         autoDelistOnSale: true,
         applyPriceRules: true,
+        listingLimitEnabled: false,
+        listingLimitPeriod: 'monthly',
+        listingLimitCount: 100,
       };
     case 'shopify':
       return {
@@ -101,6 +110,9 @@ export function getDefaultMarketplaceSettings(
         useCompareAtPrice: false,
         chargeTax: true,
         skuFormat: 'game_set_num_finish',
+        listingLimitEnabled: false,
+        listingLimitPeriod: 'monthly',
+        listingLimitCount: 250,
       };
     case 'square':
       return {
@@ -110,6 +122,9 @@ export function getDefaultMarketplaceSettings(
         chargeTax: true,
         autoDeductOnInPersonSale: true,
         restockOnRefund: true,
+        listingLimitEnabled: false,
+        listingLimitPeriod: 'monthly',
+        listingLimitCount: 250,
       };
     case 'wix':
       return {
@@ -118,6 +133,9 @@ export function getDefaultMarketplaceSettings(
         visibility: 'visible',
         packageProfile: 'single_card_envelope',
         fulfillmentStatusMapping: 'auto_fulfilled_on_ship',
+        listingLimitEnabled: false,
+        listingLimitPeriod: 'monthly',
+        listingLimitCount: 250,
       };
   }
 }

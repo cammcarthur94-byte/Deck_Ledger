@@ -107,6 +107,7 @@ export function CreateListingModal({
   const [pricingMode, setPricingMode] = useState<'manual' | 'rule'>('manual');
   const [selectedRuleId, setSelectedRuleId] = useState<string>('');
   const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
   const selectedItem = useMemo(
     () => availableItems.find((i) => i.id === selectedItemId) ?? availableItems[0] ?? null,
@@ -303,6 +304,7 @@ export function CreateListingModal({
       return;
     }
     setSubmitting(true);
+    setSubmitError(null);
     try {
       const channels = selectedPlatforms.map((platform) => {
         const conn = connections.find((c) => c.platform === platform) ?? null;
@@ -350,6 +352,10 @@ export function CreateListingModal({
         channels,
       });
       onClose();
+    } catch (err) {
+      setSubmitError(
+        err instanceof Error ? err.message : 'Could not publish listing. Please try again.',
+      );
     } finally {
       setSubmitting(false);
     }
@@ -630,6 +636,16 @@ export function CreateListingModal({
               <div className="text-xs text-slate-600 whitespace-pre-wrap">
                 {previewRendered.description}
               </div>
+            </div>
+          )}
+
+          {submitError && (
+            <div
+              role="alert"
+              className="flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-800"
+            >
+              <AlertTriangle className="h-4 w-4 shrink-0 text-red-600 mt-0.5" />
+              <span>{submitError}</span>
             </div>
           )}
 

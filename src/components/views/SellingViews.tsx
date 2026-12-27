@@ -892,6 +892,7 @@ export function SellingViews({
         connection={settingsConnection}
         templates={workspace.listingTemplates}
         inventoryItems={workspace.inventoryItems}
+        listings={workspace.marketplaceListings}
         onClose={() => setSettingsConnection(null)}
         onReconnect={(platform) => void onConnectOAuth(platform)}
         onOpenPriceRules={onOpenPriceRules}
