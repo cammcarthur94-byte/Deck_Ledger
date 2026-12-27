@@ -146,7 +146,7 @@ export default async function handler(req: Request, res: Response) {
       process.env.SQUARE_APPLICATION_ID,
     )}&redirect_uri=${encodeURIComponent(
       redirectUri,
-    )}&scope=ITEMS_READ+ITEMS_WRITE+INVENTORY_READ+INVENTORY_WRITE+ORDERS_READ&state=${encodeURIComponent(
+    )}&scope=ITEMS_READ+ITEMS_WRITE+INVENTORY_READ+INVENTORY_WRITE+ORDERS_READ+MERCHANT_PROFILE_READ&state=${encodeURIComponent(
       state,
     )}`;
   } else if (platform === 'wix' && process.env.WIX_APP_ID) {

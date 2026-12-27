@@ -454,7 +454,7 @@ export class SquareAdapter implements MarketplaceAdapter {
   async verifyConnection(): Promise<ConnectionHealthCheck> {
     const checkedAt = new Date().toISOString();
     try {
-      const res = await fetch('https://connect.squareup.com/v2/locations', {
+      const res = await fetch('https://connect.squareup.com/v2/catalog/list?types=ITEM', {
         headers: {
           Authorization: `Bearer ${this.accessToken}`,
           'Square-Version': '2025-01-23',
@@ -817,12 +817,21 @@ export class EbayAdapter implements MarketplaceAdapter {
   async verifyConnection(): Promise<ConnectionHealthCheck> {
     const checkedAt = new Date().toISOString();
     try {
-      const res = await fetch('https://api.ebay.com/sell/inventory/v1/inventory_item?limit=1', {
+      let res = await fetch('https://api.ebay.com/sell/inventory/v1/inventory_item?limit=1', {
         headers: {
           Authorization: `Bearer ${this.accessToken}`,
           Accept: 'application/json',
         },
       });
+      if (res.status === 400 || res.status === 404) {
+        // Accounts with no Inventory API items yet may return 400; verify token via Fulfillment API
+        res = await fetch('https://api.ebay.com/sell/fulfillment/v1/order?limit=1', {
+          headers: {
+            Authorization: `Bearer ${this.accessToken}`,
+            Accept: 'application/json',
+          },
+        });
+      }
       if (res.status === 401 || res.status === 403) {
         return {
           platform: 'ebay',
@@ -834,14 +843,14 @@ export class EbayAdapter implements MarketplaceAdapter {
         };
       }
       if (!res.ok) {
-        throw new Error(`eBay Inventory API HTTP ${res.status}`);
+        throw new Error(`eBay API HTTP ${res.status}`);
       }
       return {
         platform: 'ebay',
         badge: 'Live Connected',
         mode: 'live',
         ok: true,
-        message: 'Verified eBay Sell Inventory API.',
+        message: 'Verified eBay Seller API.',
         checkedAt,
       };
     } catch (err) {
