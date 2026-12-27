@@ -386,6 +386,21 @@ function scanItemToQueueItem(item: ScanItem): ScanQueueItem {
         typeof raw.card_number_numerator === 'string'
           ? raw.card_number_numerator
           : item.card_number?.split('/')[0] || null,
+      cardNumberDenominator:
+        typeof raw.card_number_denominator === 'string'
+          ? raw.card_number_denominator
+          : item.card_number?.includes('/')
+            ? item.card_number.split('/')[1] || null
+            : null,
+      catalogVerified: Boolean(raw.catalog_verified),
+      verificationMethod:
+        raw.verification_method === 'exact_match' ||
+        raw.verification_method === 'visual_choice' ||
+        raw.verification_method === 'needs_review'
+          ? raw.verification_method
+          : undefined,
+      officialImageUrl:
+        typeof raw.official_image_url === 'string' ? raw.official_image_url : null,
       rarity: typeof raw.rarity === 'string' ? raw.rarity : null,
       year: typeof raw.year === 'number' ? raw.year : null,
       language: normalizeLanguage(typeof raw.language === 'string' ? raw.language : 'EN'),
@@ -409,9 +424,11 @@ function scanItemToQueueItem(item: ScanItem): ScanQueueItem {
         copyrightLine: null,
         foilCueDescription: null,
       },
-      candidatePrintings: Array.isArray(raw.candidatePrintings)
-        ? (raw.candidatePrintings as CandidatePrinting[])
-        : undefined,
+      candidatePrintings: Array.isArray(raw.suggested_matches)
+        ? (raw.suggested_matches as CandidatePrinting[])
+        : Array.isArray(raw.candidatePrintings)
+          ? (raw.candidatePrintings as CandidatePrinting[])
+          : undefined,
       diagnosticReason:
         typeof item.diagnostic_reason === 'string' && item.diagnostic_reason
           ? item.diagnostic_reason
@@ -1049,6 +1066,15 @@ export function ScanningView({
               row.result.cardNumberNumerator ??
               row.result.collectorNumber?.split('/')[0] ??
               null,
+            card_number_denominator:
+              row.result.cardNumberDenominator ??
+              (row.result.collectorNumber?.includes('/')
+                ? row.result.collectorNumber.split('/')[1] || null
+                : null),
+            catalog_verified: Boolean(row.result.catalogVerified),
+            verification_method: row.result.verificationMethod ?? 'needs_review',
+            official_image_url: row.result.officialImageUrl ?? null,
+            suggested_matches: row.result.suggestedMatches ?? row.result.candidatePrintings ?? [],
             marketQuote: row.result.marketQuote ?? null,
             language: row.result.language,
             languageConfidence: row.result.languageConfidence,

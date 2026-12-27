@@ -1,7 +1,11 @@
 import type {Request, Response} from 'express';
 import {consumeOrgScanQuota, refundOrgScanQuota} from '../src/lib/billing/serverQuota';
 import {convertAmount} from '../src/lib/currency';
-import {GeminiScannerError, runCardScan} from '../src/lib/gemini/server';
+import {
+  GeminiScannerError,
+  resolveCatalogAndVisualVerification,
+  runCardScan,
+} from '../src/lib/gemini/server';
 import {
   authorizeOrgMemberRequest,
   getServiceSupabase,
@@ -10,9 +14,8 @@ import {reportError} from '../src/lib/observability/reportError';
 import {resolveMarketPriceQuote} from '../src/lib/pricing/router';
 import {
   extractCardNumberNumerator,
-  verifyCardAgainstCatalog,
+  parseCollectorNumber,
 } from '../src/lib/scanning/catalogVerifier';
-import {resolveFinishLock} from '../src/lib/scanning/foil-detection';
 import {validateScanPayload} from '../src/lib/scanning/requestValidation';
 import {
   checkDuplicateScanInMemory,
@@ -124,7 +127,7 @@ export default async function handler(req: Request, res: Response) {
   }
 
   try {
-    let result = await withTimeout(
+    const pass1Result = await withTimeout(
       runCardScan({
         crops: validation.data.crops,
         isComposite: validation.data.isComposite,
@@ -135,66 +138,14 @@ export default async function handler(req: Request, res: Response) {
       'Card recognition timed out after 25s. Please try again.',
     );
 
-    const catalogVerification = await verifyCardAgainstCatalog({
-      game: result.game,
-      setCode: result.setCode,
-      collectorNumber: result.collectorNumber,
-      cardName: result.cardName,
-      setName: result.setName,
-      rarity: result.rarity,
-      language: result.language,
+    const verification = await resolveCatalogAndVisualVerification({
+      result: pass1Result,
+      crops: validation.data.crops,
+      catalogFinishes: validation.data.catalogFinishes,
+      supabase,
+      route: 'api/scan',
     });
-    if (catalogVerification.matched && catalogVerification.record) {
-      const rec = catalogVerification.record;
-      const finishLock = resolveFinishLock({
-        game: rec.game || result.game,
-        rarity: rec.rarity ?? result.rarity,
-        cardName: rec.cardName || result.cardName,
-        rawFinish: result.finish,
-        imageQuality: result.imageQuality,
-        catalogFinishes: rec.allowedFinishes ?? validation.data.catalogFinishes,
-      });
-      result = {
-        ...result,
-        game: rec.game || result.game,
-        cardName: rec.cardName || result.cardName,
-        setCode: rec.setCode || result.setCode,
-        setName: rec.setName || result.setName,
-        collectorNumber: rec.collectorNumber || result.collectorNumber,
-        rarity: rec.rarity ?? result.rarity,
-        year: rec.year ?? result.year,
-        language: rec.language ?? result.language,
-        finish: finishLock.finish,
-        allowedFinishes: finishLock.allowedFinishes,
-        autoLocked: finishLock.autoLocked,
-        needsFinishReview: finishLock.needsFinishReview,
-        marketPrice: rec.marketPrice ?? result.marketPrice,
-        scanMeta: result.scanMeta
-          ? {...result.scanMeta, catalogMatched: true}
-          : undefined,
-      };
-      console.info('[DeckLedger:CatalogMatch]', {
-        route: 'api/scan',
-        source: catalogVerification.source,
-        game: result.game,
-        name: result.cardName,
-        set_code: result.setCode,
-        set_name: result.setName,
-        collector_number: result.collectorNumber,
-        rarity: result.rarity,
-        language: result.language,
-        finish: result.finish,
-      });
-    } else {
-      console.info('[DeckLedger:CatalogMiss]', {
-        route: 'api/scan',
-        game: result.game,
-        name: result.cardName,
-        set_code: result.setCode,
-        collector_number: result.collectorNumber,
-        mismatchReason: catalogVerification.mismatchReason,
-      });
-    }
+    const result = verification.result;
 
     let finalMarketPrice = result.marketPrice;
     let priceSource: string | null = result.scanMeta?.catalogMatched ? 'catalog_cache' : null;
@@ -243,9 +194,11 @@ export default async function handler(req: Request, res: Response) {
       }
     }
 
+    const parsedCollector = parseCollectorNumber(result.collectorNumber);
     const enrichedResult = {
       ...result,
-      cardNumberNumerator: extractCardNumberNumerator(result.collectorNumber),
+      cardNumberNumerator: parsedCollector.card_number_numerator,
+      cardNumberDenominator: parsedCollector.card_number_denominator,
       marketPrice: finalMarketPrice,
       marketQuote: resolvedMarketQuote,
       scanMeta: result.scanMeta

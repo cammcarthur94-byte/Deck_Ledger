@@ -35,12 +35,17 @@ export interface ScanMeta {
 }
 
 export interface CandidatePrinting {
+  catalogId?: string | null;
   cardName: string;
   setCode: string;
   setName: string;
   collectorNumber: string;
   rarity: string | null;
   finish: string;
+  language?: string | null;
+  year?: number | null;
+  imageUrl?: string | null;
+  allowedFinishes?: NormalizedFinish[];
   marketPrice: number | null;
   source: string;
 }
@@ -62,6 +67,7 @@ export interface GeminiCardScanResult {
   setCode: string | null;
   collectorNumber: string | null;
   cardNumberNumerator?: string | null;
+  cardNumberDenominator?: string | null;
   printedSetCode?: string | null;
   printedCardNumber?: string | null;
   printedCopyrightYear?: string | null;
@@ -79,6 +85,10 @@ export interface GeminiCardScanResult {
   marketPrice?: number | null;
   isEnRefPrice?: boolean;
   marketQuote?: {is_en_ref?: boolean} | null;
+  catalogVerified?: boolean;
+  verificationMethod?: 'exact_match' | 'visual_choice' | 'needs_review';
+  officialImageUrl?: string | null;
+  suggestedMatches?: CandidatePrinting[];
   candidatePrintings?: CandidatePrinting[];
   identifiersRead: ScanIdentifiersRead;
   diagnosticReason: string;

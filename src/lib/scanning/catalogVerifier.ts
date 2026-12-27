@@ -7,6 +7,7 @@ export const CATALOG_METADATA_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 export const CATALOG_PRICE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 
 export interface CatalogCardRecord {
+  catalogId?: string | null;
   game: string;
   setCode: string;
   setName: string;
@@ -15,6 +16,7 @@ export interface CatalogCardRecord {
   rarity: string;
   year: number | null;
   language?: string | null;
+  imageUrl?: string | null;
   marketPrice: number | null;
   allowedFinishes: NormalizedFinish[];
   metadataUpdatedAt?: string | null;
@@ -153,12 +155,214 @@ export const LOCAL_REFERENCE_CATALOG: CatalogCardRecord[] = [
   },
 ];
 
-export function extractCardNumberNumerator(raw: string | null | undefined): string | null {
+export interface ParsedCollectorNumber {
+  collector_number: string | null;
+  card_number_numerator: string | null;
+  card_number_denominator: string | null;
+}
+
+/**
+ * Parses a printed collector number (e.g. "232/091" or "054/165") into display string,
+ * numerator, and optional denominator without ever stripping "/" into a combined integer.
+ */
+export function parseCollectorNumber(
+  raw: string | null | undefined,
+): ParsedCollectorNumber {
   const trimmed = (raw ?? '').trim().replace(/^#/, '');
-  if (!trimmed) return null;
+  if (!trimmed) {
+    return {
+      collector_number: null,
+      card_number_numerator: null,
+      card_number_denominator: null,
+    };
+  }
   const slashIdx = trimmed.indexOf('/');
-  const part = slashIdx > 0 ? trimmed.slice(0, slashIdx).trim() : trimmed;
-  return part || null;
+  if (slashIdx > 0) {
+    const numPart = trimmed.slice(0, slashIdx).trim();
+    const denPart = trimmed.slice(slashIdx + 1).trim();
+    return {
+      collector_number: trimmed,
+      card_number_numerator: numPart || null,
+      card_number_denominator: denPart || null,
+    };
+  }
+  return {
+    collector_number: trimmed,
+    card_number_numerator: trimmed,
+    card_number_denominator: null,
+  };
+}
+
+export function extractCardNumberNumerator(raw: string | null | undefined): string | null {
+  return parseCollectorNumber(raw).card_number_numerator;
+}
+
+/**
+ * Generates common OCR character-swap variants (O->0, I/l->1, S->5) for numeric positions
+ * inside collector numbers/codes when matching against catalog records.
+ */
+export function generateNumericOcrVariants(raw: string | null | undefined): string[] {
+  const cleaned = (raw ?? '').trim();
+  if (!cleaned) return [];
+  const variants = new Set<string>([cleaned]);
+  const fullNumericSwap = cleaned.replace(/[OoIlS]/g, (ch) => {
+    if (ch === 'O' || ch === 'o') return '0';
+    if (ch === 'I' || ch === 'l') return '1';
+    if (ch === 'S') return '5';
+    return ch;
+  });
+  variants.add(fullNumericSwap);
+  return Array.from(variants);
+}
+
+const PLACEHOLDER_SET_CODES = new Set([
+  'POK',
+  'PKM',
+  'MTG',
+  'YGO',
+  'UNK',
+  'UNKNOWN',
+  'NONE',
+  'NULL',
+  'N/A',
+  'NA',
+  'TCG',
+  'CARD',
+]);
+
+export function isPlaceholderSetCode(raw: string | null | undefined): boolean {
+  const token = normalizeCodeToken(raw);
+  if (!token || token.length < 2) return true;
+  return PLACEHOLDER_SET_CODES.has(token);
+}
+
+export interface CatalogSanityCheckResult {
+  passed: boolean;
+  reason:
+    | 'ok'
+    | 'placeholder_set_code'
+    | 'out_of_bounds_set_number'
+    | 'unverified_non_english_guess';
+  sanitizedSetCode: string | null;
+  sanitizedLanguage: string;
+  details?: string;
+}
+
+const POKEMON_SET_OFFICIAL_COUNTS: Record<string, number> = {
+  SVI: 198,
+  SV1: 198,
+  PAL: 193,
+  SV2: 193,
+  OBF: 197,
+  SV3: 197,
+  MEW: 165,
+  SV3PT5: 165,
+  PAR: 182,
+  SV4: 182,
+  PAF: 91,
+  SV4PT5: 91,
+  TEF: 162,
+  SV5: 162,
+  TWM: 167,
+  SV6: 167,
+  SV6A: 64,
+  SFA: 64,
+  SV6PT5: 64,
+  SCR: 142,
+  SV7: 142,
+  SSP: 191,
+  SV8: 191,
+  PRE: 131,
+  SV8PT5: 131,
+  JTG: 159,
+  SV9: 159,
+  DRI: 182,
+  SV10: 182,
+};
+
+/**
+ * Deterministic sanity check on Pass 1 extraction before trusting set_code or language:
+ * 1. Reject placeholder/empty set codes (e.g. "POK", "UNK").
+ * 2. Reject out-of-bounds set + collector number guesses (e.g. SV6A + #173 when not in catalog).
+ * 3. Enforce language safety: do not accept JP solely from an AI set guess (e.g. SV6A) if no
+ *    non-Latin text was actually confirmed.
+ */
+export function validateCatalogSanityCheck(params: {
+  game: string | null;
+  setCode: string | null;
+  collectorNumber: string | null;
+  language: string | null;
+  languageConfidence?: number | null;
+  hasNonLatinTextHint?: boolean;
+  catalogMatch?: CatalogVerificationResult | null;
+}): CatalogSanityCheckResult {
+  const rawSet = normalizeCodeToken(params.setCode);
+  const parsed = parseCollectorNumber(params.collectorNumber);
+  const rawLang = normalizeLanguage(params.language);
+
+  const isJpGuessOnly =
+    rawLang === 'JP' &&
+    params.hasNonLatinTextHint === false &&
+    (!params.catalogMatch?.matched || params.catalogMatch.record?.language !== 'JP');
+  const sanitizedLanguage =
+    rawLang === 'UNKNOWN' || isJpGuessOnly ? 'EN' : rawLang;
+
+  if (isPlaceholderSetCode(rawSet)) {
+    return {
+      passed: false,
+      reason: 'placeholder_set_code',
+      sanitizedSetCode: null,
+      sanitizedLanguage,
+      details: `Rejected placeholder or empty set code "${params.setCode ?? ''}".`,
+    };
+  }
+
+  if (params.catalogMatch?.matched) {
+    return {
+      passed: true,
+      reason: 'ok',
+      sanitizedSetCode: params.catalogMatch.record?.setCode ?? rawSet,
+      sanitizedLanguage:
+        params.catalogMatch.record?.language
+          ? normalizeLanguage(params.catalogMatch.record.language)
+          : sanitizedLanguage,
+    };
+  }
+
+  const numericNum = parsed.card_number_numerator
+    ? Number.parseInt(parsed.card_number_numerator.replace(/[^\d]/g, ''), 10)
+    : NaN;
+  const officialCount = POKEMON_SET_OFFICIAL_COUNTS[rawSet];
+  if (
+    officialCount &&
+    Number.isFinite(numericNum) &&
+    numericNum > Math.ceil(officialCount * 1.65)
+  ) {
+    return {
+      passed: false,
+      reason: 'out_of_bounds_set_number',
+      sanitizedSetCode: null,
+      sanitizedLanguage,
+      details: `Collector #${numericNum} exceeds plausible bounds for set ${rawSet} (${officialCount} official cards) and was not found in catalog.`,
+    };
+  }
+
+  if (isJpGuessOnly) {
+    return {
+      passed: false,
+      reason: 'unverified_non_english_guess',
+      sanitizedSetCode: rawSet,
+      sanitizedLanguage: 'EN',
+      details: 'Defaulted language to EN because JP was inferred without non-Latin card text.',
+    };
+  }
+
+  return {
+    passed: true,
+    reason: 'ok',
+    sanitizedSetCode: rawSet,
+    sanitizedLanguage,
+  };
 }
 
 const POKEMON_PRINTED_TO_TCGDEX_SET: Record<string, string> = {
@@ -525,8 +729,14 @@ async function lookupLiveFreeCatalog(
   if (game.includes('pokemon')) {
     const tcgdexSet = resolvePokemonTcgdexSetId(rawSet);
     if (!tcgdexSet) return null;
-    const unpadded = numerator.replace(/^0+(?=\d)/, '');
-    const candidates = unpadded !== numerator ? [numerator, unpadded] : [numerator];
+    const ocrVariants = generateNumericOcrVariants(numerator);
+    const candidateSet = new Set<string>();
+    for (const v of ocrVariants) {
+      candidateSet.add(v);
+      const unpadded = v.replace(/^0+(?=\d)/, '');
+      if (unpadded) candidateSet.add(unpadded);
+    }
+    const candidates = Array.from(candidateSet);
     const reqLang = normalizeLanguage(query.language);
     const langs = reqLang === 'JP' ? ['ja', 'en'] : ['en'];
 
@@ -548,7 +758,10 @@ async function lookupLiveFreeCatalog(
         const releaseDate =
           typeof setObj.releaseDate === 'string' ? setObj.releaseDate : null;
         const yearMatch = releaseDate?.match(/^(\d{4})/);
+        const rawImage = typeof data.image === 'string' ? data.image : null;
+        const imageUrl = rawImage ? `${rawImage}/low.webp` : null;
         return {
+          catalogId: typeof data.id === 'string' ? data.id : `${tcgdexSet}-${localId}`,
           game: 'Pokémon',
           setCode: rawSet.toUpperCase(),
           setName: typeof setObj.name === 'string' ? setObj.name : rawSet.toUpperCase(),
@@ -562,6 +775,7 @@ async function lookupLiveFreeCatalog(
             cardName: data.name,
           }),
           language: langSlug === 'ja' ? 'JP' : 'EN',
+          imageUrl,
           marketPrice: null,
           metadataUpdatedAt: nowIso,
           priceUpdatedAt: nowIso,
@@ -572,35 +786,48 @@ async function lookupLiveFreeCatalog(
   }
 
   if (game.includes('magic')) {
-    const data = await fetchJson(
-      `https://api.scryfall.com/cards/${encodeURIComponent(rawSet.toLowerCase())}/${encodeURIComponent(numerator)}`,
-    );
-    if (!data || typeof data.name !== 'string') return null;
-    const releasedAt = typeof data.released_at === 'string' ? data.released_at : null;
-    const yearMatch = releasedAt?.match(/^(\d{4})/);
-    const finishes = Array.isArray(data.finishes)
-      ? data.finishes.filter((f): f is string => typeof f === 'string')
-      : [];
-    const normalizedFinishes = finishes
-      .map((f) => (f === 'foil' ? 'holo' : f === 'etched' ? 'etched' : 'normal'))
-      .filter((f): f is 'normal' | 'holo' | 'etched' =>
-        f === 'normal' || f === 'holo' || f === 'etched',
+    const ocrVariants = generateNumericOcrVariants(numerator);
+    for (const numCandidate of ocrVariants) {
+      const data = await fetchJson(
+        `https://api.scryfall.com/cards/${encodeURIComponent(rawSet.toLowerCase())}/${encodeURIComponent(numCandidate)}`,
       );
-    return {
-      game: 'Magic: The Gathering',
-      setCode: typeof data.set === 'string' ? data.set.toUpperCase() : rawSet.toUpperCase(),
-      setName: typeof data.set_name === 'string' ? data.set_name : rawSet.toUpperCase(),
-      collectorNumber:
-        typeof data.collector_number === 'string' ? data.collector_number : numerator,
-      cardName: data.name,
-      rarity: typeof data.rarity === 'string' ? data.rarity : 'Unknown',
-      year: yearMatch ? Number(yearMatch[1]) : null,
-      allowedFinishes: normalizedFinishes.length > 0 ? normalizedFinishes : ['normal', 'holo'],
-      language: typeof data.lang === 'string' ? normalizeLanguage(data.lang) : 'EN',
-      marketPrice: null,
-      metadataUpdatedAt: nowIso,
-      priceUpdatedAt: nowIso,
-    };
+      if (!data || typeof data.name !== 'string') continue;
+      const releasedAt = typeof data.released_at === 'string' ? data.released_at : null;
+      const yearMatch = releasedAt?.match(/^(\d{4})/);
+      const finishes = Array.isArray(data.finishes)
+        ? data.finishes.filter((f): f is string => typeof f === 'string')
+        : [];
+      const normalizedFinishes = finishes
+        .map((f) => (f === 'foil' ? 'holo' : f === 'etched' ? 'etched' : 'normal'))
+        .filter((f): f is 'normal' | 'holo' | 'etched' =>
+          f === 'normal' || f === 'holo' || f === 'etched',
+        );
+      const imageUris = (data.image_uris as Record<string, unknown> | undefined) ?? {};
+      const imageUrl =
+        typeof imageUris.normal === 'string'
+          ? imageUris.normal
+          : typeof imageUris.small === 'string'
+            ? imageUris.small
+            : null;
+      return {
+        catalogId: typeof data.id === 'string' ? data.id : null,
+        game: 'Magic: The Gathering',
+        setCode: typeof data.set === 'string' ? data.set.toUpperCase() : rawSet.toUpperCase(),
+        setName: typeof data.set_name === 'string' ? data.set_name : rawSet.toUpperCase(),
+        collectorNumber:
+          typeof data.collector_number === 'string' ? data.collector_number : numCandidate,
+        cardName: data.name,
+        rarity: typeof data.rarity === 'string' ? data.rarity : 'Unknown',
+        year: yearMatch ? Number(yearMatch[1]) : null,
+        allowedFinishes: normalizedFinishes.length > 0 ? normalizedFinishes : ['normal', 'holo'],
+        language: typeof data.lang === 'string' ? normalizeLanguage(data.lang) : 'EN',
+        imageUrl,
+        marketPrice: null,
+        metadataUpdatedAt: nowIso,
+        priceUpdatedAt: nowIso,
+      };
+    }
+    return null;
   }
 
   return null;
@@ -783,15 +1010,97 @@ export async function findCandidatePrintingsByName(params: {
     if (targetGame && normalizeGameToken(entry.game) !== targetGame) continue;
     if (!cardNamesFuzzyMatch(targetName, entry.cardName)) continue;
     pushUnique({
+      catalogId: entry.catalogId ?? `${entry.setCode}-${entry.collectorNumber}`,
       cardName: entry.cardName,
       setCode: entry.setCode,
       setName: entry.setName,
       collectorNumber: entry.collectorNumber,
       rarity: entry.rarity,
       finish: entry.allowedFinishes[0] ?? 'normal',
+      allowedFinishes: entry.allowedFinishes,
+      language: entry.language ?? 'EN',
+      year: entry.year,
+      imageUrl: entry.imageUrl ?? null,
       marketPrice: entry.marketPrice,
       source: 'local_catalog',
     });
+  }
+
+  // Live free-catalog candidate search (TCGdex / Scryfall) when still under limit
+  if (candidates.length < limit && typeof fetch === 'function') {
+    try {
+      if (targetGame.includes('pokemon')) {
+        const res = await fetch(
+          `https://api.tcgdex.net/v2/en/cards?name=${encodeURIComponent(targetName)}`,
+          {signal: AbortSignal.timeout(3000), headers: {Accept: 'application/json'}},
+        );
+        if (res.ok) {
+          const list = (await res.json()) as Array<Record<string, unknown>>;
+          if (Array.isArray(list)) {
+            for (const item of list.slice(0, limit * 2)) {
+              if (candidates.length >= limit) break;
+              const idStr = typeof item.id === 'string' ? item.id : '';
+              const nameStr = typeof item.name === 'string' ? item.name : targetName;
+              const localId = typeof item.localId === 'string' ? item.localId : '';
+              const setPart = idStr.includes('-') ? idStr.split('-')[0].toUpperCase() : '';
+              const imgBase = typeof item.image === 'string' ? item.image : null;
+              pushUnique({
+                catalogId: idStr || null,
+                cardName: nameStr,
+                setCode: setPart,
+                setName: setPart,
+                collectorNumber: localId,
+                rarity: null,
+                finish: 'normal',
+                language: 'EN',
+                imageUrl: imgBase ? `${imgBase}/low.webp` : null,
+                marketPrice: null,
+                source: 'tcgdex',
+              });
+            }
+          }
+        }
+      } else if (targetGame.includes('magic')) {
+        const res = await fetch(
+          `https://api.scryfall.com/cards/search?q=${encodeURIComponent(`!"${targetName}"`)}&unique=prints`,
+          {signal: AbortSignal.timeout(3000), headers: {Accept: 'application/json'}},
+        );
+        if (res.ok) {
+          const json = (await res.json()) as {data?: Array<Record<string, unknown>>};
+          for (const item of (json.data ?? []).slice(0, limit)) {
+            if (candidates.length >= limit) break;
+            const imageUris = (item.image_uris as Record<string, unknown> | undefined) ?? {};
+            const prices = (item.prices as Record<string, unknown> | undefined) ?? {};
+            const usd = typeof prices.usd === 'string' ? Number(prices.usd) : null;
+            const releasedAt =
+              typeof item.released_at === 'string' ? item.released_at : null;
+            const yearMatch = releasedAt?.match(/^(\d{4})/);
+            pushUnique({
+              catalogId: typeof item.id === 'string' ? item.id : null,
+              cardName: typeof item.name === 'string' ? item.name : targetName,
+              setCode: typeof item.set === 'string' ? item.set.toUpperCase() : '',
+              setName: typeof item.set_name === 'string' ? item.set_name : '',
+              collectorNumber:
+                typeof item.collector_number === 'string' ? item.collector_number : '',
+              rarity: typeof item.rarity === 'string' ? item.rarity : null,
+              finish: 'normal',
+              language: typeof item.lang === 'string' ? normalizeLanguage(item.lang) : 'EN',
+              year: yearMatch ? Number(yearMatch[1]) : null,
+              imageUrl:
+                typeof imageUris.small === 'string'
+                  ? imageUris.small
+                  : typeof imageUris.normal === 'string'
+                    ? imageUris.normal
+                    : null,
+              marketPrice: usd && Number.isFinite(usd) ? usd : null,
+              source: 'scryfall',
+            });
+          }
+        }
+      }
+    } catch {
+      // Non-fatal: keep already discovered candidates
+    }
   }
 
   return candidates.slice(0, limit);

@@ -4,6 +4,9 @@ import {
   logScanTelemetry,
 } from '@/src/lib/gemini/telemetry';
 import {
+  findCandidatePrintingsByName,
+  parseCollectorNumber,
+  validateCatalogSanityCheck,
   verifyCardAgainstCatalog,
   type CatalogLookupFn,
   type CatalogVerificationResult,
@@ -11,6 +14,7 @@ import {
 import {
   isPossibleCrossoverCard,
   normalizeGameClassification,
+  type CandidatePrinting,
   type GeminiCardScanResult,
   type ScanEscalationReason,
   type ScanIdentifiersRead,
@@ -553,12 +557,16 @@ export function postProcessGeminiScanResult(
       ? Number(raw.printed_copyright_year.trim())
       : null;
 
+  const parsedCollector = parseCollectorNumber(resolvedCollectorNumber);
+
   return {
     game,
     cardName: (matchedRecord?.cardName || raw.cardName || raw.player || 'Unidentified Card').trim(),
     setName: resolvedSetName,
     setCode: resolvedSetCode,
-    collectorNumber: resolvedCollectorNumber,
+    collectorNumber: parsedCollector.collector_number,
+    cardNumberNumerator: parsedCollector.card_number_numerator,
+    cardNumberDenominator: parsedCollector.card_number_denominator,
     printedSetCode: raw.printed_set_code ?? null,
     printedCardNumber: raw.printed_card_number ?? null,
     printedCopyrightYear: raw.printed_copyright_year ?? null,
@@ -574,6 +582,9 @@ export function postProcessGeminiScanResult(
     imageQuality: cleanQuality,
     confidence,
     marketPrice: matchedRecord?.marketPrice ?? null,
+    catalogVerified: Boolean(matchedRecord),
+    verificationMethod: matchedRecord ? 'exact_match' : 'needs_review',
+    officialImageUrl: matchedRecord?.imageUrl ?? null,
     identifiersRead: identifiers,
     diagnosticReason: reasonParts.join(' '),
     ...(hasSportsDetails
@@ -590,6 +601,434 @@ export function postProcessGeminiScanResult(
         }
       : {}),
   };
+}
+
+export const MULTIPLE_CHOICE_PASS2_INSTRUCTION = [
+  'You are a precision trading card visual verification engine for DeckLedger.',
+  'Compare the scanned card (and any cropped collector ROI strip) side-by-side against these numbered official candidates (1-N).',
+  'Pay closest attention to the set symbol/code, collector number, regulation mark, copyright text, language, and border.',
+  'Return the matching candidate number (1-N), your confidence score (0-1), and a brief plain-English reason—or null ("none") if none clearly match.',
+].join('\n');
+
+export const MULTIPLE_CHOICE_PASS2_JSON_SCHEMA = {
+  type: 'object',
+  properties: {
+    selectedCandidateIndex: {type: ['integer', 'null']},
+    confidence: {type: 'number'},
+    reason: {type: 'string'},
+  },
+  required: ['selectedCandidateIndex', 'confidence', 'reason'],
+} as const;
+
+export interface MultipleChoicePass2Response {
+  selectedCandidateIndex: number | null;
+  confidence: number;
+  reason: string;
+}
+
+export type MultipleChoicePassInvoker = (params: {
+  model: string;
+  systemInstruction: string;
+  userPrompt: string;
+  parts: Array<{mimeType: string; base64Data: string; label?: string}>;
+  temperature: number;
+  schema: Record<string, unknown>;
+}) => Promise<{rawJson: MultipleChoicePass2Response; usageMetadata?: GeminiPassCallResponse['usageMetadata']}>;
+
+async function fetchCandidateThumbnailPart(
+  url: string,
+): Promise<{mimeType: string; base64Data: string} | null> {
+  if (!url || typeof fetch !== 'function') return null;
+  try {
+    const res = await fetch(url, {signal: AbortSignal.timeout(3000)});
+    if (!res.ok) return null;
+    const contentType = res.headers.get('content-type') || 'image/webp';
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.byteLength === 0 || buf.byteLength > 2_000_000) return null;
+    return {
+      mimeType: contentType.split(';')[0].trim(),
+      base64Data: buf.toString('base64'),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function runSideBySideVisualChoicePass2(params: {
+  scanCrops: ValidatedCropInput[];
+  candidates: CandidatePrinting[];
+  game: string | null;
+  cardName: string;
+  sanityCheckReason?: string | null;
+  model?: string;
+  invoker?: MultipleChoicePassInvoker;
+}): Promise<{
+  selectedCandidate: CandidatePrinting | null;
+  selectedIndex: number | null;
+  confidence: number;
+  reason: string;
+  usage: GeminiPassTokenUsage;
+}> {
+  const candidates = params.candidates.slice(0, 5);
+  if (candidates.length === 0) {
+    return {
+      selectedCandidate: null,
+      selectedIndex: null,
+      confidence: 0,
+      reason: 'No catalog candidates available for comparison.',
+      usage: {inputTokens: 0, outputTokens: 0, thoughtsTokens: 0},
+    };
+  }
+
+  const thumbs = await Promise.all(
+    candidates.map((c) => (c.imageUrl ? fetchCandidateThumbnailPart(c.imageUrl) : Promise.resolve(null))),
+  );
+
+  const parts: Array<{mimeType: string; base64Data: string; label?: string}> = [];
+  for (const crop of params.scanCrops) {
+    parts.push({
+      mimeType: crop.mimeType,
+      base64Data: crop.base64Data,
+      label: `SCANNED_CARD (${crop.region})`,
+    });
+  }
+
+  const candidateLines = candidates.map((c, idx) => {
+    const num = idx + 1;
+    const thumb = thumbs[idx];
+    if (thumb) {
+      parts.push({
+        mimeType: thumb.mimeType,
+        base64Data: thumb.base64Data,
+        label: `CANDIDATE_${num}`,
+      });
+    }
+    return `Candidate ${num}: ${c.cardName} | Set: ${c.setName} (${c.setCode}) | #${c.collectorNumber} | Rarity: ${c.rarity ?? 'Unknown'} | Lang: ${c.language ?? 'EN'} | Year: ${c.year ?? 'Unknown'}${thumb ? ' [Image attached]' : ' [Text metadata only]'}`;
+  });
+
+  const userPrompt = [
+    `Game: ${params.game ?? 'Unknown'} | Pass 1 Name: ${params.cardName}`,
+    params.sanityCheckReason ? `Trigger: ${params.sanityCheckReason}` : '',
+    'Numbered Official Candidates:',
+    ...candidateLines,
+    'Return selectedCandidateIndex (1..N, or null if none clearly match), confidence (0-1), and reason.',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const model = params.model ?? getGeminiPass2Model();
+  const invoker: MultipleChoicePassInvoker =
+    params.invoker ??
+    (async (req) => {
+      const apiKey = process.env.GEMINI_API_KEY?.trim();
+      if (!apiKey) {
+        throw new GeminiScannerError(
+          'GEMINI_API_KEY is not configured on the server. Add your Gemini API key in Settings > Secrets.',
+          500,
+        );
+      }
+      const {GoogleGenAI} = await import('@google/genai');
+      const ai = new GoogleGenAI({apiKey});
+      const contentParts: Array<Record<string, unknown>> = [{text: req.userPrompt}];
+      for (const p of req.parts) {
+        if (p.label) contentParts.push({text: p.label});
+        contentParts.push({
+          inlineData: {mimeType: p.mimeType, data: p.base64Data},
+        });
+      }
+      const response = await ai.models.generateContent({
+        model: req.model,
+        contents: [{role: 'user', parts: contentParts}],
+        config: {
+          systemInstruction: req.systemInstruction,
+          temperature: req.temperature,
+          responseMimeType: 'application/json',
+          responseJsonSchema: req.schema,
+        },
+      });
+      const parsed = JSON.parse(response.text || '{}') as MultipleChoicePass2Response;
+      return {
+        rawJson: parsed,
+        usageMetadata: response.usageMetadata as GeminiPassCallResponse['usageMetadata'],
+      };
+    });
+
+  const res = await invoker({
+    model,
+    systemInstruction: MULTIPLE_CHOICE_PASS2_INSTRUCTION,
+    userPrompt,
+    parts,
+    temperature: 0,
+    schema: MULTIPLE_CHOICE_PASS2_JSON_SCHEMA as unknown as Record<string, unknown>,
+  });
+
+  const usage = extractTokenUsage(res.usageMetadata);
+  const idx = res.rawJson.selectedCandidateIndex;
+  const conf = normalizeConfidenceValue(res.rawJson.confidence);
+  const validIdx =
+    typeof idx === 'number' && Number.isInteger(idx) && idx >= 1 && idx <= candidates.length
+      ? idx
+      : null;
+
+  if (validIdx !== null && conf >= 0.8) {
+    return {
+      selectedCandidate: candidates[validIdx - 1],
+      selectedIndex: validIdx,
+      confidence: conf,
+      reason: res.rawJson.reason || 'Matched official candidate visually.',
+      usage,
+    };
+  }
+
+  return {
+    selectedCandidate: null,
+    selectedIndex: validIdx,
+    confidence: conf,
+    reason: res.rawJson.reason || 'No official candidate matched with >= 0.80 confidence.',
+    usage,
+  };
+}
+
+/**
+ * Shared deterministic catalog sanity check + canonical overwrite + side-by-side Pass 2
+ * multiple-choice verification used by both /api/scan and /api/scans/upload.
+ */
+export async function resolveCatalogAndVisualVerification(params: {
+  result: GeminiCardScanResult;
+  crops: ValidatedCropInput[];
+  catalogFinishes?: string[];
+  supabase?: Parameters<typeof findCandidatePrintingsByName>[0]['supabase'];
+  route: string;
+  scanItemId?: string;
+  visualChoiceInvoker?: MultipleChoicePassInvoker;
+}): Promise<{
+  result: GeminiCardScanResult;
+  catalogVerification: CatalogVerificationResult;
+  candidatePrintings: CandidatePrinting[];
+}> {
+  let current = params.result;
+  console.info('[DeckLedger:ScanPipeline] Pass 1 raw', {
+    route: params.route,
+    scanItemId: params.scanItemId ?? null,
+    game: current.game,
+    name: current.cardName,
+    setCode: current.setCode,
+    collectorNumber: current.collectorNumber,
+    language: current.language,
+    finish: current.finish,
+    confidence: current.confidence,
+  });
+
+  let catalogVerification = await verifyCardAgainstCatalog({
+    game: current.game,
+    setCode: current.setCode,
+    collectorNumber: current.collectorNumber,
+    cardName: current.cardName,
+    setName: current.setName,
+    rarity: current.rarity,
+    language: current.language,
+  });
+
+  const sanityCheck = validateCatalogSanityCheck({
+    game: current.game,
+    setCode: current.setCode,
+    collectorNumber: current.collectorNumber,
+    language: current.language,
+    languageConfidence: current.languageConfidence,
+    hasNonLatinTextHint:
+      current.language !== 'EN' &&
+      current.language !== 'JP' &&
+      current.language !== 'UNKNOWN'
+        ? true
+        : current.language === 'JP'
+          ? (current.languageConfidence ?? 0) >= 85 && current.setCode !== 'SV6A'
+          : false,
+    catalogMatch: catalogVerification,
+  });
+
+  console.info('[DeckLedger:SanityCheck]', {
+    route: params.route,
+    scanItemId: params.scanItemId ?? null,
+    passed: sanityCheck.passed,
+    reason: sanityCheck.reason,
+    sanitizedSetCode: sanityCheck.sanitizedSetCode,
+    sanitizedLanguage: sanityCheck.sanitizedLanguage,
+  });
+
+  if (catalogVerification.matched && catalogVerification.record && sanityCheck.passed) {
+    const rec = catalogVerification.record;
+    const parsedNum = parseCollectorNumber(rec.collectorNumber || current.collectorNumber);
+    const finishLock = resolveFinishLock({
+      game: rec.game || current.game,
+      rarity: rec.rarity ?? current.rarity,
+      cardName: rec.cardName || current.cardName,
+      rawFinish: current.finish,
+      imageQuality: current.imageQuality,
+      catalogFinishes: rec.allowedFinishes ?? params.catalogFinishes,
+    });
+    current = {
+      ...current,
+      game: rec.game || current.game,
+      cardName: rec.cardName || current.cardName,
+      setCode: rec.setCode || current.setCode,
+      setName: rec.setName || current.setName,
+      collectorNumber: parsedNum.collector_number,
+      cardNumberNumerator: parsedNum.card_number_numerator,
+      cardNumberDenominator: parsedNum.card_number_denominator,
+      rarity: rec.rarity ?? current.rarity,
+      year: rec.year ?? current.year,
+      language: rec.language ? normalizeLanguage(rec.language) : sanityCheck.sanitizedLanguage,
+      finish: finishLock.finish,
+      allowedFinishes: finishLock.allowedFinishes,
+      autoLocked: finishLock.autoLocked,
+      needsFinishReview: finishLock.needsFinishReview,
+      marketPrice: rec.marketPrice ?? current.marketPrice,
+      catalogVerified: true,
+      verificationMethod: 'exact_match',
+      officialImageUrl: rec.imageUrl ?? null,
+      suggestedMatches: [],
+      candidatePrintings: [],
+      scanMeta: current.scanMeta
+        ? {...current.scanMeta, catalogMatched: true}
+        : undefined,
+    };
+    console.info('[DeckLedger:CatalogMatch]', {
+      route: params.route,
+      scanItemId: params.scanItemId ?? null,
+      method: 'exact_match',
+      source: catalogVerification.source,
+      game: current.game,
+      name: current.cardName,
+      setCode: current.setCode,
+      collectorNumber: current.collectorNumber,
+      numerator: current.cardNumberNumerator,
+      finish: current.finish,
+    });
+    return {result: current, catalogVerification, candidatePrintings: []};
+  }
+
+  // Sanity check failed or catalog missed -> retrieve 3-5 official candidates
+  current = {
+    ...current,
+    setCode: sanityCheck.sanitizedSetCode,
+    language: sanityCheck.sanitizedLanguage,
+  };
+
+  const candidates = await findCandidatePrintingsByName({
+    game: current.game,
+    cardName: current.cardName,
+    supabase: params.supabase,
+    limit: 5,
+  });
+
+  console.info('[DeckLedger:ScanPipeline] Candidates', {
+    route: params.route,
+    scanItemId: params.scanItemId ?? null,
+    count: candidates.length,
+    sanityReason: sanityCheck.reason,
+  });
+
+  const canRunVisualChoice =
+    candidates.length >= 1 &&
+    params.crops.length > 0 &&
+    (Boolean(params.visualChoiceInvoker) || Boolean(process.env.GEMINI_API_KEY?.trim()));
+
+  if (canRunVisualChoice && (!sanityCheck.passed || !catalogVerification.matched || current.confidence < 0.8)) {
+    try {
+      const visualChoice = await runSideBySideVisualChoicePass2({
+        scanCrops: params.crops,
+        candidates,
+        game: current.game,
+        cardName: current.cardName,
+        sanityCheckReason: sanityCheck.reason,
+        invoker: params.visualChoiceInvoker,
+      });
+
+      console.info('[DeckLedger:VisualChoicePass2]', {
+        route: params.route,
+        scanItemId: params.scanItemId ?? null,
+        selectedCandidateId:
+          visualChoice.selectedCandidate?.catalogId ??
+          (visualChoice.selectedCandidate
+            ? `${visualChoice.selectedCandidate.setCode}-${visualChoice.selectedCandidate.collectorNumber}`
+            : 'none'),
+        confidence: visualChoice.confidence,
+        reason: visualChoice.reason,
+      });
+
+      if (visualChoice.selectedCandidate) {
+        const chosen = visualChoice.selectedCandidate;
+        const parsedNum = parseCollectorNumber(chosen.collectorNumber || current.collectorNumber);
+        const finishLock = resolveFinishLock({
+          game: current.game,
+          rarity: chosen.rarity ?? current.rarity,
+          cardName: chosen.cardName || current.cardName,
+          rawFinish: current.finish,
+          imageQuality: current.imageQuality,
+          catalogFinishes: chosen.allowedFinishes ?? params.catalogFinishes,
+        });
+        current = {
+          ...current,
+          cardName: chosen.cardName || current.cardName,
+          setCode: chosen.setCode || current.setCode,
+          setName: chosen.setName || current.setName,
+          collectorNumber: parsedNum.collector_number,
+          cardNumberNumerator: parsedNum.card_number_numerator,
+          cardNumberDenominator: parsedNum.card_number_denominator,
+          rarity: chosen.rarity ?? current.rarity,
+          year: chosen.year ?? current.year,
+          language: chosen.language ? normalizeLanguage(chosen.language) : current.language,
+          finish: finishLock.finish,
+          allowedFinishes: finishLock.allowedFinishes,
+          autoLocked: finishLock.autoLocked,
+          needsFinishReview: finishLock.needsFinishReview,
+          marketPrice: chosen.marketPrice ?? current.marketPrice,
+          catalogVerified: true,
+          verificationMethod: 'visual_choice',
+          officialImageUrl: chosen.imageUrl ?? null,
+          suggestedMatches: [],
+          candidatePrintings: [],
+          scanMeta: current.scanMeta
+            ? {...current.scanMeta, modelUsed: 'pass1+pass2', catalogMatched: true}
+            : undefined,
+        };
+        catalogVerification = {
+          matched: true,
+          source: 'live_catalog',
+          record: {
+            catalogId: chosen.catalogId ?? null,
+            game: current.game,
+            setCode: current.setCode ?? '',
+            setName: current.setName ?? '',
+            collectorNumber: current.collectorNumber ?? '',
+            cardName: current.cardName,
+            rarity: current.rarity ?? 'Unknown',
+            year: current.year,
+            language: current.language,
+            imageUrl: chosen.imageUrl ?? null,
+            marketPrice: chosen.marketPrice,
+            allowedFinishes: finishLock.allowedFinishes,
+          },
+          mismatchReason: null,
+          priceStale: false,
+        };
+        return {result: current, catalogVerification, candidatePrintings: []};
+      }
+    } catch (err) {
+      console.warn('[DeckLedger:VisualChoicePass2] skipped due to error', {
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  current = {
+    ...current,
+    catalogVerified: false,
+    verificationMethod: 'needs_review',
+    suggestedMatches: candidates,
+    candidatePrintings: candidates,
+  };
+  return {result: current, catalogVerification, candidatePrintings: candidates};
 }
 
 const NO_NUMBER_VINTAGE_MTG_SETS = new Set([
