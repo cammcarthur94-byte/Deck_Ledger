@@ -31,7 +31,7 @@ vi.mock('@/src/lib/marketplaces/serverClient', () => ({
   getServiceSupabase: () => mockGetServiceSupabase(),
 }));
 
-import uploadHandler from '@/api/scans/upload';
+import uploadHandler from '@/server-api/scans/upload';
 
 const SAMPLE_CROP: ValidatedCropInput = {
   region: 'full',

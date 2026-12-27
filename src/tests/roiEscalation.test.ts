@@ -43,7 +43,7 @@ vi.mock('@/src/lib/marketplaces/serverClient', () => ({
   getServiceSupabase: () => mockGetServiceSupabase(),
 }));
 
-import uploadHandler from '@/api/scans/upload';
+import uploadHandler from '@/server-api/scans/upload';
 
 const FULL_CARD_CROP: ValidatedCropInput = {
   region: 'full',

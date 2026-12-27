@@ -1,6 +1,6 @@
 import type {Request, Response} from 'express';
 import {describe, expect, it, vi} from 'vitest';
-import healthHandler from '@/api/health';
+import healthHandler from '@/server-api/health';
 import {
   estimateGeminiCostUsd,
   summarizeBatchScanTelemetry,

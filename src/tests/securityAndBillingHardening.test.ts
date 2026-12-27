@@ -27,11 +27,11 @@ vi.mock('@/src/lib/marketplaces/serverClient', async () => {
   };
 });
 
-import orgMembersHandler from '@/api/org/members';
-import scanHandler from '@/api/scan';
-import batchHandler from '@/api/scans/batch';
-import pairHandler from '@/api/scans/pair';
-import uploadHandler from '@/api/scans/upload';
+import orgMembersHandler from '@/server-api/org/members';
+import scanHandler from '@/server-api/scan';
+import batchHandler from '@/server-api/scans/batch';
+import pairHandler from '@/server-api/scans/pair';
+import uploadHandler from '@/server-api/scans/upload';
 
 function createMockRes() {
   const headers: Record<string, string> = {};

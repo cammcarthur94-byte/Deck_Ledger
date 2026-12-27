@@ -1,5 +1,5 @@
 import {describe, expect, it, vi} from 'vitest';
-import {verifyCronAuthorization} from '@/api/cron/sync-tcgcsv';
+import {verifyCronAuthorization} from '@/server-api/cron/sync-tcgcsv';
 import {
   buildCatalogRows,
   DEFAULT_TCGCSV_CATEGORY_IDS,

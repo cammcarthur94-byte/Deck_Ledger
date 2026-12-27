@@ -38,7 +38,7 @@ vi.mock('@/src/lib/marketplaces/serverClient', () => ({
   getServiceSupabase: () => mockGetServiceSupabase(),
 }));
 
-import uploadHandler from '@/api/scans/upload';
+import uploadHandler from '@/server-api/scans/upload';
 
 function createMockResponse() {
   const state: {statusCode: number; body: unknown} = {
