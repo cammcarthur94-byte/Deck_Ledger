@@ -228,8 +228,18 @@ export async function ensureOrganizationDefaults(
     buildDefaultTemplateForPlatform(orgId, platform),
   );
   if (missingDefaults.length > 0) {
-    const insertTplRes = await supabase.from('listing_templates').insert(missingDefaults);
-    assertOk(insertTplRes, 'Failed to seed default listing_templates');
+    for (const tpl of missingDefaults) {
+      const insertTplRes = await supabase.from('listing_templates').insert(tpl);
+      if (
+        insertTplRes.error &&
+        insertTplRes.error.code !== '23505' &&
+        !/duplicate key|idx_listing_templates_one_default_per_platform/i.test(
+          insertTplRes.error.message,
+        )
+      ) {
+        assertOk(insertTplRes, 'Failed to seed default listing_templates');
+      }
+    }
   }
 }
 
