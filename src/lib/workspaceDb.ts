@@ -548,6 +548,34 @@ export async function persistWorkspaceDiff(
     assertOk(res, 'Failed to upsert listing_templates');
   }
 
+function normalizeInventoryCondition(
+  raw: unknown,
+): 'NM' | 'LP' | 'MP' | 'HP' | 'DMG' | 'Graded' {
+  const s = String(raw ?? '')
+    .trim()
+    .toLowerCase();
+  if (!s) return 'NM';
+  if (s === 'nm' || s === 'near mint' || s === 'near_mint' || s === 'mint' || s === 'mt' || s === 'm') {
+    return 'NM';
+  }
+  if (s === 'lp' || s === 'lightly played' || s === 'lightly_played' || s === 'excellent' || s === 'ex') {
+    return 'LP';
+  }
+  if (s === 'mp' || s === 'moderately played' || s === 'moderately_played' || s === 'good' || s === 'gd') {
+    return 'MP';
+  }
+  if (s === 'hp' || s === 'heavily played' || s === 'heavily_played' || s === 'played' || s === 'pl') {
+    return 'HP';
+  }
+  if (s === 'dmg' || s === 'damaged' || s === 'poor' || s === 'po') {
+    return 'DMG';
+  }
+  if (s === 'graded' || s === 'slab' || /^(psa|bgs|cgc|sgc|tag|ace)\b/.test(s)) {
+    return 'Graded';
+  }
+  return 'NM';
+}
+
   if (diff.inventoryItems?.upserts?.length) {
     const sanitizedInventory = diff.inventoryItems.upserts.map((r) => {
       const {tcgplayer_id: tcgId, ...dbRow} = r;
@@ -557,7 +585,12 @@ export async function persistWorkspaceDiff(
         cleanTcgId && !hasTag
           ? [dbRow.notes?.trim(), `TCGPLAYER:${cleanTcgId}`].filter(Boolean).join(' · ')
           : dbRow.notes;
-      return {...dbRow, notes, org_id: orgId};
+      return {
+        ...dbRow,
+        condition: normalizeInventoryCondition(dbRow.condition),
+        notes,
+        org_id: orgId,
+      };
     });
     const res = await supabase
       .from('inventory_items')
