@@ -50,6 +50,9 @@ import type {
   MarketplaceConnectionSafe,
   MarketplaceListing,
   MarketplacePlatform,
+  RepricingRoundingMode,
+  RepricingRule,
+  RepricingStrategy,
 } from '@/src/types/domain';
 
 interface MarketplaceSettingsDrawerProps {
@@ -59,11 +62,14 @@ interface MarketplaceSettingsDrawerProps {
   templates: ListingTemplate[];
   inventoryItems: InventoryItem[];
   listings?: MarketplaceListing[];
+  repricingRules?: RepricingRule[];
   onClose: () => void;
   onSave: (connection: MarketplaceConnectionSafe, settings: MarketplaceChannelSettings) => Promise<void>;
   onSaveTemplate: (template: ListingTemplate) => Promise<void>;
   onDeleteTemplate: (templateId: string) => Promise<void>;
   onSetDefaultTemplate: (template: ListingTemplate) => Promise<void>;
+  onSaveRepricingRule?: (rule: RepricingRule) => Promise<void>;
+  onDeleteRepricingRule?: (ruleId: string) => Promise<void>;
   onReconnect?: (platform: MarketplacePlatform) => void;
   onOpenPriceRules?: () => void;
   onNotify?: (message: string, tone?: 'success' | 'error' | 'info') => void;
@@ -144,15 +150,26 @@ export function MarketplaceSettingsDrawer({
   templates,
   inventoryItems,
   listings = [],
+  repricingRules = [],
   onClose,
   onSave,
   onSaveTemplate,
   onDeleteTemplate,
   onSetDefaultTemplate,
+  onSaveRepricingRule,
+  onDeleteRepricingRule,
   onReconnect,
   onOpenPriceRules,
   onNotify,
 }: MarketplaceSettingsDrawerProps) {
+  const [ruleNameDraft, setRuleNameDraft] = useState('');
+  const [ruleStrategyDraft, setRuleStrategyDraft] = useState<RepricingStrategy>('pct_above');
+  const [ruleAdjDraft, setRuleAdjDraft] = useState('10');
+  const [ruleFloorDraft, setRuleFloorDraft] = useState('0.99');
+  const [ruleMinMarginDraft, setRuleMinMarginDraft] = useState('15');
+  const [ruleRoundingDraft, setRuleRoundingDraft] = useState<RepricingRoundingMode>('charm');
+  const [ruleAutoApplyDraft, setRuleAutoApplyDraft] = useState(false);
+  const [savingRule, setSavingRule] = useState(false);
   const [activeTab, setActiveTab] = useState<'general' | 'templates'>('general');
   const [draft, setDraft] = useState<MarketplaceChannelSettings | null>(null);
   const [saving, setSaving] = useState(false);
@@ -1667,6 +1684,254 @@ export function MarketplaceSettingsDrawer({
                           ? `Limit reached (${usedInPeriod}/${limitCount} ${periodLabel}). New listings on ${PLATFORM_NAMES[connection.platform]} will be blocked until the next period.`
                           : `${Math.max(0, limitCount - usedInPeriod)} listing slots remaining ${periodLabel}.`}
                       </p>
+                    </div>
+                  </div>
+                )}
+              </section>
+            );
+          })()}
+
+          {/* Channel Repricing Rule Card (directly linked to Price Rules for this marketplace) */}
+          {(() => {
+            const channelRules = repricingRules.filter(
+              (r) =>
+                r.platform === connection.platform ||
+                (Array.isArray(r.platforms) && r.platforms.includes(connection.platform)),
+            );
+
+            const handleCreateChannelRule = async () => {
+              if (!onSaveRepricingRule) return;
+              const now = new Date().toISOString();
+              const label = `${PLATFORM_NAMES[connection.platform]} ${
+                ruleStrategyDraft === 'pct_below'
+                  ? 'Market Undercut'
+                  : ruleStrategyDraft === 'match_market'
+                    ? 'Match Market'
+                    : 'Channel Pricing'
+              }`;
+              setSavingRule(true);
+              try {
+                await onSaveRepricingRule({
+                  id: crypto.randomUUID(),
+                  org_id: orgId,
+                  name: ruleNameDraft.trim() || label,
+                  platform: connection.platform,
+                  platforms: [connection.platform],
+                  category: null,
+                  condition_filter: null,
+                  language_filter: 'ALL',
+                  min_market_price: null,
+                  max_market_price: null,
+                  skip_non_english: true,
+                  strategy: ruleStrategyDraft,
+                  adjustment_value: Number(ruleAdjDraft) || 0,
+                  min_margin_percent: Math.max(0, Number(ruleMinMarginDraft) || 0),
+                  floor_price: Math.max(0, Number(ruleFloorDraft) || 0),
+                  ceiling_price: null,
+                  rounding_mode: ruleRoundingDraft,
+                  priority: 50,
+                  auto_apply: ruleAutoApplyDraft,
+                  is_active: true,
+                  created_at: now,
+                  updated_at: now,
+                });
+                setRuleNameDraft('');
+                onNotify?.(
+                  `Saved ${PLATFORM_NAMES[connection.platform]} repricing rule.`,
+                  'success',
+                );
+              } finally {
+                setSavingRule(false);
+              }
+            };
+
+            return (
+              <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold text-slate-900">
+                      {PLATFORM_NAMES[connection.platform]} Repricing Rules
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Rules here sync directly with your Price Rules page for{' '}
+                      {PLATFORM_NAMES[connection.platform]}.
+                    </p>
+                  </div>
+                  {onOpenPriceRules && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenPriceRules();
+                      }}
+                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                    >
+                      <span>Open Price Rules</span>
+                      <ExternalLink className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                {channelRules.length > 0 ? (
+                  <div className="space-y-2">
+                    {channelRules.map((rule) => (
+                      <div
+                        key={rule.id}
+                        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-xs font-semibold text-slate-900">
+                              {rule.name}
+                            </span>
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                rule.is_active
+                                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                  : 'bg-slate-100 text-slate-500 border border-slate-200'
+                              }`}
+                            >
+                              {rule.is_active ? 'Active' : 'Paused'}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                            {rule.strategy === 'match_market'
+                              ? 'Match Market'
+                              : `${rule.strategy.replace(/_/g, ' ')} (${rule.adjustment_value})`}
+                            {' · '}Floor ${Number(rule.floor_price || 0).toFixed(2)}
+                            {' · '}Min Margin {rule.min_margin_percent}%
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          {onSaveRepricingRule && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void onSaveRepricingRule({
+                                  ...rule,
+                                  is_active: !rule.is_active,
+                                  updated_at: new Date().toISOString(),
+                                })
+                              }
+                              className="inline-flex min-h-[32px] items-center rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                            >
+                              {rule.is_active ? 'Pause' : 'Enable'}
+                            </button>
+                          )}
+                          {onDeleteRepricingRule && (
+                            <button
+                              type="button"
+                              onClick={() => void onDeleteRepricingRule(rule.id)}
+                              className="inline-flex min-h-[32px] items-center rounded-lg border border-red-200 bg-white px-2.5 text-[11px] font-semibold text-red-700 hover:bg-red-50"
+                            >
+                              Remove
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="rounded-xl border border-dashed border-slate-200 bg-slate-50/50 px-3.5 py-2.5 text-xs text-slate-500">
+                    No {PLATFORM_NAMES[connection.platform]}-specific repricing rule yet. Add one below.
+                  </p>
+                )}
+
+                {onSaveRepricingRule && (
+                  <div className="rounded-xl border border-slate-200/80 bg-slate-50/40 p-3.5 space-y-3">
+                    <p className="text-xs font-semibold text-slate-800">
+                      Quick Add {PLATFORM_NAMES[connection.platform]} Price Rule
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <label className="block text-xs font-medium text-slate-700">
+                        Rule Name
+                        <input
+                          type="text"
+                          value={ruleNameDraft}
+                          onChange={(e) => setRuleNameDraft(e.target.value)}
+                          placeholder={`e.g. ${PLATFORM_NAMES[connection.platform]} Singles`}
+                          className={INPUT_CLASS}
+                        />
+                      </label>
+                      <label className="block text-xs font-medium text-slate-700">
+                        Formula Mode
+                        <select
+                          value={ruleStrategyDraft}
+                          onChange={(e) =>
+                            setRuleStrategyDraft(e.target.value as RepricingStrategy)
+                          }
+                          className={INPUT_CLASS}
+                        >
+                          <option value="pct_above">% Above Market</option>
+                          <option value="pct_below">% Below Market</option>
+                          <option value="flat_above">$ Above Market</option>
+                          <option value="flat_below">$ Below Market</option>
+                          <option value="match_market">Match Market</option>
+                          <option value="fee_offset">Keep Net % After Fees</option>
+                        </select>
+                      </label>
+                      <label className="block text-xs font-medium text-slate-700">
+                        Adjustment (% or $)
+                        <input
+                          type="number"
+                          step="0.1"
+                          value={ruleAdjDraft}
+                          onChange={(e) => setRuleAdjDraft(e.target.value)}
+                          className={`${INPUT_CLASS} tabular-nums`}
+                        />
+                      </label>
+                      <label className="block text-xs font-medium text-slate-700">
+                        Floor Price ($)
+                        <input
+                          type="number"
+                          step="0.01"
+                          min={0}
+                          value={ruleFloorDraft}
+                          onChange={(e) => setRuleFloorDraft(e.target.value)}
+                          className={`${INPUT_CLASS} tabular-nums`}
+                        />
+                      </label>
+                      <label className="block text-xs font-medium text-slate-700">
+                        Min Margin (%)
+                        <input
+                          type="number"
+                          step="1"
+                          min={0}
+                          value={ruleMinMarginDraft}
+                          onChange={(e) => setRuleMinMarginDraft(e.target.value)}
+                          className={`${INPUT_CLASS} tabular-nums`}
+                        />
+                      </label>
+                      <label className="block text-xs font-medium text-slate-700">
+                        Rounding
+                        <select
+                          value={ruleRoundingDraft}
+                          onChange={(e) =>
+                            setRuleRoundingDraft(e.target.value as RepricingRoundingMode)
+                          }
+                          className={INPUT_CLASS}
+                        >
+                          <option value="charm">Charm (.99 / .49)</option>
+                          <option value="nearest_dollar">Nearest Dollar</option>
+                          <option value="exact">Exact</option>
+                        </select>
+                      </label>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                      <ToggleRow
+                        label="Apply automatically without waiting for approval"
+                        checked={ruleAutoApplyDraft}
+                        onChange={setRuleAutoApplyDraft}
+                      />
+                      <button
+                        type="button"
+                        disabled={savingRule}
+                        onClick={() => void handleCreateChannelRule()}
+                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        <span>{savingRule ? 'Saving...' : 'Add Channel Rule'}</span>
+                      </button>
                     </div>
                   </div>
                 )}

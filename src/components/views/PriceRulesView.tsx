@@ -301,7 +301,16 @@ export function PriceRulesView({
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
     };
-    const channels: MarketplacePlatform[] = ['ebay', 'shopify', 'square', 'wix'];
+    const channels: MarketplacePlatform[] = [
+      'ebay',
+      'shopify',
+      'square',
+      'wix',
+      'mana_pool',
+      'woocommerce',
+      'tcgplayer',
+      'cardmarket',
+    ];
     return channels.map((plat) => {
       const winning = selectWinningRuleForListing(
         workspace.repricingRules,
@@ -891,6 +900,10 @@ export function PriceRulesView({
                 {id: 'shopify', label: 'Shopify'},
                 {id: 'square', label: 'Square'},
                 {id: 'wix', label: 'Wix'},
+                {id: 'mana_pool', label: 'Mana Pool'},
+                {id: 'woocommerce', label: 'WooCommerce'},
+                {id: 'tcgplayer', label: 'TCGplayer'},
+                {id: 'cardmarket', label: 'Cardmarket'},
                 {id: 'manual', label: 'In-Store'},
               ] as const
             ).map((pill) => (
@@ -1082,6 +1095,10 @@ export function PriceRulesView({
                 <option value="shopify">Shopify</option>
                 <option value="wix">Wix</option>
                 <option value="square">Square</option>
+                <option value="mana_pool">Mana Pool</option>
+                <option value="woocommerce">WooCommerce</option>
+                <option value="tcgplayer">TCGplayer</option>
+                <option value="cardmarket">Cardmarket</option>
                 <option value="manual">In-Store / Direct</option>
               </select>
             </div>

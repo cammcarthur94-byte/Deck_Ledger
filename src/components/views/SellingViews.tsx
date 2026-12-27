@@ -922,9 +922,12 @@ export function SellingViews({
         templates={workspace.listingTemplates}
         inventoryItems={workspace.inventoryItems}
         listings={workspace.marketplaceListings}
+        repricingRules={workspace.repricingRules}
         onClose={() => setSettingsConnection(null)}
         onReconnect={(platform) => void onConnectOAuth(platform)}
         onOpenPriceRules={onOpenPriceRules}
+        onSaveRepricingRule={onSaveRepricingRule}
+        onDeleteRepricingRule={onDeleteRepricingRule}
         onSave={async (conn, settings) => {
           await onSaveConnectionSettings(conn, settings);
           showToast(`${PLATFORM_NAMES[conn.platform]} settings saved.`, 'success');
