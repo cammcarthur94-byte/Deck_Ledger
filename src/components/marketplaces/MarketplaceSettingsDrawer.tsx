@@ -1,4 +1,15 @@
-import {Copy, Loader2, Plus, RefreshCw, Sparkles, Star, Trash2, X} from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  Copy,
+  ExternalLink,
+  Loader2,
+  Plus,
+  RefreshCw,
+  Sparkles,
+  Star,
+  Trash2,
+} from 'lucide-react';
 import {useEffect, useMemo, useRef, useState} from 'react';
 import {MarketplaceLogo} from '@/src/components/ui/MarketplaceLogo';
 import {
@@ -36,6 +47,7 @@ interface MarketplaceSettingsDrawerProps {
   onSaveTemplate: (template: ListingTemplate) => Promise<void>;
   onDeleteTemplate: (templateId: string) => Promise<void>;
   onSetDefaultTemplate: (template: ListingTemplate) => Promise<void>;
+  onReconnect?: (platform: MarketplacePlatform) => void;
   onOpenPriceRules?: () => void;
   onNotify?: (message: string, tone?: 'success' | 'error' | 'info') => void;
 }
@@ -61,6 +73,45 @@ const EBAY_SITE_TO_MARKETPLACE_ID: Record<EbayChannelSettings['marketplaceSite']
   'ebay.com.au': 'EBAY_AU',
 };
 
+const INPUT_CLASS =
+  'mt-1.5 w-full min-h-[44px] sm:min-h-[40px] rounded-xl border border-slate-200 bg-white px-3.5 text-xs text-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.03)] focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/15 motion-safe:transition-colors';
+
+function ToggleRow({
+  label,
+  description,
+  checked,
+  onChange,
+}: {
+  label: string;
+  description?: string;
+  checked: boolean;
+  onChange: (next: boolean) => void;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-4 rounded-xl border border-slate-200/80 bg-slate-50/50 px-3.5 py-3">
+      <div className="min-w-0">
+        <p className="text-xs font-semibold text-slate-800">{label}</p>
+        {description && <p className="text-[11px] text-slate-500 mt-0.5">{description}</p>}
+      </div>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={checked}
+        onClick={() => onChange(!checked)}
+        className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent motion-safe:transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-emerald-600/30 ${
+          checked ? 'bg-emerald-600' : 'bg-slate-300'
+        }`}
+      >
+        <span
+          className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm ring-0 motion-safe:transition duration-200 ${
+            checked ? 'translate-x-5' : 'translate-x-0'
+          }`}
+        />
+      </button>
+    </div>
+  );
+}
+
 export function MarketplaceSettingsDrawer({
   open,
   orgId,
@@ -72,6 +123,7 @@ export function MarketplaceSettingsDrawer({
   onSaveTemplate,
   onDeleteTemplate,
   onSetDefaultTemplate,
+  onReconnect,
   onOpenPriceRules,
   onNotify,
 }: MarketplaceSettingsDrawerProps) {
@@ -156,17 +208,6 @@ export function MarketplaceSettingsDrawer({
     if (!editingTemplate) return null;
     return renderListingTemplate(editingTemplate, inventoryItemToTemplateInput(previewCard));
   }, [editingTemplate, previewCard]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
 
   const syncEbayPolicies = async (site: EbayChannelSettings['marketplaceSite']) => {
     setPoliciesLoading(true);
@@ -269,26 +310,43 @@ export function MarketplaceSettingsDrawer({
         setValidationError('Handling time must be between 0 and 30 business days.');
         return;
       }
-      if (d.bestOfferEnabled && d.bestOfferAutoAcceptPct <= d.bestOfferAutoDeclinePct) {
-        setValidationError('Auto-accept percentage must be higher than auto-decline percentage.');
+      if (!d.merchantLocationKey.trim()) {
+        setValidationError('Please enter a default merchant location key.');
         return;
       }
-    } else if (connection.platform === 'shopify') {
+      if (
+        d.bestOfferEnabled &&
+        (d.bestOfferAutoAcceptPct <= d.bestOfferAutoDeclinePct ||
+          d.bestOfferAutoAcceptPct > 100 ||
+          d.bestOfferAutoDeclinePct < 10)
+      ) {
+        setValidationError(
+          'Best Offer auto-accept must be higher than auto-decline (between 10% and 100%).',
+        );
+        return;
+      }
+    }
+
+    if (connection.platform === 'shopify') {
       const d = draft as ShopifyChannelSettings;
-      if (!d.defaultLocationName.trim() || !d.vendor.trim()) {
-        setValidationError('Default location and vendor are required.');
+      if (!d.defaultLocationName.trim() || !d.defaultProductType.trim()) {
+        setValidationError('Default location and product type are required.');
         return;
       }
-    } else if (connection.platform === 'square') {
+    }
+
+    if (connection.platform === 'square') {
       const d = draft as SquareChannelSettings;
       if (!d.posLocationName.trim() || !d.defaultCategory.trim()) {
         setValidationError('POS location and default category are required.');
         return;
       }
-    } else if (connection.platform === 'wix') {
+    }
+
+    if (connection.platform === 'wix') {
       const d = draft as WixChannelSettings;
       if (!d.defaultCollection.trim()) {
-        setValidationError('Default store collection is required.');
+        setValidationError('Please enter a default Wix store collection.');
         return;
       }
     }
@@ -392,815 +450,799 @@ export function MarketplaceSettingsDrawer({
   };
 
   const isLive = connection.mode === 'live';
+  const policiesNeedReconnect = Boolean(
+    policiesNote && /reconnect/i.test(policiesNote) && connection.platform === 'ebay',
+  );
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end">
-      <div
-        className="fixed inset-0 bg-slate-900/40 backdrop-blur-[1px] motion-safe:transition-opacity duration-200"
-        onClick={onClose}
-        aria-hidden="true"
-      />
-      <aside
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="marketplace-settings-title"
-        className="relative z-10 flex h-full w-full max-w-2xl flex-col bg-white shadow-2xl border-l border-slate-200 motion-safe:transition-transform duration-200"
-      >
-        <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-5 py-4">
-          <div className="flex items-center gap-3 min-w-0">
-            <MarketplaceLogo platform={connection.platform} size="md" />
-            <div className="min-w-0">
-              <h2
-                id="marketplace-settings-title"
-                className="text-base font-semibold text-slate-900 truncate"
-              >
-                {PLATFORM_TITLES[connection.platform]}
-              </h2>
-              <p className="text-xs text-slate-500 truncate">
-                {connection.account_label} · {isLive ? 'Live Store' : 'Practice Mode'}
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close settings drawer"
-            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-slate-200 text-slate-500 hover:bg-slate-50"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-
-        {/* Drawer Tabs */}
-        <div className="flex items-center gap-1 border-b border-slate-200 bg-slate-50/70 px-5 pt-2">
-          <button
-            type="button"
-            onClick={() => {
-              setActiveTab('general');
-              setEditingTemplate(null);
-            }}
-            className={`min-h-[44px] sm:min-h-[38px] border-b-2 px-3.5 text-xs font-semibold transition-colors ${
-              activeTab === 'general'
-                ? 'border-emerald-600 text-emerald-700'
-                : 'border-transparent text-slate-500 hover:text-slate-800'
-            }`}
-          >
-            General Settings
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('templates')}
-            className={`inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 border-b-2 px-3.5 text-xs font-semibold transition-colors ${
-              activeTab === 'templates'
-                ? 'border-emerald-600 text-emerald-700'
-                : 'border-transparent text-slate-500 hover:text-slate-800'
-            }`}
-          >
-            <span>Selling Templates</span>
-            <span className="rounded-full bg-slate-200/80 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 tabular-nums">
-              {channelTemplates.length}
-            </span>
-          </button>
-        </div>
-
-        {activeTab === 'general' ? (
-          <form onSubmit={handleSubmit} className="flex flex-1 flex-col overflow-hidden">
-            <div className="flex-1 overflow-y-auto px-5 py-5 space-y-6">
-              {validationError && (
-                <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-800">
-                  {validationError}
-                </div>
-              )}
-
-              {connection.platform === 'ebay' && (() => {
-              const d = draft as EbayChannelSettings;
-              const fulfillmentOptions = ebayPolicies?.fulfillmentPolicies ?? [
-                {id: 'default-tracked-singles', name: 'Tracked Singles & PWE Default'},
-                {id: 'ebay-expedited-parcel', name: 'Expedited Parcel (High-Value)'},
-              ];
-              const paymentOptions = ebayPolicies?.paymentPolicies ?? [
-                {id: 'default-managed-payments', name: 'eBay Managed Payments (Immediate Pay)'},
-              ];
-              const returnOptions = ebayPolicies?.returnPolicies ?? [
-                {id: 'default-30-day-returns', name: '30-Day Buyer-Paid Returns'},
-                {id: 'ebay-no-returns', name: 'No Returns Accepted (Final Sale)'},
-              ];
-
-              return (
-                <>
-                  <section className="space-y-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                          Business Policies
-                        </h3>
-                        {ebayPolicies?.source === 'live_ebay' && (
-                          <span className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
-                            Synced from eBay
-                          </span>
-                        )}
-                      </div>
-                      <button
-                        type="button"
-                        disabled={policiesLoading}
-                        onClick={() => void handleRefreshEbayPolicies()}
-                        className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-                      >
-                        <RefreshCw className={`h-3.5 w-3.5 ${policiesLoading ? 'animate-spin' : ''}`} />
-                        <span>{policiesLoading ? 'Syncing...' : 'Refresh from eBay'}</span>
-                      </button>
-                    </div>
-                    {policiesNote && (
-                      <p className="text-xs text-slate-500 bg-slate-50 border border-slate-200/80 rounded-xl px-3 py-2">
-                        {policiesNote}
-                      </p>
-                    )}
-                    <div className="space-y-2.5">
-                      <label className="block text-xs font-medium text-slate-700">
-                        Fulfillment (Shipping) Policy
-                        <select
-                          value={d.fulfillmentPolicyId}
-                          onChange={(e) => setDraft({...d, fulfillmentPolicyId: e.target.value})}
-                          className="mt-1 w-full min-h-[44px] sm:min-h-[38px] rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-800 focus:border-emerald-600 focus:outline-none"
-                        >
-                          {fulfillmentOptions.map((o) => (
-                            <option key={o.id} value={o.id}>{o.name}</option>
-                          ))}
-                        </select>
-                      </label>
-                      <label className="block text-xs font-medium text-slate-700">
-                        Payment Policy
-                        <select
-                          value={d.paymentPolicyId}
-                          onChange={(e) => setDraft({...d, paymentPolicyId: e.target.value})}
-                          className="mt-1 w-full min-h-[44px] sm:min-h-[38px] rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-800 focus:border-emerald-600 focus:outline-none"
-                        >
-                          {paymentOptions.map((o) => (
-                            <option key={o.id} value={o.id}>{o.name}</option>
-                          ))}
-                        </select>
-                      </label>
-                      <label className="block text-xs font-medium text-slate-700">
-                        Return Policy
-                        <select
-                          value={d.returnPolicyId}
-                          onChange={(e) => setDraft({...d, returnPolicyId: e.target.value})}
-                          className="mt-1 w-full min-h-[44px] sm:min-h-[38px] rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-800 focus:border-emerald-600 focus:outline-none"
-                        >
-                          {returnOptions.map((o) => (
-                            <option key={o.id} value={o.id}>{o.name}</option>
-                          ))}
-                        </select>
-                      </label>
-                    </div>
-                  </section>
-
-                  <section className="space-y-3 pt-4 border-t border-slate-100">
-                    <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                      Listing Defaults
-                    </h3>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <label className="block text-xs font-medium text-slate-700">
-                        Marketplace Site
-                        <select
-                          value={d.marketplaceSite}
-                          onChange={(e) => {
-                            const nextSite = e.target.value as EbayChannelSettings['marketplaceSite'];
-                            setDraft({
-                              ...d,
-                              marketplaceSite: nextSite,
-                            });
-                            if (connection.mode === 'live') {
-                              void syncEbayPolicies(nextSite);
-                            }
-                          }}
-                          className="mt-1 w-full min-h-[44px] sm:min-h-[38px] rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-800 focus:border-emerald-600 focus:outline-none"
-                        >
-                          <option value="ebay.ca">eBay Canada (ebay.ca)</option>
-                          <option value="ebay.com">eBay US (ebay.com)</option>
-                          <option value="ebay.co.uk">eBay UK (ebay.co.uk)</option>
-                          <option value="ebay.com.au">eBay Australia (ebay.com.au)</option>
-                        </select>
-                      </label>
-                      <label className="block text-xs font-medium text-slate-700">
-                        Default Category Mapping
-                        <select
-                          value={d.defaultCategory}
-                          onChange={(e) =>
-                            setDraft({
-                              ...d,
-                              defaultCategory: e.target.value as EbayChannelSettings['defaultCategory'],
-                            })
-                          }
-                          className="mt-1 w-full min-h-[44px] sm:min-h-[38px] rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-800 focus:border-emerald-600 focus:outline-none"
-                        >
-                          <option value="ccg_singles">CCG Individual Cards</option>
-                          <option value="sports_cards">Sports Trading Cards</option>
-                          <option value="sealed_tcg">Sealed TCG Products</option>
-                        </select>
-                      </label>
-                      <label className="block text-xs font-medium text-slate-700">
-                        Listing Format
-                        <input
-                          type="text"
-                          readOnly
-                          value="Fixed Price (Good 'Til Cancelled)"
-                          className="mt-1 w-full min-h-[44px] sm:min-h-[38px] rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs text-slate-600"
-                        />
-                      </label>
-                      <label className="block text-xs font-medium text-slate-700">
-                        Condition Mapping Rules
-                        <select
-                          value={d.conditionMapping}
-                          onChange={(e) =>
-                            setDraft({
-                              ...d,
-                              conditionMapping: e.target.value as EbayChannelSettings['conditionMapping'],
-                            })
-                          }
-                          className="mt-1 w-full min-h-[44px] sm:min-h-[38px] rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-800 focus:border-emerald-600 focus:outline-none"
-                        >
-                          <option value="standard_tcg">Standard TCG (NM / LP / MP / HP / DMG)</option>
-                          <option value="raw_and_graded">Raw + Graded (PSA / BGS / CGC)</option>
-                        </select>
-                      </label>
-                    </div>
-                  </section>
-
-                  <section className="space-y-3 pt-4 border-t border-slate-100">
-                    <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                      Inventory &amp; Fulfillment
-                    </h3>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <label className="block text-xs font-medium text-slate-700">
-                        Default Merchant Location
-                        <input
-                          type="text"
-                          value={d.merchantLocationKey}
-                          onChange={(e) => setDraft({...d, merchantLocationKey: e.target.value})}
-                          className="mt-1 w-full min-h-[44px] sm:min-h-[38px] rounded-xl border border-slate-200 px-3 text-xs text-slate-800 focus:border-emerald-600 focus:outline-none"
-                        />
-                      </label>
-                      <label className="block text-xs font-medium text-slate-700">
-                        Handling Time (Business Days)
-                        <input
-                          type="number"
-                          min={0}
-                          max={30}
-                          value={d.handlingTimeDays}
-                          onChange={(e) =>
-                            setDraft({...d, handlingTimeDays: Number(e.target.value) || 0})
-                          }
-                          className="mt-1 w-full min-h-[44px] sm:min-h-[38px] rounded-xl border border-slate-200 px-3 text-xs tabular-nums text-slate-800 focus:border-emerald-600 focus:outline-none"
-                        />
-                      </label>
-                    </div>
-
-                    <label className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 px-3.5 py-2.5 text-xs font-medium text-slate-700 cursor-pointer">
-                      <span>Enable Best Offer on listings</span>
-                      <input
-                        type="checkbox"
-                        checked={d.bestOfferEnabled}
-                        onChange={(e) => setDraft({...d, bestOfferEnabled: e.target.checked})}
-                        className="h-4 w-4 accent-emerald-600"
-                      />
-                    </label>
-
-                    {d.bestOfferEnabled && (
-                      <div className="grid grid-cols-2 gap-3">
-                        <label className="block text-xs font-medium text-slate-700">
-                          Auto-Accept (% of list)
-                          <input
-                            type="number"
-                            min={1}
-                            max={100}
-                            value={d.bestOfferAutoAcceptPct}
-                            onChange={(e) =>
-                              setDraft({
-                                ...d,
-                                bestOfferAutoAcceptPct: Number(e.target.value) || 90,
-                              })
-                            }
-                            className="mt-1 w-full min-h-[44px] sm:min-h-[38px] rounded-xl border border-slate-200 px-3 text-xs tabular-nums text-slate-800 focus:border-emerald-600 focus:outline-none"
-                          />
-                        </label>
-                        <label className="block text-xs font-medium text-slate-700">
-                          Auto-Decline (% of list)
-                          <input
-                            type="number"
-                            min={1}
-                            max={99}
-                            value={d.bestOfferAutoDeclinePct}
-                            onChange={(e) =>
-                              setDraft({
-                                ...d,
-                                bestOfferAutoDeclinePct: Number(e.target.value) || 70,
-                              })
-                            }
-                            className="mt-1 w-full min-h-[44px] sm:min-h-[38px] rounded-xl border border-slate-200 px-3 text-xs tabular-nums text-slate-800 focus:border-emerald-600 focus:outline-none"
-                          />
-                        </label>
-                      </div>
-                    )}
-                  </section>
-
-                  <section className="space-y-2.5 pt-4 border-t border-slate-100">
-                    <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                      Sync Rules
-                    </h3>
-                    <label className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 px-3.5 py-2.5 text-xs font-medium text-slate-700 cursor-pointer">
-                      <span>Auto-delist when sold out elsewhere</span>
-                      <input
-                        type="checkbox"
-                        checked={d.autoDelistOnSale}
-                        onChange={(e) => setDraft({...d, autoDelistOnSale: e.target.checked})}
-                        className="h-4 w-4 accent-emerald-600"
-                      />
-                    </label>
-                    <label className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 px-3.5 py-2.5 text-xs font-medium text-slate-700 cursor-pointer">
-                      <span>Apply channel price &amp; fee markup rules</span>
-                      <input
-                        type="checkbox"
-                        checked={d.applyPriceRules}
-                        onChange={(e) => setDraft({...d, applyPriceRules: e.target.checked})}
-                        className="h-4 w-4 accent-emerald-600"
-                      />
-                    </label>
-                    {onOpenPriceRules && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onClose();
-                          onOpenPriceRules();
-                        }}
-                        className="text-xs font-semibold text-emerald-700 hover:underline"
-                      >
-                        Configure eBay fee &amp; markup rules →
-                      </button>
-                    )}
-                  </section>
-                </>
-              );
-            })()}
-
-            {connection.platform === 'shopify' && (() => {
-              const d = draft as ShopifyChannelSettings;
-              return (
-                <>
-                  <section className="space-y-3">
-                    <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                      Store &amp; Location
-                    </h3>
-                    <label className="block text-xs font-medium text-slate-700">
-                      Default Inventory Location
-                      <input
-                        type="text"
-                        value={d.defaultLocationName}
-                        onChange={(e) => setDraft({...d, defaultLocationName: e.target.value})}
-                        className="mt-1 w-full min-h-[44px] sm:min-h-[38px] rounded-xl border border-slate-200 px-3 text-xs text-slate-800 focus:border-emerald-600 focus:outline-none"
-                      />
-                    </label>
-                    <label className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 px-3.5 py-2.5 text-xs font-medium text-slate-700 cursor-pointer">
-                      <span>Publish to Online Store sales channel</span>
-                      <input
-                        type="checkbox"
-                        checked={d.onlineStoreEnabled}
-                        onChange={(e) => setDraft({...d, onlineStoreEnabled: e.target.checked})}
-                        className="h-4 w-4 accent-emerald-600"
-                      />
-                    </label>
-                  </section>
-
-                  <section className="space-y-3 pt-4 border-t border-slate-100">
-                    <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                      Product Defaults
-                    </h3>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <label className="block text-xs font-medium text-slate-700">
-                        Default Product Type
-                        <input
-                          type="text"
-                          value={d.defaultProductType}
-                          onChange={(e) => setDraft({...d, defaultProductType: e.target.value})}
-                          className="mt-1 w-full min-h-[44px] sm:min-h-[38px] rounded-xl border border-slate-200 px-3 text-xs text-slate-800 focus:border-emerald-600 focus:outline-none"
-                        />
-                      </label>
-                      <label className="block text-xs font-medium text-slate-700">
-                        Vendor
-                        <input
-                          type="text"
-                          value={d.vendor}
-                          onChange={(e) => setDraft({...d, vendor: e.target.value})}
-                          className="mt-1 w-full min-h-[44px] sm:min-h-[38px] rounded-xl border border-slate-200 px-3 text-xs text-slate-800 focus:border-emerald-600 focus:outline-none"
-                        />
-                      </label>
-                    </div>
-                    <label className="block text-xs font-medium text-slate-700">
-                      Default Publish Status
-                      <select
-                        value={d.publishStatus}
-                        onChange={(e) =>
-                          setDraft({
-                            ...d,
-                            publishStatus: e.target.value as ShopifyChannelSettings['publishStatus'],
-                          })
-                        }
-                        className="mt-1 w-full min-h-[44px] sm:min-h-[38px] rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-800 focus:border-emerald-600 focus:outline-none"
-                      >
-                        <option value="active">Active (Live on storefront)</option>
-                        <option value="draft">Draft (Review before publishing)</option>
-                      </select>
-                    </label>
-                    <div className="space-y-2">
-                      <div className="text-xs font-medium text-slate-700">Auto-Tagging Rules</div>
-                      <label className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 px-3.5 py-2 text-xs text-slate-700 cursor-pointer">
-                        <span>Tag with Game (e.g. Pokémon, Magic)</span>
-                        <input
-                          type="checkbox"
-                          checked={d.autoTagGame}
-                          onChange={(e) => setDraft({...d, autoTagGame: e.target.checked})}
-                          className="h-4 w-4 accent-emerald-600"
-                        />
-                      </label>
-                      <label className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 px-3.5 py-2 text-xs text-slate-700 cursor-pointer">
-                        <span>Tag with Set Name</span>
-                        <input
-                          type="checkbox"
-                          checked={d.autoTagSet}
-                          onChange={(e) => setDraft({...d, autoTagSet: e.target.checked})}
-                          className="h-4 w-4 accent-emerald-600"
-                        />
-                      </label>
-                      <label className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 px-3.5 py-2 text-xs text-slate-700 cursor-pointer">
-                        <span>Tag with Finish (Holo, Foil, Etched)</span>
-                        <input
-                          type="checkbox"
-                          checked={d.autoTagFinish}
-                          onChange={(e) => setDraft({...d, autoTagFinish: e.target.checked})}
-                          className="h-4 w-4 accent-emerald-600"
-                        />
-                      </label>
-                    </div>
-                  </section>
-
-                  <section className="space-y-3 pt-4 border-t border-slate-100">
-                    <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                      Pricing &amp; Tax
-                    </h3>
-                    <label className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 px-3.5 py-2.5 text-xs font-medium text-slate-700 cursor-pointer">
-                      <span>Include Compare-at Price</span>
-                      <input
-                        type="checkbox"
-                        checked={d.useCompareAtPrice}
-                        onChange={(e) => setDraft({...d, useCompareAtPrice: e.target.checked})}
-                        className="h-4 w-4 accent-emerald-600"
-                      />
-                    </label>
-                    <label className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 px-3.5 py-2.5 text-xs font-medium text-slate-700 cursor-pointer">
-                      <span>Charge tax on trading card products</span>
-                      <input
-                        type="checkbox"
-                        checked={d.chargeTax}
-                        onChange={(e) => setDraft({...d, chargeTax: e.target.checked})}
-                        className="h-4 w-4 accent-emerald-600"
-                      />
-                    </label>
-                    <label className="block text-xs font-medium text-slate-700">
-                      SKU Format
-                      <select
-                        value={d.skuFormat}
-                        onChange={(e) =>
-                          setDraft({
-                            ...d,
-                            skuFormat: e.target.value as ShopifyChannelSettings['skuFormat'],
-                          })
-                        }
-                        className="mt-1 w-full min-h-[44px] sm:min-h-[38px] rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-800 focus:border-emerald-600 focus:outline-none"
-                      >
-                        <option value="game_set_num_finish">GAME-SET-NUMBER-FINISH</option>
-                        <option value="custom_sku">Use DeckLedger Internal SKU</option>
-                      </select>
-                    </label>
-                  </section>
-                </>
-              );
-            })()}
-
-            {connection.platform === 'square' && (() => {
-              const d = draft as SquareChannelSettings;
-              return (
-                <>
-                  <section className="space-y-3">
-                    <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                      POS Location
-                    </h3>
-                    <label className="block text-xs font-medium text-slate-700">
-                      Target Retail Location
-                      <input
-                        type="text"
-                        value={d.posLocationName}
-                        onChange={(e) => setDraft({...d, posLocationName: e.target.value})}
-                        className="mt-1 w-full min-h-[44px] sm:min-h-[38px] rounded-xl border border-slate-200 px-3 text-xs text-slate-800 focus:border-emerald-600 focus:outline-none"
-                      />
-                    </label>
-                  </section>
-
-                  <section className="space-y-3 pt-4 border-t border-slate-100">
-                    <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                      Catalog Mapping
-                    </h3>
-                    <label className="block text-xs font-medium text-slate-700">
-                      Default POS Category
-                      <input
-                        type="text"
-                        value={d.defaultCategory}
-                        onChange={(e) => setDraft({...d, defaultCategory: e.target.value})}
-                        className="mt-1 w-full min-h-[44px] sm:min-h-[38px] rounded-xl border border-slate-200 px-3 text-xs text-slate-800 focus:border-emerald-600 focus:outline-none"
-                      />
-                    </label>
-                    <label className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 px-3.5 py-2.5 text-xs font-medium text-slate-700 cursor-pointer">
-                      <span>Show synced cards in Square POS register</span>
-                      <input
-                        type="checkbox"
-                        checked={d.posVisible}
-                        onChange={(e) => setDraft({...d, posVisible: e.target.checked})}
-                        className="h-4 w-4 accent-emerald-600"
-                      />
-                    </label>
-                    <label className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 px-3.5 py-2.5 text-xs font-medium text-slate-700 cursor-pointer">
-                      <span>Apply default retail tax rate</span>
-                      <input
-                        type="checkbox"
-                        checked={d.chargeTax}
-                        onChange={(e) => setDraft({...d, chargeTax: e.target.checked})}
-                        className="h-4 w-4 accent-emerald-600"
-                      />
-                    </label>
-                  </section>
-
-                  <section className="space-y-3 pt-4 border-t border-slate-100">
-                    <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                      Order Sync
-                    </h3>
-                    <label className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 px-3.5 py-2.5 text-xs font-medium text-slate-700 cursor-pointer">
-                      <span>Auto-deduct inventory on in-person sale</span>
-                      <input
-                        type="checkbox"
-                        checked={d.autoDeductOnInPersonSale}
-                        onChange={(e) =>
-                          setDraft({...d, autoDeductOnInPersonSale: e.target.checked})
-                        }
-                        className="h-4 w-4 accent-emerald-600"
-                      />
-                    </label>
-                    <label className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 px-3.5 py-2.5 text-xs font-medium text-slate-700 cursor-pointer">
-                      <span>Restock inventory automatically on refund/return</span>
-                      <input
-                        type="checkbox"
-                        checked={d.restockOnRefund}
-                        onChange={(e) => setDraft({...d, restockOnRefund: e.target.checked})}
-                        className="h-4 w-4 accent-emerald-600"
-                      />
-                    </label>
-                  </section>
-                </>
-              );
-            })()}
-
-            {connection.platform === 'wix' && (() => {
-              const d = draft as WixChannelSettings;
-              return (
-                <>
-                  <section className="space-y-3">
-                    <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                      Storefront &amp; Inventory
-                    </h3>
-                    <label className="block text-xs font-medium text-slate-700">
-                      Default Store Collection
-                      <input
-                        type="text"
-                        value={d.defaultCollection}
-                        onChange={(e) => setDraft({...d, defaultCollection: e.target.value})}
-                        className="mt-1 w-full min-h-[44px] sm:min-h-[38px] rounded-xl border border-slate-200 px-3 text-xs text-slate-800 focus:border-emerald-600 focus:outline-none"
-                      />
-                    </label>
-                    <label className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 px-3.5 py-2.5 text-xs font-medium text-slate-700 cursor-pointer">
-                      <span>Track stock quantity in Wix Stores</span>
-                      <input
-                        type="checkbox"
-                        checked={d.trackInventory}
-                        onChange={(e) => setDraft({...d, trackInventory: e.target.checked})}
-                        className="h-4 w-4 accent-emerald-600"
-                      />
-                    </label>
-                    <label className="block text-xs font-medium text-slate-700">
-                      Storefront Visibility
-                      <select
-                        value={d.visibility}
-                        onChange={(e) =>
-                          setDraft({
-                            ...d,
-                            visibility: e.target.value as WixChannelSettings['visibility'],
-                          })
-                        }
-                        className="mt-1 w-full min-h-[44px] sm:min-h-[38px] rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-800 focus:border-emerald-600 focus:outline-none"
-                      >
-                        <option value="visible">Visible on storefront</option>
-                        <option value="hidden">Hidden until reviewed</option>
-                      </select>
-                    </label>
-                  </section>
-
-                  <section className="space-y-3 pt-4 border-t border-slate-100">
-                    <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                      Shipping &amp; Fulfillment
-                    </h3>
-                    <label className="block text-xs font-medium text-slate-700">
-                      Default Package &amp; Weight Profile
-                      <select
-                        value={d.packageProfile}
-                        onChange={(e) =>
-                          setDraft({
-                            ...d,
-                            packageProfile: e.target.value as WixChannelSettings['packageProfile'],
-                          })
-                        }
-                        className="mt-1 w-full min-h-[44px] sm:min-h-[38px] rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-800 focus:border-emerald-600 focus:outline-none"
-                      >
-                        <option value="single_card_envelope">Single Card Toploader (25g)</option>
-                        <option value="graded_slab_mailer">Graded Slab Bubble Mailer (110g)</option>
-                        <option value="sealed_box">Sealed Booster Box / Bundle (650g)</option>
-                      </select>
-                    </label>
-                    <label className="block text-xs font-medium text-slate-700">
-                      Fulfillment Status Mapping
-                      <select
-                        value={d.fulfillmentStatusMapping}
-                        onChange={(e) =>
-                          setDraft({
-                            ...d,
-                            fulfillmentStatusMapping: e.target
-                              .value as WixChannelSettings['fulfillmentStatusMapping'],
-                          })
-                        }
-                        className="mt-1 w-full min-h-[44px] sm:min-h-[38px] rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-800 focus:border-emerald-600 focus:outline-none"
-                      >
-                        <option value="auto_fulfilled_on_ship">
-                          Mark Fulfilled in Wix when packed in DeckLedger
-                        </option>
-                        <option value="manual_fulfillment">Manual fulfillment in Wix</option>
-                      </select>
-                    </label>
-                  </section>
-                </>
-              );
-            })()}
-          </div>
-
-          <div className="sticky bottom-0 flex items-center justify-end gap-2.5 border-t border-slate-200 bg-white px-5 py-3.5">
+    <div className="space-y-5 pb-8">
+      {/* Top Channel Settings Header Card */}
+      <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3.5 min-w-0">
             <button
               type="button"
               onClick={onClose}
-              className="inline-flex min-h-[44px] sm:min-h-[38px] items-center rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 motion-safe:transition-colors"
             >
-              Cancel
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span>Marketplaces</span>
+            </button>
+            <MarketplaceLogo platform={connection.platform} size="md" />
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-base font-semibold text-slate-900 truncate">
+                  {PLATFORM_TITLES[connection.platform]}
+                </h2>
+                <span
+                  className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
+                    isLive
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                      : 'border-slate-200 bg-slate-100 text-slate-700'
+                  }`}
+                >
+                  {isLive ? 'Live Store' : 'Practice Mode'}
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 truncate mt-0.5">{connection.account_label}</p>
+            </div>
+          </div>
+
+          {/* Segmented Pill Tabs */}
+          <div className="inline-flex rounded-xl border border-slate-200 bg-slate-100/80 p-1">
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('general');
+                setEditingTemplate(null);
+              }}
+              className={`min-h-[38px] sm:min-h-[34px] rounded-lg px-3.5 text-xs font-semibold motion-safe:transition-all ${
+                activeTab === 'general'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              General Settings
             </button>
             <button
-              type="submit"
-              disabled={saving}
-              className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+              type="button"
+              onClick={() => setActiveTab('templates')}
+              className={`inline-flex min-h-[38px] sm:min-h-[34px] items-center gap-1.5 rounded-lg px-3.5 text-xs font-semibold motion-safe:transition-all ${
+                activeTab === 'templates'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
             >
-              {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              <span>{saving ? 'Saving...' : 'Save Settings'}</span>
+              <span>Selling Templates</span>
+              <span
+                className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${
+                  activeTab === 'templates'
+                    ? 'bg-emerald-50 text-emerald-700'
+                    : 'bg-slate-200/80 text-slate-700'
+                }`}
+              >
+                {channelTemplates.length}
+              </span>
             </button>
           </div>
-        </form>
-        ) : (
-          <div className="flex flex-1 flex-col overflow-hidden">
-            <div className="flex-1 overflow-y-auto px-5 py-5 space-y-4">
-              {!editingTemplate ? (
-                <>
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <h3 className="text-sm font-semibold text-slate-900">
-                        {PLATFORM_NAMES[connection.platform]} Selling Templates
-                      </h3>
-                      <p className="text-xs text-slate-500 mt-0.5">
-                        Configure default titles, descriptions, tags, and notes for{' '}
-                        {PLATFORM_NAMES[connection.platform]} listings.
-                      </p>
+        </div>
+      </div>
+
+      {activeTab === 'general' ? (
+        <form onSubmit={handleSubmit} className="space-y-5">
+          {validationError && (
+            <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-800">
+              {validationError}
+            </div>
+          )}
+
+          {connection.platform === 'ebay' && (() => {
+            const d = draft as EbayChannelSettings;
+            const fulfillmentOptions = ebayPolicies?.fulfillmentPolicies ?? [
+              {id: 'default-tracked-singles', name: 'Tracked Singles & PWE Default'},
+              {id: 'ebay-expedited-parcel', name: 'Expedited Parcel (High-Value)'},
+            ];
+            const paymentOptions = ebayPolicies?.paymentPolicies ?? [
+              {id: 'default-managed-payments', name: 'eBay Managed Payments (Immediate Pay)'},
+            ];
+            const returnOptions = ebayPolicies?.returnPolicies ?? [
+              {id: 'default-30-day-returns', name: '30-Day Buyer-Paid Returns'},
+              {id: 'ebay-no-returns', name: 'No Returns Accepted (Final Sale)'},
+            ];
+
+            return (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
+                {/* Business Policies Card */}
+                <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <h3 className="text-sm font-semibold text-slate-900">Business Policies</h3>
+                      {ebayPolicies?.source === 'live_ebay' && (
+                        <span className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
+                          Synced from eBay
+                        </span>
+                      )}
                     </div>
                     <button
                       type="button"
-                      onClick={openNewTemplate}
-                      className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 whitespace-nowrap"
+                      disabled={policiesLoading}
+                      onClick={() => void handleRefreshEbayPolicies()}
+                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
                     >
-                      <Plus className="h-3.5 w-3.5" />
-                      <span>New {PLATFORM_NAMES[connection.platform]} Template</span>
+                      <RefreshCw className={`h-3.5 w-3.5 ${policiesLoading ? 'animate-spin' : ''}`} />
+                      <span>{policiesLoading ? 'Syncing...' : 'Refresh from eBay'}</span>
                     </button>
                   </div>
 
-                  {channelTemplates.length === 0 ? (
-                    <div className="rounded-2xl border border-dashed border-slate-300 bg-slate-50/70 p-8 text-center space-y-3">
-                      <p className="text-sm font-semibold text-slate-800">
-                        No {PLATFORM_NAMES[connection.platform]} templates yet
-                      </p>
-                      <p className="text-xs text-slate-500 max-w-sm mx-auto">
-                        Create a reusable template with card placeholders so every{' '}
-                        {PLATFORM_NAMES[connection.platform]} listing formats titles and descriptions
-                        automatically.
-                      </p>
-                      <button
-                        type="button"
-                        onClick={openNewTemplate}
-                        className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
-                      >
-                        <Plus className="h-3.5 w-3.5" />
-                        <span>+ New {PLATFORM_NAMES[connection.platform]} Template</span>
-                      </button>
-                    </div>
-                  ) : (
-                    <div className="space-y-3">
-                      {channelTemplates.map((tpl) => (
-                        <div
-                          key={tpl.id}
-                          className="rounded-2xl border border-slate-200 bg-white p-4 space-y-2.5"
-                        >
-                          <div className="flex flex-wrap items-start justify-between gap-2">
-                            <div className="min-w-0">
-                              <div className="flex items-center gap-2 flex-wrap">
-                                <span className="text-sm font-semibold text-slate-900">
-                                  {tpl.name}
-                                </span>
-                                {tpl.is_default && (
-                                  <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
-                                    <Star className="h-3 w-3 fill-emerald-600 text-emerald-600" />
-                                    <span>Default</span>
-                                  </span>
-                                )}
-                              </div>
-                              <p className="text-xs text-slate-500 mt-1 break-all">
-                                {tpl.title_template}
-                              </p>
-                            </div>
-                          </div>
-                          <div className="flex flex-wrap items-center gap-2 pt-1">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setTemplateError(null);
-                                setEditingTemplate(tpl);
-                              }}
-                              className="inline-flex min-h-[36px] items-center rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                            >
-                              Edit
-                            </button>
-                            {!tpl.is_default && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  void onSetDefaultTemplate(tpl);
-                                  onNotify?.(`"${tpl.name}" set as default.`, 'success');
-                                }}
-                                className="inline-flex min-h-[36px] items-center rounded-lg border border-emerald-200 bg-emerald-50 px-3 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
-                              >
-                                Set Default
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => void handleDuplicateTemplate(tpl)}
-                              className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                            >
-                              <Copy className="h-3.5 w-3.5" />
-                              <span>Duplicate</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                void onDeleteTemplate(tpl.id);
-                                onNotify?.(`Deleted "${tpl.name}".`, 'info');
-                              }}
-                              className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-red-200 bg-white px-3 text-xs font-semibold text-red-700 hover:bg-red-50 ml-auto"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                              <span>Delete</span>
-                            </button>
-                          </div>
+                  {policiesNote && (
+                    <div
+                      className={`rounded-xl border px-3.5 py-2.5 text-xs ${
+                        policiesNeedReconnect
+                          ? 'border-amber-200 bg-amber-50/80 text-amber-900'
+                          : 'border-slate-200/80 bg-slate-50 text-slate-600'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-start gap-2">
+                          {policiesNeedReconnect && (
+                            <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 mt-0.5" />
+                          )}
+                          <span>{policiesNote}</span>
                         </div>
-                      ))}
-                    </div>
-                  )}
-                </>
-              ) : (
-                <div className="space-y-4">
-                  {templateError && (
-                    <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-800">
-                      {templateError}
+                        {policiesNeedReconnect && onReconnect && (
+                          <button
+                            type="button"
+                            onClick={() => onReconnect('ebay')}
+                            className="inline-flex min-h-[32px] items-center rounded-lg bg-emerald-600 px-3 text-[11px] font-semibold text-white hover:bg-emerald-700"
+                          >
+                            Reconnect eBay
+                          </button>
+                        )}
+                      </div>
                     </div>
                   )}
 
+                  <div className="space-y-3">
+                    <label className="block text-xs font-medium text-slate-700">
+                      Fulfillment (Shipping) Policy
+                      <select
+                        value={d.fulfillmentPolicyId}
+                        onChange={(e) => setDraft({...d, fulfillmentPolicyId: e.target.value})}
+                        className={INPUT_CLASS}
+                      >
+                        {fulfillmentOptions.map((o) => (
+                          <option key={o.id} value={o.id}>
+                            {o.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="block text-xs font-medium text-slate-700">
+                      Payment Policy
+                      <select
+                        value={d.paymentPolicyId}
+                        onChange={(e) => setDraft({...d, paymentPolicyId: e.target.value})}
+                        className={INPUT_CLASS}
+                      >
+                        {paymentOptions.map((o) => (
+                          <option key={o.id} value={o.id}>
+                            {o.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="block text-xs font-medium text-slate-700">
+                      Return Policy
+                      <select
+                        value={d.returnPolicyId}
+                        onChange={(e) => setDraft({...d, returnPolicyId: e.target.value})}
+                        className={INPUT_CLASS}
+                      >
+                        {returnOptions.map((o) => (
+                          <option key={o.id} value={o.id}>
+                            {o.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                </section>
+
+                {/* Listing Defaults Card */}
+                <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
+                  <div>
+                    <h3 className="text-sm font-semibold text-slate-900">Listing Defaults</h3>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Marketplace region, category, and condition mapping for new listings.
+                    </p>
+                  </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <label className="block text-xs font-medium text-slate-700">
+                      Marketplace Site
+                      <select
+                        value={d.marketplaceSite}
+                        onChange={(e) => {
+                          const nextSite = e.target.value as EbayChannelSettings['marketplaceSite'];
+                          setDraft({...d, marketplaceSite: nextSite});
+                          if (connection.mode === 'live') {
+                            void syncEbayPolicies(nextSite);
+                          }
+                        }}
+                        className={INPUT_CLASS}
+                      >
+                        <option value="ebay.ca">eBay Canada (ebay.ca)</option>
+                        <option value="ebay.com">eBay US (ebay.com)</option>
+                        <option value="ebay.co.uk">eBay UK (ebay.co.uk)</option>
+                        <option value="ebay.com.au">eBay Australia (ebay.com.au)</option>
+                      </select>
+                    </label>
+                    <label className="block text-xs font-medium text-slate-700">
+                      Default Category Mapping
+                      <select
+                        value={d.defaultCategory}
+                        onChange={(e) =>
+                          setDraft({
+                            ...d,
+                            defaultCategory: e.target.value as EbayChannelSettings['defaultCategory'],
+                          })
+                        }
+                        className={INPUT_CLASS}
+                      >
+                        <option value="ccg_singles">CCG Individual Cards</option>
+                        <option value="sports_cards">Sports Trading Cards</option>
+                        <option value="sealed_tcg">Sealed TCG Boxes &amp; Packs</option>
+                      </select>
+                    </label>
+                    <label className="block text-xs font-medium text-slate-700">
+                      Listing Format
+                      <input
+                        type="text"
+                        readOnly
+                        value="Fixed Price (Good 'Til Cancelled)"
+                        className="mt-1.5 w-full min-h-[44px] sm:min-h-[40px] rounded-xl border border-slate-200 bg-slate-50 px-3.5 text-xs text-slate-500"
+                      />
+                    </label>
+                    <label className="block text-xs font-medium text-slate-700">
+                      Condition Mapping Rules
+                      <select
+                        value={d.conditionMapping}
+                        onChange={(e) =>
+                          setDraft({
+                            ...d,
+                            conditionMapping: e.target.value as EbayChannelSettings['conditionMapping'],
+                          })
+                        }
+                        className={INPUT_CLASS}
+                      >
+                        <option value="standard_tcg">Standard TCG (NM / LP / MP / HP / DMG)</option>
+                        <option value="raw_and_graded">Raw + Graded Slab Mapping</option>
+                      </select>
+                    </label>
+                  </div>
+                </section>
+
+                {/* Inventory & Fulfillment Card */}
+                <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
+                  <div>
+                    <h3 className="text-sm font-semibold text-slate-900">
+                      Inventory &amp; Fulfillment
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Warehouse location, dispatch window, and Best Offer automation.
+                    </p>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <label className="block text-xs font-medium text-slate-700">
+                      Default Merchant Location
+                      <input
+                        type="text"
+                        value={d.merchantLocationKey}
+                        onChange={(e) => setDraft({...d, merchantLocationKey: e.target.value})}
+                        placeholder="e.g. main-shop"
+                        className={INPUT_CLASS}
+                      />
+                    </label>
+                    <label className="block text-xs font-medium text-slate-700">
+                      Handling Time (Business Days)
+                      <input
+                        type="number"
+                        min={0}
+                        max={30}
+                        value={d.handlingTimeDays}
+                        onChange={(e) =>
+                          setDraft({...d, handlingTimeDays: Number(e.target.value || 0)})
+                        }
+                        className={`${INPUT_CLASS} tabular-nums`}
+                      />
+                    </label>
+                  </div>
+
+                  <ToggleRow
+                    label="Enable Best Offer on listings"
+                    description="Allow buyers to submit offers with automatic accept/decline thresholds."
+                    checked={d.bestOfferEnabled}
+                    onChange={(next) => setDraft({...d, bestOfferEnabled: next})}
+                  />
+
+                  {d.bestOfferEnabled && (
+                    <div className="grid grid-cols-2 gap-3">
+                      <label className="block text-xs font-medium text-slate-700">
+                        Auto-Accept (% of price)
+                        <input
+                          type="number"
+                          min={10}
+                          max={100}
+                          value={d.bestOfferAutoAcceptPct}
+                          onChange={(e) =>
+                            setDraft({
+                              ...d,
+                              bestOfferAutoAcceptPct: Number(e.target.value || 90),
+                            })
+                          }
+                          className={`${INPUT_CLASS} tabular-nums`}
+                        />
+                      </label>
+                      <label className="block text-xs font-medium text-slate-700">
+                        Auto-Decline (% of price)
+                        <input
+                          type="number"
+                          min={10}
+                          max={99}
+                          value={d.bestOfferAutoDeclinePct}
+                          onChange={(e) =>
+                            setDraft({
+                              ...d,
+                              bestOfferAutoDeclinePct: Number(e.target.value || 70),
+                            })
+                          }
+                          className={`${INPUT_CLASS} tabular-nums`}
+                        />
+                      </label>
+                    </div>
+                  )}
+                </section>
+
+                {/* Sync Rules Card */}
+                <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
+                  <div>
+                    <h3 className="text-sm font-semibold text-slate-900">Sync Rules</h3>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Control automatic delisting and fee-adjusted pricing for eBay.
+                    </p>
+                  </div>
+                  <ToggleRow
+                    label="Auto-delist on sale"
+                    description="Automatically end or zero out quantity when sold in-store or on another channel."
+                    checked={d.autoDelistOnSale}
+                    onChange={(next) => setDraft({...d, autoDelistOnSale: next})}
+                  />
+                  <ToggleRow
+                    label="Apply channel price markup / fee rules"
+                    description="Adjust list prices using your eBay fee & markup rules."
+                    checked={d.applyPriceRules}
+                    onChange={(next) => setDraft({...d, applyPriceRules: next})}
+                  />
+                  {onOpenPriceRules && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenPriceRules();
+                      }}
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
+                    >
+                      <span>Configure Price &amp; Fee Rules</span>
+                      <ExternalLink className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </section>
+              </div>
+            );
+          })()}
+
+          {connection.platform === 'shopify' && (() => {
+            const d = draft as ShopifyChannelSettings;
+            return (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
+                <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
+                  <h3 className="text-sm font-semibold text-slate-900">Store &amp; Location</h3>
+                  <label className="block text-xs font-medium text-slate-700">
+                    Default Inventory Location
+                    <input
+                      type="text"
+                      value={d.defaultLocationName}
+                      onChange={(e) => setDraft({...d, defaultLocationName: e.target.value})}
+                      className={INPUT_CLASS}
+                    />
+                  </label>
+                  <ToggleRow
+                    label="Publish to Online Store sales channel"
+                    description="Make newly synced cards visible on your Shopify storefront."
+                    checked={d.onlineStoreEnabled}
+                    onChange={(next) => setDraft({...d, onlineStoreEnabled: next})}
+                  />
+                </section>
+
+                <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
+                  <h3 className="text-sm font-semibold text-slate-900">Product Defaults</h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <label className="block text-xs font-medium text-slate-700">
+                      Default Product Type
+                      <input
+                        type="text"
+                        value={d.defaultProductType}
+                        onChange={(e) => setDraft({...d, defaultProductType: e.target.value})}
+                        className={INPUT_CLASS}
+                      />
+                    </label>
+                    <label className="block text-xs font-medium text-slate-700">
+                      Vendor
+                      <input
+                        type="text"
+                        value={d.vendor}
+                        onChange={(e) => setDraft({...d, vendor: e.target.value})}
+                        className={INPUT_CLASS}
+                      />
+                    </label>
+                  </div>
+                  <label className="block text-xs font-medium text-slate-700">
+                    Publish Status
+                    <select
+                      value={d.publishStatus}
+                      onChange={(e) =>
+                        setDraft({
+                          ...d,
+                          publishStatus: e.target.value as ShopifyChannelSettings['publishStatus'],
+                        })
+                      }
+                      className={INPUT_CLASS}
+                    >
+                      <option value="active">Active (Live immediately)</option>
+                      <option value="draft">Draft (Review before publishing)</option>
+                    </select>
+                  </label>
+                  <div className="space-y-2.5">
+                    <ToggleRow
+                      label="Auto-tag Game"
+                      checked={d.autoTagGame}
+                      onChange={(next) => setDraft({...d, autoTagGame: next})}
+                    />
+                    <ToggleRow
+                      label="Auto-tag Set Name"
+                      checked={d.autoTagSet}
+                      onChange={(next) => setDraft({...d, autoTagSet: next})}
+                    />
+                    <ToggleRow
+                      label="Auto-tag Finish (Foil / Holo)"
+                      checked={d.autoTagFinish}
+                      onChange={(next) => setDraft({...d, autoTagFinish: next})}
+                    />
+                  </div>
+                </section>
+
+                <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4 lg:col-span-2">
+                  <h3 className="text-sm font-semibold text-slate-900">Pricing &amp; Tax</h3>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <ToggleRow
+                      label="Include Compare-at Price"
+                      description="Show market price as compare-at price when discounted."
+                      checked={d.useCompareAtPrice}
+                      onChange={(next) => setDraft({...d, useCompareAtPrice: next})}
+                    />
+                    <ToggleRow
+                      label="Charge sales tax on products"
+                      checked={d.chargeTax}
+                      onChange={(next) => setDraft({...d, chargeTax: next})}
+                    />
+                  </div>
+                  <label className="block text-xs font-medium text-slate-700 max-w-md">
+                    SKU Format
+                    <select
+                      value={d.skuFormat}
+                      onChange={(e) =>
+                        setDraft({
+                          ...d,
+                          skuFormat: e.target.value as ShopifyChannelSettings['skuFormat'],
+                        })
+                      }
+                      className={INPUT_CLASS}
+                    >
+                      <option value="game_set_num_finish">
+                        Standard (Game-Set-Number-Condition)
+                      </option>
+                      <option value="custom_sku">Use DeckLedger SKU as-is</option>
+                    </select>
+                  </label>
+                </section>
+              </div>
+            );
+          })()}
+
+          {connection.platform === 'square' && (() => {
+            const d = draft as SquareChannelSettings;
+            return (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
+                <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
+                  <h3 className="text-sm font-semibold text-slate-900">POS Location &amp; Catalog</h3>
+                  <label className="block text-xs font-medium text-slate-700">
+                    Target Retail Location
+                    <input
+                      type="text"
+                      value={d.posLocationName}
+                      onChange={(e) => setDraft({...d, posLocationName: e.target.value})}
+                      className={INPUT_CLASS}
+                    />
+                  </label>
+                  <label className="block text-xs font-medium text-slate-700">
+                    Default Catalog Category
+                    <input
+                      type="text"
+                      value={d.defaultCategory}
+                      onChange={(e) => setDraft({...d, defaultCategory: e.target.value})}
+                      className={INPUT_CLASS}
+                    />
+                  </label>
+                  <ToggleRow
+                    label="Show synced cards on Square POS register"
+                    checked={d.posVisible}
+                    onChange={(next) => setDraft({...d, posVisible: next})}
+                  />
+                  <ToggleRow
+                    label="Apply store tax settings"
+                    checked={d.chargeTax}
+                    onChange={(next) => setDraft({...d, chargeTax: next})}
+                  />
+                </section>
+
+                <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
+                  <h3 className="text-sm font-semibold text-slate-900">Order &amp; Stock Sync</h3>
+                  <ToggleRow
+                    label="Auto-deduct inventory on in-person sale"
+                    description="Immediately reduce DeckLedger stock when a card sells at the register."
+                    checked={d.autoDeductOnInPersonSale}
+                    onChange={(next) => setDraft({...d, autoDeductOnInPersonSale: next})}
+                  />
+                  <ToggleRow
+                    label="Restock quantity automatically on refund/return"
+                    checked={d.restockOnRefund}
+                    onChange={(next) => setDraft({...d, restockOnRefund: next})}
+                  />
+                </section>
+              </div>
+            );
+          })()}
+
+          {connection.platform === 'wix' && (() => {
+            const d = draft as WixChannelSettings;
+            return (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
+                <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
+                  <h3 className="text-sm font-semibold text-slate-900">Storefront &amp; Inventory</h3>
+                  <label className="block text-xs font-medium text-slate-700">
+                    Default Store Collection
+                    <input
+                      type="text"
+                      value={d.defaultCollection}
+                      onChange={(e) => setDraft({...d, defaultCollection: e.target.value})}
+                      className={INPUT_CLASS}
+                    />
+                  </label>
+                  <ToggleRow
+                    label="Track stock quantity in Wix Stores"
+                    checked={d.trackInventory}
+                    onChange={(next) => setDraft({...d, trackInventory: next})}
+                  />
+                  <label className="block text-xs font-medium text-slate-700">
+                    Storefront Visibility
+                    <select
+                      value={d.visibility}
+                      onChange={(e) =>
+                        setDraft({
+                          ...d,
+                          visibility: e.target.value as WixChannelSettings['visibility'],
+                        })
+                      }
+                      className={INPUT_CLASS}
+                    >
+                      <option value="visible">Visible on storefront</option>
+                      <option value="hidden">Hidden until reviewed</option>
+                    </select>
+                  </label>
+                </section>
+
+                <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
+                  <h3 className="text-sm font-semibold text-slate-900">
+                    Shipping &amp; Fulfillment
+                  </h3>
+                  <label className="block text-xs font-medium text-slate-700">
+                    Default Package &amp; Weight Profile
+                    <select
+                      value={d.packageProfile}
+                      onChange={(e) =>
+                        setDraft({
+                          ...d,
+                          packageProfile: e.target.value as WixChannelSettings['packageProfile'],
+                        })
+                      }
+                      className={INPUT_CLASS}
+                    >
+                      <option value="single_card_envelope">Single Card Toploader (25g)</option>
+                      <option value="graded_slab_mailer">Graded Slab Bubble Mailer (110g)</option>
+                      <option value="sealed_box">Sealed Booster Box / Bundle (650g)</option>
+                    </select>
+                  </label>
+                  <label className="block text-xs font-medium text-slate-700">
+                    Fulfillment Status Mapping
+                    <select
+                      value={d.fulfillmentStatusMapping}
+                      onChange={(e) =>
+                        setDraft({
+                          ...d,
+                          fulfillmentStatusMapping: e.target
+                            .value as WixChannelSettings['fulfillmentStatusMapping'],
+                        })
+                      }
+                      className={INPUT_CLASS}
+                    >
+                      <option value="auto_fulfilled_on_ship">
+                        Mark Fulfilled in Wix when packed in DeckLedger
+                      </option>
+                      <option value="manual_fulfillment">Manual fulfillment in Wix</option>
+                    </select>
+                  </label>
+                </section>
+              </div>
+            );
+          })()}
+
+          {/* Sticky Bottom Save Bar */}
+          <div className="sticky bottom-4 z-20 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white/95 backdrop-blur px-5 py-3.5 shadow-[0_8px_24px_-6px_rgba(15,23,42,0.12)]">
+            <p className="text-xs text-slate-500">
+              Changes apply to new {PLATFORM_NAMES[connection.platform]} listings and sync jobs.
+            </p>
+            <div className="flex items-center gap-2.5 ml-auto">
+              <button
+                type="button"
+                onClick={onClose}
+                className="inline-flex min-h-[44px] sm:min-h-[38px] items-center rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={saving}
+                className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+              >
+                {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                <span>{saving ? 'Saving...' : 'Save Settings'}</span>
+              </button>
+            </div>
+          </div>
+        </form>
+      ) : (
+        <div className="space-y-5">
+          {!editingTemplate ? (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-900">
+                    {PLATFORM_NAMES[connection.platform]} Selling Templates
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Configure default titles, descriptions, tags, and notes for{' '}
+                    {PLATFORM_NAMES[connection.platform]} listings.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={openNewTemplate}
+                  className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 whitespace-nowrap"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>New {PLATFORM_NAMES[connection.platform]} Template</span>
+                </button>
+              </div>
+
+              {channelTemplates.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-10 text-center space-y-3">
+                  <p className="text-sm font-semibold text-slate-800">
+                    No {PLATFORM_NAMES[connection.platform]} templates yet
+                  </p>
+                  <p className="text-xs text-slate-500 max-w-md mx-auto">
+                    Create a reusable template with card placeholders so every{' '}
+                    {PLATFORM_NAMES[connection.platform]} listing formats titles and descriptions
+                    automatically.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={openNewTemplate}
+                    className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>+ New {PLATFORM_NAMES[connection.platform]} Template</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {channelTemplates.map((tpl) => (
+                    <div
+                      key={tpl.id}
+                      className="flex flex-col justify-between rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-sm font-semibold text-slate-900">{tpl.name}</span>
+                          {tpl.is_default && (
+                            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
+                              <Star className="h-3 w-3 fill-emerald-600 text-emerald-600" />
+                              <span>Default</span>
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-slate-500 mt-1.5 break-all">
+                          {tpl.title_template}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTemplateError(null);
+                            setEditingTemplate(tpl);
+                          }}
+                          className="inline-flex min-h-[36px] items-center rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                        >
+                          Edit
+                        </button>
+                        {!tpl.is_default && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void onSetDefaultTemplate(tpl);
+                              onNotify?.(`"${tpl.name}" set as default.`, 'success');
+                            }}
+                            className="inline-flex min-h-[36px] items-center rounded-xl border border-emerald-200 bg-emerald-50 px-3 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
+                          >
+                            Set Default
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => void handleDuplicateTemplate(tpl)}
+                          className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                        >
+                          <Copy className="h-3.5 w-3.5" />
+                          <span>Duplicate</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void onDeleteTemplate(tpl.id);
+                            onNotify?.(`Deleted "${tpl.name}".`, 'info');
+                          }}
+                          className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-red-200 bg-white px-3 text-xs font-semibold text-red-700 hover:bg-red-50 ml-auto"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          <span>Delete</span>
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
+          ) : (
+            <div className="space-y-5">
+              {templateError && (
+                <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-800">
+                  {templateError}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+                {/* Editor Form */}
+                <div className="lg:col-span-7 rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
                     <label className="block text-xs font-medium text-slate-700">
                       Template Name
                       <input
@@ -1209,37 +1251,31 @@ export function MarketplaceSettingsDrawer({
                         onChange={(e) =>
                           setEditingTemplate({...editingTemplate, name: e.target.value})
                         }
-                        className="mt-1 w-full min-h-[44px] sm:min-h-[38px] rounded-xl border border-slate-200 px-3 text-xs text-slate-800 focus:border-emerald-600 focus:outline-none"
+                        className={INPUT_CLASS}
                       />
                     </label>
-                    <label className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 px-3.5 py-2.5 text-xs font-medium text-slate-700 cursor-pointer self-end min-h-[44px] sm:min-h-[38px]">
-                      <span>Set as default for {PLATFORM_NAMES[connection.platform]}</span>
-                      <input
-                        type="checkbox"
-                        checked={editingTemplate.is_default}
-                        onChange={(e) =>
-                          setEditingTemplate({...editingTemplate, is_default: e.target.checked})
-                        }
-                        className="h-4 w-4 accent-emerald-600"
-                      />
-                    </label>
+                    <ToggleRow
+                      label={`Default for ${PLATFORM_NAMES[connection.platform]}`}
+                      checked={editingTemplate.is_default}
+                      onChange={(next) =>
+                        setEditingTemplate({...editingTemplate, is_default: next})
+                      }
+                    />
                   </div>
 
                   {/* Click-to-insert dynamic card placeholders */}
-                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-600">
-                        <Sparkles className="h-3.5 w-3.5 text-emerald-600" />
-                        <span>Insert Card Placeholder (into {activeTemplateField})</span>
-                      </span>
-                    </div>
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2">
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-600">
+                      <Sparkles className="h-3.5 w-3.5 text-emerald-600" />
+                      <span>Insert Card Placeholder (into {activeTemplateField})</span>
+                    </span>
                     <div className="flex flex-wrap gap-1.5">
                       {LISTING_MERGE_TOKENS.map((token) => (
                         <button
                           key={token}
                           type="button"
                           onClick={() => insertTokenAtCursor(token)}
-                          className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-mono text-slate-700 hover:border-emerald-400 hover:bg-emerald-50 hover:text-emerald-800 transition-colors"
+                          className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-mono text-slate-700 hover:border-emerald-400 hover:bg-emerald-50 hover:text-emerald-800 motion-safe:transition-colors"
                         >
                           {token}
                         </button>
@@ -1262,7 +1298,7 @@ export function MarketplaceSettingsDrawer({
                       onChange={(e) =>
                         setEditingTemplate({...editingTemplate, title_template: e.target.value})
                       }
-                      className="mt-1 w-full min-h-[44px] sm:min-h-[38px] rounded-xl border border-slate-200 px-3 text-xs text-slate-800 focus:border-emerald-600 focus:outline-none"
+                      className={INPUT_CLASS}
                     />
                   </label>
 
@@ -1279,7 +1315,7 @@ export function MarketplaceSettingsDrawer({
                           description_template: e.target.value,
                         })
                       }
-                      className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-800 focus:border-emerald-600 focus:outline-none"
+                      className="mt-1.5 w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-xs text-slate-800 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/15"
                     />
                   </label>
 
@@ -1295,7 +1331,7 @@ export function MarketplaceSettingsDrawer({
                           setEditingTemplate({...editingTemplate, tags_template: e.target.value})
                         }
                         placeholder="e.g. {{game}}, {{set_name}}, {{finish}}"
-                        className="mt-1 w-full min-h-[44px] sm:min-h-[38px] rounded-xl border border-slate-200 px-3 text-xs text-slate-800 focus:border-emerald-600 focus:outline-none"
+                        className={INPUT_CLASS}
                       />
                     </label>
                     <label className="block text-xs font-medium text-slate-700">
@@ -1313,7 +1349,7 @@ export function MarketplaceSettingsDrawer({
                           })
                         }
                         placeholder="e.g. Trading Card Singles"
-                        className="mt-1 w-full min-h-[44px] sm:min-h-[38px] rounded-xl border border-slate-200 px-3 text-xs text-slate-800 focus:border-emerald-600 focus:outline-none"
+                        className={INPUT_CLASS}
                       />
                     </label>
                   </div>
@@ -1333,92 +1369,81 @@ export function MarketplaceSettingsDrawer({
                         })
                       }
                       placeholder="e.g. Ships sleeved in a toploader within 1 business day"
-                      className="mt-1 w-full min-h-[44px] sm:min-h-[38px] rounded-xl border border-slate-200 px-3 text-xs text-slate-800 focus:border-emerald-600 focus:outline-none"
+                      className={INPUT_CLASS}
                     />
                   </label>
-
-                  {/* Live Preview */}
-                  {renderedTemplatePreview && (
-                    <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4 space-y-2.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-xs font-semibold text-slate-800">Live Preview</span>
-                        {inventoryItems.length > 0 && (
-                          <select
-                            value={previewCard.id}
-                            onChange={(e) => setPreviewCardId(e.target.value)}
-                            aria-label="Sample card for preview"
-                            className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] text-slate-700"
-                          >
-                            {inventoryItems.slice(0, 12).map((item) => (
-                              <option key={item.id} value={item.id}>
-                                {item.title} ({item.condition})
-                              </option>
-                            ))}
-                          </select>
-                        )}
-                      </div>
-                      <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-1.5">
-                        <p className="text-xs font-semibold text-slate-900">
-                          {renderedTemplatePreview.title}
-                        </p>
-                        <p className="text-[11px] text-slate-600 whitespace-pre-line">
-                          {renderedTemplatePreview.description}
-                        </p>
-                        {renderedTemplatePreview.tags.length > 0 && (
-                          <div className="flex flex-wrap gap-1 pt-1">
-                            {renderedTemplatePreview.tags.map((tag) => (
-                              <span
-                                key={tag}
-                                className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-600"
-                              >
-                                {tag}
-                              </span>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  )}
                 </div>
-              )}
-            </div>
 
-            <div className="sticky bottom-0 flex items-center justify-end gap-2.5 border-t border-slate-200 bg-white px-5 py-3.5">
-              {editingTemplate ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditingTemplate(null);
-                      setTemplateError(null);
-                    }}
-                    className="inline-flex min-h-[44px] sm:min-h-[38px] items-center rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                  >
-                    Back to Templates
-                  </button>
-                  <button
-                    type="button"
-                    disabled={savingTemplate}
-                    onClick={() => void handleSaveTemplateDraft()}
-                    className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
-                  >
-                    {savingTemplate && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                    <span>{savingTemplate ? 'Saving...' : 'Save Template'}</span>
-                  </button>
-                </>
-              ) : (
+                {/* Live Preview Card */}
+                {renderedTemplatePreview && (
+                  <div className="lg:col-span-5 lg:sticky lg:top-4 rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-sm font-semibold text-slate-900">Live Preview</span>
+                      {inventoryItems.length > 0 && (
+                        <select
+                          value={previewCard.id}
+                          onChange={(e) => setPreviewCardId(e.target.value)}
+                          aria-label="Sample card for preview"
+                          className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] text-slate-700"
+                        >
+                          {inventoryItems.slice(0, 12).map((item) => (
+                            <option key={item.id} value={item.id}>
+                              {item.title} ({item.condition})
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                    </div>
+                    <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-2">
+                      <p className="text-xs font-semibold text-slate-900">
+                        {renderedTemplatePreview.title}
+                      </p>
+                      <p className="text-xs text-slate-600 whitespace-pre-line leading-relaxed">
+                        {renderedTemplatePreview.description}
+                      </p>
+                      {renderedTemplatePreview.tags.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 pt-2">
+                          {renderedTemplatePreview.tags.map((tag) => (
+                            <span
+                              key={tag}
+                              className="rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-600"
+                            >
+                              {tag}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Sticky Bottom Bar for Template Editor */}
+              <div className="sticky bottom-4 z-20 flex items-center justify-end gap-2.5 rounded-2xl border border-slate-200 bg-white/95 backdrop-blur px-5 py-3.5 shadow-[0_8px_24px_-6px_rgba(15,23,42,0.12)]">
                 <button
                   type="button"
-                  onClick={onClose}
+                  onClick={() => {
+                    setEditingTemplate(null);
+                    setTemplateError(null);
+                  }}
                   className="inline-flex min-h-[44px] sm:min-h-[38px] items-center rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                 >
-                  Done
+                  Back to Templates
                 </button>
-              )}
+                <button
+                  type="button"
+                  disabled={savingTemplate}
+                  onClick={() => void handleSaveTemplateDraft()}
+                  className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                >
+                  {savingTemplate && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  <span>{savingTemplate ? 'Saving...' : 'Save Template'}</span>
+                </button>
+              </div>
             </div>
-          </div>
-        )}
-      </aside>
+          )}
+        </div>
+      )}
     </div>
   );
 }

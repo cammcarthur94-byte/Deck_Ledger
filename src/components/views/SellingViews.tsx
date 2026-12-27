@@ -884,6 +884,29 @@ export function SellingViews({
     },
   ];
 
+  if (settingsConnection) {
+    return (
+      <MarketplaceSettingsDrawer
+        open={Boolean(settingsConnection)}
+        orgId={workspace.organization.id}
+        connection={settingsConnection}
+        templates={workspace.listingTemplates}
+        inventoryItems={workspace.inventoryItems}
+        onClose={() => setSettingsConnection(null)}
+        onReconnect={(platform) => void onConnectOAuth(platform)}
+        onOpenPriceRules={onOpenPriceRules}
+        onSave={async (conn, settings) => {
+          await onSaveConnectionSettings(conn, settings);
+          showToast(`${PLATFORM_NAMES[conn.platform]} settings saved.`, 'success');
+        }}
+        onSaveTemplate={onSaveTemplate}
+        onDeleteTemplate={onDeleteTemplate}
+        onSetDefaultTemplate={onSetDefaultTemplate}
+        onNotify={(msg, tone) => showToast(msg, tone)}
+      />
+    );
+  }
+
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white px-4 py-3 shadow-[0_1px_8px_-4px_rgba(15,23,42,0.05)]">
@@ -954,7 +977,11 @@ export function SellingViews({
           const isActive = conn?.status === 'connected';
           const health = healthByPlatform[platform];
           const needsReconnect = Boolean(
-            conn && (conn.status === 'error' || health?.badge === 'Missing Key'),
+            conn &&
+              (conn.status === 'error' ||
+                health?.badge === 'Missing Key' ||
+                String(health?.badge) === 'Auth Error' ||
+                /HTTP \d+|expired|invalid/i.test(health?.message ?? '')),
           );
 
           let pillLabel = 'Not Connected';
@@ -1264,24 +1291,6 @@ export function SellingViews({
           emptyDescription="Every quantity and price update across your connected storefronts is up to date."
         />
       </div>
-
-      <MarketplaceSettingsDrawer
-        open={Boolean(settingsConnection)}
-        orgId={workspace.organization.id}
-        connection={settingsConnection}
-        templates={workspace.listingTemplates}
-        inventoryItems={workspace.inventoryItems}
-        onClose={() => setSettingsConnection(null)}
-        onOpenPriceRules={onOpenPriceRules}
-        onSave={async (conn, settings) => {
-          await onSaveConnectionSettings(conn, settings);
-          showToast(`${PLATFORM_NAMES[conn.platform]} settings saved.`, 'success');
-        }}
-        onSaveTemplate={onSaveTemplate}
-        onDeleteTemplate={onDeleteTemplate}
-        onSetDefaultTemplate={onSetDefaultTemplate}
-        onNotify={(msg, tone) => showToast(msg, tone)}
-      />
     </div>
   );
 }
