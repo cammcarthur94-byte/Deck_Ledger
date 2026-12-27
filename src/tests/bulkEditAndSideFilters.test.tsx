@@ -8,6 +8,10 @@ import {
   InlineBulkApplyFooter,
   type BulkEditApplyPayload,
 } from '@/src/components/ui/BulkEditControls';
+import {
+  computeRangeSelection,
+  computeSelectAllVisible,
+} from '@/src/lib/tableSelection';
 
 interface DemoRow {
   id: string;
@@ -28,19 +32,6 @@ function TestHarness({onBulkApply}: {onBulkApply: (p: BulkEditApplyPayload, rows
   const [open, setOpen] = useState(true);
 
   const columns: DataTableColumn<DemoRow>[] = [
-    {
-      id: 'select',
-      header: 'Sel',
-      sortable: false,
-      render: (r) => (
-        <input
-          type="checkbox"
-          checked={Boolean(selected[r.id])}
-          onChange={(e) => setSelected((prev) => ({...prev, [r.id]: e.target.checked}))}
-          aria-label={`Select ${r.name}`}
-        />
-      ),
-    },
     {
       id: 'name',
       header: 'Name',
@@ -73,6 +64,10 @@ function TestHarness({onBulkApply}: {onBulkApply: (p: BulkEditApplyPayload, rows
       columns={columns}
       filters={filters}
       filterLayout="sidebar"
+      selection={{
+        selectedIds: selected,
+        onChangeSelectedIds: setSelected,
+      }}
       getRowId={(r) => r.id}
       renderBulkBar={({filteredRows, totalFilteredCount}) => (
         <BulkEditBar
@@ -82,6 +77,7 @@ function TestHarness({onBulkApply}: {onBulkApply: (p: BulkEditApplyPayload, rows
           currencySymbol="CA$"
           open={open}
           onToggleOpen={() => setOpen((p) => !p)}
+          onClearSelection={() => setSelected({})}
           onApply={async (payload) => {
             onBulkApply(payload, filteredRows);
           }}
@@ -200,6 +196,55 @@ describe('Side Filter Panel & Bulk Edit Controls', () => {
     });
     expect(onSelected).toHaveBeenCalledTimes(1);
     expect(onAll).toHaveBeenCalledTimes(1);
+    unmount();
+  });
+
+  it('4. Shift+Click range selection selects inclusive visible range and Select All scopes strictly to visible rows', () => {
+    const ordered = ['r1', 'r2', 'r3', 'r4', 'r5'];
+    const step1 = computeRangeSelection({
+      orderedVisibleIds: ordered,
+      currentSelectedIds: {},
+      anchorId: null,
+      clickedId: 'r2',
+      targetChecked: true,
+      shiftKey: false,
+    });
+    expect(step1.nextAnchorId).toBe('r2');
+    expect(step1.nextSelectedIds).toEqual({r2: true});
+
+    const step2 = computeRangeSelection({
+      orderedVisibleIds: ordered,
+      currentSelectedIds: step1.nextSelectedIds,
+      anchorId: step1.nextAnchorId,
+      clickedId: 'r4',
+      targetChecked: true,
+      shiftKey: true,
+    });
+    expect(step2.nextSelectedIds).toEqual({r2: true, r3: true, r4: true});
+
+    // Select All visible only affects orderedVisibleIds, leaving hidden-id untouched
+    const selectVisible = computeSelectAllVisible({
+      orderedVisibleIds: ['r1', 'r2'],
+      currentSelectedIds: {'hidden-id': true},
+      targetChecked: true,
+    });
+    expect(selectVisible).toEqual({'hidden-id': true, r1: true, r2: true});
+  });
+
+  it('5. DataTable shows Shift+Click helper hint and Clear button when rows are selected', () => {
+    const spy = vi.fn();
+    const {container, unmount} = mount(<TestHarness onBulkApply={spy} />);
+
+    expect(container.textContent).toContain('2 selected');
+    expect(container.textContent).toContain('Shift+Click to select a range');
+
+    const clearBtn = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'Clear',
+    )!;
+    act(() => {
+      clearBtn.click();
+    });
+    expect(container.textContent).toContain('Apply to 0 selected');
     unmount();
   });
 });

@@ -19,6 +19,10 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react';
+import {
+  computeRangeSelection,
+  computeSelectAllVisible,
+} from '@/src/lib/tableSelection';
 
 export type SortDirection = 'asc' | 'desc';
 export type TableDensity = 'comfortable' | 'compact';
@@ -110,6 +114,11 @@ export interface DataTableProps<T> {
   externalActiveFilterCount?: number;
   /** Optional bulk-edit bar rendered right above the table, receiving currently filtered rows. */
   renderBulkBar?: (ctx: {filteredRows: T[]; totalFilteredCount: number}) => ReactNode;
+  /** Optional Shift+Click range selection & visible-scoped Select All configuration. */
+  selection?: {
+    selectedIds: Record<string, boolean>;
+    onChangeSelectedIds: (next: Record<string, boolean>) => void;
+  };
   /** Notifies parent when row density changes between comfortable and compact. */
   onDensityChange?: (density: TableDensity) => void;
   /** Optional callback when "Reset to Default" is clicked in the Customize menu. */
@@ -218,6 +227,7 @@ export function DataTable<T>({
   sidebarQuickFilters,
   externalActiveFilterCount = 0,
   renderBulkBar,
+  selection,
   onDensityChange,
   onResetColumns,
 }: DataTableProps<T>) {
@@ -269,7 +279,13 @@ export function DataTable<T>({
   const [columnMenuOpen, setColumnMenuOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [mobileFilterDrawerOpen, setMobileFilterDrawerOpen] = useState(false);
+  const [lastSelectedRowId, setLastSelectedRowId] = useState<string | null>(null);
+  const lastShiftKeyRef = useRef(false);
   const columnMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setLastSelectedRowId(null);
+  }, [sortState, filterValues, search]);
 
   const [visibleColumnIds, setVisibleColumnIds] = useState<Record<string, boolean>>(() => {
     const map: Record<string, boolean> = {};
@@ -424,6 +440,20 @@ export function DataTable<T>({
       );
     });
   }, [filteredRows, sortState, columns]);
+
+  const orderedVisibleIds = useMemo(
+    () => sortedRows.map((row, idx) => resolveRowId(row, idx)),
+    [sortedRows],
+  );
+
+  const allVisibleSelected =
+    Boolean(selection) &&
+    orderedVisibleIds.length > 0 &&
+    orderedVisibleIds.every((id) => Boolean(selection?.selectedIds[id]));
+  const someVisibleSelected =
+    Boolean(selection) &&
+    orderedVisibleIds.some((id) => Boolean(selection?.selectedIds[id])) &&
+    !allVisibleSelected;
 
   const totalCount = sortedRows.length;
   const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
@@ -1148,6 +1178,31 @@ export function DataTable<T>({
             <table className="w-full text-left text-sm border-collapse">
               <thead className="sticky top-0 z-20 border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
                 <tr>
+                  {selection && (
+                    <th
+                      scope="col"
+                      className={`${headPad} w-10 text-center select-none whitespace-nowrap`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={allVisibleSelected}
+                        ref={(el) => {
+                          if (el) el.indeterminate = someVisibleSelected;
+                        }}
+                        aria-label="Select all visible rows"
+                        onChange={(e) => {
+                          const next = computeSelectAllVisible({
+                            orderedVisibleIds,
+                            currentSelectedIds: selection.selectedIds,
+                            targetChecked: e.target.checked,
+                          });
+                          selection.onChangeSelectedIds(next);
+                          setLastSelectedRowId(null);
+                        }}
+                        className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
+                      />
+                    </th>
+                  )}
                   {visibleColumns.map((col, colIdx) => {
                     const isSortable =
                       col.sortable !== false && Boolean(col.sortValue || col.accessor);
@@ -1229,6 +1284,47 @@ export function DataTable<T>({
                           onRowClick ? 'cursor-pointer' : ''
                         }`}
                       >
+                        {selection && (
+                          <td
+                            className={`${cellPad} w-10 text-center align-middle select-none`}
+                            onMouseDown={(e) => {
+                              lastShiftKeyRef.current = e.shiftKey;
+                              if (e.shiftKey && typeof window !== 'undefined') {
+                                window.getSelection()?.removeAllRanges();
+                              }
+                            }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                            }}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={Boolean(selection.selectedIds[rowId])}
+                              aria-label={`Select row ${rowId}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                lastShiftKeyRef.current = e.shiftKey;
+                              }}
+                              onChange={(e) => {
+                                const shiftKey =
+                                  lastShiftKeyRef.current ||
+                                  Boolean((e.nativeEvent as MouseEvent | undefined)?.shiftKey);
+                                lastShiftKeyRef.current = false;
+                                const {nextSelectedIds, nextAnchorId} = computeRangeSelection({
+                                  orderedVisibleIds,
+                                  currentSelectedIds: selection.selectedIds,
+                                  anchorId: lastSelectedRowId,
+                                  clickedId: rowId,
+                                  targetChecked: e.target.checked,
+                                  shiftKey,
+                                });
+                                selection.onChangeSelectedIds(nextSelectedIds);
+                                setLastSelectedRowId(nextAnchorId);
+                              }}
+                              className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
+                            />
+                          </td>
+                        )}
                         {visibleColumns.map((col, colIdx) => {
                           const alignClass =
                             col.align === 'right'
@@ -1253,7 +1349,10 @@ export function DataTable<T>({
                       </tr>
                       {isExpanded && renderExpandedRow && (
                         <tr className="bg-slate-50/80">
-                          <td colSpan={visibleColumns.length} className="px-6 py-4">
+                          <td
+                            colSpan={visibleColumns.length + (selection ? 1 : 0)}
+                            className="px-6 py-4"
+                          >
                             {renderExpandedRow(row)}
                           </td>
                         </tr>

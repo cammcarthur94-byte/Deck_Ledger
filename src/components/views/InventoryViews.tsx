@@ -759,25 +759,6 @@ export function InventoryViews({
 
     const invColumns: DataTableColumn<InventoryItem>[] = [
       {
-        id: 'select',
-        header: 'Sel',
-        sortable: false,
-        hideable: false,
-        render: (item) => (
-          <input
-            type="checkbox"
-            checked={Boolean(selectedInvIds[item.id])}
-            aria-label={`Select ${item.title}`}
-            onClick={(e) => e.stopPropagation()}
-            onChange={(e) => {
-              const checked = e.target.checked;
-              setSelectedInvIds((prev) => ({...prev, [item.id]: checked}));
-            }}
-            className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
-          />
-        ),
-      },
-      {
         id: 'image',
         header: 'Image',
         sortable: false,
@@ -1483,6 +1464,10 @@ export function InventoryViews({
           }
           onResetColumns={() => toggleSplitPriceCost(false)}
           filterLayout="sidebar"
+          selection={{
+            selectedIds: selectedInvIds,
+            onChangeSelectedIds: setSelectedInvIds,
+          }}
           externalActiveFilterCount={quickFilter !== 'all' ? 1 : 0}
           sidebarQuickFilters={
             <div className="space-y-1.5">
@@ -1526,6 +1511,7 @@ export function InventoryViews({
                 currencySymbol={currency === 'CAD' ? 'CA$' : currency === 'EUR' ? '€' : '$'}
                 open={bulkEditOpen}
                 onToggleOpen={() => setBulkEditOpen((prev) => !prev)}
+                onClearSelection={() => setSelectedInvIds({})}
                 busy={bulkBusy}
                 onApply={(payload) => handleBulkApplyInventory(payload, filteredRows)}
               />

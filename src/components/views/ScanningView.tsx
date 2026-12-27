@@ -1831,6 +1831,13 @@ export function ScanningView({
   };
 
   const selectedCount = queue.filter((q) => q.selected).length;
+  const selectedQueueIds = useMemo(() => {
+    const map: Record<string, boolean> = {};
+    for (const q of queue) {
+      if (q.selected) map[q.id] = true;
+    }
+    return map;
+  }, [queue]);
   const readyToCommitCount = queue.filter((q) => !isRowNeedsReview(q)).length;
   const commitTargetCount = selectedCount > 0 ? selectedCount : readyToCommitCount;
 
@@ -1944,34 +1951,21 @@ export function ScanningView({
 
   const queueColumns: DataTableColumn<ScanQueueItem>[] = [
     {
-      id: 'select',
-      header: 'Pick',
+      id: 'details',
+      header: 'Details',
       sortable: false,
       hideable: false,
       render: (row) => {
         const expanded = Boolean(expandedIds[row.id]);
         return (
-          <div className="flex items-center gap-1.5">
-            <input
-              type="checkbox"
-              checked={row.selected}
-              onChange={(e) =>
-                setQueue((prev) =>
-                  prev.map((item) =>
-                    item.id === row.id ? {...item, selected: e.target.checked} : item,
-                  ),
-                )
-              }
-              className="h-4 w-4 rounded border-slate-300 text-emerald-600"
-              aria-label={`Select ${row.result.cardName}`}
-            />
+          <div className="flex items-center justify-center">
             <button
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
                 setExpandedIds((prev) => ({...prev, [row.id]: !prev[row.id]}));
               }}
-              className="p-0.5 text-slate-400 hover:text-slate-800"
+              className="p-1 text-slate-400 hover:text-slate-800"
               aria-label={`Show scan details for ${row.result.cardName}`}
               title="Show scan details"
             >
@@ -3080,6 +3074,13 @@ export function ScanningView({
           searchPlaceholder="Search name, set, or #..."
           filters={queueFilters}
           filterLayout="sidebar"
+          selection={{
+            selectedIds: selectedQueueIds,
+            onChangeSelectedIds: (next) =>
+              setQueue((prev) =>
+                prev.map((item) => ({...item, selected: Boolean(next[item.id])})),
+              ),
+          }}
           externalActiveFilterCount={quickFilter !== 'all' ? 1 : 0}
           hasExternalFilter={quickFilter !== 'all'}
           onClearExternalFilters={() => setQuickFilter('all')}
@@ -3124,6 +3125,9 @@ export function ScanningView({
                 currencySymbol={currency === 'CAD' ? 'CA$' : currency === 'EUR' ? '€' : '$'}
                 open={bulkEditOpen}
                 onToggleOpen={() => setBulkEditOpen((prev) => !prev)}
+                onClearSelection={() =>
+                  setQueue((prev) => prev.map((item) => ({...item, selected: false})))
+                }
                 busy={bulkBusy}
                 onApply={(payload) => handleBulkApplyScanning(payload, filteredRows)}
               />

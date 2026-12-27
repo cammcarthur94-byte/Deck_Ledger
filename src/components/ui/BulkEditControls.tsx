@@ -185,6 +185,7 @@ interface BulkEditBarProps {
   currencySymbol: string;
   open: boolean;
   onToggleOpen: () => void;
+  onClearSelection?: () => void;
   busy?: boolean;
   onApply: (payload: BulkEditApplyPayload) => Promise<void>;
 }
@@ -196,6 +197,7 @@ export function BulkEditBar({
   currencySymbol,
   open,
   onToggleOpen,
+  onClearSelection,
   busy = false,
   onApply,
 }: BulkEditBarProps) {
@@ -261,7 +263,25 @@ export function BulkEditBar({
 
   return (
     <>
-      <div className="border-b border-emerald-200/80 bg-emerald-50/40 px-4 sm:px-5 py-2.5 flex flex-wrap items-center gap-2.5">
+      <div className="border-b border-emerald-200/80 bg-emerald-50/40 px-4 sm:px-5 py-2.5 space-y-2">
+        {selectedCount > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-900">
+            <span className="font-medium tabular-nums">
+              <strong>{selectedCount}</strong> selected ·{' '}
+              <span className="text-slate-600">Shift+Click to select a range</span>
+            </span>
+            {onClearSelection && (
+              <button
+                type="button"
+                onClick={onClearSelection}
+                className="text-xs font-semibold text-emerald-700 hover:text-emerald-800 hover:underline"
+              >
+                Clear
+              </button>
+            )}
+          </div>
+        )}
+        <div className="flex flex-wrap items-center gap-2.5">
         <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-900">
           <Layers className="h-3.5 w-3.5 text-emerald-700" />
           <span>Bulk Edit</span>
@@ -395,6 +415,7 @@ export function BulkEditBar({
               <X className="h-3.5 w-3.5" />
             </button>
           )}
+        </div>
         </div>
       </div>
 
