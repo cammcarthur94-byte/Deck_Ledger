@@ -652,22 +652,34 @@ export class WixAdapter implements MarketplaceAdapter {
   async verifyConnection(): Promise<ConnectionHealthCheck> {
     const checkedAt = new Date().toISOString();
     try {
-      const res = await fetch('https://www.wixapis.com/stores/v1/products/query', {
+      const headers: Record<string, string> = {
+        Authorization: this.accessToken,
+        'Content-Type': 'application/json',
+      };
+      if (this.siteId && !/\s/.test(this.siteId) && this.siteId !== 'Wix Store') {
+        headers['wix-site-id'] = this.siteId;
+      }
+      let res = await fetch('https://www.wixapis.com/stores/v1/products/query', {
         method: 'POST',
-        headers: {
-          Authorization: this.accessToken,
-          'wix-site-id': this.siteId,
-          'Content-Type': 'application/json',
-        },
+        headers,
         body: JSON.stringify({query: {paging: {limit: 1}}}),
       });
+      if (res.status === 501 || res.status === 404 || res.status === 400) {
+        // Wix Stores v1 may return 501 if Stores isn't provisioned yet or site uses v3; verify app instance token
+        res = await fetch('https://www.wixapis.com/apps/v1/instance', {
+          headers: {
+            Authorization: this.accessToken,
+            Accept: 'application/json',
+          },
+        });
+      }
       if (res.status === 401 || res.status === 403) {
         return {
           platform: 'wix',
           badge: 'Auth Error',
           mode: 'live',
           ok: false,
-          message: `Wix auth error (HTTP ${res.status}). Refresh Wix OAuth token.`,
+          message: `Wix auth error (HTTP ${res.status}). Reconnect Wix OAuth.`,
           checkedAt,
         };
       }
@@ -679,7 +691,7 @@ export class WixAdapter implements MarketplaceAdapter {
         badge: 'Live Connected',
         mode: 'live',
         ok: true,
-        message: 'Verified Wix Stores eCommerce API.',
+        message: 'Verified Wix eCommerce connection.',
         checkedAt,
       };
     } catch (err) {
