@@ -43,6 +43,10 @@ import {
 } from '@/src/components/ui/DataTable';
 import {MarketplaceLogo} from '@/src/components/ui/MarketplaceLogo';
 import {InlineSavedCheck, useToast} from '@/src/components/ui/ToastProvider';
+import {
+  evaluateRepricingRuleForItem,
+  selectWinningRuleForListing,
+} from '@/src/lib/repricing/engine';
 import {ListingTemplatesTab} from '@/src/components/views/ListingTemplatesTab';
 import {OrdersPickListView} from '@/src/components/views/OrdersPickListView';
 import {PriceRulesView} from '@/src/components/views/PriceRulesView';
@@ -58,6 +62,7 @@ import {
   formatMoneyOrDash,
   getDisplayMarketPrice,
   getOrgCurrencyContext,
+  resolveItemMarketPriceUsd,
   normalizeCurrency,
 } from '@/src/lib/currency';
 import {calculatePlatformFees} from '@/src/lib/formatters';
@@ -522,21 +527,69 @@ export function SellingViews({
         accessor: (lst) => lst.listed_price,
         sortable: true,
         align: 'right',
-        render: (lst) => (
-          <div className="inline-flex items-center justify-end gap-1.5">
-            <CommitNumberInput
-              step="0.01"
-              min={0}
-              value={lst.listed_price}
-              aria-label={`Listed price for ${lst.rendered_title ?? 'listing'}`}
-              onCommit={(val) => {
-                void handleInlinePriceChange(lst, val);
-              }}
-              className="w-24 rounded-xl border border-slate-200 px-2.5 py-1.5 text-right tabular-nums text-sm font-semibold text-slate-900 focus:border-emerald-600 focus:outline-none"
-            />
-            <InlineSavedCheck visible={savedListingId === lst.id} />
-          </div>
-        ),
+        render: (lst) => {
+          const inv = workspace.inventoryItems.find((i) => i.id === lst.inventory_item_id);
+          const feeCfg = workspace.platformFeeConfigs.find((f) => f.platform === lst.platform);
+          const listingCurrency = normalizeCurrency(
+            lst.currency ?? feeCfg?.currency,
+            currencyCtx.baseCurrency,
+          );
+          let ruleHint: React.ReactNode = null;
+          if (inv && !inv.manual_price_override && workspace.repricingRules.length > 0) {
+            const usdMarket = resolveItemMarketPriceUsd(inv, currencyCtx.fxRates);
+            const rule = selectWinningRuleForListing(
+              workspace.repricingRules,
+              inv,
+              lst.platform,
+              usdMarket,
+            );
+            if (rule) {
+              const evaluated = evaluateRepricingRuleForItem({
+                rule,
+                item: inv,
+                listing: lst,
+                feeConfigs: workspace.platformFeeConfigs,
+                currencyContext: currencyCtx,
+              });
+              if (!evaluated.skippedReason && evaluated.proposedPrice > 0) {
+                const hasDiff = Math.abs(evaluated.proposedPrice - lst.listed_price) >= 0.01;
+                ruleHint = (
+                  <span
+                    title={`${rule.name} (${PLATFORM_NAMES[lst.platform]})`}
+                    className={`inline-flex items-center rounded-md px-1.5 py-0.5 text-[10px] font-semibold tabular-nums whitespace-nowrap ${
+                      hasDiff
+                        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                        : 'bg-slate-100 text-slate-600 border border-slate-200'
+                    }`}
+                  >
+                    {hasDiff
+                      ? `Rule: ${formatMoneyOrDash(evaluated.proposedPrice, listingCurrency)}`
+                      : `Rule: ${rule.name}`}
+                  </span>
+                );
+              }
+            }
+          }
+
+          return (
+            <div className="inline-flex flex-col items-end gap-1">
+              <div className="inline-flex items-center justify-end gap-1.5">
+                <CommitNumberInput
+                  step="0.01"
+                  min={0}
+                  value={lst.listed_price}
+                  aria-label={`Listed price for ${lst.rendered_title ?? 'listing'}`}
+                  onCommit={(val) => {
+                    void handleInlinePriceChange(lst, val);
+                  }}
+                  className="w-24 rounded-xl border border-slate-200 px-2.5 py-1.5 text-right tabular-nums text-sm font-semibold text-slate-900 focus:border-emerald-600 focus:outline-none"
+                />
+                <InlineSavedCheck visible={savedListingId === lst.id} />
+              </div>
+              {ruleHint}
+            </div>
+          );
+        },
       },
       {
         id: 'fees',

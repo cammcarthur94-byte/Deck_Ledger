@@ -42,6 +42,10 @@ import {
   type TableDensity,
 } from '@/src/components/ui/DataTable';
 import {InlineSavedCheck, useToast} from '@/src/components/ui/ToastProvider';
+import {
+  evaluateRepricingRuleForItem,
+  selectWinningRuleForListing,
+} from '@/src/lib/repricing/engine';
 import type {NavigationPresetFilter} from '@/src/components/views/AnalyticsView';
 import {LocationsView} from '@/src/components/views/LocationsView';
 import {useRowFlash} from '@/src/hooks/useHotkeys';
@@ -52,7 +56,12 @@ import {
   getDaysInInventory,
   scanCatalogPriceOutliers,
 } from '@/src/lib/catalog/intelligence';
-import {formatMoney, getDisplayMarketPrice, getOrgCurrencyContext} from '@/src/lib/currency';
+import {
+  formatMoney,
+  getDisplayMarketPrice,
+  getOrgCurrencyContext,
+  resolveItemMarketPriceUsd,
+} from '@/src/lib/currency';
 import {
   exportManaPoolCsv,
   exportTcgplayerMassUpdateCsv,
@@ -431,6 +440,70 @@ export function InventoryViews({
   }, [workspace.inventoryItems, quickFilter, activeListingsByItemId, currencyCtx, priceOutliers]);
 
   if (view === 'inventory') {
+    const renderRepricingRuleHint = (item: InventoryItem) => {
+      if (item.manual_price_override || workspace.repricingRules.length === 0) {
+        return null;
+      }
+      const linkedListing = workspace.marketplaceListings.find(
+        (l) => l.inventory_item_id === item.id && l.status === 'active',
+      );
+      const targetPlatform =
+        linkedListing?.platform ??
+        workspace.marketplaceConnections.find((c) => c.status === 'connected')?.platform ??
+        'ebay';
+      const usdMarket = resolveItemMarketPriceUsd(item, currencyCtx.fxRates);
+      const rule = selectWinningRuleForListing(
+        workspace.repricingRules,
+        item,
+        targetPlatform,
+        usdMarket,
+      );
+      if (!rule) return null;
+      const evaluated = evaluateRepricingRuleForItem({
+        rule,
+        item,
+        listing: linkedListing ?? {
+          id: 'preview',
+          org_id: item.org_id,
+          inventory_item_id: item.id,
+          connection_id: null,
+          platform: targetPlatform,
+          currency,
+          external_listing_id: null,
+          status: 'active',
+          listed_price: item.list_price,
+          listed_quantity: item.quantity,
+          estimated_fees: 0,
+          estimated_earnings: 0,
+          template_id: null,
+          rendered_title: item.title,
+          rendered_description: '',
+          rendered_payload: {},
+          last_synced_at: null,
+          created_at: item.created_at,
+          updated_at: item.updated_at,
+        },
+        feeConfigs: workspace.platformFeeConfigs,
+        currencyContext: currencyCtx,
+      });
+      if (evaluated.skippedReason || evaluated.proposedPrice <= 0) return null;
+      const hasDiff = Math.abs(evaluated.proposedPrice - item.list_price) >= 0.01;
+      return (
+        <span
+          title={`${rule.name} (${targetPlatform.toUpperCase()})`}
+          className={`inline-flex items-center rounded-md px-1.5 py-0.5 text-[10px] font-semibold tabular-nums whitespace-nowrap ${
+            hasDiff
+              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+              : 'bg-slate-100 text-slate-600 border border-slate-200'
+          }`}
+        >
+          {hasDiff
+            ? `Rule: ${formatMoney(evaluated.proposedPrice, currency)}`
+            : `Rule: ${rule.name}`}
+        </span>
+      );
+    };
+
     const invFilters: DataTableFilterDef<InventoryItem>[] = [
       {
         id: 'game',
@@ -802,67 +875,70 @@ export function InventoryViews({
               sortType: 'number' as const,
               align: 'right' as const,
               render: (item: InventoryItem) => (
-                <div className="inline-flex items-center justify-end gap-1.5">
-                  <InlineSavedCheck visible={Boolean(savedIndicators[`${item.id}:price`])} label="" />
-                  {item.manual_price_override && (
-                    <span
-                      title="Price Locked — automatic price rules will not overwrite your manual price"
-                      className="inline-flex items-center text-emerald-700"
-                    >
-                      <Lock className="h-3.5 w-3.5" />
-                    </span>
-                  )}
-                  <CommitNumberInput
-                    inputRef={(el) => {
-                      priceInputRefs.current[item.id] = el;
-                    }}
-                    step="0.01"
-                    min={0}
-                    blankWhenZero
-                    placeholder="—"
-                    value={item.list_price}
-                    onCommit={(nextPrice) => {
-                      const guard = evaluatePriceGuard(
-                        {
-                          id: item.id,
-                          category: item.category,
-                          title: item.title,
-                          set_name: item.set_name,
-                          card_number: item.card_number,
-                          price: nextPrice,
-                          market_price: item.market_price,
-                        },
-                        workspace.inventoryItems,
-                        DEFAULT_PRICE_VARIANCE_THRESHOLD,
-                      );
-                      void onUpdateInventoryItem({
-                        ...item,
-                        list_price: nextPrice,
-                        manual_price_override: true,
-                      }).then(() => {
-                        if (guard) {
-                          pushToast({
-                            tone: 'warning',
-                            title: 'Price Guard Warning',
-                            description: `${item.title}: ${guard.message}`,
-                          });
-                        } else {
-                          flashSaved(
-                            `${item.id}:price`,
-                            'Price locked & saved',
-                            `${item.title} set to ${formatMoney(nextPrice, currency)}.`,
-                          );
-                        }
-                      });
-                    }}
-                    className="w-24 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-right text-sm tabular-nums font-semibold text-slate-900 focus:border-emerald-600 focus:outline-none"
-                    aria-label={`Retail price for ${item.title}`}
-                  />
-                  {item.list_price <= 0 && (
-                    <span className="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800 whitespace-nowrap">
-                      Unpriced
-                    </span>
-                  )}
+                <div className="inline-flex flex-col items-end gap-1">
+                  <div className="inline-flex items-center justify-end gap-1.5">
+                    <InlineSavedCheck visible={Boolean(savedIndicators[`${item.id}:price`])} label="" />
+                    {item.manual_price_override && (
+                      <span
+                        title="Price Locked — automatic price rules will not overwrite your manual price"
+                        className="inline-flex items-center text-emerald-700"
+                      >
+                        <Lock className="h-3.5 w-3.5" />
+                      </span>
+                    )}
+                    <CommitNumberInput
+                      inputRef={(el) => {
+                        priceInputRefs.current[item.id] = el;
+                      }}
+                      step="0.01"
+                      min={0}
+                      blankWhenZero
+                      placeholder="—"
+                      value={item.list_price}
+                      onCommit={(nextPrice) => {
+                        const guard = evaluatePriceGuard(
+                          {
+                            id: item.id,
+                            category: item.category,
+                            title: item.title,
+                            set_name: item.set_name,
+                            card_number: item.card_number,
+                            price: nextPrice,
+                            market_price: item.market_price,
+                          },
+                          workspace.inventoryItems,
+                          DEFAULT_PRICE_VARIANCE_THRESHOLD,
+                        );
+                        void onUpdateInventoryItem({
+                          ...item,
+                          list_price: nextPrice,
+                          manual_price_override: true,
+                        }).then(() => {
+                          if (guard) {
+                            pushToast({
+                              tone: 'warning',
+                              title: 'Price Guard Warning',
+                              description: `${item.title}: ${guard.message}`,
+                            });
+                          } else {
+                            flashSaved(
+                              `${item.id}:price`,
+                              'Price locked & saved',
+                              `${item.title} set to ${formatMoney(nextPrice, currency)}.`,
+                            );
+                          }
+                        });
+                      }}
+                      className="w-24 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-right text-sm tabular-nums font-semibold text-slate-900 focus:border-emerald-600 focus:outline-none"
+                      aria-label={`Retail price for ${item.title}`}
+                    />
+                    {item.list_price <= 0 && (
+                      <span className="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800 whitespace-nowrap">
+                        Unpriced
+                      </span>
+                    )}
+                  </div>
+                  {renderRepricingRuleHint(item)}
                 </div>
               ),
             },
@@ -946,6 +1022,7 @@ export function InventoryViews({
                     />
                   </div>
                   <div className="flex items-center justify-end gap-1.5">
+                    {renderRepricingRuleHint(item)}
                     {item.list_price <= 0 && (
                       <span className="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 whitespace-nowrap">
                         Unpriced
