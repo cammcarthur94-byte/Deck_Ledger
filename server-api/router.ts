@@ -1,0 +1,64 @@
+import type {Request, Response} from 'express';
+import billingCheckoutHandler from './billing/checkout';
+import billingPortalHandler from './billing/portal';
+import billingWebhookHandler from './billing/webhook';
+import cronSyncTcgcsvHandler from './cron/sync-tcgcsv';
+import currencyRatesHandler from './currency/rates';
+import healthHandler from './health';
+import marketplaceOAuthCallbackHandler from './marketplaces/oauth/callback';
+import marketplaceOAuthConnectHandler from './marketplaces/oauth/connect';
+import marketplaceSyncWorkerHandler from './marketplaces/sync-worker';
+import marketplaceVerifyHandler from './marketplaces/verify';
+import mobileScanSubmitHandler from './mobile-scan/submit';
+import orgMembersHandler from './org/members';
+import pricingLookupHandler from './pricing/lookup';
+import scanHandler from './scan';
+import scansBatchHandler from './scans/batch';
+import scansPairHandler from './scans/pair';
+import scansUploadHandler from './scans/upload';
+import sorterScanHandler from './sorter/scan';
+import ebayWebhookHandler from './webhooks/ebay/orders';
+import shopifyWebhookHandler from './webhooks/shopify/orders';
+import squareWebhookHandler from './webhooks/square/orders';
+import wixWebhookHandler from './webhooks/wix/orders';
+
+const ROUTE_TABLE: Record<string, (req: Request, res: Response) => Promise<void> | void> = {
+  '/api/health': healthHandler,
+  '/api/scan': scanHandler,
+  '/api/scans/pair': scansPairHandler,
+  '/api/scans/batch': scansBatchHandler,
+  '/api/scans/upload': scansUploadHandler,
+  '/api/mobile-scan/submit': mobileScanSubmitHandler,
+  '/api/sorter/scan': sorterScanHandler,
+  '/api/pricing/lookup': pricingLookupHandler,
+  '/api/currency/rates': currencyRatesHandler,
+  '/api/cron/sync-tcgcsv': cronSyncTcgcsvHandler,
+  '/api/org/members': orgMembersHandler,
+  '/api/billing/checkout': billingCheckoutHandler,
+  '/api/billing/portal': billingPortalHandler,
+  '/api/billing/webhook': billingWebhookHandler,
+  '/api/marketplaces/verify': marketplaceVerifyHandler,
+  '/api/marketplaces/sync-worker': marketplaceSyncWorkerHandler,
+  '/api/marketplaces/oauth/connect': marketplaceOAuthConnectHandler,
+  '/api/marketplaces/oauth/callback': marketplaceOAuthCallbackHandler,
+  '/api/webhooks/shopify/orders': shopifyWebhookHandler,
+  '/api/webhooks/square/orders': squareWebhookHandler,
+  '/api/webhooks/wix/orders': wixWebhookHandler,
+  '/api/webhooks/ebay/orders': ebayWebhookHandler,
+};
+
+export default async function handler(req: Request, res: Response) {
+  const rawUrl = req.url ?? '/';
+  const urlObj = new URL(rawUrl, 'http://localhost');
+  const queryPath =
+    typeof req.query?.__path === 'string' && req.query.__path.trim()
+      ? `/api/${req.query.__path.replace(/^\/+/, '')}`
+      : null;
+  const pathname = (queryPath ?? urlObj.pathname).replace(/\/+$/, '') || '/';
+  const target = ROUTE_TABLE[pathname];
+  if (!target) {
+    res.status(404).json({error: `API route not found: ${pathname}`});
+    return;
+  }
+  await target(req, res);
+}
