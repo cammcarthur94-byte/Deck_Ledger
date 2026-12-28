@@ -32,6 +32,7 @@ import {
 } from '@/src/lib/scanning/card-identifiers-cheat-sheet';
 import {
   decodeCardIdentifiers,
+  sanitizeRarityValue,
 } from '@/src/lib/scanning/decode-card-identifiers';
 import {
   fetchRecentCorrectionHints,
@@ -895,7 +896,10 @@ export async function resolveCatalogAndVisualVerification(params: {
   const catalogStartMs = Date.now();
   let pass2VisualChoiceMs = 0;
 
-  let current = params.result;
+  let current = {
+    ...params.result,
+    rarity: sanitizeRarityValue(params.result.rarity),
+  };
   console.info('[DeckLedger:ScanPipeline] Pass 1 raw', {
     route: params.route,
     scanItemId: params.scanItemId ?? null,
@@ -1100,6 +1104,100 @@ export async function resolveCatalogAndVisualVerification(params: {
     count: candidates.length,
     sanityReason: sanityCheck.reason,
   });
+
+  // Auto-resolve when card name + collector number (or set + number) uniquely identifies 1 printing
+  const targetNumLeft = parseCollectorNumber(current.collectorNumber).card_number_numerator?.toUpperCase() ?? '';
+  const exactCandidateMatches = targetNumLeft
+    ? candidates.filter((c) => {
+        const candLeft = parseCollectorNumber(c.collectorNumber).card_number_numerator?.toUpperCase() ?? '';
+        if (candLeft !== targetNumLeft) return false;
+        if (current.setCode) {
+          return c.setCode.toUpperCase() === current.setCode.toUpperCase();
+        }
+        return true;
+      })
+    : [];
+  const autoResolvedCandidate =
+    candidates.length === 1 && (!targetNumLeft || exactCandidateMatches.length === 1)
+      ? candidates[0]
+      : exactCandidateMatches.length === 1
+        ? exactCandidateMatches[0]
+        : null;
+
+  const canAutoResolveUnique =
+    sanityCheck.passed &&
+    (current.confidence >= 0.8 ||
+      Boolean(
+        autoResolvedCandidate &&
+          current.setCode &&
+          current.setCode.toUpperCase() === autoResolvedCandidate.setCode.toUpperCase(),
+      ));
+
+  if (autoResolvedCandidate && canAutoResolveUnique) {
+    const parsedNum = parseCollectorNumber(autoResolvedCandidate.collectorNumber || current.collectorNumber);
+    const sanitizedCandRarity = sanitizeRarityValue(autoResolvedCandidate.rarity) ?? current.rarity;
+    const finishLock = resolveFinishLock({
+      game: current.game,
+      rarity: sanitizedCandRarity,
+      cardName: autoResolvedCandidate.cardName || current.cardName,
+      rawFinish: current.finish,
+      imageQuality: current.imageQuality,
+      catalogFinishes: autoResolvedCandidate.allowedFinishes ?? params.catalogFinishes,
+    });
+    current = {
+      ...current,
+      cardName: autoResolvedCandidate.cardName || current.cardName,
+      setCode: autoResolvedCandidate.setCode || current.setCode,
+      setName: autoResolvedCandidate.setName || current.setName,
+      collectorNumber: parsedNum.collector_number,
+      cardNumberNumerator: parsedNum.card_number_numerator,
+      cardNumberDenominator: parsedNum.card_number_denominator,
+      rarity: sanitizedCandRarity,
+      year: autoResolvedCandidate.year ?? current.year,
+      language: autoResolvedCandidate.language
+        ? normalizeLanguage(autoResolvedCandidate.language)
+        : current.language,
+      finish: finishLock.finish,
+      allowedFinishes: finishLock.allowedFinishes,
+      autoLocked: finishLock.autoLocked,
+      needsFinishReview: finishLock.needsFinishReview,
+      marketPrice: autoResolvedCandidate.marketPrice ?? current.marketPrice,
+      catalogVerified: true,
+      verificationMethod: 'exact_match',
+      officialImageUrl: autoResolvedCandidate.imageUrl ?? null,
+      suggestedMatches: [],
+      candidatePrintings: [],
+      scanMeta: current.scanMeta
+        ? {...current.scanMeta, catalogMatched: true}
+        : undefined,
+    };
+    const resolvedVerification: CatalogVerificationResult = {
+      matched: true,
+      source: 'local_catalog',
+      record: {
+        catalogId: autoResolvedCandidate.catalogId ?? null,
+        game: current.game,
+        setCode: current.setCode ?? '',
+        setName: current.setName ?? '',
+        collectorNumber: current.collectorNumber ?? '',
+        cardName: current.cardName,
+        rarity: current.rarity ?? 'Unknown',
+        year: current.year,
+        language: current.language,
+        imageUrl: autoResolvedCandidate.imageUrl ?? null,
+        marketPrice: autoResolvedCandidate.marketPrice,
+        allowedFinishes: finishLock.allowedFinishes,
+      },
+      mismatchReason: null,
+      priceStale: false,
+    };
+    return {
+      result: current,
+      catalogVerification: resolvedVerification,
+      candidatePrintings: [],
+      timings: {catalogAndSanityMs, pass2VisualChoiceMs},
+    };
+  }
 
   const canRunVisualChoice =
     candidates.length >= 1 &&

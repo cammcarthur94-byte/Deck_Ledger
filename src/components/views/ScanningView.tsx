@@ -104,6 +104,7 @@ import {
   runConcurrentQueue,
   type ScanRowPhase,
 } from '@/src/lib/scanning/progressiveQueue';
+import {sanitizeRarityValue} from '@/src/lib/scanning/decode-card-identifiers';
 import {findPokemonSetSymbol} from '@/src/lib/scanning/pokemonSetSymbols';
 import {
   MANUAL_REVIEW_CHUTE_CODE,
@@ -419,7 +420,7 @@ function scanItemToQueueItem(item: ScanItem): ScanQueueItem {
             set_name: item.set_name || null,
             set_code: typeof raw.setCode === 'string' ? raw.setCode : null,
             collector_number: item.card_number || null,
-            rarity: typeof raw.rarity === 'string' ? raw.rarity : null,
+            rarity: sanitizeRarityValue(typeof raw.rarity === 'string' ? raw.rarity : null),
             finish: finishRaw,
             language: normalizeLanguage(typeof raw.language === 'string' ? raw.language : 'EN'),
             release_year: typeof raw.year === 'number' ? raw.year : null,
@@ -453,7 +454,7 @@ function scanItemToQueueItem(item: ScanItem): ScanQueueItem {
           : undefined,
       officialImageUrl:
         typeof raw.official_image_url === 'string' ? raw.official_image_url : null,
-      rarity: typeof raw.rarity === 'string' ? raw.rarity : null,
+      rarity: sanitizeRarityValue(typeof raw.rarity === 'string' ? raw.rarity : null),
       year: typeof raw.year === 'number' ? raw.year : null,
       language: normalizeLanguage(typeof raw.language === 'string' ? raw.language : 'EN'),
       languageConfidence:
@@ -2431,14 +2432,22 @@ export function ScanningView({
               </div>
             )}
             {(row.result.needsFinishReview ||
-              (row.result.candidatePrintings && row.result.candidatePrintings.length > 0)) && (
+              (row.result.verificationMethod !== 'exact_match' &&
+                row.result.candidatePrintings &&
+                (row.result.candidatePrintings.length > 1 ||
+                  !row.result.setCode ||
+                  !row.result.setName))) && (
               <div className="flex flex-wrap items-center gap-1.5 pt-1">
                 {row.result.needsFinishReview && (
                   <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 border border-amber-200 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
                     Needs finish check
                   </span>
                 )}
-                {row.result.candidatePrintings && row.result.candidatePrintings.length > 0 && (
+                {row.result.verificationMethod !== 'exact_match' &&
+                  row.result.candidatePrintings &&
+                  (row.result.candidatePrintings.length > 1 ||
+                    !row.result.setCode ||
+                    !row.result.setName) && (
                   <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 border border-amber-200 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
                     {row.result.diagnosticReason === 'set_number_name_mismatch'
                       ? 'Set/Name mismatch'

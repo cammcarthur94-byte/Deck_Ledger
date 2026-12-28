@@ -100,6 +100,39 @@ export const LOCAL_REFERENCE_CATALOG: CatalogCardRecord[] = [
   },
   {
     game: 'Pokémon',
+    setCode: 'CRZ',
+    setName: 'Crown Zenith: Galarian Gallery',
+    collectorNumber: 'GG30/GG70',
+    cardName: 'Pikachu',
+    rarity: 'Illustration Rare',
+    year: 2023,
+    marketPrice: 12.5,
+    allowedFinishes: ['holo'],
+  },
+  {
+    game: 'Pokémon',
+    setCode: 'GEN',
+    setName: 'Generations: Radiant Collection',
+    collectorNumber: 'RC29/RC32',
+    cardName: 'Pikachu',
+    rarity: 'Ultra Rare',
+    year: 2016,
+    marketPrice: 28.0,
+    allowedFinishes: ['holo'],
+  },
+  {
+    game: 'Pokémon',
+    setCode: 'PGO',
+    setName: 'Pokémon GO',
+    collectorNumber: '016/078',
+    cardName: 'Wartortle',
+    rarity: 'Uncommon',
+    year: 2022,
+    marketPrice: 0.25,
+    allowedFinishes: ['normal', 'reverse_holo'],
+  },
+  {
+    game: 'Pokémon',
     setCode: 'ME01',
     setName: 'Mega Evolution',
     collectorNumber: '003/132',
@@ -612,6 +645,11 @@ const POKEMON_PRINTED_TO_TCGDEX_SET: Record<string, string> = {
   ME03: 'me03',
   SVP: 'svp',
   PRSV: 'svp',
+  PGO: 'swsh10.5',
+  SHF: 'swsh4.5',
+  HIF: 'sm115',
+  GEN: 'g1',
+  LTR: 'bw11',
   CRZ: 'swsh12.5',
   SIT: 'swsh12',
   LOR: 'swsh11',
@@ -650,6 +688,12 @@ export const POKEMON_SET_NAME_BY_CODE: Record<string, string> = {
   ME02: 'Phantasmal Flames',
   ASC: 'Ascended Heroes',
   ME03: 'Ascended Heroes',
+  PGO: 'Pokémon GO',
+  CRZ: 'Crown Zenith',
+  SHF: 'Shining Fates',
+  HIF: 'Hidden Fates',
+  GEN: 'Generations',
+  LTR: 'Legendary Treasures',
 };
 
 export function resolvePokemonSetDisplayName(
@@ -949,6 +993,47 @@ async function lookupSupabaseCatalogCache(
   }
 }
 
+/**
+ * Routes alpha-prefixed Pokémon sub-set collector numbers (GG, TG, RC, SV, SH)
+ * to their matching TCGdex set IDs even when setCode is missing or generic.
+ */
+export function inferAlphaSubsetTargets(
+  collectorNumber: string | null | undefined,
+  rawSetCode?: string | null,
+): Array<{tcgdexSetId: string; setCode: string; subsetLabel?: string}> {
+  const num = normalizeCollectorNumber(collectorNumber).split('/')[0] ?? '';
+  const upper = num.toUpperCase();
+  const explicit = resolvePokemonTcgdexSetId(rawSetCode);
+  const targets: Array<{tcgdexSetId: string; setCode: string; subsetLabel?: string}> = [];
+
+  if (/^GG\d+/.test(upper)) {
+    targets.push({tcgdexSetId: 'swsh12.5', setCode: 'CRZ', subsetLabel: 'Crown Zenith: Galarian Gallery'});
+  } else if (/^RC\d+/.test(upper)) {
+    targets.push({tcgdexSetId: 'g1', setCode: 'GEN', subsetLabel: 'Generations: Radiant Collection'});
+    targets.push({tcgdexSetId: 'bw11', setCode: 'LTR', subsetLabel: 'Legendary Treasures: Radiant Collection'});
+  } else if (/^TG\d+/.test(upper)) {
+    if (explicit && ['swsh9', 'swsh10', 'swsh11', 'swsh12'].includes(explicit)) {
+      targets.push({tcgdexSetId: explicit, setCode: (rawSetCode ?? '').toUpperCase()});
+    }
+    targets.push(
+      {tcgdexSetId: 'swsh12', setCode: 'SIT', subsetLabel: 'Silver Tempest: Trainer Gallery'},
+      {tcgdexSetId: 'swsh11', setCode: 'LOR', subsetLabel: 'Lost Origin: Trainer Gallery'},
+      {tcgdexSetId: 'swsh10', setCode: 'ASR', subsetLabel: 'Astral Radiance: Trainer Gallery'},
+      {tcgdexSetId: 'swsh9', setCode: 'BRS', subsetLabel: 'Brilliant Stars: Trainer Gallery'},
+    );
+  } else if (/^SV\d+/.test(upper)) {
+    targets.push({tcgdexSetId: 'swsh4.5', setCode: 'SHF', subsetLabel: 'Shining Fates: Shiny Vault'});
+    targets.push({tcgdexSetId: 'sm115', setCode: 'HIF', subsetLabel: 'Hidden Fates: Shiny Vault'});
+  } else if (/^SH\d+/.test(upper)) {
+    targets.push(
+      {tcgdexSetId: 'dp7', setCode: 'SF'},
+      {tcgdexSetId: 'pl3', setCode: 'SV'},
+      {tcgdexSetId: 'pl4', setCode: 'AR'},
+    );
+  }
+  return targets;
+}
+
 async function lookupLiveFreeCatalog(
   query: CatalogLookupQuery,
   nowMs: number,
@@ -957,7 +1042,7 @@ async function lookupLiveFreeCatalog(
   const game = normalizeGameToken(query.game);
   const rawSet = query.setCode?.trim();
   const numerator = extractCardNumberNumerator(query.collectorNumber);
-  if (!rawSet || !numerator) return null;
+  if (!numerator) return null;
 
   const nowIso = new Date(nowMs).toISOString();
   const fetchJson = async (url: string): Promise<Record<string, unknown> | null> => {
@@ -974,8 +1059,15 @@ async function lookupLiveFreeCatalog(
   };
 
   if (game.includes('pokemon')) {
-    const tcgdexSet = resolvePokemonTcgdexSetId(rawSet);
-    if (!tcgdexSet) return null;
+    const subsetTargets = inferAlphaSubsetTargets(query.collectorNumber, rawSet);
+    const tcgdexSet = rawSet ? resolvePokemonTcgdexSetId(rawSet) : null;
+    if (!tcgdexSet && subsetTargets.length === 0) return null;
+    const setTargets: Array<{tcgdexSetId: string; setCode: string; subsetLabel?: string}> = [
+      ...subsetTargets,
+      ...(tcgdexSet && !subsetTargets.some((t) => t.tcgdexSetId === tcgdexSet)
+        ? [{tcgdexSetId: tcgdexSet, setCode: (rawSet ?? tcgdexSet).toUpperCase()}]
+        : []),
+    ];
     const ocrVariants = generateNumericOcrVariants(numerator);
     const candidateSet = new Set<string>();
     for (const v of ocrVariants) {
@@ -987,54 +1079,60 @@ async function lookupLiveFreeCatalog(
     const reqLang = normalizeLanguage(query.language);
     const langs = reqLang === 'JP' ? ['ja', 'en'] : ['en'];
 
-    for (const langSlug of langs) {
-      for (const numCandidate of candidates) {
-        const data = await fetchJson(
-          `https://api.tcgdex.net/v2/${langSlug}/cards/${encodeURIComponent(tcgdexSet)}-${encodeURIComponent(numCandidate)}`,
-        );
-        if (!data || typeof data.name !== 'string') continue;
-        const setObj = (data.set as Record<string, unknown> | undefined) ?? {};
-        const cardCountObj = (setObj.cardCount as Record<string, unknown> | undefined) ?? {};
-        const officialCount =
-          typeof cardCountObj.official === 'number' ? cardCountObj.official : null;
-        const localId = typeof data.localId === 'string' ? data.localId : numCandidate;
-        const paddedLocal =
-          /^\d+$/.test(localId) && officialCount
-            ? localId.padStart(Math.max(3, String(officialCount).length), '0')
-            : localId;
-        const formattedNumber =
-          officialCount && !localId.includes('/')
-            ? `${paddedLocal}/${String(officialCount).padStart(3, '0')}`
-            : (query.collectorNumber?.trim() || localId);
-        const releaseDate =
-          typeof setObj.releaseDate === 'string' ? setObj.releaseDate : null;
-        const yearMatch = releaseDate?.match(/^(\d{4})/);
-        const rawImage = typeof data.image === 'string' ? data.image : null;
-        const imageUrl = rawImage ? `${rawImage}/low.webp` : null;
-        return {
-          catalogId: typeof data.id === 'string' ? data.id : `${tcgdexSet}-${localId}`,
-          game: 'Pokémon',
-          setCode: rawSet.toUpperCase(),
-          setName: typeof setObj.name === 'string' ? setObj.name : rawSet.toUpperCase(),
-          collectorNumber: formattedNumber,
-          cardName: data.name,
-          rarity: typeof data.rarity === 'string' ? data.rarity : 'Unknown',
-          year: yearMatch ? Number(yearMatch[1]) : null,
-          allowedFinishes: getAllowedFinishes({
+    for (const targetSet of setTargets) {
+      for (const langSlug of langs) {
+        for (const numCandidate of candidates) {
+          const data = await fetchJson(
+            `https://api.tcgdex.net/v2/${langSlug}/cards/${encodeURIComponent(targetSet.tcgdexSetId)}-${encodeURIComponent(numCandidate)}`,
+          );
+          if (!data || typeof data.name !== 'string') continue;
+          const setObj = (data.set as Record<string, unknown> | undefined) ?? {};
+          const cardCountObj = (setObj.cardCount as Record<string, unknown> | undefined) ?? {};
+          const officialCount =
+            typeof cardCountObj.official === 'number' ? cardCountObj.official : null;
+          const localId = typeof data.localId === 'string' ? data.localId : numCandidate;
+          const paddedLocal =
+            /^\d+$/.test(localId) && officialCount
+              ? localId.padStart(Math.max(3, String(officialCount).length), '0')
+              : localId;
+          const formattedNumber =
+            officialCount && !localId.includes('/') && /^\d+$/.test(localId)
+              ? `${paddedLocal}/${String(officialCount).padStart(3, '0')}`
+              : (query.collectorNumber?.trim() || localId);
+          const releaseDate =
+            typeof setObj.releaseDate === 'string' ? setObj.releaseDate : null;
+          const yearMatch = releaseDate?.match(/^(\d{4})/);
+          const rawImage = typeof data.image === 'string' ? data.image : null;
+          const imageUrl = rawImage ? `${rawImage}/low.webp` : null;
+          const resolvedSetName =
+            targetSet.subsetLabel ??
+            (typeof setObj.name === 'string' ? setObj.name : targetSet.setCode);
+          return {
+            catalogId: typeof data.id === 'string' ? data.id : `${targetSet.tcgdexSetId}-${localId}`,
             game: 'Pokémon',
-            rarity: typeof data.rarity === 'string' ? data.rarity : null,
+            setCode: targetSet.setCode,
+            setName: resolvedSetName,
+            collectorNumber: formattedNumber,
             cardName: data.name,
-          }),
-          language: langSlug === 'ja' ? 'JP' : 'EN',
-          imageUrl,
-          marketPrice: null,
-          metadataUpdatedAt: nowIso,
-          priceUpdatedAt: nowIso,
-        };
+            rarity: typeof data.rarity === 'string' ? data.rarity : 'Unknown',
+            year: yearMatch ? Number(yearMatch[1]) : null,
+            allowedFinishes: getAllowedFinishes({
+              game: 'Pokémon',
+              rarity: typeof data.rarity === 'string' ? data.rarity : null,
+              cardName: data.name,
+            }),
+            language: langSlug === 'ja' ? 'JP' : 'EN',
+            imageUrl,
+            marketPrice: null,
+            metadataUpdatedAt: nowIso,
+            priceUpdatedAt: nowIso,
+          };
+        }
       }
     }
     return null;
   }
+  if (!rawSet) return null;
 
   if (game.includes('magic')) {
     const ocrVariants = generateNumericOcrVariants(numerator);
@@ -1206,7 +1304,7 @@ export async function findCandidatePrintingsByName(params: {
   const candidates: CandidatePrinting[] = [];
   const seen = new Set<string>();
   const pushUnique = (c: CandidatePrinting) => {
-    const key = `${c.setCode}:${c.collectorNumber}:${c.finish}`.toUpperCase();
+    const key = `${normalizeCodeToken(c.setCode)}:${normalizeCollectorNumber(c.collectorNumber)}`;
     if (seen.has(key)) return;
     seen.add(key);
     candidates.push(c);
@@ -1426,8 +1524,8 @@ export function evaluateCatalogCrossCheck(params: {
     };
   }
 
-  // 3. Multiple reprints matched when catalog verification failed
-  if (!catalogVerification.matched && candidatePrintings.length > 1) {
+  // 3. Multiple reprints matched when catalog verification & pricing failed
+  if (!catalogVerification.matched && !hasMarketQuote && candidatePrintings.length > 1) {
     return {
       status: 'needs_review',
       diagnosticReason: 'ambiguous_reprint',
@@ -1435,8 +1533,18 @@ export function evaluateCatalogCrossCheck(params: {
     };
   }
 
+  if (catalogVerification.matched) {
+    return {
+      status: needsFinishReview ? 'needs_review' : 'matched',
+      diagnosticReason: needsFinishReview
+        ? 'Finish unclear — please verify card finish.'
+        : null,
+      candidatePrintings: [],
+    };
+  }
+
   const confidentRead = confidence >= 0.75 && !needsFinishReview;
-  if ((catalogVerification.matched && !needsFinishReview) || (hasMarketQuote && confidentRead)) {
+  if (hasMarketQuote && confidentRead) {
     return {
       status: 'matched',
       diagnosticReason: null,

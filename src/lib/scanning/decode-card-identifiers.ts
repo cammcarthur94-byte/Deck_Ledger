@@ -32,6 +32,43 @@ export interface DecodedCardIdentifiersResult {
   allowedFinishes: NormalizedFinish[];
 }
 
+const RAW_SYMBOL_WORDS = new Set([
+  'white',
+  'black',
+  'silver',
+  'gold',
+  'orange',
+  'purple',
+  'red',
+  'blue',
+  'green',
+  'yellow',
+  'grey',
+  'gray',
+  'circle',
+  'diamond',
+  'star',
+  'stars',
+  'unknown',
+  'none',
+  'n/a',
+]);
+
+/**
+ * Prevents raw transcriber symbol colors/shapes (e.g. "white", "black", "gold star")
+ * from leaking into the displayed `rarity` column when not decoded to a real rarity.
+ */
+export function sanitizeRarityValue(raw: string | null | undefined): string | null {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return null;
+  const lower = trimmed.toLowerCase();
+  if (RAW_SYMBOL_WORDS.has(lower)) return null;
+  if (/^\d*\s*(black|white|silver|gold|orange|purple)\s*(circle|diamond|star|stars|pentagon|gem)s?$/i.test(lower)) {
+    return null;
+  }
+  return trimmed;
+}
+
 function normalizeDecoderToken(raw: string | null | undefined): string {
   return (raw ?? '')
     .trim()
@@ -52,7 +89,7 @@ export function decodeCardIdentifiers(
   const parsedNum = parseCollectorNumber(input.rawCollectorNumber);
 
   // 1. Decode raw symbol description or raw rarity code via game's rarity_decoder
-  let canonicalRarity: string | null = input.rawRarity?.trim() || null;
+  let canonicalRarity: string | null = sanitizeRarityValue(input.rawRarity);
   let rarityDecodedFromSymbol = false;
 
   if (spec) {
