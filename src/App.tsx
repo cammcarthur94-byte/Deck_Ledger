@@ -2877,6 +2877,9 @@ export default function App() {
           ? new Date(Date.now() + 24 * 3600 * 1000).toISOString()
           : null,
       is_active: true,
+      status: 'open',
+      closed_at: null,
+      close_reason: null,
       total_scanned: 0,
       created_at: now,
       updated_at: now,
