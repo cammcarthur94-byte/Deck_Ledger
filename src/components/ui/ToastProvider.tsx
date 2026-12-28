@@ -91,7 +91,7 @@ export function ToastProvider({children}: {children: ReactNode}) {
       <div
         aria-live="polite"
         aria-atomic="false"
-        className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 flex flex-col gap-2.5 max-w-sm w-[calc(100vw-2.5rem)] pointer-events-none"
+        className="fixed top-5 left-1/2 -translate-x-1/2 z-50 flex flex-col gap-2.5 max-w-sm w-[calc(100vw-2.5rem)] pointer-events-none"
       >
         {toasts.map((toast) => {
           const toneClasses =
