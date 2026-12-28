@@ -51,6 +51,11 @@ import {
 } from '@/src/lib/scanning/foil-detection';
 import {getCardSetIcon} from '@/src/lib/scanning/setIcons';
 import {
+  findYugiohSetByCode,
+  formatYugiohRarityEditionPill,
+} from '@/src/lib/scanning/yugiohReferences';
+import {findLorcanaSet} from '@/src/lib/scanning/lorcanaReferences';
+import {
   DataTable,
   type DataTableColumn,
   type DataTableFilterDef,
@@ -1027,11 +1032,23 @@ export function InventoryViews({
               </div>
             );
           }
-          const setIcon = getCardSetIcon(
-            item.category,
-            item.set_name || meta.setCode,
-            meta.year,
-          );
+          const isYugioh = (item.category ?? '').toLowerCase().includes('yugi');
+          const ygoSet = isYugioh
+            ? findYugiohSetByCode(meta.setCode || item.set_name)
+            : null;
+          const ygoCode = isYugioh
+            ? ygoSet?.set_code ??
+              (meta.setCode ? meta.setCode.split('-')[0]?.trim().toUpperCase() || null : null)
+            : null;
+          const displaySetName =
+            item.set_name || ygoSet?.set_name || meta.setCode || 'Unknown Set';
+          const setIcon = isYugioh
+            ? null
+            : getCardSetIcon(
+                item.category,
+                item.set_name || meta.setCode,
+                meta.year,
+              );
           return (
             <button
               type="button"
@@ -1044,17 +1061,32 @@ export function InventoryViews({
               className="min-w-[130px] text-left group"
             >
               <div className="flex items-center gap-1.5 text-xs font-medium text-slate-900 group-hover:text-emerald-700 group-hover:underline">
-                {setIcon && (
-                  <img
-                    src={setIcon.iconUrl}
-                    alt=""
-                    className="h-4 w-4 shrink-0 object-contain"
-                    onError={(e) => {
-                      e.currentTarget.style.display = 'none';
-                    }}
-                  />
+                {ygoCode ? (
+                  <span className="inline-flex h-4 items-center rounded border border-orange-200 bg-orange-50 px-1 text-[10px] font-bold tracking-wide text-orange-800 shrink-0 tabular-nums">
+                    {ygoCode}
+                  </span>
+                ) : (
+                  setIcon && (
+                    <img
+                      src={setIcon.iconUrl}
+                      alt=""
+                      className="h-4 w-4 shrink-0 object-contain"
+                      onError={(e) => {
+                        e.currentTarget.style.display = 'none';
+                      }}
+                    />
+                  )
                 )}
-                <span>{item.set_name || meta.setCode || 'Unknown Set'}</span>
+                {item.category.toLowerCase().includes('lorcana') &&
+                  (() => {
+                    const lorSet = findLorcanaSet(meta.setCode || item.set_name);
+                    return lorSet?.code ? (
+                      <span className="inline-flex items-center rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-indigo-700">
+                        Set {lorSet.code}
+                      </span>
+                    ) : null;
+                  })()}
+                <span>{displaySetName}</span>
               </div>
               <div className="text-[11px] text-slate-500 tabular-nums mt-0.5">
                 {meta.setCode ?? '—'}
@@ -1128,7 +1160,25 @@ export function InventoryViews({
         header: 'Rarity',
         accessor: (item) => extractCardMetadata(item).rarity ?? '',
         sortValue: (item) => extractCardMetadata(item).rarity ?? '',
-        render: (item) => <RarityBadge rarity={extractCardMetadata(item).rarity} />,
+        render: (item) => {
+          const meta = extractCardMetadata(item);
+          const isYugioh = (item.category ?? '').toLowerCase().includes('yugi');
+          if (isYugioh) {
+            const pill = formatYugiohRarityEditionPill({
+              rarity: meta.rarity,
+              edition: meta.edition,
+              hintText: item.notes,
+            });
+            if (pill) {
+              return (
+                <span className="inline-flex items-center rounded-md border border-orange-200/80 bg-orange-50/70 px-2 py-0.5 text-[11px] font-semibold text-orange-800 whitespace-nowrap">
+                  {pill}
+                </span>
+              );
+            }
+          }
+          return <RarityBadge rarity={meta.rarity} />;
+        },
       },
       {
         id: 'finish',

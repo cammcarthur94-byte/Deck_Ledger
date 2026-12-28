@@ -108,6 +108,11 @@ import {
 import {sanitizeRarityValue} from '@/src/lib/scanning/decode-card-identifiers';
 import {getCardSetIcon} from '@/src/lib/scanning/setIcons';
 import {
+  findYugiohSetByCode,
+  formatYugiohRarityEditionPill,
+} from '@/src/lib/scanning/yugiohReferences';
+import {findLorcanaSet} from '@/src/lib/scanning/lorcanaReferences';
+import {
   MANUAL_REVIEW_CHUTE_CODE,
   resolveBinChuteCode,
   type SorterScanHardwareResponse,
@@ -2611,23 +2616,57 @@ export function ScanningView({
             ) : (
               <div className="flex items-center gap-1.5 text-xs font-medium text-slate-900">
                 {(() => {
+                  const isYugioh = (row.result.game ?? '').toLowerCase().includes('yugi');
+                  if (isYugioh) {
+                    const ygoSet = findYugiohSetByCode(
+                      row.result.setCode || row.result.setName,
+                    );
+                    const ygoCode =
+                      ygoSet?.set_code ??
+                      (row.result.setCode
+                        ? row.result.setCode.split('-')[0]?.trim().toUpperCase() || null
+                        : null);
+                    return (
+                      <>
+                        {ygoCode && (
+                          <span className="inline-flex h-4 items-center rounded border border-orange-200 bg-orange-50 px-1 text-[10px] font-bold tracking-wide text-orange-800 shrink-0 tabular-nums">
+                            {ygoCode}
+                          </span>
+                        )}
+                        <span>{row.result.setName || ygoSet?.set_name || 'Unknown Set'}</span>
+                      </>
+                    );
+                  }
                   const sym = getCardSetIcon(
                     row.result.game,
                     row.result.setName || row.result.setCode,
                     row.result.year,
                   );
-                  return sym ? (
-                    <img
-                      src={sym.iconUrl}
-                      alt=""
-                      className="h-4 w-4 shrink-0 object-contain"
-                      onError={(e) => {
-                        e.currentTarget.style.display = 'none';
-                      }}
-                    />
-                  ) : null;
+                  return (
+                    <>
+                      {sym ? (
+                        <img
+                          src={sym.iconUrl}
+                          alt=""
+                          className="h-4 w-4 shrink-0 object-contain"
+                          onError={(e) => {
+                            e.currentTarget.style.display = 'none';
+                          }}
+                        />
+                      ) : null}
+                      {row.result.game.toLowerCase().includes('lorcana') &&
+                        (() => {
+                          const lorSet = findLorcanaSet(row.result.setCode || row.result.setName);
+                          return lorSet?.code ? (
+                            <span className="inline-flex items-center rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-indigo-700">
+                              Set {lorSet.code}
+                            </span>
+                          ) : null;
+                        })()}
+                      <span>{row.result.setName || 'Unknown Set'}</span>
+                    </>
+                  );
                 })()}
-                <span>{row.result.setName || 'Unknown Set'}</span>
               </div>
             )}
             <div className="mt-0.5 text-[11px] font-medium text-slate-500 tabular-nums">
@@ -2710,6 +2749,20 @@ export function ScanningView({
               }
               className="w-full"
             />
+            {(row.result.game ?? '').toLowerCase().includes('yugi') &&
+              (() => {
+                const pill = formatYugiohRarityEditionPill({
+                  rarity: row.result.rarity,
+                  hintText: `${row.result.visualFacts?.rarityIndicatorDescription ?? ''} ${row.result.diagnosticReason ?? ''}`,
+                });
+                return pill ? (
+                  <div className="mt-1 px-0.5">
+                    <span className="inline-flex items-center rounded-md border border-orange-200/80 bg-orange-50/70 px-1.5 py-0.5 text-[10px] font-semibold text-orange-800 whitespace-nowrap">
+                      {pill}
+                    </span>
+                  </div>
+                ) : null;
+              })()}
           </div>
         ),
     },

@@ -14,6 +14,8 @@
     "test:watch": "vitest",
     "sync:tcgcsv": "tsx scripts/sync-tcgcsv.ts",
     "sync:mtg-symbols": "node scripts/download-mtg-symbols.mjs",
+    "sync:yugioh-sets": "node scripts/sync-yugioh-sets.mjs",
+    "sync:lorcana-sets": "node scripts/sync-lorcana-sets.mjs",
     "benchmark:scans": "tsx scripts/benchmark-scans.ts"
   },
   "dependencies": {

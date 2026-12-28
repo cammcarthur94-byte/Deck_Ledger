@@ -1,0 +1,4 @@
+filename,rarity_label,finish_label,visual_cue
+enchanted_rainbow_hex.png,Enchanted,Cold Foil,Full-art borderless frame with rainbow foil sheen and hexagonal inkwell/rarity icon at bottom-center
+cold_foil_bottom_strip.png,Common / Uncommon / Rare / Super Rare / Legendary,Cold Foil,Smooth metallic foil sheen across card frame and bottom ink symbol
+non_foil_bottom_strip.png,Common / Uncommon / Rare / Super Rare / Legendary,Normal (Non-Foil),Matte card surface with flat non-reflective ink rarity symbol

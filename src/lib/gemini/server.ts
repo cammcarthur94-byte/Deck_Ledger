@@ -53,6 +53,12 @@ import {
   shouldAttachMtgSymbolInPass2,
 } from '@/src/lib/scanning/mtgSetSymbols';
 import {
+  findLorcanaSet,
+  getLorcanaReferenceCandidates,
+  loadLorcanaReferenceBase64,
+  shouldAttachLorcanaPass2References,
+} from '@/src/lib/scanning/lorcanaReferences';
+import {
   getRoiCropRegions,
   isSportsFrontOnlyGame,
   type RoiRegionSpec,
@@ -969,6 +975,28 @@ export async function runSideBySideVisualChoicePass2(params: {
   });
 
   const gameGuidance = buildPass2GameComparisonGuidance(params.game);
+  const isLorcana = (params.game ?? '').toLowerCase().includes('lorcana');
+  const lorcanaRefAttachments = isLorcana &&
+    shouldAttachLorcanaPass2References({
+      setCode: candidates[0]?.setCode,
+      collectorNumber: candidates[0]?.collectorNumber,
+      finish: candidates[0]?.finish,
+      rarity: candidates[0]?.rarity,
+    })
+    ? await getLorcanaReferenceCandidates({rarity: candidates[0]?.rarity, finish: candidates[0]?.finish}, 5)
+    : [];
+
+  for (const ref of lorcanaRefAttachments) {
+    const loaded = await loadLorcanaReferenceBase64(ref.filename);
+    if (loaded) {
+      parts.push({
+        mimeType: loaded.mimeType,
+        base64Data: loaded.base64Data,
+        label: `LORCANA_REF (${ref.rarityLabel} / ${ref.finishLabel})`,
+      });
+    }
+  }
+
   const userPrompt = [
     `Game: ${params.game ?? 'Unknown'} | Pass 1 Name: ${params.cardName}`,
     gameGuidance,
@@ -1134,6 +1162,17 @@ export async function resolveCatalogAndVisualVerification(params: {
       current = {...current, rarity: mtgCheck.inferredRarity};
     }
   }
+  if (current.game.toLowerCase().includes('lorcana')) {
+    const lorcanaSet = findLorcanaSet(current.setCode || current.setName || current.collectorNumber);
+    if (lorcanaSet) {
+      current = {
+        ...current,
+        setCode: lorcanaSet.code || current.setCode,
+        setName: current.setName || lorcanaSet.name,
+      };
+    }
+  }
+
   console.info('[DeckLedger:ScanPipeline] Pass 1 raw', {
     route: params.route,
     scanItemId: params.scanItemId ?? null,
