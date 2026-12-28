@@ -76,6 +76,7 @@ import type {
   MarketplaceSyncQueueItem,
   NavViewId,
   Order,
+  OrderItem,
   OrderPlatform,
   PlatformFeeConfig,
   RepricingRule,
@@ -103,6 +104,18 @@ interface SellingViewsProps {
     buyerName: string;
   }) => Promise<void>;
   onUpdateOrderStatus: (order: Order, nextStatus: Order['status']) => Promise<void>;
+  onBulkUpdateOrders?: (orders: Order[]) => Promise<void>;
+  onUpdateOrderTracking?: (order: Order, trackingNumber: string, carrier: string) => Promise<void>;
+  onImportTcgplayerOrders?: (payload: {
+    newOrders: Order[];
+    newOrderItems: OrderItem[];
+    updatedInventoryItems: InventoryItem[];
+  }) => Promise<void>;
+  onLinkTcgplayerSku?: (params: {
+    inventoryItemId: string;
+    tcgplayerId: string;
+    orderNumber?: string;
+  }) => Promise<void>;
   onUpdateFeeConfig: (config: PlatformFeeConfig) => Promise<void>;
   onSaveRepricingRule: (rule: RepricingRule) => Promise<void>;
   onDeleteRepricingRule: (ruleId: string) => Promise<void>;
@@ -212,6 +225,10 @@ export function SellingViews({
   onCreateMultiChannelListings,
   onSimulateOrder,
   onUpdateOrderStatus,
+  onBulkUpdateOrders,
+  onUpdateOrderTracking,
+  onImportTcgplayerOrders,
+  onLinkTcgplayerSku,
   onUpdateFeeConfig,
   onSaveRepricingRule,
   onDeleteRepricingRule,
@@ -809,6 +826,10 @@ export function SellingViews({
         onStatusFilterConsumed={onOrderStatusFilterConsumed}
         onSimulateOrder={onSimulateOrder}
         onUpdateOrderStatus={onUpdateOrderStatus}
+        onBulkUpdateOrders={onBulkUpdateOrders}
+        onUpdateOrderTracking={onUpdateOrderTracking}
+        onImportTcgplayerOrders={onImportTcgplayerOrders}
+        onLinkTcgplayerSku={onLinkTcgplayerSku}
       />
     );
   }

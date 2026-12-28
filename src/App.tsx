@@ -127,6 +127,7 @@ import {
   type NavViewId,
   type Order,
   type OrderPlatform,
+  type OrderItem,
   type PlanTier,
   type PlatformFeeConfig,
   type RepricingRule,
@@ -1573,6 +1574,126 @@ export default function App() {
     }
     await persistWorkspaceDiff(workspace.organization.id, {
       orders: {upserts: [{...order, status: nextStatus, updated_at: new Date().toISOString()}]},
+    });
+    await reloadCurrentOrg();
+  };
+
+  const handleBulkUpdateOrders = async (updatedOrders: Order[]) => {
+    if (!workspace || updatedOrders.length === 0) {
+      return;
+    }
+    await persistWorkspaceDiff(workspace.organization.id, {
+      orders: {upserts: updatedOrders},
+    });
+    await reloadCurrentOrg();
+  };
+
+  const handleUpdateOrderTracking = async (
+    order: Order,
+    trackingNumber: string,
+    carrier: string,
+  ) => {
+    if (!workspace) {
+      return;
+    }
+    await persistWorkspaceDiff(workspace.organization.id, {
+      orders: {
+        upserts: [
+          {
+            ...order,
+            tracking_number: trackingNumber.trim() || null,
+            carrier: carrier.trim() || null,
+            updated_at: new Date().toISOString(),
+          },
+        ],
+      },
+    });
+    await reloadCurrentOrg();
+  };
+
+  const handleImportTcgplayerOrders = async (payload: {
+    newOrders: Order[];
+    newOrderItems: OrderItem[];
+    updatedInventoryItems: InventoryItem[];
+  }) => {
+    if (!workspace || payload.newOrders.length === 0) {
+      return;
+    }
+    const orgId = workspace.organization.id;
+    const now = new Date().toISOString();
+    await persistWorkspaceDiff(orgId, {
+      orders: {upserts: payload.newOrders},
+      orderItems: {upserts: payload.newOrderItems},
+      inventoryItems:
+        payload.updatedInventoryItems.length > 0
+          ? {upserts: payload.updatedInventoryItems}
+          : undefined,
+      activityLog: {
+        inserts: [
+          {
+            id: crypto.randomUUID(),
+            org_id: orgId,
+            actor_user_id: null,
+            actor_label: userEmail || 'Owner',
+            action: 'orders.tcgplayer_csv_imported',
+            entity_type: 'order',
+            entity_id: payload.newOrders[0]?.id ?? null,
+            summary: `Imported ${payload.newOrders.length} TCGplayer order(s) via CSV.`,
+            metadata: {orderCount: payload.newOrders.length},
+            created_at: now,
+          },
+        ],
+      },
+    });
+    await reloadCurrentOrg();
+  };
+
+  const handleLinkTcgplayerSku = async (params: {
+    inventoryItemId: string;
+    tcgplayerId: string;
+    orderNumber?: string;
+  }) => {
+    if (!workspace) {
+      return;
+    }
+    const inv = workspace.inventoryItems.find((i) => i.id === params.inventoryItemId);
+    if (!inv) {
+      return;
+    }
+    const now = new Date().toISOString();
+    const cleanId = params.tcgplayerId.trim();
+    const unlinkedOrderItems = workspace.orderItems.filter(
+      (oi) =>
+        !oi.inventory_item_id &&
+        (oi.sku === cleanId || oi.sku === inv.sku || oi.title === inv.title),
+    );
+    await persistWorkspaceDiff(workspace.organization.id, {
+      inventoryItems: {
+        upserts: [
+          {
+            ...inv,
+            tcgplayer_id: cleanId || inv.tcgplayer_id || null,
+            tcgplayer_match_meta: {
+              status: 'matched',
+              note: params.orderNumber
+                ? `Linked from TCGplayer order #${params.orderNumber}`
+                : 'Linked manually via SKU Matcher',
+              updated_at: now,
+            },
+            updated_at: now,
+          },
+        ],
+      },
+      orderItems:
+        unlinkedOrderItems.length > 0
+          ? {
+              upserts: unlinkedOrderItems.map((oi) => ({
+                ...oi,
+                inventory_item_id: inv.id,
+                sku: inv.sku,
+              })),
+            }
+          : undefined,
     });
     await reloadCurrentOrg();
   };
@@ -3160,6 +3281,10 @@ export default function App() {
                   onCreateMultiChannelListings={handleCreateMultiChannelListings}
                   onSimulateOrder={handleSimulateOrder}
                   onUpdateOrderStatus={handleUpdateOrderStatus}
+                  onBulkUpdateOrders={handleBulkUpdateOrders}
+                  onUpdateOrderTracking={handleUpdateOrderTracking}
+                  onImportTcgplayerOrders={handleImportTcgplayerOrders}
+                  onLinkTcgplayerSku={handleLinkTcgplayerSku}
                   onUpdateFeeConfig={handleUpdateFeeConfig}
                   onSaveRepricingRule={handleSaveRepricingRule}
                   onDeleteRepricingRule={handleDeleteRepricingRule}

@@ -267,6 +267,12 @@ export interface InventoryItem {
   status: InventoryStatus;
   notes: string;
   tcgplayer_id?: string | null;
+  tcgplayer_match_meta?: {
+    status?: 'matched' | 'needs_sku_match' | 'ambiguous';
+    last_unmatched_sku?: string;
+    note?: string;
+    updated_at?: string;
+  } | null;
   manual_price_override?: boolean;
   deleted_at?: string | null;
   created_at: string;
@@ -311,13 +317,26 @@ export interface MarketplaceListing {
   updated_at: string;
 }
 
+export type OrderStatus =
+  | 'pending'
+  | 'paid'
+  | 'imported'
+  | 'picked'
+  | 'packed'
+  | 'tracking_exported'
+  | 'confirmed_shipped'
+  | 'shipped'
+  | 'needs_attention'
+  | 'canceled'
+  | 'refunded';
+
 export interface Order {
   id: string;
   org_id: string;
   platform: OrderPlatform;
   external_order_id: string;
   buyer_name: string;
-  status: 'pending' | 'paid' | 'packed' | 'shipped' | 'canceled' | 'refunded';
+  status: OrderStatus;
   subtotal: number;
   shipping_amount: number;
   shipping_collected?: number;
@@ -328,6 +347,16 @@ export interface Order {
   total_amount: number;
   currency?: SupportedCurrency;
   fx_rate_snapshot?: number | null;
+  product_weight_oz?: number | null;
+  value_of_products?: number | null;
+  tracking_number?: string | null;
+  carrier?: string | null;
+  shipping_address?: string | null;
+  tracking_exported_at?: string | null;
+  confirmed_shipped_at?: string | null;
+  tracking_export_batch_id?: string | null;
+  fulfillment_note?: string | null;
+  import_meta?: Record<string, unknown> | null;
   ordered_at: string;
   created_at: string;
   updated_at: string;
