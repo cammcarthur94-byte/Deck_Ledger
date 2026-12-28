@@ -49,7 +49,7 @@ import {
   normalizeFinish,
   NORMALIZED_FINISH_OPTIONS,
 } from '@/src/lib/scanning/foil-detection';
-import {findPokemonSetSymbol} from '@/src/lib/scanning/pokemonSetSymbols';
+import {getCardSetIcon} from '@/src/lib/scanning/setIcons';
 import {
   DataTable,
   type DataTableColumn,
@@ -84,6 +84,8 @@ import {
   type MarketplaceCsvExportFormat,
   type ParsedCsvImportRow,
 } from '@/src/lib/exports/marketplaceCsv';
+import {downloadCsvFile} from '@/src/lib/marketplaces/csvExport';
+import {exportTcgplayerStagedPricingCsv} from '@/src/lib/marketplaces/tcgplayerCsvSync';
 import {
   findDuplicateGroups,
   findMissingCostItems,
@@ -273,6 +275,10 @@ export function InventoryViews({
   const [exportFormat, setExportFormat] = useState<MarketplaceCsvExportFormat>('tcgplayer_mass_update');
   const [includeProColumns, setIncludeProColumns] = useState(false);
 
+  // TCGplayer Pricing (Import to Staged) CSV modal state
+  const [tcgPricingModalOpen, setTcgPricingModalOpen] = useState(false);
+  const [tcgPricingDeltas, setTcgPricingDeltas] = useState<Record<string, number>>({});
+
   // Import CSV Wizard modal state
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [importCsvText, setImportCsvText] = useState('');
@@ -323,6 +329,23 @@ export function InventoryViews({
     }
     return parseMarketplaceCsvImport(importCsvText);
   }, [importCsvText]);
+
+  const tcgPricingPreview = useMemo(() => {
+    return exportTcgplayerStagedPricingCsv(workspace.inventoryItems, {
+      quantityDeltas: tcgPricingDeltas,
+    });
+  }, [workspace.inventoryItems, tcgPricingDeltas]);
+
+  const handleDownloadTcgPricingCsv = () => {
+    if (!tcgPricingPreview.canDownload) return;
+    downloadCsvFile(tcgPricingPreview.filename, tcgPricingPreview.csvText);
+    pushToast({
+      tone: 'success',
+      title: 'TCGplayer Pricing CSV exported',
+      description: tcgPricingPreview.summary,
+    });
+    setTcgPricingModalOpen(false);
+  };
 
   const handleDownloadCsv = () => {
     const blob = new Blob([exportPreview.csvText], {type: 'text/csv;charset=utf-8;'});
@@ -1004,9 +1027,11 @@ export function InventoryViews({
               </div>
             );
           }
-          const setSymbol = item.category.toLowerCase().includes('pok')
-            ? findPokemonSetSymbol(item.set_name, meta.year)
-            : null;
+          const setIcon = getCardSetIcon(
+            item.category,
+            item.set_name || meta.setCode,
+            meta.year,
+          );
           return (
             <button
               type="button"
@@ -1019,9 +1044,9 @@ export function InventoryViews({
               className="min-w-[130px] text-left group"
             >
               <div className="flex items-center gap-1.5 text-xs font-medium text-slate-900 group-hover:text-emerald-700 group-hover:underline">
-                {setSymbol && (
+                {setIcon && (
                   <img
-                    src={setSymbol.symbolUrl}
+                    src={setIcon.iconUrl}
                     alt=""
                     className="h-4 w-4 shrink-0 object-contain"
                     onError={(e) => {
@@ -1928,6 +1953,14 @@ export function InventoryViews({
                 <Download className="h-3.5 w-3.5 text-emerald-600" />
                 <span>Export CSV</span>
               </button>
+              <button
+                type="button"
+                onClick={() => setTcgPricingModalOpen(true)}
+                className="inline-flex min-h-[44px] md:min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap motion-safe:transition-colors"
+              >
+                <Download className="h-3.5 w-3.5 text-emerald-700" />
+                <span>Export TCGplayer Pricing CSV</span>
+              </button>
             </>
           }
         />
@@ -2158,6 +2191,131 @@ export function InventoryViews({
                   >
                     <Download className="h-3.5 w-3.5" />
                     <span>Download CSV ({exportPreview.rowCount})</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* TCGplayer Pricing -> Import to Staged Export Modal */}
+        {tcgPricingModalOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 overflow-y-auto">
+            <div className="animate-modal-in w-full max-w-2xl rounded-xl border border-slate-200 bg-white shadow-lg">
+              <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
+                <div>
+                  <h2 className="text-base font-semibold text-slate-900">
+                    Export TCGplayer Pricing CSV (Import to Staged)
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Keyed by TCGplayer ID with Add to Quantity deltas and validated prices (&gt;= $0.01).
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setTcgPricingModalOpen(false)}
+                  className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"
+                  aria-label="Close TCGplayer pricing export modal"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="p-6 space-y-4">
+                {tcgPricingPreview.duplicateIds.length > 0 && (
+                  <div className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-800">
+                    Duplicate TCGplayer ID(s) detected: {tcgPricingPreview.duplicateIds.join(', ')}. Resolve duplicates before exporting.
+                  </div>
+                )}
+
+                {tcgPricingPreview.invalidPriceItems.length > 0 && (
+                  <div className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-800">
+                    {tcgPricingPreview.invalidPriceItems.length} item(s) have a price below $0.01:{' '}
+                    {tcgPricingPreview.invalidPriceItems.map((x) => x.item.title).join(', ')}.
+                  </div>
+                )}
+
+                {tcgPricingPreview.invalidDeltaItems.length > 0 && (
+                  <div className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-800">
+                    {tcgPricingPreview.invalidDeltaItems.length} item(s) have a non-integer Add to Quantity delta.
+                  </div>
+                )}
+
+                {tcgPricingPreview.skippedMissingIdItems.length > 0 && (
+                  <div className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      {tcgPricingPreview.skippedMissingIdItems.length} item(s) excluded because they are missing a TCGplayer ID.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTcgPricingModalOpen(false);
+                        onNavigate?.('orders');
+                      }}
+                      className="font-semibold text-amber-900 underline hover:text-amber-950"
+                    >
+                      Fix in Orders SKU Matcher
+                    </button>
+                  </div>
+                )}
+
+                <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs font-medium text-slate-700">
+                  {tcgPricingPreview.summary}
+                </div>
+
+                {workspace.inventoryItems.some((i) => Boolean(i.tcgplayer_id)) && (
+                  <div className="max-h-48 overflow-y-auto rounded-lg border border-slate-200 divide-y divide-slate-100">
+                    {workspace.inventoryItems
+                      .filter((i) => Boolean(i.tcgplayer_id))
+                      .slice(0, 20)
+                      .map((item) => (
+                        <div
+                          key={item.id}
+                          className="flex items-center justify-between gap-3 px-3 py-2 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-semibold text-slate-900 truncate">{item.title}</div>
+                            <div className="text-slate-500">
+                              ID: {item.tcgplayer_id} · Price: ${(item.list_price > 0 ? item.list_price : (item.market_price ?? 0)).toFixed(2)}
+                            </div>
+                          </div>
+                          <label className="flex items-center gap-1.5 text-slate-600 shrink-0">
+                            <span>Add to Qty</span>
+                            <input
+                              type="number"
+                              step={1}
+                              value={tcgPricingDeltas[item.id] ?? 0}
+                              onChange={(e) => {
+                                const val = Number(e.target.value);
+                                setTcgPricingDeltas((prev) => ({
+                                  ...prev,
+                                  [item.id]: Number.isNaN(val) ? 0 : val,
+                                }));
+                              }}
+                              className="w-20 rounded border border-slate-300 bg-white px-2 py-1 text-right tabular-nums text-xs"
+                            />
+                          </label>
+                        </div>
+                      ))}
+                  </div>
+                )}
+
+                <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-200">
+                  <button
+                    type="button"
+                    onClick={() => setTcgPricingModalOpen(false)}
+                    className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    Close
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!tcgPricingPreview.canDownload}
+                    onClick={handleDownloadTcgPricingCsv}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>Download Pricing CSV ({tcgPricingPreview.exportedCount})</span>
                   </button>
                 </div>
               </div>

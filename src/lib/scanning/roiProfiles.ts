@@ -111,6 +111,16 @@ export const GAME_ROI_PROFILES: Record<string, GameRoiProfile> = {
         yMax: 0.99,
         mode: 'both',
       },
+      {
+        id: 'mtg_mid_right_expansion_symbol',
+        regionKey: 'midRight',
+        label: 'MTG Expansion Symbol (Color & Shape)',
+        xMin: 0.78,
+        xMax: 0.96,
+        yMin: 0.54,
+        yMax: 0.66,
+        mode: 'escalation',
+      },
     ],
   },
   'Disney Lorcana': {
@@ -195,6 +205,36 @@ export const GAME_ROI_PROFILES: Record<string, GameRoiProfile> = {
         id: 'dbs_bottom_strip',
         regionKey: 'bottomStrip',
         label: 'Dragon Ball Super Bottom 20% Strip',
+        xMin: 0.02,
+        xMax: 0.98,
+        yMin: 0.8,
+        yMax: 0.99,
+        mode: 'both',
+      },
+    ],
+  },
+  Riftbound: {
+    canonicalGame: 'Riftbound',
+    regions: [
+      {
+        id: 'riftbound_bottom_strip',
+        regionKey: 'bottomStrip',
+        label: 'Riftbound Bottom Collector & Rarity Strip',
+        xMin: 0.02,
+        xMax: 0.98,
+        yMin: 0.82,
+        yMax: 0.99,
+        mode: 'both',
+      },
+    ],
+  },
+  Naruto: {
+    canonicalGame: 'Naruto',
+    regions: [
+      {
+        id: 'naruto_bottom_strip',
+        regionKey: 'bottomStrip',
+        label: 'Naruto Bottom Code & Edition Strip',
         xMin: 0.02,
         xMax: 0.98,
         yMin: 0.8,

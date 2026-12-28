@@ -291,6 +291,132 @@ export function generateNumericOcrVariants(raw: string | null | undefined): stri
   return Array.from(variants);
 }
 
+function swapOcrDigits(segment: string): string {
+  return segment.replace(/[OoIlSB]/g, (ch) => {
+    if (ch === 'O' || ch === 'o') return '0';
+    if (ch === 'I' || ch === 'l') return '1';
+    if (ch === 'S') return '5';
+    if (ch === 'B') return '8';
+    return ch;
+  });
+}
+
+/**
+ * Normalizes OCR character swaps (O->0, I/l->1, S->5, B->8) in numeric positions
+ * across MTG, Yu-Gi-Oh!, One Piece, Lorcana, DBS, Digimon, SWU, Riftbound, and Naruto codes
+ * without corrupting leading alphabetic set prefixes (e.g., LOB-EN005, OP05-042, BT14-012).
+ */
+export function normalizeGameCodeOcrLookalikes(
+  game: string | null | undefined,
+  rawCode: string | null | undefined,
+): string {
+  const trimmed = (rawCode ?? '').trim().toUpperCase().replace(/\s+/g, '');
+  if (!trimmed) return '';
+  const g = (game ?? '').toLowerCase();
+
+  // Fraction collector numbers (Lorcana 123/204, SWU 001/252, Pokémon 054/165, Riftbound)
+  if (trimmed.includes('/')) {
+    const [left, right] = trimmed.split('/', 2);
+    const leftPrefixMatch = left.match(/^([A-Z]{2,3})(\d.*)$/);
+    const normLeft = leftPrefixMatch
+      ? `${leftPrefixMatch[1]}${swapOcrDigits(leftPrefixMatch[2])}`
+      : swapOcrDigits(left);
+    return `${normLeft}/${swapOcrDigits(right ?? '')}`;
+  }
+
+  // Hyphenated codes: Yu-Gi-Oh! (LOB-EN0O5 -> LOB-EN005), One Piece (OP0S-042 -> OP05-042),
+  // Digimon / DBS (BT14-0I2 -> BT14-012, FB01-00I -> FB01-001)
+  if (trimmed.includes('-')) {
+    const parts = trimmed.split('-');
+    return parts
+      .map((part, idx) => {
+        if (idx === 0 && (g.includes('yugioh') || g.includes('yu-gi-oh'))) {
+          // Keep Yu-Gi-Oh! set prefix letters intact (e.g., LOB, RA01)
+          const prefixMatch = part.match(/^([A-Z]+)(.*)$/);
+          return prefixMatch ? `${prefixMatch[1]}${swapOcrDigits(prefixMatch[2])}` : part;
+        }
+        // Preserve leading 2-3 letters (EN, OP, BT, FB, ST, EB) and normalize trailing numeric digits
+        const alphaNumMatch = part.match(/^([A-Z]{1,4})([0-9OILSB]+)$/);
+        if (alphaNumMatch) {
+          return `${alphaNumMatch[1]}${swapOcrDigits(alphaNumMatch[2])}`;
+        }
+        return swapOcrDigits(part);
+      })
+      .join('-');
+  }
+
+  // Flesh and Blood / compact codes (WTR001, EVR045)
+  const compactMatch = trimmed.match(/^([A-Z]{2,4})([0-9OILSB]{2,5})$/);
+  if (compactMatch) {
+    return `${compactMatch[1]}${swapOcrDigits(compactMatch[2])}`;
+  }
+
+  // Purely numeric or mostly numeric (MTG collector number 0I42 -> 0142)
+  if (/^[0-9OILSB]+$/.test(trimmed)) {
+    return swapOcrDigits(trimmed);
+  }
+
+  return trimmed;
+}
+
+/**
+ * MTG set-symbol color -> rarity sanity check:
+ * Black/White = Common, Silver = Uncommon, Gold = Rare, Orange/Red = Mythic Rare.
+ */
+export function validateMtgSymbolColorRarity(
+  symbolDescription: string | null | undefined,
+  rawRarity: string | null | undefined,
+): {consistent: boolean; inferredRarity: string | null} {
+  const desc = (symbolDescription ?? '').toLowerCase();
+  let inferredRarity: string | null = null;
+  if (/\b(orange|red|mythic)\b/.test(desc)) {
+    inferredRarity = 'Mythic Rare';
+  } else if (/\b(gold|yellow|rare)\b/.test(desc)) {
+    inferredRarity = 'Rare';
+  } else if (/\b(silver|grey|gray|uncommon)\b/.test(desc)) {
+    inferredRarity = 'Uncommon';
+  } else if (/\b(black|white|common)\b/.test(desc)) {
+    inferredRarity = 'Common';
+  }
+  if (!inferredRarity) {
+    return {consistent: true, inferredRarity: null};
+  }
+  const current = (rawRarity ?? '').trim().toLowerCase();
+  if (!current) {
+    return {consistent: true, inferredRarity};
+  }
+  const consistent =
+    current.includes(inferredRarity.toLowerCase()) ||
+    (inferredRarity === 'Mythic Rare' && current.includes('mythic'));
+  return {consistent, inferredRarity};
+}
+
+export type DiagnosticCategory =
+  | 'ocr_code_strip_read'
+  | 'catalog_ambiguity'
+  | 'finish_variant_tie'
+  | 'none';
+
+export function classifyScanDiagnosticCategory(
+  reason: string | null | undefined,
+): DiagnosticCategory {
+  const r = (reason ?? '').toLowerCase();
+  if (!r) return 'none';
+  if (
+    r.includes('unreadable') ||
+    r.includes('missing_set') ||
+    r.includes('placeholder') ||
+    r.includes('out_of_bounds') ||
+    r.includes('ocr')
+  ) {
+    return 'ocr_code_strip_read';
+  }
+  if (r.includes('finish') || r.includes('foil') || r.includes('variant')) {
+    return 'finish_variant_tie';
+  }
+  return 'catalog_ambiguity';
+}
+
 const PLACEHOLDER_SET_CODES = new Set([
   'POK',
   'PKM',

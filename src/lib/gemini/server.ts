@@ -4,12 +4,15 @@ import {
   logScanTelemetry,
 } from '@/src/lib/gemini/telemetry';
 import {
+  classifyScanDiagnosticCategory,
   findCandidatePrintingsByName,
   findUniqueCatalogMatchByNameAndNumber,
+  normalizeGameCodeOcrLookalikes,
   parseCollectorNumber,
   resolvePokemonSetDisplayName,
   validateCatalogSanityCheck,
   validateEraAndReprintCrossCheck,
+  validateMtgSymbolColorRarity,
   verifyCardAgainstCatalog,
   type CatalogLookupFn,
   type CatalogVerificationResult,
@@ -779,6 +782,32 @@ async function fetchCandidateThumbnailPart(
   }
 }
 
+function buildPass2GameComparisonGuidance(game: string | null | undefined): string {
+  const g = (game ?? '').toLowerCase();
+  if (g.includes('magic')) {
+    return 'Focus on bottom-left 3-letter set code + collector number + language, middle-right expansion symbol shape & color (Black=Common, Silver=Uncommon, Gold=Rare, Orange-Red=Mythic), promo/planeswalker stamps, and Borderless/Showcase/Extended Art/Foil-Etched frame.';
+  }
+  if (g.includes('yugioh') || g.includes('yu-gi-oh')) {
+    return 'Focus on mid-right set/card code below art box (e.g., LOB-EN005), 1st/Limited Edition text, and holofoil pattern (Super=art holo, Ultra=art+gold name, Secret=diagonal sparkle+silver/rainbow name, Ghost/QCR/Starlight).';
+  }
+  if (g.includes('lorcana')) {
+    return 'Focus on bottom-left collector number/set total + set number, bottom-center rarity ink symbol, and Cold Foil vs Non-Foil vs Enchanted rainbow full-art.';
+  }
+  if (g.includes('one piece')) {
+    return 'Focus on bottom-right card code (e.g., OP05-042), rarity code (C/UC/R/SR/SEC/L/SP), and star icon above rarity / Alt-Art / Manga Rare bleed.';
+  }
+  if (g.includes('flesh')) {
+    return 'Focus on bottom-center set+collector code (e.g., WTR001), edition dot/stamp, top color pitch strip (Red/Yellow/Blue), and Cold Foil vs Rainbow Foil vs Normal.';
+  }
+  if (g.includes('sports')) {
+    return 'Focus on player name, team, year, brand/set, card number, RC/Auto/Patch/Relic badges, serial (/99, /25, 1/1), and Refractor/Prizm/Chrome parallel color.';
+  }
+  if (g.includes('dragon ball') || g.includes('digimon') || g.includes('star wars') || g.includes('riftbound') || g.includes('naruto')) {
+    return 'Focus on the printed alphanumeric card ID (e.g., BT1-001, FB01-001, BT14-012, SOR 001/252), Hyperspace/Showcase/Alt-Art/Box Topper cues, and foil/parallel texture.';
+  }
+  return 'Pay closest attention to the set symbol/code, collector number, copyright text, language, and border/foil cues.';
+}
+
 export async function runSideBySideVisualChoicePass2(params: {
   scanCrops: ValidatedCropInput[];
   candidates: CandidatePrinting[];
@@ -908,8 +937,10 @@ export async function runSideBySideVisualChoicePass2(params: {
     return `Candidate ${num}: ${c.cardName} | Set: ${c.setName} (${c.setCode}) | #${c.collectorNumber} | Rarity: ${c.rarity ?? 'Unknown'} | Lang: ${c.language ?? 'EN'} | Year: ${c.year ?? 'Unknown'}${thumb ? ' [Image attached]' : ''}${symPart ? ' [Set Symbol attached]' : ''}`;
   });
 
+  const gameGuidance = buildPass2GameComparisonGuidance(params.game);
   const userPrompt = [
     `Game: ${params.game ?? 'Unknown'} | Pass 1 Name: ${params.cardName}`,
+    gameGuidance,
     params.sanityCheckReason ? `Trigger: ${params.sanityCheckReason}` : '',
     params.correctionHints ? params.correctionHints : '',
     'Numbered Official Candidates:',
@@ -1053,10 +1084,25 @@ export async function resolveCatalogAndVisualVerification(params: {
   const catalogStartMs = Date.now();
   let pass2VisualChoiceMs = 0;
 
+  const normalizedOcrCollector = params.result.collectorNumber
+    ? normalizeGameCodeOcrLookalikes(params.result.game, params.result.collectorNumber)
+    : null;
+
   let current = {
     ...params.result,
+    collectorNumber: normalizedOcrCollector || params.result.collectorNumber,
     rarity: sanitizeRarityValue(params.result.rarity),
   };
+
+  if (current.game.toLowerCase().includes('magic')) {
+    const mtgCheck = validateMtgSymbolColorRarity(
+      current.identifiersRead?.setSymbolDescription,
+      current.rarity,
+    );
+    if (!current.rarity && mtgCheck.inferredRarity) {
+      current = {...current, rarity: mtgCheck.inferredRarity};
+    }
+  }
   console.info('[DeckLedger:ScanPipeline] Pass 1 raw', {
     route: params.route,
     scanItemId: params.scanItemId ?? null,
@@ -1164,8 +1210,12 @@ export async function resolveCatalogAndVisualVerification(params: {
   console.info('[DeckLedger:SanityCheck]', {
     route: params.route,
     scanItemId: params.scanItemId ?? null,
+    game: current.game,
     passed: sanityCheck.passed && eraCheck.passed,
     reason: !eraCheck.passed ? eraCheck.reason : sanityCheck.reason,
+    diagnosticCategory: classifyScanDiagnosticCategory(
+      !eraCheck.passed ? eraCheck.reason : sanityCheck.reason,
+    ),
     sanitizedSetCode: sanityCheck.sanitizedSetCode,
     sanitizedLanguage: sanityCheck.sanitizedLanguage,
   });

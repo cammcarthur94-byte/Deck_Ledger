@@ -106,7 +106,7 @@ import {
   type ScanRowPhase,
 } from '@/src/lib/scanning/progressiveQueue';
 import {sanitizeRarityValue} from '@/src/lib/scanning/decode-card-identifiers';
-import {findPokemonSetSymbol} from '@/src/lib/scanning/pokemonSetSymbols';
+import {getCardSetIcon} from '@/src/lib/scanning/setIcons';
 import {
   MANUAL_REVIEW_CHUTE_CODE,
   resolveBinChuteCode,
@@ -2610,20 +2610,23 @@ export function ScanningView({
               </div>
             ) : (
               <div className="flex items-center gap-1.5 text-xs font-medium text-slate-900">
-                {row.result.game.toLowerCase().includes('pok') &&
-                  (() => {
-                    const sym = findPokemonSetSymbol(row.result.setName, row.result.year);
-                    return sym ? (
-                      <img
-                        src={sym.symbolUrl}
-                        alt=""
-                        className="h-4 w-4 shrink-0 object-contain"
-                        onError={(e) => {
-                          e.currentTarget.style.display = 'none';
-                        }}
-                      />
-                    ) : null;
-                  })()}
+                {(() => {
+                  const sym = getCardSetIcon(
+                    row.result.game,
+                    row.result.setName || row.result.setCode,
+                    row.result.year,
+                  );
+                  return sym ? (
+                    <img
+                      src={sym.iconUrl}
+                      alt=""
+                      className="h-4 w-4 shrink-0 object-contain"
+                      onError={(e) => {
+                        e.currentTarget.style.display = 'none';
+                      }}
+                    />
+                  ) : null;
+                })()}
                 <span>{row.result.setName || 'Unknown Set'}</span>
               </div>
             )}
