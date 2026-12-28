@@ -94,6 +94,10 @@ import {
   normalizeLanguage,
 } from '@/src/lib/scanning/language';
 import {
+  recordScanCorrection,
+  type ScanPredictionSnapshot,
+} from '@/src/lib/scanning/scanCorrections';
+import {
   MANUAL_REVIEW_CHUTE_CODE,
   resolveBinChuteCode,
   type SorterScanHardwareResponse,
@@ -121,6 +125,7 @@ export interface ScanQueueItem {
   destinationLocationId?: string | null;
   costBasis?: number | null;
   listPrice?: number | null;
+  aiPrediction?: ScanPredictionSnapshot;
   sorterBinCode?: string;
   sorterBinName?: string;
 }
@@ -385,6 +390,19 @@ function scanItemToQueueItem(item: ScanItem): ScanQueueItem {
       typeof raw.destinationLocationId === 'string' ? raw.destinationLocationId : null,
     costBasis: typeof raw.costBasis === 'number' ? raw.costBasis : null,
     listPrice: typeof raw.listPrice === 'number' ? raw.listPrice : null,
+    aiPrediction:
+      raw.ai_prediction && typeof raw.ai_prediction === 'object'
+        ? (raw.ai_prediction as ScanPredictionSnapshot)
+        : {
+            name: item.title,
+            set_name: item.set_name || null,
+            set_code: typeof raw.setCode === 'string' ? raw.setCode : null,
+            collector_number: item.card_number || null,
+            rarity: typeof raw.rarity === 'string' ? raw.rarity : null,
+            finish: finishRaw,
+            language: normalizeLanguage(typeof raw.language === 'string' ? raw.language : 'EN'),
+            release_year: typeof raw.year === 'number' ? raw.year : null,
+          },
     sorterBinCode: typeof raw.sorter_bin_code === 'string' ? raw.sorter_bin_code : undefined,
     sorterBinName: typeof raw.sorter_bin_name === 'string' ? raw.sorter_bin_name : undefined,
     result: {
@@ -955,7 +973,7 @@ export function ScanningView({
   const processSingleFile = async (file: File): Promise<ScanQueueItem> => {
     setStatusMessage(`Preparing card scan… (${file.name})`);
     const prepared = await safePrepareScanImages(file);
-    const {fullFrontPreview, compositePreview, includedRegions} = prepared;
+    const {fullFrontPreview, compositePreview, bottomStripPreview, includedRegions} = prepared;
 
     setStatusMessage(`Identifying card details… (${file.name})`);
     const controller = new AbortController();
@@ -966,6 +984,8 @@ export function ScanningView({
     let response: Response;
     try {
       const authHeaders = await getSupabaseAuthHeaders();
+      const fullImageCrop = fullFrontPreview ?? compositePreview;
+      const sendDualWithBottomStrip = Boolean(bottomStripPreview?.base64Data);
       response = await fetch('/api/scan', {
         method: 'POST',
         signal: controller.signal,
@@ -978,18 +998,26 @@ export function ScanningView({
           orgId: workspace.organization.id,
           sessionId: activeSession?.id ?? null,
           planTier: workspace.organization.plan_tier,
-          mode: compositePreview.region === 'composite' ? 'composite' : 'full_only',
-          ...(compositePreview.region === 'composite'
+          mode: sendDualWithBottomStrip
+            ? 'full_corners'
+            : compositePreview.region === 'composite'
+              ? 'composite'
+              : 'full_only',
+          ...(sendDualWithBottomStrip && bottomStripPreview
             ? {
-                composite: {
-                  mimeType: compositePreview.mimeType,
-                  base64Data: compositePreview.base64Data,
-                  includedRegions,
-                },
+                crops: [fullImageCrop, bottomStripPreview],
               }
-            : {
-                crops: [fullFrontPreview ?? compositePreview],
-              }),
+            : compositePreview.region === 'composite'
+              ? {
+                  composite: {
+                    mimeType: compositePreview.mimeType,
+                    base64Data: compositePreview.base64Data,
+                    includedRegions,
+                  },
+                }
+              : {
+                  crops: [fullImageCrop],
+                }),
         }),
       });
     } catch (fetchErr) {
@@ -1022,6 +1050,16 @@ export function ScanningView({
         : [compositePreview];
 
     const id = crypto.randomUUID();
+    const aiPrediction: ScanPredictionSnapshot = {
+      name: data.result.cardName,
+      set_name: data.result.setName ?? null,
+      set_code: data.result.setCode ?? null,
+      collector_number: data.result.collectorNumber ?? null,
+      rarity: data.result.rarity ?? null,
+      finish: data.result.finish,
+      language: data.result.language,
+      release_year: data.result.year ?? null,
+    };
     return {
       id,
       scanItemId: id,
@@ -1032,6 +1070,7 @@ export function ScanningView({
       cropPreviews,
       result: data.result,
       scanMeta,
+      aiPrediction,
       destinationLocationId: defaultDestinationId || null,
     };
   };
@@ -1163,6 +1202,28 @@ export function ScanningView({
       );
       if (updatedRow) {
         persistRowToScanItems(updatedRow);
+        const r = updatedRow as ScanQueueItem;
+        if (r.aiPrediction) {
+          recordScanCorrection({
+            scanItemId: r.scanItemId ?? r.id,
+            workspaceId: workspace.organization.id,
+            game: r.result.game,
+            imageUrl:
+              (r.cropPreviews.find((c) => c.region === 'full') ?? r.cropPreviews[0])
+                ?.dataUrl ?? null,
+            aiPrediction: r.aiPrediction,
+            correctedValues: {
+              name: r.result.cardName,
+              set_name: r.result.setName,
+              set_code: r.result.setCode,
+              collector_number: r.result.collectorNumber,
+              rarity: r.result.rarity,
+              finish: r.result.finish,
+              language: r.result.language,
+              release_year: r.result.year,
+            },
+          });
+        }
         if (toastLabel) {
           flashRowSaved(id, toastLabel);
         } else {
@@ -1665,6 +1726,7 @@ export function ScanningView({
         destinationLocationId: row.destinationLocationId ?? null,
         costBasis: row.costBasis ?? null,
         listPrice: row.listPrice ?? null,
+        ai_prediction: row.aiPrediction ?? null,
       },
       image_url:
         (
@@ -1782,6 +1844,29 @@ export function ScanningView({
       setQueue(nextQueue);
       if (activeSession && onSaveScanItems) {
         await onSaveScanItems(buildScanItemsFromQueue(updatedRows));
+      }
+      for (const r of updatedRows) {
+        if (r.aiPrediction) {
+          recordScanCorrection({
+            scanItemId: r.scanItemId ?? r.id,
+            workspaceId: workspace.organization.id,
+            game: r.result.game,
+            imageUrl:
+              (r.cropPreviews.find((c) => c.region === 'full') ?? r.cropPreviews[0])
+                ?.dataUrl ?? null,
+            aiPrediction: r.aiPrediction,
+            correctedValues: {
+              name: r.result.cardName,
+              set_name: r.result.setName,
+              set_code: r.result.setCode,
+              collector_number: r.result.collectorNumber,
+              rarity: r.result.rarity,
+              finish: r.result.finish,
+              language: r.result.language,
+              release_year: r.result.year,
+            },
+          });
+        }
       }
       const currencySymbol = currency === 'CAD' ? 'CA$' : currency === 'EUR' ? '€' : '$';
       const valuePreview = formatBulkValuePreview(

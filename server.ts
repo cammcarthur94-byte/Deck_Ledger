@@ -19,6 +19,7 @@ import marketplaceVerifyHandler from './server-api/marketplaces/verify';
 import mobileScanSubmitHandler from './server-api/mobile-scan/submit';
 import orgMembersHandler from './server-api/org/members';
 import scanHandler from './server-api/scan';
+import scanCorrectionsExportHandler from './server-api/scan-corrections/export';
 import scansBatchHandler from './server-api/scans/batch';
 import scansPairHandler from './server-api/scans/pair';
 import scansUploadHandler from './server-api/scans/upload';
@@ -76,6 +77,10 @@ async function startServer() {
 
   app.post('/api/scan', (req, res) => {
     void scanHandler(req, res);
+  });
+
+  app.get('/api/scan-corrections/export', (req, res) => {
+    void scanCorrectionsExportHandler(req, res);
   });
 
   app.post('/api/sorter/scan', (req, res) => {

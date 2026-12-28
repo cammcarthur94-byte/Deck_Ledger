@@ -1,3 +1,8 @@
+import {
+  CODE_STRIP_WEBP_QUALITY,
+  enhanceCodeStripBuffer,
+} from '@/src/lib/scanning/enhanceCodeStrip';
+
 export type CropMode = 'full_corners' | 'standard' | 'composite';
 
 export const DEFAULT_CROP_MODE: CropMode = 'full_corners';
@@ -783,6 +788,119 @@ function extractBase64AndMime(
 
 export const PRE_QUEUE_CROP_TIMEOUT_MS = 8000;
 
+export interface BottomStripRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  bandRatio: number;
+}
+
+/**
+ * Computes the bottom 12%-15% strip rectangle at full native width.
+ * Returns null if the image is too small or has an extreme/unusable aspect ratio.
+ */
+export function computeBottomStripRect(
+  width: number,
+  height: number,
+  bandRatio = 0.14,
+): BottomStripRect | null {
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width < 40 || height < 60) {
+    return null;
+  }
+  const aspect = width / height;
+  if (aspect > 3 || aspect < 0.25) {
+    return null;
+  }
+  const clampedBand = Math.min(0.15, Math.max(0.12, bandRatio));
+  const stripHeight = Math.max(8, Math.round(height * clampedBand));
+  const stripY = Math.max(0, Math.round(height) - stripHeight);
+  return {
+    x: 0,
+    y: stripY,
+    width: Math.round(width),
+    height: stripHeight,
+    bandRatio: clampedBand,
+  };
+}
+
+/**
+ * Generates a dedicated high-res cropped image covering the bottom 12%-15% of the card
+ * with mild contrast enhancement and light sharpening. Falls back cleanly to null on error.
+ */
+export async function cropHighResBottomStrip(
+  file: Blob,
+  options?: {
+    bandRatio?: number;
+    maxWidth?: number;
+    quality?: number;
+    enhance?: boolean;
+  },
+): Promise<CroppedImagePayload | null> {
+  if (typeof document === 'undefined' || typeof URL === 'undefined') {
+    return null;
+  }
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await loadImageElement(objectUrl);
+    const natW = img.naturalWidth || img.width;
+    const natH = img.naturalHeight || img.height;
+    const rect = computeBottomStripRect(natW, natH, options?.bandRatio ?? 0.14);
+    if (!rect) {
+      return null;
+    }
+    const maxWidth = options?.maxWidth ?? 1400;
+    const scale = rect.width > maxWidth ? maxWidth / rect.width : 1;
+    const outW = Math.max(1, Math.round(rect.width * scale));
+    const outH = Math.max(1, Math.round(rect.height * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = outW;
+    canvas.height = outH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(img, rect.x, rect.y, rect.width, rect.height, 0, 0, outW, outH);
+
+    if (options?.enhance !== false) {
+      try {
+        const imgData = ctx.getImageData(0, 0, outW, outH);
+        const enhanced = enhanceCodeStripBuffer(imgData.data, outW, outH, {
+          enhanceCodeStrip: true,
+          sharpenAmount: 0.35,
+        });
+        imgData.data.set(enhanced.data);
+        ctx.putImageData(imgData, 0, 0);
+      } catch {
+        // Non-fatal: keep unenhanced strip if ImageData is unavailable
+      }
+    }
+
+    const quality = options?.quality ?? CODE_STRIP_WEBP_QUALITY;
+    const dataUrl = canvas.toDataURL('image/webp', quality);
+    const parsed = extractBase64AndMime(dataUrl, 'image/webp');
+    if (!parsed || !parsed.base64Data) {
+      return null;
+    }
+    return {
+      region: 'bottomStrip',
+      label: 'High-Res Bottom Strip (14%)',
+      mimeType: parsed.mimeType,
+      base64Data: parsed.base64Data,
+      dataUrl,
+      width: outW,
+      height: outH,
+      byteLength: Math.ceil((parsed.base64Data.length * 3) / 4),
+    };
+  } catch {
+    return null;
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
 /**
  * Runs perspective auto-warp / cropping with a timeout guard.
  * If cropping or warping fails or times out on slow/unusual phone frames,
@@ -795,12 +913,14 @@ export async function safePrepareScanImages(
     prepareFn?: (f: Blob) => Promise<{
       fullFrontPreview?: CroppedImagePayload;
       compositePreview: CroppedImagePayload;
+      bottomStripPreview?: CroppedImagePayload | null;
       includedRegions: SourceCropRegionKey[];
     }>;
   },
 ): Promise<{
   fullFrontPreview?: CroppedImagePayload;
   compositePreview: CroppedImagePayload;
+  bottomStripPreview?: CroppedImagePayload | null;
   includedRegions: SourceCropRegionKey[];
   usedFallback: boolean;
 }> {
@@ -808,9 +928,10 @@ export async function safePrepareScanImages(
   const runPrepare =
     options?.prepareFn ??
     (async (f: Blob) => {
-      const [fullCropResult, composite] = await Promise.all([
+      const [fullCropResult, composite, bottomStripPreview] = await Promise.all([
         sliceCardImageToCrops(f, {quality: 0.9}),
         buildCompositeScanImage(f, {quality: 0.8, includeMidRight: true}),
+        cropHighResBottomStrip(f, {bandRatio: 0.14, enhance: true}),
       ]);
       const fullFrontPreview = fullCropResult.crops.find((c) => c.region === 'full');
       const compositePreview: CroppedImagePayload = {
@@ -826,6 +947,7 @@ export async function safePrepareScanImages(
       return {
         fullFrontPreview,
         compositePreview,
+        bottomStripPreview,
         includedRegions: composite.includedRegions,
       };
     });
@@ -854,6 +976,7 @@ export async function safePrepareScanImages(
     return {
       fullFrontPreview: fallbackPayload,
       compositePreview: fallbackPayload,
+      bottomStripPreview: null,
       includedRegions: ['full'],
       usedFallback: true,
     };

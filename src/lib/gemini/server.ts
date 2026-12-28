@@ -25,6 +25,9 @@ import {resolveFinishLock} from '@/src/lib/scanning/foil-detection';
 import {isLanguageUncertain, normalizeLanguage} from '@/src/lib/scanning/language';
 import type {ValidatedCropInput} from '@/src/lib/scanning/requestValidation';
 import {
+  fetchRecentCorrectionHints,
+} from '@/src/lib/scanning/scanCorrections';
+import {
   getRoiCropRegions,
   isSportsFrontOnlyGame,
   type RoiRegionSpec,
@@ -121,6 +124,7 @@ export type GeminiPassInvoker = (
 export const CARD_SCAN_PASS1_INSTRUCTION = [
   'You are a fast, exact trading card & sports card identifier reader.',
   'Read the single stitched contact sheet (badges: FULL, TL, TR, BL, BR, MID-R, BOTTOM) or labeled crops.',
+  'When a zoomed bottomStrip / BOTTOM ROI image is attached, use that zoomed bottom strip strictly to read the exact set symbol/code, collector number (XXX/YYY), regulation mark, and copyright/language text.',
   'Anchor strictly on the printed metadata block (bottom-left/bottom-right collector number XXX/YYY, set code/symbol, regulation mark, copyright line) rather than guessing from artwork alone.',
   'Classify game from frame layout & copyright before title (MTG Universes Beyond = "Magic: The Gathering").',
   'Supported games: Pokémon, Magic: The Gathering, Yu-Gi-Oh!, Disney Lorcana, One Piece, Riftbound, Dragon Ball Super, Star Wars: Unlimited, Union Arena, Gundam, Naruto, Flesh and Blood, Digimon, Sports Cards.',
@@ -216,6 +220,7 @@ export const CARD_SCAN_SYSTEM_INSTRUCTION = [
   '- Supported canonical game categories: Pokémon, Magic: The Gathering, Yu-Gi-Oh!, Disney Lorcana, One Piece, Riftbound, Dragon Ball Super, Star Wars: Unlimited, Union Arena, Gundam, Naruto, Flesh and Blood, Digimon, Sports Cards.',
   '',
   'STEP 2 — PER-GAME VISUAL INDICATOR RULES (READ THE LABELED REGIONS EXPLICITLY):',
+  '- When a zoomed bottomStrip / BOTTOM ROI image is attached, use that zoomed bottom strip strictly to read the exact set symbol/code, collector number (XXX/YYY), regulation mark, and copyright/language text.',
   '- Pokémon: Inspect BL / BR / BOTTOM for set code (e.g. SVI, MEW), set symbol, collector number (e.g. 199/165), rarity symbol (circle/diamond/star/double-star/gold star), and copyright year (e.g. ©2023 Pokémon). Distinguish holo (art box foil), reverse_holo (border/text-box foil or Poké Ball/Master Ball pattern), etched, and normal.',
   '- Magic: The Gathering: Inspect MID-R type line for expansion symbol & rarity color (black=Common, silver=Uncommon, gold=Rare, orange-red=Mythic). Inspect BL for 3-letter set code + collector number + foil star vs. non-foil dot, and BR for year/copyright. Never output reverse_holo for MTG.',
   '- Yu-Gi-Oh!: Inspect MID-R below artwork for set code (e.g. LOB-EN001), title lettering & artwork foil for rarity (Common, Rare, Super Rare, Ultra Rare, Secret Rare, Quarter Century Secret Rare), and BR for copyright year.',
@@ -660,6 +665,7 @@ export async function runSideBySideVisualChoicePass2(params: {
   game: string | null;
   cardName: string;
   sanityCheckReason?: string | null;
+  correctionHints?: string;
   model?: string;
   invoker?: MultipleChoicePassInvoker;
 }): Promise<{
@@ -709,6 +715,7 @@ export async function runSideBySideVisualChoicePass2(params: {
   const userPrompt = [
     `Game: ${params.game ?? 'Unknown'} | Pass 1 Name: ${params.cardName}`,
     params.sanityCheckReason ? `Trigger: ${params.sanityCheckReason}` : '',
+    params.correctionHints ? params.correctionHints : '',
     'Numbered Official Candidates:',
     ...candidateLines,
     'Return selectedCandidateIndex (1..N, or null if none clearly match), confidence (0-1), and reason.',
@@ -935,12 +942,18 @@ export async function resolveCatalogAndVisualVerification(params: {
 
   if (canRunVisualChoice && (!sanityCheck.passed || !catalogVerification.matched || current.confidence < 0.8)) {
     try {
+      const correctionHints = await fetchRecentCorrectionHints({
+        game: current.game,
+        supabase: params.supabase,
+        limit: 3,
+      });
       const visualChoice = await runSideBySideVisualChoicePass2({
         scanCrops: params.crops,
         candidates,
         game: current.game,
         cardName: current.cardName,
         sanityCheckReason: sanityCheck.reason,
+        correctionHints,
         invoker: params.visualChoiceInvoker,
       });
 

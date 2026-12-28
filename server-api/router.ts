@@ -15,6 +15,7 @@ import mobileScanSubmitHandler from './mobile-scan/submit';
 import orgMembersHandler from './org/members';
 import pricingLookupHandler from './pricing/lookup';
 import scanHandler from './scan';
+import scanCorrectionsExportHandler from './scan-corrections/export';
 import scansBatchHandler from './scans/batch';
 import scansPairHandler from './scans/pair';
 import scansUploadHandler from './scans/upload';
@@ -27,6 +28,7 @@ import wixWebhookHandler from './webhooks/wix/orders';
 const ROUTE_TABLE: Record<string, (req: Request, res: Response) => Promise<void> | void> = {
   '/api/health': healthHandler,
   '/api/scan': scanHandler,
+  '/api/scan-corrections/export': scanCorrectionsExportHandler,
   '/api/scans/pair': scansPairHandler,
   '/api/scans/batch': scansBatchHandler,
   '/api/scans/upload': scansUploadHandler,
