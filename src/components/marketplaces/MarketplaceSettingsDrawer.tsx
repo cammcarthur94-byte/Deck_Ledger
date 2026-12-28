@@ -1427,33 +1427,48 @@ export function MarketplaceSettingsDrawer({
                 </section>
 
                 <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
-                  <h3 className="text-sm font-semibold text-slate-900">Connection &amp; API Mode</h3>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-semibold text-slate-900">Connection &amp; API Mode</h3>
+                    <span className="inline-flex items-center rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-[11px] font-semibold text-slate-700">
+                      CSV Sync (API: Legacy Only)
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    TCGplayer is not issuing new API keys. Only sellers with an existing legacy TCGplayer API key can sync all orders automatically without CSV exports/imports. Standard accounts use the built-in CSV import/export workflow.
+                  </p>
                   <p className="text-xs text-slate-600 leading-relaxed">
                     Current mode:{' '}
                     <strong className="text-slate-900">
                       {d.connectionMode === 'api'
-                        ? 'Legacy API Key (Approved Developers)'
+                        ? 'Legacy API Only'
                         : 'CSV Export / Import Mode'}
                     </strong>
                   </p>
-                  {d.maskedPublicKeyPreview && (
-                    <p className="text-[11px] text-slate-500">
-                      Public Key:{' '}
-                      <span className="font-mono text-slate-700">{d.maskedPublicKeyPreview}</span>
-                    </p>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setDraft({
-                        ...d,
-                        connectionMode: d.connectionMode === 'api' ? 'csv' : 'api',
-                      })
-                    }
-                    className="inline-flex min-h-[38px] items-center rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                  >
-                    Switch to {d.connectionMode === 'api' ? 'CSV Mode' : 'Legacy API Mode'}
-                  </button>
+                  <details className="rounded-xl border border-slate-200 bg-slate-50/60 p-3">
+                    <summary className="cursor-pointer text-xs font-semibold text-slate-700 select-none">
+                      I have a legacy TCGplayer API key
+                    </summary>
+                    <div className="mt-3 space-y-3">
+                      {d.maskedPublicKeyPreview && (
+                        <p className="text-[11px] text-slate-500">
+                          Public Key:{' '}
+                          <span className="font-mono text-slate-700">{d.maskedPublicKeyPreview}</span>
+                        </p>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDraft({
+                            ...d,
+                            connectionMode: d.connectionMode === 'api' ? 'csv' : 'api',
+                          })
+                        }
+                        className="inline-flex min-h-[38px] items-center rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                      >
+                        Switch to {d.connectionMode === 'api' ? 'CSV Mode' : 'Legacy API Mode'}
+                      </button>
+                    </div>
+                  </details>
                 </section>
               </div>
             );

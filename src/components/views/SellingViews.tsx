@@ -158,7 +158,7 @@ const PLATFORM_NAMES: Record<MarketplacePlatform, string> = {
 };
 
 const PLATFORM_TAGS: Partial<Record<MarketplacePlatform, string>> = {
-  tcgplayer: 'CSV + Legacy API',
+  tcgplayer: 'CSV Sync (API: Legacy Only)',
   mana_pool: 'Live API',
   cardmarket: 'CSV + Approved API',
   woocommerce: 'Live API',
@@ -1138,7 +1138,8 @@ export function SellingViews({
             wix: 'Publish card inventory and sync order updates with your Wix store.',
             mana_pool: 'Sync TCG singles inventory, pricing, and orders directly via Mana Pool API.',
             woocommerce: 'Publish cards and manage stock on your WordPress WooCommerce storefront.',
-            tcgplayer: 'Export TCGplayer-formatted inventory CSVs or link approved Legacy API keys.',
+            tcgplayer:
+              'TCGplayer is not issuing new API keys. Only sellers with an existing legacy TCGplayer API key can sync all orders automatically without CSV exports/imports. Standard accounts use the built-in CSV import/export workflow.',
             cardmarket: 'Export Cardmarket-ready European inventory CSVs or connect Approved API 2.0.',
           };
 

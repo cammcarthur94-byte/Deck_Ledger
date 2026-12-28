@@ -277,6 +277,15 @@ export function MarketplaceConnectModal({
 
           {platform === 'tcgplayer' && (
             <div className="space-y-3">
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-1.5">
+                <span className="inline-flex items-center rounded-full border border-slate-200 bg-white px-2.5 py-0.5 text-[11px] font-semibold text-slate-700">
+                  CSV Sync (API: Legacy Only)
+                </span>
+                <p className="text-[11px] text-slate-600 leading-relaxed">
+                  TCGplayer is not issuing new API keys. Only sellers with an existing legacy TCGplayer API key can sync all orders automatically without CSV exports/imports. Standard accounts use the built-in CSV import/export workflow.
+                </p>
+              </div>
+
               <button
                 type="button"
                 onClick={() => setTcgMode('csv')}
@@ -289,7 +298,7 @@ export function MarketplaceConnectModal({
                 <div className="flex items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-2 text-xs font-semibold text-slate-900">
                     <FileSpreadsheet className="h-4 w-4 text-emerald-600" />
-                    <span>CSV Export / Import Mode (Recommended for most sellers)</span>
+                    <span>CSV Export / Import Mode (Recommended)</span>
                   </span>
                 </div>
                 <p className="text-[11px] text-slate-600 mt-1">
@@ -297,46 +306,45 @@ export function MarketplaceConnectModal({
                 </p>
               </button>
 
-              <button
-                type="button"
-                onClick={() => setTcgMode('api')}
-                className={`w-full text-left rounded-xl border p-3.5 transition-colors ${
-                  tcgMode === 'api'
-                    ? 'border-emerald-600 bg-emerald-50/50'
-                    : 'border-slate-200 bg-white hover:bg-slate-50'
-                }`}
-              >
-                <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
-                  <KeyRound className="h-4 w-4 text-slate-600" />
-                  <span>Legacy API Key (For existing approved developers)</span>
-                </div>
-                <p className="text-[11px] text-slate-600 mt-1">
-                  TCGplayer is currently not issuing new API keys. Only use this if you already have approved credentials.
-                </p>
-              </button>
+              <div className="rounded-xl border border-slate-200 bg-white">
+                <button
+                  type="button"
+                  onClick={() => setTcgMode((m) => (m === 'api' ? 'csv' : 'api'))}
+                  aria-expanded={tcgMode === 'api'}
+                  className="w-full flex items-center justify-between gap-2 px-3.5 py-3 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50 rounded-xl"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <KeyRound className="h-4 w-4 text-slate-500" />
+                    <span>I have a legacy TCGplayer API key</span>
+                  </span>
+                  <span className="text-[11px] font-medium text-slate-500">
+                    {tcgMode === 'api' ? 'Hide' : 'Legacy API Only'}
+                  </span>
+                </button>
 
-              {tcgMode === 'api' && (
-                <div className="space-y-3 pt-1">
-                  <label className="block text-xs font-medium text-slate-700">
-                    Public Key
-                    <input
-                      type="text"
-                      value={publicKey}
-                      onChange={(e) => setPublicKey(e.target.value)}
-                      className={INPUT_CLASS}
-                    />
-                  </label>
-                  <label className="block text-xs font-medium text-slate-700">
-                    Private Key
-                    <input
-                      type="password"
-                      value={privateKey}
-                      onChange={(e) => setPrivateKey(e.target.value)}
-                      className={INPUT_CLASS}
-                    />
-                  </label>
-                </div>
-              )}
+                {tcgMode === 'api' && (
+                  <div className="space-y-3 px-3.5 pb-3.5 pt-1 border-t border-slate-100">
+                    <label className="block text-xs font-medium text-slate-700">
+                      Public Key
+                      <input
+                        type="text"
+                        value={publicKey}
+                        onChange={(e) => setPublicKey(e.target.value)}
+                        className={INPUT_CLASS}
+                      />
+                    </label>
+                    <label className="block text-xs font-medium text-slate-700">
+                      Private Key
+                      <input
+                        type="password"
+                        value={privateKey}
+                        onChange={(e) => setPrivateKey(e.target.value)}
+                        className={INPUT_CLASS}
+                      />
+                    </label>
+                  </div>
+                )}
+              </div>
             </div>
           )}
 
