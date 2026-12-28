@@ -6,6 +6,7 @@ import {
 import {
   findCandidatePrintingsByName,
   parseCollectorNumber,
+  resolvePokemonSetDisplayName,
   validateCatalogSanityCheck,
   verifyCardAgainstCatalog,
   type CatalogLookupFn,
@@ -540,6 +541,12 @@ export function postProcessGeminiScanResult(
   });
 
   const finalRarity = matchedRecord?.rarity ?? decoded.canonicalRarity ?? resolvedRarity;
+  const inferredExRarity =
+    !finalRarity &&
+    game === 'Pokémon' &&
+    /\bex\b/.test((matchedRecord?.cardName || raw.cardName || '').trim())
+      ? 'Double Rare'
+      : finalRarity;
   const finishResolution = decoded.finishResolution;
 
   const confidence = normalizeConfidenceValue(raw.confidence);
@@ -589,7 +596,7 @@ export function postProcessGeminiScanResult(
     printedSetCode: raw.printed_set_code ?? null,
     printedCardNumber: raw.printed_card_number ?? null,
     printedCopyrightYear: raw.printed_copyright_year ?? null,
-    rarity: finalRarity,
+    rarity: inferredExRarity,
     finish: finishResolution.finish,
     allowedFinishes: finishResolution.allowedFinishes,
     autoLocked: finishResolution.autoLocked,
@@ -951,9 +958,14 @@ export async function resolveCatalogAndVisualVerification(params: {
   }
 
   // Sanity check failed or catalog missed -> retrieve 3-5 official candidates
+  const knownSetName =
+    sanityCheck.passed && current.game === 'Pokémon'
+      ? resolvePokemonSetDisplayName(sanityCheck.sanitizedSetCode)
+      : null;
   current = {
     ...current,
     setCode: sanityCheck.sanitizedSetCode,
+    setName: sanityCheck.passed ? (current.setName || knownSetName) : null,
     language: sanityCheck.sanitizedLanguage,
   };
 

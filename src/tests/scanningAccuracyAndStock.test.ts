@@ -1,7 +1,11 @@
 import {describe, expect, it, vi} from 'vitest';
 import {
   extractCardNumberNumerator,
+  generateSku,
+  resolvePokemonSetDisplayName,
   resolvePokemonTcgdexSetId,
+  validateCatalogSanityCheck,
+  verifyCardAgainstCatalog,
 } from '@/src/lib/scanning/catalogVerifier';
 import {resolveFinishLock} from '@/src/lib/scanning/foil-detection';
 import {resolveMarketPriceQuote} from '@/src/lib/pricing/router';
@@ -103,5 +107,41 @@ describe('Scanning Accuracy, TCGdex Numerator Pricing & EN Ref Fallback', () => 
     expect(res.quote?.source).toBe('tcgdex');
     expect(res.quote?.amount_raw).toBe(88.25);
     expect(res.quote?.is_en_ref).toBe(true);
+  });
+
+  it('5. generateSku uses card_number_numerator (MEW-050-A109, never 050165), PFL maps to Phantasmal Flames, and MGM is rejected', async () => {
+    expect(
+      generateSku({
+        setCode: 'MEW',
+        game: 'Pokémon',
+        collectorNumber: '050/165',
+        idSuffix: 'A109',
+      }),
+    ).toBe('MEW-050-A109');
+
+    expect(resolvePokemonSetDisplayName('PFL')).toBe('Phantasmal Flames');
+    expect(resolvePokemonTcgdexSetId('PFL')).toBe('me02');
+    expect(resolvePokemonSetDisplayName('UNKNOWN_CODE')).toBeNull();
+    expect(resolvePokemonSetDisplayName('UNKNOWN_CODE')).not.toBe('Standard');
+
+    const mgmCheck = validateCatalogSanityCheck({
+      game: 'Pokémon',
+      setCode: 'MGM',
+      collectorNumber: '003/132',
+      language: 'EN',
+      catalogMatch: null,
+    });
+    expect(mgmCheck.passed).toBe(false);
+    expect(mgmCheck.sanitizedSetCode).toBeNull();
+
+    const pflMatch = await verifyCardAgainstCatalog({
+      game: 'Pokémon',
+      setCode: 'PFL',
+      collectorNumber: '013/094',
+      cardName: 'Mega Charizard X ex',
+      setName: 'Phantasmal Flames',
+    });
+    expect(pflMatch.matched).toBe(true);
+    expect(pflMatch.record?.rarity).toBe('Double Rare');
   });
 });

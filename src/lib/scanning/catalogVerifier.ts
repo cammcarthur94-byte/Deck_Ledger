@@ -99,6 +99,28 @@ export const LOCAL_REFERENCE_CATALOG: CatalogCardRecord[] = [
     allowedFinishes: ['holo'],
   },
   {
+    game: 'Pokémon',
+    setCode: 'ME01',
+    setName: 'Mega Evolution',
+    collectorNumber: '003/132',
+    cardName: 'Mega Venusaur ex',
+    rarity: 'Double Rare',
+    year: 2025,
+    marketPrice: null,
+    allowedFinishes: ['holo'],
+  },
+  {
+    game: 'Pokémon',
+    setCode: 'PFL',
+    setName: 'Phantasmal Flames',
+    collectorNumber: '013/094',
+    cardName: 'Mega Charizard X ex',
+    rarity: 'Double Rare',
+    year: 2025,
+    marketPrice: null,
+    allowedFinishes: ['holo'],
+  },
+  {
     game: 'Magic: The Gathering',
     setCode: 'LTR',
     setName: 'The Lord of the Rings: Tales of Middle-earth',
@@ -198,6 +220,26 @@ export function extractCardNumberNumerator(raw: string | null | undefined): stri
 }
 
 /**
+ * Builds an internal SKU using ONLY `card_number_numerator` (e.g. "050" from "050/165")
+ * so "/" is never stripped into a combined integer like "050165".
+ */
+export function generateSku(params: {
+  setCode?: string | null;
+  game?: string | null;
+  collectorNumber?: string | null;
+  idSuffix?: string | null;
+}): string {
+  const rawBase = (params.setCode || (params.game ?? 'TCG').slice(0, 3))
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '');
+  const skuBase = rawBase || 'TCG';
+  const numerator = parseCollectorNumber(params.collectorNumber).card_number_numerator;
+  const fallbackSuffix = (params.idSuffix ?? 'CARD').slice(0, 4).toUpperCase();
+  const cardNum = (numerator || fallbackSuffix).replace(/[^A-Za-z0-9-]/g, '');
+  return `${skuBase}-${cardNum}-${fallbackSuffix}`;
+}
+
+/**
  * Generates common OCR character-swap variants (O->0, I/l->1, S->5) for numeric positions
  * inside collector numbers/codes when matching against catalog records.
  */
@@ -220,6 +262,7 @@ const PLACEHOLDER_SET_CODES = new Set([
   'PKM',
   'MTG',
   'YGO',
+  'MGM',
   'UNK',
   'UNKNOWN',
   'NONE',
@@ -278,6 +321,10 @@ const POKEMON_SET_OFFICIAL_COUNTS: Record<string, number> = {
   SV9: 159,
   DRI: 182,
   SV10: 182,
+  MEG: 132,
+  ME01: 132,
+  PFL: 94,
+  ME02: 94,
 };
 
 /**
@@ -394,6 +441,12 @@ const POKEMON_PRINTED_TO_TCGDEX_SET: Record<string, string> = {
   SV9: 'sv09',
   DRI: 'sv10',
   SV10: 'sv10',
+  MEG: 'me01',
+  ME01: 'me01',
+  PFL: 'me02',
+  ME02: 'me02',
+  ASC: 'me03',
+  ME03: 'me03',
   SVP: 'svp',
   PRSV: 'svp',
   CRZ: 'swsh12.5',
@@ -412,6 +465,37 @@ const POKEMON_PRINTED_TO_TCGDEX_SET: Record<string, string> = {
   RCL: 'swsh2',
   SSH: 'swsh1',
 };
+
+export const POKEMON_SET_NAME_BY_CODE: Record<string, string> = {
+  SVI: 'Scarlet & Violet',
+  PAL: 'Paldea Evolved',
+  OBF: 'Obsidian Flames',
+  MEW: 'Scarlet & Violet — 151',
+  PAR: 'Paradox Rift',
+  PAF: 'Paldean Fates',
+  TEF: 'Temporal Forces',
+  TWM: 'Twilight Masquerade',
+  SFA: 'Shrouded Fable',
+  SCR: 'Stellar Crown',
+  SSP: 'Surging Sparks',
+  PRE: 'Prismatic Evolutions',
+  JTG: 'Journey Together',
+  DRI: 'Destined Rivals',
+  MEG: 'Mega Evolution',
+  ME01: 'Mega Evolution',
+  PFL: 'Phantasmal Flames',
+  ME02: 'Phantasmal Flames',
+  ASC: 'Ascended Heroes',
+  ME03: 'Ascended Heroes',
+};
+
+export function resolvePokemonSetDisplayName(
+  rawSetCode: string | null | undefined,
+): string | null {
+  const cleaned = normalizeCodeToken(rawSetCode);
+  if (!cleaned) return null;
+  return POKEMON_SET_NAME_BY_CODE[cleaned] ?? null;
+}
 
 export function resolvePokemonTcgdexSetId(rawSetCode: string | null | undefined): string | null {
   const cleaned = normalizeCodeToken(rawSetCode);
@@ -751,9 +835,13 @@ async function lookupLiveFreeCatalog(
         const officialCount =
           typeof cardCountObj.official === 'number' ? cardCountObj.official : null;
         const localId = typeof data.localId === 'string' ? data.localId : numCandidate;
+        const paddedLocal =
+          /^\d+$/.test(localId) && officialCount
+            ? localId.padStart(Math.max(3, String(officialCount).length), '0')
+            : localId;
         const formattedNumber =
           officialCount && !localId.includes('/')
-            ? `${localId}/${String(officialCount).padStart(3, '0')}`
+            ? `${paddedLocal}/${String(officialCount).padStart(3, '0')}`
             : (query.collectorNumber?.trim() || localId);
         const releaseDate =
           typeof setObj.releaseDate === 'string' ? setObj.releaseDate : null;

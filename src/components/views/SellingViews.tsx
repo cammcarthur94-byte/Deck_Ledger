@@ -372,7 +372,7 @@ export function SellingViews({
             <CardThumbnailCell
               src={inv?.image_url ?? null}
               title={lst.rendered_title || inv?.title || 'Listing'}
-              subtitle={inv ? `${inv.set_name || 'Standard'} · #${inv.card_number || '—'}` : undefined}
+              subtitle={inv ? `${inv.set_name || 'Unknown Set'} · #${inv.card_number || '—'}` : undefined}
               density={listingDensity}
               onOpenLightbox={setLightboxTarget}
             />

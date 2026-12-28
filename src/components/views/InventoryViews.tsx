@@ -791,7 +791,7 @@ export function InventoryViews({
           <CardThumbnailCell
             src={item.image_url}
             title={item.title}
-            subtitle={`${item.set_name || 'Standard'} · #${item.card_number || '—'}`}
+            subtitle={`${item.set_name || extractCardMetadata(item).setCode || 'Unknown Set'} · #${item.card_number || '—'}`}
             density={tableDensity}
             onOpenLightbox={setLightboxTarget}
           />
@@ -1022,7 +1022,7 @@ export function InventoryViews({
                     }}
                   />
                 )}
-                <span>{item.set_name || 'Standard'}</span>
+                <span>{item.set_name || meta.setCode || 'Unknown Set'}</span>
               </div>
               <div className="text-[11px] text-slate-500 tabular-nums mt-0.5">
                 {meta.setCode ?? '—'}

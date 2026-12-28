@@ -16,6 +16,7 @@ import {PhotoWatermarkStudioModal} from '@/src/components/growth/PhotoWatermarkS
 import {PublicBinderModal, PublicBinderView} from '@/src/components/growth/PublicBinderModal';
 import {Sidebar} from '@/src/components/Sidebar';
 import {TopBar} from '@/src/components/TopBar';
+import {generateSku} from '@/src/lib/scanning/catalogVerifier';
 import {ErrorBoundary} from '@/src/components/ui/ErrorBoundary';
 import {useToast} from '@/src/components/ui/ToastProvider';
 import type {NavigationPresetFilter} from '@/src/components/views/AnalyticsView';
@@ -2865,16 +2866,18 @@ export default function App() {
       const targetLocId = entry.destinationLocationId || defaultLoc?.id || null;
       const alloc = targetLocId ? await allocateLocationSlot(orgId, targetLocId) : null;
       const res = entry.result;
-      const skuBase = (res.setCode || res.game.slice(0, 3)).toUpperCase().replace(/[^A-Z0-9]/g, '');
-      const rawCardNum = (res.cardNumberNumerator || res.collectorNumber?.split('/')[0] || entry.id.slice(0, 4)).trim();
-      const cardNum = rawCardNum.replace(/[^A-Za-z0-9-]/g, '');
       const newInvId = crypto.randomUUID();
       const resolvedMarket =
         typeof res.marketPrice === 'number' && res.marketPrice > 0 ? res.marketPrice : null;
       newInventoryItems.push({
         id: newInvId,
         org_id: orgId,
-        sku: `${skuBase}-${cardNum}-${entry.id.slice(0, 4).toUpperCase()}`,
+        sku: generateSku({
+          setCode: res.setCode,
+          game: res.game,
+          collectorNumber: res.collectorNumber,
+          idSuffix: entry.id,
+        }),
         category: res.game,
         title: res.cardName,
         set_name: res.setName ?? '',
