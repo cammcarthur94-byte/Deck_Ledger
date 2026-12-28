@@ -974,70 +974,117 @@ export function ScanningView({
 
   const processSingleFile = async (file: File): Promise<ScanQueueItem> => {
     setStatusMessage(`Preparing card scan… (${file.name})`);
+    const prepStartMs = performance.now();
     const prepared = await safePrepareScanImages(file);
+    const imagePrepMs = Math.round(performance.now() - prepStartMs);
     const {fullFrontPreview, compositePreview, bottomStripPreview, includedRegions} = prepared;
 
-    setStatusMessage(`Identifying card details… (${file.name})`);
-    const controller = new AbortController();
-    const timeoutId = window.setTimeout(
-      () => controller.abort(new Error('Card scan timed out after 90 seconds. Please try again.')),
-      SCAN_UPLOAD_TIMEOUT_MS,
-    );
-    let response: Response;
-    try {
-      const authHeaders = await getSupabaseAuthHeaders();
-      const fullImageCrop = fullFrontPreview ?? compositePreview;
-      const sendDualWithBottomStrip = Boolean(bottomStripPreview?.base64Data);
-      response = await fetch('/api/scan', {
-        method: 'POST',
-        signal: controller.signal,
-        headers: {
-          'Content-Type': 'application/json',
-          'Idempotency-Key': `${activeSession?.id ?? 'default'}:${file.name}:${file.size}:${file.lastModified}`,
-          ...authHeaders,
-        },
-        body: JSON.stringify({
-          orgId: workspace.organization.id,
-          sessionId: activeSession?.id ?? null,
-          planTier: workspace.organization.plan_tier,
-          mode: sendDualWithBottomStrip
-            ? 'full_corners'
-            : compositePreview.region === 'composite'
-              ? 'composite'
-              : 'full_only',
-          ...(sendDualWithBottomStrip && bottomStripPreview
-            ? {
-                crops: [fullImageCrop, bottomStripPreview],
-              }
-            : compositePreview.region === 'composite'
-              ? {
-                  composite: {
-                    mimeType: compositePreview.mimeType,
-                    base64Data: compositePreview.base64Data,
-                    includedRegions,
-                  },
-                }
-              : {
-                  crops: [fullImageCrop],
-                }),
-        }),
-      });
-    } catch (fetchErr) {
-      if (fetchErr instanceof Error && fetchErr.name === 'AbortError') {
-        throw new Error('Card scan timed out after 90 seconds. Please try again.');
-      }
-      throw fetchErr;
-    } finally {
-      window.clearTimeout(timeoutId);
-    }
+    const fullImageCrop = fullFrontPreview ?? compositePreview;
+    const sendDualWithBottomStrip = Boolean(bottomStripPreview?.base64Data);
+    const requestBody = JSON.stringify({
+      orgId: workspace.organization.id,
+      sessionId: activeSession?.id ?? null,
+      planTier: workspace.organization.plan_tier,
+      mode: sendDualWithBottomStrip
+        ? 'full_corners'
+        : compositePreview.region === 'composite'
+          ? 'composite'
+          : 'full_only',
+      ...(sendDualWithBottomStrip && bottomStripPreview
+        ? {
+            crops: [fullImageCrop, bottomStripPreview],
+          }
+        : compositePreview.region === 'composite'
+          ? {
+              composite: {
+                mimeType: compositePreview.mimeType,
+                base64Data: compositePreview.base64Data,
+                includedRegions,
+              },
+            }
+          : {
+              crops: [fullImageCrop],
+            }),
+    });
 
-    const data = (await response.json()) as ScanApiResponse & {
+    const authHeaders = await getSupabaseAuthHeaders();
+    const apiStartMs = performance.now();
+
+    const executeFetch = async (): Promise<
+      ScanApiResponse & {
+        error?: string;
+        duplicate?: boolean;
+        timings?: Record<string, number>;
+      }
+    > => {
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(
+        () => controller.abort(new Error('Card scan timed out after 90 seconds. Please try again.')),
+        SCAN_UPLOAD_TIMEOUT_MS,
+      );
+      try {
+        const res = await fetch('/api/scan', {
+          method: 'POST',
+          signal: controller.signal,
+          headers: {
+            'Content-Type': 'application/json',
+            'Idempotency-Key': `${activeSession?.id ?? 'default'}:${file.name}:${file.size}:${file.lastModified}`,
+            ...authHeaders,
+          },
+          body: requestBody,
+        });
+        const parsed = (await res.json()) as ScanApiResponse & {
+          error?: string;
+          duplicate?: boolean;
+          timings?: Record<string, number>;
+        };
+        if (!res.ok) {
+          const err = new Error(parsed.error || `Scan failed with status ${res.status}`) as Error & {
+            status?: number;
+          };
+          err.status = res.status;
+          throw err;
+        }
+        return parsed;
+      } catch (fetchErr) {
+        if (fetchErr instanceof Error && fetchErr.name === 'AbortError') {
+          const err = new Error('Card scan timed out after 90 seconds. Please try again.') as Error & {
+            status?: number;
+          };
+          err.status = 504;
+          throw err;
+        }
+        throw fetchErr;
+      } finally {
+        window.clearTimeout(timeoutId);
+      }
+    };
+
+    setStatusMessage(`Identifying card details… (${file.name})`);
+    let data: ScanApiResponse & {
       error?: string;
       duplicate?: boolean;
+      timings?: Record<string, number>;
     };
-    if (!response.ok) {
-      throw new Error(data.error || `Scan failed with status ${response.status}`);
+    try {
+      data = await executeFetch();
+    } catch (firstErr) {
+      const status = (firstErr as Error & {status?: number})?.status;
+      const isTransient = status === 429 || status === 504;
+      if (!isTransient) throw firstErr;
+      setStatusMessage(`Retrying… (${file.name})`);
+      await new Promise((r) => window.setTimeout(r, 800));
+      data = await executeFetch();
     }
+
+    const apiRoundTripMs = Math.round(performance.now() - apiStartMs);
+    console.info('[DeckLedger:ClientScanTiming]', {
+      fileName: file.name,
+      imagePrepMs,
+      apiRoundTripMs,
+      serverTimings: data.timings ?? null,
+    });
+
     if (data.duplicate) {
       pushToast({
         tone: 'info',

@@ -437,7 +437,7 @@ export async function runWithConcurrencyAndBackoff<T>(
           throw err;
         }
         const jitter = Math.floor(Math.random() * 120);
-        const delayMs = baseDelayMs * Math.pow(2, attempt) + jitter;
+        const delayMs = Math.min(2000, baseDelayMs * Math.pow(2, attempt) + jitter);
         attempt += 1;
         await sleep(delayMs);
       }
@@ -842,6 +842,32 @@ export async function runSideBySideVisualChoicePass2(params: {
 }
 
 /**
+ * Runs an async operation with a soft timeout. If the promise does not settle within `ms`,
+ * logs a warning and resolves to `fallback` instead of throwing.
+ */
+export async function withSoftTimeout<T>(
+  promise: Promise<T>,
+  ms: number,
+  fallback: T,
+  label: string,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((resolve) => {
+        timer = setTimeout(() => {
+          console.warn(`[DeckLedger:SoftTimeout] ${label} timed out after ${ms}ms; using fallback`);
+          resolve(fallback);
+        }, ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/**
  * Shared deterministic catalog sanity check + canonical overwrite + side-by-side Pass 2
  * multiple-choice verification used by both /api/scan and /api/scans/upload.
  */
@@ -853,11 +879,22 @@ export async function resolveCatalogAndVisualVerification(params: {
   route: string;
   scanItemId?: string;
   visualChoiceInvoker?: MultipleChoicePassInvoker;
+  catalogTimeoutMs?: number;
+  pass2TimeoutMs?: number;
 }): Promise<{
   result: GeminiCardScanResult;
   catalogVerification: CatalogVerificationResult;
   candidatePrintings: CandidatePrinting[];
+  timings: {
+    catalogAndSanityMs: number;
+    pass2VisualChoiceMs: number;
+  };
 }> {
+  const catalogTimeoutMs = params.catalogTimeoutMs ?? 5_500;
+  const pass2TimeoutMs = params.pass2TimeoutMs ?? 15_000;
+  const catalogStartMs = Date.now();
+  let pass2VisualChoiceMs = 0;
+
   let current = params.result;
   console.info('[DeckLedger:ScanPipeline] Pass 1 raw', {
     route: params.route,
@@ -871,15 +908,28 @@ export async function resolveCatalogAndVisualVerification(params: {
     confidence: current.confidence,
   });
 
-  let catalogVerification = await verifyCardAgainstCatalog({
-    game: current.game,
-    setCode: current.setCode,
-    collectorNumber: current.collectorNumber,
-    cardName: current.cardName,
-    setName: current.setName,
-    rarity: current.rarity,
-    language: current.language,
-  });
+  const catalogFallback: CatalogVerificationResult = {
+    matched: false,
+    source: 'none',
+    record: null,
+    mismatchReason: null,
+    priceStale: false,
+  };
+
+  let catalogVerification = await withSoftTimeout(
+    verifyCardAgainstCatalog({
+      game: current.game,
+      setCode: current.setCode,
+      collectorNumber: current.collectorNumber,
+      cardName: current.cardName,
+      setName: current.setName,
+      rarity: current.rarity,
+      language: current.language,
+    }),
+    catalogTimeoutMs,
+    catalogFallback,
+    'verifyCardAgainstCatalog',
+  );
 
   // 1b. Era & vintage copyright/denominator cross-check
   const eraCheck = validateEraAndReprintCrossCheck({
@@ -890,15 +940,20 @@ export async function resolveCatalogAndVisualVerification(params: {
     regulationMark: current.identifiersRead?.setSymbolDescription,
   });
   if (!eraCheck.passed && eraCheck.suggestedSetCode) {
-    const correctedAttempt = await verifyCardAgainstCatalog({
-      game: current.game,
-      setCode: eraCheck.suggestedSetCode,
-      collectorNumber: current.collectorNumber,
-      cardName: current.cardName,
-      setName: current.setName,
-      rarity: current.rarity,
-      language: current.language,
-    });
+    const correctedAttempt = await withSoftTimeout(
+      verifyCardAgainstCatalog({
+        game: current.game,
+        setCode: eraCheck.suggestedSetCode,
+        collectorNumber: current.collectorNumber,
+        cardName: current.cardName,
+        setName: current.setName,
+        rarity: current.rarity,
+        language: current.language,
+      }),
+      catalogTimeoutMs,
+      catalogFallback,
+      'verifyCardAgainstCatalog(eraSuggested)',
+    );
     if (correctedAttempt.matched) {
       catalogVerification = correctedAttempt;
     }
@@ -906,12 +961,17 @@ export async function resolveCatalogAndVisualVerification(params: {
 
   // 1c. Short-circuit when cardName + collectorNumber uniquely identifies 1 printing
   if (!catalogVerification.matched && eraCheck.passed) {
-    const uniqueMatch = await findUniqueCatalogMatchByNameAndNumber({
-      game: current.game,
-      cardName: current.cardName,
-      collectorNumber: current.collectorNumber,
-      supabase: params.supabase,
-    });
+    const uniqueMatch = await withSoftTimeout(
+      findUniqueCatalogMatchByNameAndNumber({
+        game: current.game,
+        cardName: current.cardName,
+        collectorNumber: current.collectorNumber,
+        supabase: params.supabase,
+      }),
+      4_000,
+      null,
+      'findUniqueCatalogMatchByNameAndNumber',
+    );
     if (uniqueMatch) {
       catalogVerification = {
         matched: true,
@@ -998,7 +1058,15 @@ export async function resolveCatalogAndVisualVerification(params: {
       numerator: current.cardNumberNumerator,
       finish: current.finish,
     });
-    return {result: current, catalogVerification, candidatePrintings: []};
+    return {
+      result: current,
+      catalogVerification,
+      candidatePrintings: [],
+      timings: {
+        catalogAndSanityMs: Date.now() - catalogStartMs,
+        pass2VisualChoiceMs,
+      },
+    };
   }
 
   // Sanity check failed or catalog missed -> retrieve 3-5 official candidates
@@ -1013,12 +1081,18 @@ export async function resolveCatalogAndVisualVerification(params: {
     language: sanityCheck.sanitizedLanguage,
   };
 
-  const candidates = await findCandidatePrintingsByName({
-    game: current.game,
-    cardName: current.cardName,
-    supabase: params.supabase,
-    limit: 5,
-  });
+  const candidates = await withSoftTimeout(
+    findCandidatePrintingsByName({
+      game: current.game,
+      cardName: current.cardName,
+      supabase: params.supabase,
+      limit: 5,
+    }),
+    catalogTimeoutMs,
+    [],
+    'findCandidatePrintingsByName',
+  );
+  const catalogAndSanityMs = Date.now() - catalogStartMs;
 
   console.info('[DeckLedger:ScanPipeline] Candidates', {
     route: params.route,
@@ -1033,21 +1107,57 @@ export async function resolveCatalogAndVisualVerification(params: {
     (Boolean(params.visualChoiceInvoker) || Boolean(process.env.GEMINI_API_KEY?.trim()));
 
   if (canRunVisualChoice && (!sanityCheck.passed || !catalogVerification.matched || current.confidence < 0.8)) {
+    const pass2StartMs = Date.now();
     try {
-      const correctionHints = await fetchRecentCorrectionHints({
-        game: current.game,
-        supabase: params.supabase,
-        limit: 3,
-      });
-      const visualChoice = await runSideBySideVisualChoicePass2({
-        scanCrops: params.crops,
-        candidates,
-        game: current.game,
-        cardName: current.cardName,
-        sanityCheckReason: sanityCheck.reason,
-        correctionHints,
-        invoker: params.visualChoiceInvoker,
-      });
+      const correctionHints = await withSoftTimeout(
+        fetchRecentCorrectionHints({
+          game: current.game,
+          supabase: params.supabase,
+          limit: 3,
+        }),
+        2_500,
+        '',
+        'fetchRecentCorrectionHints',
+      );
+      const visualChoiceOutcome = await withSoftTimeout<
+        | {timedOut: true}
+        | ({timedOut?: false} & Awaited<ReturnType<typeof runSideBySideVisualChoicePass2>>)
+      >(
+        runSideBySideVisualChoicePass2({
+          scanCrops: params.crops,
+          candidates,
+          game: current.game,
+          cardName: current.cardName,
+          sanityCheckReason: sanityCheck.reason,
+          correctionHints,
+          invoker: params.visualChoiceInvoker,
+        }),
+        pass2TimeoutMs,
+        {timedOut: true},
+        'runSideBySideVisualChoicePass2',
+      );
+      pass2VisualChoiceMs = Date.now() - pass2StartMs;
+
+      if ('timedOut' in visualChoiceOutcome && visualChoiceOutcome.timedOut) {
+        current = {
+          ...current,
+          catalogVerified: false,
+          verificationMethod: 'needs_review',
+          diagnosticReason: 'Needs Review — Slow response',
+          suggestedMatches: candidates,
+          candidatePrintings: candidates,
+        };
+        return {
+          result: current,
+          catalogVerification,
+          candidatePrintings: candidates,
+          timings: {catalogAndSanityMs, pass2VisualChoiceMs},
+        };
+      }
+
+      const visualChoice = visualChoiceOutcome as Awaited<
+        ReturnType<typeof runSideBySideVisualChoicePass2>
+      >;
 
       console.info('[DeckLedger:VisualChoicePass2]', {
         route: params.route,
@@ -1059,6 +1169,7 @@ export async function resolveCatalogAndVisualVerification(params: {
             : 'none'),
         confidence: visualChoice.confidence,
         reason: visualChoice.reason,
+        pass2VisualChoiceMs,
       });
 
       if (visualChoice.selectedCandidate) {
@@ -1117,9 +1228,15 @@ export async function resolveCatalogAndVisualVerification(params: {
           mismatchReason: null,
           priceStale: false,
         };
-        return {result: current, catalogVerification, candidatePrintings: []};
+        return {
+          result: current,
+          catalogVerification,
+          candidatePrintings: [],
+          timings: {catalogAndSanityMs, pass2VisualChoiceMs},
+        };
       }
     } catch (err) {
+      pass2VisualChoiceMs = Date.now() - pass2StartMs;
       console.warn('[DeckLedger:VisualChoicePass2] skipped due to error', {
         message: err instanceof Error ? err.message : String(err),
       });
@@ -1133,7 +1250,12 @@ export async function resolveCatalogAndVisualVerification(params: {
     suggestedMatches: candidates,
     candidatePrintings: candidates,
   };
-  return {result: current, catalogVerification, candidatePrintings: candidates};
+  return {
+    result: current,
+    catalogVerification,
+    candidatePrintings: candidates,
+    timings: {catalogAndSanityMs, pass2VisualChoiceMs},
+  };
 }
 
 const NO_NUMBER_VINTAGE_MTG_SETS = new Set([

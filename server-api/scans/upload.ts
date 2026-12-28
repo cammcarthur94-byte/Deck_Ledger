@@ -4,6 +4,7 @@ import {
   GeminiScannerError,
   resolveCatalogAndVisualVerification,
   runCardScan,
+  withSoftTimeout,
 } from '../../src/lib/gemini/server';
 import {getServiceSupabase} from '../../src/lib/marketplaces/serverClient';
 import {reportError} from '../../src/lib/observability/reportError';
@@ -227,7 +228,9 @@ export default async function handler(req: Request, res: Response) {
     return validation.data.crops.filter((c) => c.region !== 'full');
   };
 
+  const serverStartMs = Date.now();
   try {
+    const pass1StartMs = Date.now();
     let aiResult;
     try {
       aiResult = await withTimeout(
@@ -267,6 +270,8 @@ export default async function handler(req: Request, res: Response) {
       );
     }
 
+    const pass1Ms = Date.now() - pass1StartMs;
+
     // 5. Hard catalog sanity checks + canonical overwrite + side-by-side Pass 2 verification
     const verification = await resolveCatalogAndVisualVerification({
       result: aiResult,
@@ -279,18 +284,25 @@ export default async function handler(req: Request, res: Response) {
     aiResult = verification.result;
     const catalogVerification = verification.catalogVerification;
 
-    const priceRes = await resolveMarketPriceQuote(
-      {
-        game: aiResult.game,
-        setCode: aiResult.setCode,
-        setName: aiResult.setName,
-        cardNumber: aiResult.collectorNumber,
-        cardName: aiResult.cardName,
-        language: aiResult.language,
-        finish: aiResult.finish,
-      },
-      {supabase, allowEnglishRefFallback: true},
+    const pricingStartMs = Date.now();
+    const priceRes = await withSoftTimeout(
+      resolveMarketPriceQuote(
+        {
+          game: aiResult.game,
+          setCode: aiResult.setCode,
+          setName: aiResult.setName,
+          cardNumber: aiResult.collectorNumber,
+          cardName: aiResult.cardName,
+          language: aiResult.language,
+          finish: aiResult.finish,
+        },
+        {supabase, allowEnglishRefFallback: true},
+      ),
+      5_500,
+      {quote: null, card_key: '', from_cache: false, missing_reason: 'upstream_unavailable'},
+      'resolveMarketPriceQuote(api/scans/upload)',
     );
+    const pricingMs = Date.now() - pricingStartMs;
 
     const hasMatchedCatalog = Boolean(priceRes.quote && priceRes.quote.amount_raw > 0);
     const resolvedUsdPrice = (() => {
@@ -336,12 +348,17 @@ export default async function handler(req: Request, res: Response) {
       verification.candidatePrintings.length > 0
         ? verification.candidatePrintings
         : shouldLookupCandidates
-          ? await findCandidatePrintingsByName({
-              game: aiResult.game,
-              cardName: aiResult.cardName,
-              supabase,
-              limit: 6,
-            })
+          ? await withSoftTimeout(
+              findCandidatePrintingsByName({
+                game: aiResult.game,
+                cardName: aiResult.cardName,
+                supabase,
+                limit: 6,
+              }),
+              4_000,
+              [],
+              'findCandidatePrintingsByName(uploadFallback)',
+            )
           : [];
 
     const crossCheck = evaluateCatalogCrossCheck({
@@ -414,6 +431,7 @@ export default async function handler(req: Request, res: Response) {
       updated_at: new Date().toISOString(),
     };
 
+    const dbWriteStartMs = Date.now();
     if (supabase) {
       let {error: updateErr} = await supabase
         .from('scan_items')
@@ -470,11 +488,29 @@ export default async function handler(req: Request, res: Response) {
     } else {
       upsertInMemoryBatchScanItem(batchId, updatedPayload);
     }
+    const dbWriteMs = Date.now() - dbWriteStartMs;
+    const totalServerMs = Date.now() - serverStartMs;
+    const timings = {
+      pass1Ms,
+      catalogAndSanityMs: verification.timings.catalogAndSanityMs,
+      pass2VisualChoiceMs: verification.timings.pass2VisualChoiceMs,
+      pricingMs,
+      dbWriteMs,
+      totalServerMs,
+    };
+    console.info('[DeckLedger:ScanTiming]', {
+      route: 'api/scans/upload',
+      scanItemId,
+      game: aiResult.game,
+      verificationMethod: aiResult.verificationMethod ?? null,
+      ...timings,
+    });
 
     res.status(200).json({
       ok: true,
       item: updatedPayload,
       marketQuote: priceRes.quote,
+      timings,
     });
   } catch (err) {
     // Refund quota on upstream failure/timeout & mark row failed with readable reason
@@ -489,6 +525,7 @@ export default async function handler(req: Request, res: Response) {
       updated_at: new Date().toISOString(),
     };
 
+    const dbWriteStartMs = Date.now();
     if (supabase) {
       await supabase
         .from('scan_items')

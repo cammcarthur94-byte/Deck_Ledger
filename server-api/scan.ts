@@ -5,6 +5,7 @@ import {
   GeminiScannerError,
   resolveCatalogAndVisualVerification,
   runCardScan,
+  withSoftTimeout,
 } from '../src/lib/gemini/server';
 import {
   authorizeOrgMemberRequest,
@@ -126,7 +127,9 @@ export default async function handler(req: Request, res: Response) {
     return;
   }
 
+  const serverStartMs = Date.now();
   try {
+    const pass1StartMs = Date.now();
     const pass1Result = await withTimeout(
       runCardScan({
         crops: validation.data.crops,
@@ -134,9 +137,10 @@ export default async function handler(req: Request, res: Response) {
         includedRegions: validation.data.includedRegions,
         catalogFinishes: validation.data.catalogFinishes,
       }),
-      25_000,
-      'Card recognition timed out after 25s. Please try again.',
+      45_000,
+      'Card recognition timed out after 45s. Please try again.',
     );
+    const pass1Ms = Date.now() - pass1StartMs;
 
     const verification = await resolveCatalogAndVisualVerification({
       result: pass1Result,
@@ -150,20 +154,28 @@ export default async function handler(req: Request, res: Response) {
     let finalMarketPrice = result.marketPrice;
     let priceSource: string | null = result.scanMeta?.catalogMatched ? 'catalog_cache' : null;
     let resolvedMarketQuote: Awaited<ReturnType<typeof resolveMarketPriceQuote>>['quote'] = null;
+    let pricingMs = 0;
 
     if (!finalMarketPrice || finalMarketPrice <= 0) {
-      const priceRes = await resolveMarketPriceQuote(
-        {
-          game: result.game,
-          cardName: result.cardName,
-          setCode: result.setCode,
-          setName: result.setName,
-          cardNumber: result.collectorNumber,
-          finish: result.finish,
-          language: result.language,
-        },
-        {supabase, allowEnglishRefFallback: true},
+      const pricingStartMs = Date.now();
+      const priceRes = await withSoftTimeout(
+        resolveMarketPriceQuote(
+          {
+            game: result.game,
+            cardName: result.cardName,
+            setCode: result.setCode,
+            setName: result.setName,
+            cardNumber: result.collectorNumber,
+            finish: result.finish,
+            language: result.language,
+          },
+          {supabase, allowEnglishRefFallback: true},
+        ),
+        5_500,
+        {quote: null, card_key: '', from_cache: false, missing_reason: 'upstream_unavailable'},
+        'resolveMarketPriceQuote(api/scan)',
       );
+      pricingMs = Date.now() - pricingStartMs;
       resolvedMarketQuote = priceRes.quote;
       console.info('[DeckLedger:ScanPricing]', {
         route: 'api/scan',
@@ -210,6 +222,21 @@ export default async function handler(req: Request, res: Response) {
         : undefined,
     };
 
+    const totalServerMs = Date.now() - serverStartMs;
+    const timings = {
+      pass1Ms,
+      catalogAndSanityMs: verification.timings.catalogAndSanityMs,
+      pass2VisualChoiceMs: verification.timings.pass2VisualChoiceMs,
+      pricingMs,
+      totalServerMs,
+    };
+    console.info('[DeckLedger:ScanTiming]', {
+      route: 'api/scan',
+      game: result.game,
+      verificationMethod: result.verificationMethod ?? null,
+      ...timings,
+    });
+
     const payload = {
       mode: validation.data.mode,
       cropsSent: validation.data.isComposite
@@ -217,6 +244,7 @@ export default async function handler(req: Request, res: Response) {
         : validation.data.crops.map((c) => c.region),
       result: enrichedResult,
       scanMeta: enrichedResult.scanMeta,
+      timings,
       quotaRemaining:
         Math.max(0, quota.monthly_cap - quota.scans_used) + quota.bonus_balance,
       quotaUsagePct: quota.usage_pct,
