@@ -1,0 +1,9 @@
+filename,rarity_label,edition_or_cue,visual_cue
+super_rare.png,Super Rare,Foil Art Box,Holo art box only; plain/black or silver name depending on era
+ultra_rare.png,Ultra Rare,Foil Art Box + Gold Name,Holo art box + metallic gold foil card name
+secret_rare.png,Secret Rare,Diagonal Sparkle + Rainbow Name,Diagonal sparkle holo art + silver/rainbow foil name
+qcr_starlight_rare.png,Quarter Century Secret Rare / Starlight Rare,Full-Card Grid Sheen + Stamp,Full-card grid/sparkle sheen across borders and text + 25th stamp check
+ghost_rare.png,Ghost Rare,Washed-Out 3D Holo Art,Washed-out/silvered 3D holographic art with minimal color saturation
+edition_1st.png,1st Edition,Edition Stamp Placement,"1st Edition" text below bottom-left of artwork (or bottom-left corner on newer frames)
+edition_limited.png,Limited Edition,Edition Stamp Placement,"Limited Edition" text below bottom-left of artwork (or bottom-left corner on newer frames)
+edition_unlimited.png,Unlimited,No Edition Stamp,Blank area where 1st Edition / Limited Edition text would appear
