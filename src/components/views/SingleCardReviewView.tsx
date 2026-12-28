@@ -10,13 +10,25 @@ import {
   Trash2,
   ZoomIn,
 } from 'lucide-react';
-import {useState} from 'react';
+import {
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from 'react';
 import type {LightboxImageTarget} from '@/src/components/ui/CardTableCells';
 import {CommitNumberInput} from '@/src/components/ui/CommitNumberInput';
 import {PortalSelect, type PortalSelectOption} from '@/src/components/ui/PortalSelect';
 import type {ScanQueueItem} from '@/src/components/views/ScanningView';
 import {formatMoney, type SupportedCurrency} from '@/src/lib/currency';
-import {FINISH_LABELS, type NormalizedFinish} from '@/src/lib/scanning/foil-detection';
+import {
+  FINISH_LABELS,
+  NORMALIZED_FINISH_OPTIONS,
+  type NormalizedFinish,
+} from '@/src/lib/scanning/foil-detection';
+import {
+  autoResolveUniqueCandidateByCollectorNumber,
+  formatConfirmPrintingOption,
+  resolveReadableSetInfo,
+} from '@/src/lib/scanning/printingDisplay';
 import {
   CARD_LANGUAGE_OPTIONS,
   isLanguageUncertain,
@@ -118,6 +130,50 @@ export function SingleCardReviewView({
       label: `${loc.name} (${loc.prefix})`,
     })),
   ];
+
+  const resolvedSet = resolveReadableSetInfo({
+    game: row.result.game,
+    setCode: row.result.setCode,
+    setName: row.result.setName,
+    collectorNumber: row.result.collectorNumber,
+    year: row.result.year,
+  });
+
+  const rawCandidates = row.result.candidatePrintings ?? [];
+  const {filteredCandidates} = autoResolveUniqueCandidateByCollectorNumber({
+    game: row.result.game,
+    candidates: rawCandidates,
+    collectorNumber: row.result.collectorNumber,
+    setCode: row.result.setCode,
+    setName: row.result.setName,
+    cardName: row.result.cardName,
+    year: row.result.year,
+  });
+  const confirmOptions: PortalSelectOption[] =
+    rawCandidates.length > 0
+      ? filteredCandidates.map((c, idx) =>
+          formatConfirmPrintingOption({
+            candidate: c,
+            index: idx,
+            allCandidates: filteredCandidates,
+            game: row.result.game,
+            ocrCollectorNumber: row.result.collectorNumber,
+            ocrFinish: row.result.finish,
+          }),
+        )
+      : [];
+
+  const handleCardFieldKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter' || e.key === 'ArrowDown') {
+      e.preventDefault();
+      e.currentTarget.blur();
+      onSelectIndex(Math.min(total - 1, safeIdx + 1));
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      e.currentTarget.blur();
+      onSelectIndex(Math.max(0, safeIdx - 1));
+    }
+  };
 
   const availableFinishes =
     row.result.allowedFinishes.length > 0
@@ -267,6 +323,7 @@ export function SingleCardReviewView({
               <input
                 type="text"
                 value={row.result.cardName}
+                onKeyDown={handleCardFieldKeyDown}
                 onChange={(e) =>
                   onUpdateRow(row.id, (cur) => ({
                     ...cur,
@@ -315,10 +372,29 @@ export function SingleCardReviewView({
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Set</label>
+              <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 mb-1">
+                <span>Set</span>
+                {resolvedSet.iconUrl && (
+                  <img
+                    src={resolvedSet.iconUrl}
+                    alt=""
+                    className="h-4 w-4 shrink-0 object-contain"
+                    onError={(e) => {
+                      e.currentTarget.style.display = 'none';
+                    }}
+                  />
+                )}
+                {resolvedSet.isResolved && (
+                  <span className="font-normal text-slate-500">
+                    ({resolvedSet.setName}
+                    {resolvedSet.setCode ? ` · ${resolvedSet.setCode}` : ''})
+                  </span>
+                )}
+              </label>
               <input
                 type="text"
                 value={row.result.setName ?? ''}
+                onKeyDown={handleCardFieldKeyDown}
                 onChange={(e) =>
                   onUpdateRow(row.id, (cur) => ({
                     ...cur,
@@ -328,6 +404,50 @@ export function SingleCardReviewView({
                 placeholder="Set name"
                 className="w-full min-h-[42px] rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none"
               />
+              {confirmOptions.length > 0 && (
+                <div className="mt-1.5">
+                  <PortalSelect
+                    value=""
+                    options={confirmOptions}
+                    menuMinWidth={300}
+                    ariaLabel={`Confirm printing for ${row.result.cardName}`}
+                    placeholder="Confirm printing..."
+                    onChange={(idxStr) => {
+                      const chosen = filteredCandidates[Number(idxStr)];
+                      if (!chosen) return;
+                      const chosenSet = resolveReadableSetInfo({
+                        game: row.result.game,
+                        setCode: chosen.setCode,
+                        setName: chosen.setName,
+                        collectorNumber: chosen.collectorNumber,
+                        year: chosen.year,
+                      });
+                      const mappedFinish = NORMALIZED_FINISH_OPTIONS.includes(
+                        chosen.finish as NormalizedFinish,
+                      )
+                        ? (chosen.finish as NormalizedFinish)
+                        : row.result.finish;
+                      onUpdateRow(row.id, (cur) => ({
+                        ...cur,
+                        result: {
+                          ...cur.result,
+                          cardName: chosen.cardName || cur.result.cardName,
+                          setCode: chosenSet.setCode || chosen.setCode || null,
+                          setName: chosenSet.setName || chosen.setName || cur.result.setName,
+                          collectorNumber: chosen.collectorNumber || cur.result.collectorNumber,
+                          rarity: chosen.rarity ?? cur.result.rarity,
+                          finish: mappedFinish,
+                          marketPrice: chosen.marketPrice ?? cur.result.marketPrice,
+                          needsFinishReview: false,
+                          candidatePrintings: [],
+                          diagnosticReason: '',
+                        },
+                      }));
+                    }}
+                    className="w-full min-h-[40px]"
+                  />
+                </div>
+              )}
             </div>
 
             <div className="grid grid-cols-2 gap-2.5">
@@ -338,6 +458,7 @@ export function SingleCardReviewView({
                 <input
                   type="text"
                   value={row.result.collectorNumber ?? ''}
+                  onKeyDown={handleCardFieldKeyDown}
                   onChange={(e) =>
                     onUpdateRow(row.id, (cur) => ({
                       ...cur,
@@ -483,8 +604,8 @@ export function SingleCardReviewView({
             </div>
           </div>
 
-          {/* Market Reference + Destination Box */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+          {/* Market Reference + Listing Price + Destination Box */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
             <div className="rounded-xl border border-slate-200 bg-slate-50/80 px-3 py-2.5">
               <div className="text-[11px] font-semibold text-slate-500">Est. Market Price</div>
               <div className="mt-0.5 text-sm font-bold tabular-nums text-slate-900">
@@ -500,9 +621,28 @@ export function SingleCardReviewView({
               >
                 {row.scanMeta?.catalogMatched ? 'TCGCSV · Updated today' : 'Scan estimate'}
               </div>
-              <p className="mt-1.5 text-[11px] text-slate-500 leading-snug">
-                Set your selling price when you create a listing or run a Price Rule.
-              </p>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Listing Price
+              </label>
+              <CommitNumberInput
+                min={0}
+                step={0.01}
+                value={
+                  typeof row.listPrice === 'number'
+                    ? row.listPrice
+                    : row.result.marketPrice ?? 0
+                }
+                onCommit={(nextPrice) =>
+                  onUpdateRow(row.id, (cur) => ({
+                    ...cur,
+                    listPrice: nextPrice > 0 ? nextPrice : null,
+                  }))
+                }
+                className="w-full min-h-[42px] rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm tabular-nums font-semibold text-slate-900 focus:border-emerald-600 focus:outline-none"
+              />
             </div>
 
             <div>
@@ -551,7 +691,10 @@ export function SingleCardReviewView({
           </button>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="hidden md:inline-block text-[11px] font-medium text-slate-500 mr-1">
+            Enter / ↓ Next · ↑ Prev · C Confirm
+          </span>
           <button
             type="button"
             onClick={() => onSkipAndNext(row.id)}

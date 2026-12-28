@@ -109,6 +109,8 @@ export interface DataTableProps<T> {
   quickFilterBar?: ReactNode;
   /** Render filters in a sticky left sidebar ('sidebar') or classic top bar ('top', default). */
   filterLayout?: 'top' | 'sidebar';
+  /** Default the left filter sidebar to collapsed when no saved preference exists. */
+  defaultSideFiltersCollapsed?: boolean;
   /** Optional quick-status pills rendered inside the left filter sidebar. */
   sidebarQuickFilters?: ReactNode;
   /** Count of active external filters (e.g. quickFilter) for sidebar/button badges. */
@@ -225,6 +227,7 @@ export function DataTable<T>({
   columnMenuExtra,
   quickFilterBar,
   filterLayout = 'top',
+  defaultSideFiltersCollapsed = false,
   sidebarQuickFilters,
   externalActiveFilterCount = 0,
   renderBulkBar,
@@ -288,7 +291,7 @@ export function DataTable<T>({
         // Ignore storage errors
       }
     }
-    return true;
+    return !defaultSideFiltersCollapsed;
   });
   const toggleSidebar = (next?: boolean) => {
     setSidebarOpen((prev) => {
@@ -314,7 +317,7 @@ export function DataTable<T>({
     } catch {
       // Non-fatal
     }
-    return true;
+    return !defaultSideFiltersCollapsed;
   });
 
   const toggleTopFilters = () => {

@@ -23,6 +23,10 @@ import {
   upsertInMemoryBatchScanItem,
   validatePairingCredential,
 } from '../../src/lib/scanning/pairingStore';
+import {
+  buildConfirmPrintingDiagnostic,
+  resolveSetFromRawExtraction,
+} from '../../src/lib/scanning/printingDisplay';
 import {validateScanPayload} from '../../src/lib/scanning/requestValidation';
 import {
   isSportsFrontOnlyGame,
@@ -269,7 +273,7 @@ export default async function handler(req: Request, res: Response) {
         batchHints: validation.data.batchHints,
       }),
       GEMINI_TIMEOUT_MS,
-      'Gemini Vision request timed out after 12 seconds.',
+      `Gemini Vision request timed out after ${Math.round(PASS1_TIMEOUT_MS / 1000)} seconds.`,
     );
 
     const pass1Ms = Date.now() - pass1StartMs;
@@ -460,7 +464,37 @@ export default async function handler(req: Request, res: Response) {
       aiDiagnosticReason: aiResult.diagnosticReason,
     });
 
-    const finalStatus: ScanItem['status'] = crossCheck.status;
+    const resolvedUploadSet = resolveSetFromRawExtraction({
+      game: aiResult.game,
+      rawSetCode: aiResult.printedSetCode ?? aiResult.setCode,
+      rawCollectorNumber: aiResult.printedCardNumber ?? aiResult.collectorNumber,
+      rawCopyrightYear: aiResult.printedCopyrightYear ?? (aiResult.year ? String(aiResult.year) : null),
+      rawSetSymbolDescription: aiResult.identifiersRead?.setSymbolDescription,
+      setCode: aiResult.setCode,
+      setName: aiResult.setName,
+      collectorNumber: aiResult.collectorNumber,
+      year: aiResult.year,
+    });
+    const effectiveSetName = resolvedUploadSet.isResolved
+      ? resolvedUploadSet.setName
+      : aiResult.setName;
+    const effectiveSetCode = resolvedUploadSet.setCode ?? aiResult.setCode;
+    const confirmDiag = buildConfirmPrintingDiagnostic({
+      setName: effectiveSetName,
+      setCode: effectiveSetCode,
+      collectorNumber: aiResult.collectorNumber,
+      candidateCount: crossCheck.candidatePrintings.length,
+      verificationMethod: aiResult.verificationMethod,
+      needsFinishReview: aiResult.needsFinishReview,
+      finish: aiResult.finish,
+      existingDiagnosticReason: crossCheck.diagnosticReason || aiResult.diagnosticReason,
+      confidence: aiResult.confidence,
+    });
+
+    const finalStatus: ScanItem['status'] =
+      confirmDiag.needsReview && crossCheck.status === 'matched'
+        ? 'needs_review'
+        : crossCheck.status;
     const sportsFrontNote =
       !validation.data.backImage &&
       isSportsFrontOnlyGame(aiResult.game) &&
@@ -468,16 +502,16 @@ export default async function handler(req: Request, res: Response) {
         ? 'No front card number present on sports card front.'
         : null;
     const diagnosticReason =
-      [crossCheck.diagnosticReason, sportsFrontNote].filter(Boolean).join(' ') || null;
+      [confirmDiag.diagnosticReason, sportsFrontNote].filter(Boolean).join(' ') || null;
 
     const updatedPayload: ScanItem = {
       ...processingRow,
       category: aiResult.game,
       title: aiResult.cardName || 'Unidentified Card',
-      set_name: aiResult.setName ?? aiResult.setCode ?? '',
-      card_number: aiResult.collectorNumber ?? '',
+      set_name: effectiveSetName ?? effectiveSetCode ?? '',
+      card_number: aiResult.collectorNumber ?? aiResult.printedCardNumber ?? '',
       condition: aiResult.conditionEstimate || 'NM',
-      confidence: aiResult.confidence,
+      confidence: confirmDiag.safeConfidence,
       estimated_price: resolvedUsdPrice,
       status: finalStatus,
       diagnostic_reason: diagnosticReason,

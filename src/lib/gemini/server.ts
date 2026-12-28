@@ -74,8 +74,12 @@ import {
 } from '@/src/lib/scanning/lorcanaReferences';
 import {
   autoResolveUniqueCandidateByCollectorNumber,
+  buildConfirmPrintingDiagnostic,
+  loadPass2LocalSymbolCandidates,
   resolveReadableSetInfo,
+  resolveSetFromRawExtraction,
 } from '@/src/lib/scanning/printingDisplay';
+import {selectCropsForSetIdentifierZone} from '@/src/lib/scanning/cropRegions';
 import {
   getDigimonReferenceCandidates,
   isDigimonGame,
@@ -113,7 +117,7 @@ import {
 export const DEFAULT_GEMINI_MODEL_PASS1 = 'gemini-3.1-flash-lite';
 export const DEFAULT_GEMINI_MODEL_PASS2 = 'gemini-3-flash-preview';
 
-export const PASS1_TIMEOUT_MS = 12_000;
+export const PASS1_TIMEOUT_MS = 25_000;
 export const EXTERNAL_FETCH_TIMEOUT_MS = 4_000;
 export const PASS2_TIMEOUT_MS = 10_000;
 export const PASS2_IMAGE_DOWNLOAD_TIMEOUT_MS = 4_000;
@@ -143,6 +147,12 @@ export interface RawGeminiCardJson {
   printed_set_code?: string | null;
   printed_card_number?: string | null;
   printed_copyright_year?: string | null;
+  raw_set_code?: string | null;
+  raw_collector_number?: string | null;
+  raw_set_total?: string | null;
+  raw_copyright_year?: string | null;
+  raw_set_symbol_description?: string | null;
+  set_identifier_zone?: string | null;
   setCode: string | null;
   collectorNumber: string | null;
   rarity: string | null;
@@ -210,11 +220,19 @@ export const CARD_SCAN_PASS1_INSTRUCTION = [
   'Read the single stitched contact sheet (badges: FULL, TL, TR, BL, BR, MID-R, BOTTOM) or labeled crops.',
   'When a zoomed bottomStrip / BOTTOM ROI image is attached, use that zoomed bottom strip strictly to read the exact set symbol/code, collector number (XXX/YYY), regulation mark, and copyright/language text.',
   'Anchor strictly on the printed metadata block (bottom-left/bottom-right collector number XXX/YYY, set code/symbol, regulation mark, copyright line) rather than guessing from artwork alone.',
+  'FULL-ZONE SET-IDENTIFIER SCAN (DO NOT STOP AT THE FIRST CORNER): Methodically inspect ALL 6 candidate zones before outputting null or "Unknown Set":',
+  '  1) bottom_left: modern Pokémon 3-letter code + regulation mark, MTG 3-letter code + collector #, Lorcana number/total • lang • set, vintage WOTC cues.',
+  '  2) bottom_right: One Piece card code (OP05-042), modern/mid-era Pokémon set symbol & collector #, Digimon/DBS/SWU IDs.',
+  '  3) top_left_top_right: early/edge-case set stamps, promo numbers, sports card brand/year/card #.',
+  '  4) under_artwork: Yu-Gi-Oh! right-side set code (LOB-EN005), left-side edition text, promo stamps.',
+  '  5) beside_artwork_edges: MTG middle-right expansion symbol, vintage Pokémon right-edge set symbol, vertical card codes.',
+  '  6) bottom_center: Flesh and Blood set+collector code, Lorcana rarity ink icon, copyright year & trademark line.',
+  'If the primary zone for the detected game is blurry, glared, or blank, explicitly inspect the remaining zones before returning null.',
   'Classify game from frame layout & copyright before title (MTG Universes Beyond = "Magic: The Gathering").',
   'Supported games: Pokémon, Magic: The Gathering, Yu-Gi-Oh!, Disney Lorcana, One Piece, Riftbound, Dragon Ball Super, Star Wars: Unlimited, Union Arena, Gundam, Naruto, Flesh and Blood, Digimon, Sports Cards.',
-  'Extract: game (or null if uncertain), cardName, printed_set_code, printed_card_number (preserve exact slash e.g. "232/091"), printed_copyright_year, setCode, collectorNumber, rarity, year, finish (normal|holo|reverse_holo|etched|unknown), language (EN|JP|KR|ZH-CN|ZH-TW|FR|DE|ES|IT|PT|OTHER|UNKNOWN), languageConfidence (0-100), conditionEstimate, imageQuality (good|glare|blur|tilt), confidence (0-100 or 0-1).',
+  'Extract: game (or null if uncertain), cardName, printed_set_code, printed_card_number (preserve exact slash e.g. "232/091"), printed_copyright_year, raw_set_code, raw_collector_number, raw_set_total, raw_copyright_year, raw_set_symbol_description, set_identifier_zone, setCode, collectorNumber, rarity, year, finish (normal|holo|reverse_holo|etched|unknown), language (EN|JP|KR|ZH-CN|ZH-TW|FR|DE|ES|IT|PT|OTHER|UNKNOWN), languageConfidence (0-100), conditionEstimate, imageQuality (good|glare|blur|tilt), confidence (0-100 or 0-1).',
   'For language: default to "EN" unless non-Latin script (Japanese kanji/hiragana/katakana, Korean hangul, Chinese hanzi) or explicit non-English rules/title text is clearly printed on the card. Never infer "JP" just because a set name or art style is recognized. Return "UNKNOWN" only if text is unreadable.',
-  'Return raw visual facts for symbols (shape, color, count, edition stamp, star next to rarity) instead of guessing marketing rarity names. Ignore copyright years (save as printed_copyright_year) and gameplay stats (HP, ATK, DEF, Power, Cost, Mana, CP, DP, Level, jersey numbers).',
+  'Return raw_set_symbol_description: null whenever raw_set_code is clearly read (saves output tokens). Return raw visual facts for symbols only when raw_set_code is blank or illegible. Ignore copyright years (save as printed_copyright_year) and gameplay stats (HP, ATK, DEF, Power, Cost, Mana, CP, DP, Level, jersey numbers).',
   'Transcribe only characters you can clearly read. If any character in the set code or collector number is obscured by blur or glare, return null rather than guessing.',
   'Keep JSON lean: omit verbose diagnosticReason (use "") whenever confidence >= 85 and imageQuality is "good".',
 ].join('\n');
@@ -247,6 +265,12 @@ export const SPORTS_FRONT_BACK_JSON_SCHEMA = {
     printed_set_code: {type: ['string', 'null']},
     printed_card_number: {type: ['string', 'null']},
     printed_copyright_year: {type: ['string', 'null']},
+    raw_set_code: {type: ['string', 'null']},
+    raw_collector_number: {type: ['string', 'null']},
+    raw_set_total: {type: ['string', 'null']},
+    raw_copyright_year: {type: ['string', 'null']},
+    raw_set_symbol_description: {type: ['string', 'null']},
+    set_identifier_zone: {type: ['string', 'null']},
     setCode: {type: ['string', 'null']},
     collectorNumber: {type: ['string', 'null']},
     rarity: {type: ['string', 'null']},
@@ -337,6 +361,12 @@ export const CARD_SCAN_PASS1_JSON_SCHEMA = {
     printed_set_code: {type: ['string', 'null']},
     printed_card_number: {type: ['string', 'null']},
     printed_copyright_year: {type: ['string', 'null']},
+    raw_set_code: {type: ['string', 'null']},
+    raw_collector_number: {type: ['string', 'null']},
+    raw_set_total: {type: ['string', 'null']},
+    raw_copyright_year: {type: ['string', 'null']},
+    raw_set_symbol_description: {type: ['string', 'null']},
+    set_identifier_zone: {type: ['string', 'null']},
     setCode: {type: ['string', 'null']},
     collectorNumber: {type: ['string', 'null']},
     rarity: {type: ['string', 'null']},
@@ -383,6 +413,12 @@ export const CARD_SCAN_JSON_SCHEMA = {
     printed_set_code: {type: ['string', 'null']},
     printed_card_number: {type: ['string', 'null']},
     printed_copyright_year: {type: ['string', 'null']},
+    raw_set_code: {type: ['string', 'null']},
+    raw_collector_number: {type: ['string', 'null']},
+    raw_set_total: {type: ['string', 'null']},
+    raw_copyright_year: {type: ['string', 'null']},
+    raw_set_symbol_description: {type: ['string', 'null']},
+    set_identifier_zone: {type: ['string', 'null']},
     setCode: {type: ['string', 'null']},
     collectorNumber: {type: ['string', 'null']},
     rarity: {type: ['string', 'null']},
@@ -634,10 +670,11 @@ export function postProcessGeminiScanResult(
   catalogMatch?: CatalogVerificationResult | null,
 ): GeminiCardScanResult {
   const identifiers: ScanIdentifiersRead = {
-    setSymbolDescription: raw.identifiersRead?.setSymbolDescription ?? null,
-    setCodeLocation: raw.identifiersRead?.setCodeLocation ?? null,
+    setSymbolDescription:
+      raw.identifiersRead?.setSymbolDescription ?? raw.raw_set_symbol_description ?? null,
+    setCodeLocation: raw.identifiersRead?.setCodeLocation ?? raw.set_identifier_zone ?? null,
     rarityIndicatorDescription: raw.identifiersRead?.rarityIndicatorDescription ?? null,
-    copyrightLine: raw.identifiersRead?.copyrightLine ?? null,
+    copyrightLine: raw.identifiersRead?.copyrightLine ?? raw.raw_copyright_year ?? null,
     foilCueDescription: raw.identifiersRead?.foilCueDescription ?? null,
   };
 
@@ -653,11 +690,47 @@ export function postProcessGeminiScanResult(
         setSymbolDescription: identifiers.setSymbolDescription,
       });
 
-  const resolvedSetName = matchedRecord?.setName ?? (raw.setName ? raw.setName.trim() : null);
+  const rawCombinedCollector =
+    raw.collectorNumber?.trim() ||
+    raw.printed_card_number?.trim() ||
+    (raw.raw_collector_number?.trim() && raw.raw_set_total?.trim()
+      ? `${raw.raw_collector_number.trim()}/${raw.raw_set_total.trim()}`
+      : raw.raw_collector_number?.trim()) ||
+    null;
+
+  const localResolvedSet = !matchedRecord
+    ? resolveSetFromRawExtraction({
+        game,
+        rawSetCode: raw.raw_set_code ?? raw.printed_set_code,
+        rawCollectorNumber: raw.raw_collector_number ?? raw.printed_card_number,
+        rawSetTotal: raw.raw_set_total,
+        rawCopyrightYear: raw.raw_copyright_year ?? raw.printed_copyright_year,
+        rawSetSymbolDescription: identifiers.setSymbolDescription,
+        setCode: raw.setCode ?? raw.raw_set_code ?? raw.printed_set_code,
+        setName: raw.setName,
+        collectorNumber: rawCombinedCollector,
+        year: typeof raw.year === 'number' && Number.isFinite(raw.year) ? raw.year : null,
+      })
+    : null;
+
+  const resolvedSetName =
+    matchedRecord?.setName ??
+    (localResolvedSet?.isResolved
+      ? localResolvedSet.setName
+      : raw.setName
+        ? raw.setName.trim()
+        : null);
   const resolvedRarity = matchedRecord?.rarity ?? (raw.rarity ? raw.rarity.trim() : null);
+  const rawYearMatch = (raw.raw_copyright_year ?? raw.printed_copyright_year ?? '').match(
+    /(19\d{2}|20\d{2})/,
+  );
   const resolvedYear =
     matchedRecord?.year ??
-    (typeof raw.year === 'number' && Number.isFinite(raw.year) ? raw.year : null);
+    (typeof raw.year === 'number' && Number.isFinite(raw.year)
+      ? raw.year
+      : rawYearMatch
+        ? Number.parseInt(rawYearMatch[1], 10)
+        : null);
 
   const mergedCatalogFinishes =
     catalogFinishes && catalogFinishes.length > 0
@@ -666,16 +739,18 @@ export function postProcessGeminiScanResult(
         ? matchedRecord.allowedFinishes
         : null;
 
-  const literalSetCodeNull = raw.printed_set_code === null;
-  const literalCardNumberNull = raw.printed_card_number === null;
+  const literalSetCodeNull = raw.printed_set_code === null && !raw.raw_set_code;
+  const literalCardNumberNull =
+    raw.printed_card_number === null && !raw.raw_collector_number;
   const resolvedSetCode =
     matchedRecord?.setCode ??
-    (literalSetCodeNull ? null : raw.setCode?.trim() || raw.printed_set_code?.trim() || null);
+    (literalSetCodeNull
+      ? null
+      : localResolvedSet?.setCode ??
+        (raw.setCode?.trim() || raw.raw_set_code?.trim() || raw.printed_set_code?.trim() || null));
   const resolvedCollectorNumber =
     matchedRecord?.collectorNumber ??
-    (literalCardNumberNull
-      ? null
-      : raw.collectorNumber?.trim() || raw.printed_card_number?.trim() || null);
+    (literalCardNumberNull ? null : rawCombinedCollector);
 
   const decoded = decodeCardIdentifiers({
     game,
@@ -887,6 +962,11 @@ export async function runSideBySideVisualChoicePass2(params: {
   pass1CardNumber?: string | null;
   pass1Variant?: string | null;
   needsFinishReview?: boolean | null;
+  setIdentifierZone?: string | null;
+  rawSetCode?: string | null;
+  rawSetTotal?: string | null;
+  setSymbolDescription?: string | null;
+  year?: number | null;
   yugiohReferencesDir?: string;
   fabReferencesDir?: string;
   narutoReferencesDir?: string;
@@ -1105,11 +1185,47 @@ export async function runSideBySideVisualChoicePass2(params: {
   }
 
   const parts: Array<{mimeType: string; base64Data: string; label?: string}> = [];
-  for (const crop of params.scanCrops) {
+  const targetedCrops = selectCropsForSetIdentifierZone(
+    params.scanCrops,
+    params.setIdentifierZone,
+    params.game,
+  );
+  for (const crop of targetedCrops) {
     parts.push({
       mimeType: crop.mimeType,
       base64Data: crop.base64Data,
       label: `SCANNED_CARD (${crop.region})`,
+    });
+  }
+  const hasExistingSymbolParts = vintageSymbolParts.some(Boolean);
+  const localSymbolCandidates = !hasExistingSymbolParts
+    ? await loadPass2LocalSymbolCandidates({
+        game: params.game,
+        year: params.year,
+        setTotal: params.rawSetTotal,
+        rawSetCode: params.rawSetCode,
+        setSymbolDescription: params.setSymbolDescription,
+        limit: 5,
+      })
+    : [];
+  const localSymbolLines: string[] = [];
+  localSymbolCandidates.slice(0, 5).forEach((sym, idx) => {
+    const num = idx + 1;
+    parts.push({
+      mimeType: sym.mimeType,
+      base64Data: sym.base64Data,
+      label: `LOCAL_SYMBOL_REF_${num} (${sym.label})`,
+    });
+    localSymbolLines.push(
+      `- LOCAL_SYMBOL_REF_${num}: ${sym.label}${sym.setCode ? ` (${sym.setCode})` : ''} [${sym.filename}]`,
+    );
+  });
+  if (localSymbolCandidates.length > 0 || params.setIdentifierZone) {
+    console.info('[DeckLedger:Pass2SymbolCompare]', {
+      game: params.game,
+      setIdentifierZone: params.setIdentifierZone ?? 'default',
+      cropsSent: targetedCrops.map((c) => c.region),
+      localAssetsCompared: localSymbolCandidates.map((s) => s.filename),
     });
   }
   for (const refPart of yugiohReferenceParts) {
@@ -1436,6 +1552,14 @@ export async function runSideBySideVisualChoicePass2(params: {
         ]
       : [];
 
+  const localSymbolRefLines =
+    localSymbolLines.length > 0
+      ? [
+          'Local Reference Set Symbols Attached (compare side-by-side against cropped card symbol):',
+          ...localSymbolLines,
+        ]
+      : [];
+
   const userPrompt = [
     `Game: ${params.game ?? 'Unknown'} | Pass 1 Name: ${params.cardName}`,
     gameGuidance,
@@ -1447,6 +1571,7 @@ export async function runSideBySideVisualChoicePass2(params: {
     ...narutoRefLines,
     ...dbsRefLines,
     ...digimonRefLines,
+    ...localSymbolRefLines,
     'Numbered Official Candidates:',
     ...candidateLines,
     'Return selectedCandidateIndex (1..N, or null if none clearly match), confidence (0-1), and reason.',
@@ -1825,6 +1950,9 @@ export async function resolveCatalogAndVisualVerification(params: {
     findCandidatePrintingsByName({
       game: current.game,
       cardName: current.cardName,
+      collectorNumber: current.collectorNumber,
+      setCode: current.setCode,
+      setName: current.setName,
       supabase: params.supabase,
       limit: 5,
     }),
@@ -1841,13 +1969,16 @@ export async function resolveCatalogAndVisualVerification(params: {
     sanityReason: sanityCheck.reason,
   });
 
-  // Filter candidates by extracted collector number (e.g. "22" from "22/132") before Pass 2 / Confirm printing
+  // Filter & tier candidates via shared multi-game resolver before Pass 2 / Confirm printing
   const {resolved: collectorResolved, filteredCandidates: numberFilteredCandidates} =
     autoResolveUniqueCandidateByCollectorNumber({
+      game: current.game,
       candidates,
       collectorNumber: current.collectorNumber,
       setCode: current.setCode,
+      setName: current.setName,
       cardName: current.cardName,
+      year: current.year,
     });
   const effectiveCandidates = numberFilteredCandidates.map((c) => {
     const resolved = resolveReadableSetInfo({
@@ -1867,17 +1998,24 @@ export async function resolveCatalogAndVisualVerification(params: {
     (effectiveCandidates.length === 1 ? effectiveCandidates[0] : null);
 
   const canAutoResolveUnique =
-    Boolean(collectorResolved) ||
-    (sanityCheck.passed &&
-      (current.confidence >= 0.8 ||
-        Boolean(
-          autoResolvedCandidate &&
-            current.setCode &&
-            current.setCode.toUpperCase() === autoResolvedCandidate.setCode.toUpperCase(),
-        )));
+    sanityCheck.passed &&
+    (Boolean(collectorResolved) ||
+      current.confidence >= 0.8 ||
+      Boolean(
+        autoResolvedCandidate &&
+          current.setCode &&
+          current.setCode.toUpperCase() === autoResolvedCandidate.setCode.toUpperCase(),
+      ));
 
   if (autoResolvedCandidate && canAutoResolveUnique) {
-    const parsedNum = parseCollectorNumber(autoResolvedCandidate.collectorNumber || current.collectorNumber);
+    // Preserve full printed `number/total` (e.g. "158/214") when candidate only has numerator ("158")
+    const rawCandCol = (autoResolvedCandidate.collectorNumber ?? '').trim();
+    const rawCurCol = (current.collectorNumber ?? '').trim();
+    const preferredCollectorStr =
+      !rawCandCol.includes('/') && rawCurCol.includes('/')
+        ? rawCurCol
+        : rawCandCol || rawCurCol;
+    const parsedNum = parseCollectorNumber(preferredCollectorStr);
     const sanitizedCandRarity = sanitizeRarityValue(autoResolvedCandidate.rarity) ?? current.rarity;
     const resolvedSet = resolveReadableSetInfo({
       game: current.game,
@@ -2161,7 +2299,13 @@ export async function resolveCatalogAndVisualVerification(params: {
           pass1Confidence: current.confidence,
           pass1Rarity: current.rarity,
           pass1Finish: current.finish,
+          pass1CardNumber: current.collectorNumber,
           needsFinishReview: current.needsFinishReview,
+          setIdentifierZone: current.identifiersRead?.setCodeLocation ?? null,
+          rawSetCode: current.setCode,
+          rawSetTotal: current.cardNumberDenominator,
+          setSymbolDescription: current.identifiersRead?.setSymbolDescription ?? null,
+          year: current.year,
           correctionHints,
           invoker: params.visualChoiceInvoker,
           pass2TimeoutMs,
@@ -2288,17 +2432,41 @@ export async function resolveCatalogAndVisualVerification(params: {
     }
   }
 
-  const fallbackSet = resolveReadableSetInfo({
+  const fallbackSet = resolveSetFromRawExtraction({
     game: current.game,
+    rawSetCode: current.setCode,
+    rawCollectorNumber: current.collectorNumber,
+    rawSetTotal: current.cardNumberDenominator,
+    rawCopyrightYear: current.year ? String(current.year) : current.identifiersRead?.copyrightLine,
+    rawSetSymbolDescription: current.identifiersRead?.setSymbolDescription,
     setCode: current.setCode,
     setName: current.setName,
     collectorNumber: current.collectorNumber,
     year: current.year,
   });
+  const finalFallbackSetName = fallbackSet.isResolved ? fallbackSet.setName : current.setName;
+  const diag = buildConfirmPrintingDiagnostic({
+    setName: finalFallbackSetName,
+    setCode: fallbackSet.setCode ?? current.setCode,
+    collectorNumber: current.collectorNumber,
+    candidateCount: effectiveCandidates.length,
+    verificationMethod: 'needs_review',
+    needsFinishReview: current.needsFinishReview,
+    finish: current.finish,
+    existingDiagnosticReason:
+      current.imageQuality === 'glare'
+        ? 'symbol_glare'
+        : current.imageQuality === 'blur' || !current.collectorNumber
+          ? 'code_unreadable'
+          : current.diagnosticReason,
+    confidence: current.confidence,
+  });
   current = {
     ...current,
     setCode: fallbackSet.setCode ?? current.setCode,
-    setName: fallbackSet.isResolved ? fallbackSet.setName : current.setName,
+    setName: finalFallbackSetName,
+    confidence: diag.safeConfidence,
+    diagnosticReason: diag.diagnosticReason || current.diagnosticReason,
     catalogVerified: false,
     verificationMethod: 'needs_review',
     suggestedMatches: effectiveCandidates,

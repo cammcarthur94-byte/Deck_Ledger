@@ -98,15 +98,25 @@ export function shouldAttachMtgSymbolInPass2(params: {
   return false;
 }
 
+const MTG_SYMBOL_DATA_CACHE = new Map<
+  string,
+  {mimeType: 'image/svg+xml' | 'image/png'; base64Data: string; svgText: string} | null
+>();
+
 /**
  * Server-only helper to read a local MTG set symbol SVG from disk (and optionally rasterize
- * to PNG if a runtime rasterizer is available). Logs a clear warning on failure.
+ * to PNG if a runtime rasterizer is available). Caches loaded symbols in memory and logs
+ * a clear warning on failure.
  */
 export async function loadMtgSymbolData(
   filename: string,
 ): Promise<{mimeType: 'image/svg+xml' | 'image/png'; base64Data: string; svgText: string} | null> {
   if (!filename || typeof process === 'undefined' || !process.versions?.node) {
     return null;
+  }
+  const safeKey = filename.trim();
+  if (MTG_SYMBOL_DATA_CACHE.has(safeKey)) {
+    return MTG_SYMBOL_DATA_CACHE.get(safeKey) ?? null;
   }
   let resolvedPath = filename;
   try {
@@ -122,13 +132,18 @@ export async function loadMtgSymbolData(
       safeName,
     );
     const svgBuf = await fsMod.readFile(resolvedPath);
-    if (!svgBuf || svgBuf.byteLength === 0) return null;
+    if (!svgBuf || svgBuf.byteLength === 0) {
+      MTG_SYMBOL_DATA_CACHE.set(safeKey, null);
+      return null;
+    }
     const svgText = svgBuf.toString('utf8');
-    return {
-      mimeType: 'image/svg+xml',
+    const result = {
+      mimeType: 'image/svg+xml' as const,
       base64Data: svgBuf.toString('base64'),
       svgText,
     };
+    MTG_SYMBOL_DATA_CACHE.set(safeKey, result);
+    return result;
   } catch (err) {
     const code = (err as NodeJS.ErrnoException | null)?.code ?? 'UNKNOWN';
     console.warn('[DeckLedger:MtgSymbol] Failed to read symbol from disk; continuing without symbol', {

@@ -2,6 +2,10 @@ import {createClient, type SupabaseClient} from '@supabase/supabase-js';
 import type {CandidatePrinting} from '@/src/lib/scanning/classification';
 import {getAllowedFinishes, type NormalizedFinish} from '@/src/lib/scanning/foil-detection';
 import {normalizeLanguage} from '@/src/lib/scanning/language';
+import {
+  isDigitalSetForGame,
+  resolvePrintingCandidates,
+} from '@/src/lib/scanning/resolvePrintingCandidates';
 
 export const CATALOG_METADATA_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 export const CATALOG_PRICE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
@@ -1312,6 +1316,24 @@ async function lookupLiveFreeCatalog(
   return null;
 }
 
+const CATALOG_VERIFY_LRU_TTL_MS = 1000 * 60 * 10;
+const CATALOG_VERIFY_LRU_MAX = 500;
+const CATALOG_VERIFY_LRU = new Map<
+  string,
+  {expiresAt: number; result: CatalogVerificationResult}
+>();
+
+function buildCatalogVerifyCacheKey(query: CatalogLookupQuery): string {
+  return [
+    (query.game ?? '').trim().toLowerCase(),
+    (query.setCode ?? '').trim().toUpperCase(),
+    (query.collectorNumber ?? '').trim().toUpperCase(),
+    (query.cardName ?? '').trim().toLowerCase(),
+    (query.rarity ?? '').trim().toLowerCase(),
+    (query.language ?? '').trim().toUpperCase(),
+  ].join('|');
+}
+
 export async function verifyCardAgainstCatalog(
   query: CatalogLookupQuery,
   options?: {
@@ -1330,6 +1352,31 @@ export async function verifyCardAgainstCatalog(
       priceStale: false,
     };
   }
+
+  const cacheKey = !options?.customLookup ? buildCatalogVerifyCacheKey(query) : '';
+  if (cacheKey) {
+    const lruHit = CATALOG_VERIFY_LRU.get(cacheKey);
+    if (lruHit && lruHit.expiresAt > nowMs) {
+      // Refresh LRU recency
+      CATALOG_VERIFY_LRU.delete(cacheKey);
+      CATALOG_VERIFY_LRU.set(cacheKey, lruHit);
+      return lruHit.result;
+    }
+  }
+
+  const cacheAndReturn = (res: CatalogVerificationResult): CatalogVerificationResult => {
+    if (cacheKey) {
+      if (CATALOG_VERIFY_LRU.size >= CATALOG_VERIFY_LRU_MAX) {
+        const oldestKey = CATALOG_VERIFY_LRU.keys().next().value;
+        if (oldestKey !== undefined) CATALOG_VERIFY_LRU.delete(oldestKey);
+      }
+      CATALOG_VERIFY_LRU.set(cacheKey, {
+        expiresAt: nowMs + CATALOG_VERIFY_LRU_TTL_MS,
+        result: res,
+      });
+    }
+    return res;
+  };
 
   let record: CatalogCardRecord | null = null;
   let source: CatalogVerificationResult['source'] = 'none';
@@ -1372,23 +1419,23 @@ export async function verifyCardAgainstCatalog(
   }
 
   if (!record) {
-    return {
+    return cacheAndReturn({
       matched: false,
       source: 'none',
       record: null,
       mismatchReason: 'not_found',
       priceStale,
-    };
+    });
   }
 
   if (source !== 'live_catalog' && !isSetNameCompatible(query.setName, record.setName)) {
-    return {
+    return cacheAndReturn({
       matched: false,
       source,
       record,
       mismatchReason: 'set_mismatch',
       priceStale,
-    };
+    });
   }
 
   if (!cardNamesFuzzyMatch(query.cardName, record.cardName)) {
@@ -1402,27 +1449,59 @@ export async function verifyCardAgainstCatalog(
   }
 
   if (!isRarityCompatible(query.rarity, record.rarity)) {
-    return {
+    return cacheAndReturn({
       matched: false,
       source,
       record,
       mismatchReason: 'rarity_mismatch',
       priceStale,
-    };
+    });
   }
 
-  return {
+  return cacheAndReturn({
     matched: true,
     source,
     record,
     mismatchReason: null,
     priceStale,
-  };
+  });
+}
+
+export function isDigitalPokemonPocketSet(setCode: string | null | undefined): boolean {
+  return isDigitalSetForGame('Pokémon', setCode);
+}
+
+export function filterAndRankCandidatePrintings(
+  candidates: CandidatePrinting[],
+  params: {
+    game?: string | null;
+    collectorNumber?: string | null;
+    setCode?: string | null;
+    setName?: string | null;
+    year?: number | null;
+    includeDigitalSets?: boolean;
+    limit?: number;
+  },
+): CandidatePrinting[] {
+  return resolvePrintingCandidates({
+    game: params.game ?? 'Pokémon',
+    candidates,
+    collectorNumber: params.collectorNumber,
+    setCode: params.setCode,
+    setName: params.setName,
+    year: params.year,
+    includeDigitalSets: params.includeDigitalSets,
+    limit: params.limit ?? 6,
+  }).candidates;
 }
 
 export async function findCandidatePrintingsByName(params: {
   game?: string | null;
   cardName?: string | null;
+  collectorNumber?: string | null;
+  setCode?: string | null;
+  setName?: string | null;
+  includeDigitalSets?: boolean;
   supabase?: SupabaseClient | null;
   limit?: number;
 }): Promise<CandidatePrinting[]> {
@@ -1446,7 +1525,7 @@ export async function findCandidatePrintingsByName(params: {
         .from('card_catalog_cache')
         .select('game, set_code, set_name, collector_number, card_name, rarity, finish, market_price_usd, source')
         .ilike('card_name', `%${targetName}%`)
-        .limit(limit * 2);
+        .limit(50);
       if (params.game?.trim()) {
         query = query.eq('game', params.game.trim());
       }
@@ -1476,7 +1555,6 @@ export async function findCandidatePrintingsByName(params: {
                 : null,
             source: row.source ?? 'card_catalog_cache',
           });
-          if (candidates.length >= limit) break;
         }
       }
     } catch {
@@ -1485,7 +1563,6 @@ export async function findCandidatePrintingsByName(params: {
   }
 
   for (const entry of LOCAL_REFERENCE_CATALOG) {
-    if (candidates.length >= limit) break;
     if (targetGame && normalizeGameToken(entry.game) !== targetGame) continue;
     if (!cardNamesFuzzyMatch(targetName, entry.cardName)) continue;
     pushUnique({
@@ -1505,8 +1582,8 @@ export async function findCandidatePrintingsByName(params: {
     });
   }
 
-  // Live free-catalog candidate search (TCGdex / Scryfall) when still under limit
-  if (candidates.length < limit && typeof fetch === 'function') {
+  // Live free-catalog candidate search (TCGdex / Scryfall) — filter/rank before slicing!
+  if (typeof fetch === 'function') {
     try {
       if (targetGame.includes('pokemon')) {
         const controller = new AbortController();
@@ -1519,12 +1596,14 @@ export async function findCandidatePrintingsByName(params: {
           if (res.ok) {
             const list = (await res.json()) as Array<Record<string, unknown>>;
             if (Array.isArray(list)) {
-              for (const item of list.slice(0, limit * 2)) {
-                if (candidates.length >= limit) break;
+              for (const item of list) {
                 const idStr = typeof item.id === 'string' ? item.id : '';
                 const nameStr = typeof item.name === 'string' ? item.name : targetName;
                 const localId = typeof item.localId === 'string' ? item.localId : '';
                 const setPart = idStr.includes('-') ? idStr.split('-')[0].toUpperCase() : '';
+                if (!params.includeDigitalSets && isDigitalPokemonPocketSet(setPart)) {
+                  continue;
+                }
                 const imgBase = typeof item.image === 'string' ? item.image : null;
                 pushUnique({
                   catalogId: idStr || null,
@@ -1554,37 +1633,40 @@ export async function findCandidatePrintingsByName(params: {
             {signal: controller.signal, headers: {Accept: 'application/json'}},
           );
           if (res.ok) {
-          const json = (await res.json()) as {data?: Array<Record<string, unknown>>};
-          for (const item of (json.data ?? []).slice(0, limit)) {
-            if (candidates.length >= limit) break;
-            const imageUris = (item.image_uris as Record<string, unknown> | undefined) ?? {};
-            const prices = (item.prices as Record<string, unknown> | undefined) ?? {};
-            const usd = typeof prices.usd === 'string' ? Number(prices.usd) : null;
-            const releasedAt =
-              typeof item.released_at === 'string' ? item.released_at : null;
-            const yearMatch = releasedAt?.match(/^(\d{4})/);
-            pushUnique({
-              catalogId: typeof item.id === 'string' ? item.id : null,
-              cardName: typeof item.name === 'string' ? item.name : targetName,
-              setCode: typeof item.set === 'string' ? item.set.toUpperCase() : '',
-              setName: typeof item.set_name === 'string' ? item.set_name : '',
-              collectorNumber:
-                typeof item.collector_number === 'string' ? item.collector_number : '',
-              rarity: typeof item.rarity === 'string' ? item.rarity : null,
-              finish: 'normal',
-              language: typeof item.lang === 'string' ? normalizeLanguage(item.lang) : 'EN',
-              year: yearMatch ? Number(yearMatch[1]) : null,
-              imageUrl:
-                typeof imageUris.small === 'string'
-                  ? imageUris.small
-                  : typeof imageUris.normal === 'string'
-                    ? imageUris.normal
-                    : null,
-              marketPrice: usd && Number.isFinite(usd) ? usd : null,
-              source: 'scryfall',
-            });
+            const json = (await res.json()) as {data?: Array<Record<string, unknown>>};
+            for (const item of json.data ?? []) {
+              const setStr = typeof item.set === 'string' ? item.set.toUpperCase() : '';
+              if (!params.includeDigitalSets && isDigitalSetForGame('Magic: The Gathering', setStr)) {
+                continue;
+              }
+              const imageUris = (item.image_uris as Record<string, unknown> | undefined) ?? {};
+              const prices = (item.prices as Record<string, unknown> | undefined) ?? {};
+              const usd = typeof prices.usd === 'string' ? Number(prices.usd) : null;
+              const releasedAt =
+                typeof item.released_at === 'string' ? item.released_at : null;
+              const yearMatch = releasedAt?.match(/^(\d{4})/);
+              pushUnique({
+                catalogId: typeof item.id === 'string' ? item.id : null,
+                cardName: typeof item.name === 'string' ? item.name : targetName,
+                setCode: typeof item.set === 'string' ? item.set.toUpperCase() : '',
+                setName: typeof item.set_name === 'string' ? item.set_name : '',
+                collectorNumber:
+                  typeof item.collector_number === 'string' ? item.collector_number : '',
+                rarity: typeof item.rarity === 'string' ? item.rarity : null,
+                finish: 'normal',
+                language: typeof item.lang === 'string' ? normalizeLanguage(item.lang) : 'EN',
+                year: yearMatch ? Number(yearMatch[1]) : null,
+                imageUrl:
+                  typeof imageUris.small === 'string'
+                    ? imageUris.small
+                    : typeof imageUris.normal === 'string'
+                      ? imageUris.normal
+                      : null,
+                marketPrice: usd && Number.isFinite(usd) ? usd : null,
+                source: 'scryfall',
+              });
+            }
           }
-        }
         } finally {
           clearTimeout(timer);
         }
@@ -1594,7 +1676,14 @@ export async function findCandidatePrintingsByName(params: {
     }
   }
 
-  return candidates.slice(0, limit);
+  return filterAndRankCandidatePrintings(candidates, {
+    game: params.game,
+    collectorNumber: params.collectorNumber,
+    setCode: params.setCode,
+    setName: params.setName,
+    includeDigitalSets: params.includeDigitalSets,
+    limit,
+  });
 }
 
 export function evaluateCatalogCrossCheck(params: {

@@ -4,10 +4,19 @@ import {findDigimonSetByCode, isDigimonGame} from '@/src/lib/scanning/digimonRef
 import {findFabSetByCode, isFabGame} from '@/src/lib/scanning/fabReferences';
 import {FINISH_LABELS, type NormalizedFinish} from '@/src/lib/scanning/foil-detection';
 import {findLorcanaSet} from '@/src/lib/scanning/lorcanaReferences';
-import {findMtgSetSymbol} from '@/src/lib/scanning/mtgSetSymbols';
+import {
+  findMtgSetSymbol,
+  loadMtgSymbolData,
+  MTG_SET_SYMBOLS,
+} from '@/src/lib/scanning/mtgSetSymbols';
 import {findNarutoSetByCode, isNarutoGame} from '@/src/lib/scanning/narutoReferences';
 import {findOnePieceSetByCode, isOnePieceGame} from '@/src/lib/scanning/onepieceReferences';
-import {findPokemonSetSymbol} from '@/src/lib/scanning/pokemonSetSymbols';
+import {
+  findPokemonSetSymbol,
+  loadPokemonSymbolBase64,
+  POKEMON_SET_SYMBOLS,
+} from '@/src/lib/scanning/pokemonSetSymbols';
+import {resolvePrintingCandidates} from '@/src/lib/scanning/resolvePrintingCandidates';
 import {findYugiohSetByCode, isYugiohGame} from '@/src/lib/scanning/yugiohReferences';
 
 /**
@@ -123,35 +132,63 @@ export const POKEMON_RAW_SET_CODE_NAMES: Record<string, string> = {
   SWSH11: 'Lost Origin',
   SWSH12: 'Silver Tempest',
   'SWSH12.5': 'Crown Zenith',
+  CRZ: 'Crown Zenith',
+  SIT: 'Silver Tempest',
+  LOR: 'Lost Origin',
+  ASR: 'Astral Radiance',
+  BRS: 'Brilliant Stars',
+  FST: 'Fusion Strike',
+  EVS: 'Evolving Skies',
+  CRE: 'Chilling Reign',
+  BST: 'Battle Styles',
+  VIV: 'Vivid Voltage',
+  DAA: 'Darkness Ablaze',
+  RCL: 'Rebel Clash',
+  SSH: 'Sword & Shield',
   CEL25: 'Celebrations',
   PGO: 'Pokémon GO',
   SV01: 'Scarlet & Violet',
   SV1: 'Scarlet & Violet',
+  SVI: 'Scarlet & Violet',
   SV02: 'Paldea Evolved',
   SV2: 'Paldea Evolved',
+  PAL: 'Paldea Evolved',
   SV03: 'Obsidian Flames',
   SV3: 'Obsidian Flames',
+  OBF: 'Obsidian Flames',
   'SV03.5': '151',
   'SV3.5': '151',
+  MEW: '151',
+  MEWEN: '151',
   SV04: 'Paradox Rift',
   SV4: 'Paradox Rift',
+  PAR: 'Paradox Rift',
   'SV04.5': 'Paldean Fates',
   'SV4.5': 'Paldean Fates',
+  PAF: 'Paldean Fates',
   SV05: 'Temporal Forces',
   SV5: 'Temporal Forces',
+  TEF: 'Temporal Forces',
   SV06: 'Twilight Masquerade',
   SV6: 'Twilight Masquerade',
+  TWM: 'Twilight Masquerade',
   'SV06.5': 'Shrouded Fable',
   'SV6.5': 'Shrouded Fable',
+  SFA: 'Shrouded Fable',
   SV07: 'Stellar Crown',
   SV7: 'Stellar Crown',
+  SCR: 'Stellar Crown',
   SV08: 'Surging Sparks',
   SV8: 'Surging Sparks',
+  SSP: 'Surging Sparks',
   'SV08.5': 'Prismatic Evolutions',
   'SV8.5': 'Prismatic Evolutions',
+  PRE: 'Prismatic Evolutions',
   SV09: 'Journey Together',
   SV9: 'Journey Together',
+  JTG: 'Journey Together',
   SV10: 'Destined Rivals',
+  DRI: 'Destined Rivals',
 };
 
 /**
@@ -184,68 +221,51 @@ export interface CollectorCandidateLike {
 }
 
 /**
- * Filters candidate printings by extracted collector number (ignoring leading zeros and `/total`).
- * Falls back to the full candidate list if no candidates match.
+ * Filters candidate printings via the shared multi-game `resolvePrintingCandidates` pipeline.
  */
 export function filterCandidatesByCollectorNumber<T extends CollectorCandidateLike>(
   candidates: T[],
   collectorNumber: string | null | undefined,
   setCode?: string | null,
+  game?: string | null,
 ): T[] {
-  if (candidates.length <= 1) return candidates;
-  const target = extractCollectorNumerator(collectorNumber);
-  if (!target) return candidates;
-
-  const byNum = candidates.filter((c) => {
-    const candNum = extractCollectorNumerator(c.collectorNumber);
-    return candNum !== '' && candNum === target;
-  });
-
-  if (byNum.length === 0) return candidates;
-  if (byNum.length === 1) return byNum;
-
-  const normalizedSet = (setCode ?? '').trim().toUpperCase();
-  if (normalizedSet) {
-    const byNumAndSet = byNum.filter(
-      (c) => (c.setCode ?? '').trim().toUpperCase() === normalizedSet,
-    );
-    if (byNumAndSet.length > 0) return byNumAndSet;
-  }
-
-  return byNum;
+  return resolvePrintingCandidates({
+    game: game ?? 'Pokémon',
+    candidates,
+    collectorNumber,
+    setCode,
+    limit: Math.max(5, candidates.length),
+  }).candidates;
 }
 
 /**
- * Attempts to auto-resolve a unique candidate by collector number before showing "Confirm printing".
- * Returns `{ resolved, filteredCandidates }`.
+ * Attempts to auto-resolve a unique candidate via the shared `resolvePrintingCandidates`
+ * pipeline before showing "Confirm printing".
  */
 export function autoResolveUniqueCandidateByCollectorNumber<T extends CollectorCandidateLike>(params: {
+  game?: string | null;
   candidates: T[];
   collectorNumber: string | null | undefined;
   setCode?: string | null;
+  setName?: string | null;
   cardName?: string | null;
-}): {resolved: T | null; filteredCandidates: T[]} {
-  const filtered = filterCandidatesByCollectorNumber(
-    params.candidates,
-    params.collectorNumber,
-    params.setCode,
-  );
-  if (filtered.length !== 1) {
-    return {resolved: null, filteredCandidates: filtered};
-  }
-  const only = filtered[0];
-  const targetName = (params.cardName ?? '').trim().toLowerCase();
-  const candName = (only.cardName ?? '').trim().toLowerCase();
-  if (targetName && candName) {
-    const sameOrPrefix =
-      candName === targetName ||
-      candName.includes(targetName) ||
-      targetName.includes(candName);
-    if (!sameOrPrefix) {
-      return {resolved: null, filteredCandidates: filtered};
-    }
-  }
-  return {resolved: only, filteredCandidates: filtered};
+  year?: number | null;
+}): {resolved: T | null; filteredCandidates: T[]; recommendedIndex: number | null} {
+  const res = resolvePrintingCandidates({
+    game: params.game ?? 'Pokémon',
+    candidates: params.candidates,
+    cardName: params.cardName,
+    setCode: params.setCode,
+    setName: params.setName,
+    collectorNumber: params.collectorNumber,
+    year: params.year,
+    limit: 5,
+  });
+  return {
+    resolved: res.autoConfirmed,
+    filteredCandidates: res.candidates,
+    recommendedIndex: res.recommendedIndex,
+  };
 }
 
 export interface ReadableSetInfo {
@@ -287,24 +307,52 @@ export function resolveReadableSetInfo(params: {
 
   // 1. Pokémon
   if (gameLower.includes('pok')) {
-    const mappedName = rawCode ? POKEMON_RAW_SET_CODE_NAMES[rawCode] : undefined;
+    const cleanedCode = rawCode ? rawCode.replace(/^([A-Z0-9]{2,5})EN$/, '$1') : null;
+    const denom = colNum.includes('/') ? colNum.split('/')[1]?.trim().replace(/^0+(?=\d)/, '') ?? '' : '';
+    const POKEMON_DENOM_TO_SET: Record<string, {name: string; code: string}> = {
+      '91': {name: 'Paldean Fates', code: 'PAF'},
+      '165': {name: '151', code: 'MEW'},
+      '168': {name: 'Celestial Storm', code: 'CES'},
+      '214': {name: 'Unbroken Bonds', code: 'UNB'},
+      '181': {name: 'Team Up', code: 'TEU'},
+      '185': {name: 'Vivid Voltage', code: 'VIV'},
+      '132': {name: 'Gym Heroes', code: 'GYM1'},
+      '82': {name: 'Team Rocket', code: 'BASE5'},
+      '102': {name: 'Base Set', code: 'BASE1'},
+      '64': {name: 'Jungle', code: 'BASE2'},
+      '62': {name: 'Fossil', code: 'BASE3'},
+    };
+    const denomInfo = denom ? POKEMON_DENOM_TO_SET[denom] : undefined;
+    // WOTC Black Star Promos #1-#53 (no `/total`, e.g. Surfing Pikachu #28)
+    const numOnly = !colNum.includes('/') ? Number.parseInt(colNum.replace(/^#/, ''), 10) : NaN;
+    const isWotcPromo =
+      !rawCode &&
+      isBlankOrUnknownSet(rawName) &&
+      Number.isInteger(numOnly) &&
+      numOnly >= 1 &&
+      numOnly <= 53;
+    const mappedName = cleanedCode
+      ? POKEMON_RAW_SET_CODE_NAMES[cleanedCode] ?? (rawCode ? POKEMON_RAW_SET_CODE_NAMES[rawCode] : undefined)
+      : isBlankOrUnknownSet(rawName)
+        ? denomInfo?.name ?? (isWotcPromo ? 'Wizards Black Star Promos' : undefined)
+        : undefined;
     const lookupQuery =
       mappedName ||
-      (!isBlankOrUnknownSet(rawName) && !looksLikeRawSetCode(rawName, rawCode)
+      (!isBlankOrUnknownSet(rawName) && !looksLikeRawSetCode(rawName, cleanedCode ?? rawCode)
         ? rawName
-        : POKEMON_RAW_SET_CODE_NAMES[rawName.toUpperCase()] || rawName || rawCode || '');
+        : POKEMON_RAW_SET_CODE_NAMES[rawName.toUpperCase()] || rawName || cleanedCode || rawCode || '');
     const sym = lookupQuery ? findPokemonSetSymbol(lookupQuery, params.year) : null;
     const finalName =
       mappedName ||
       sym?.setName ||
       (!isBlankOrUnknownSet(rawName)
         ? POKEMON_RAW_SET_CODE_NAMES[rawName.toUpperCase()] ?? rawName
-        : rawCode || 'Unknown Set');
+        : cleanedCode || rawCode || 'Unknown Set');
     return {
       setName: finalName,
-      setCode: rawCode,
+      setCode: cleanedCode || denomInfo?.code || null,
       iconUrl: sym?.symbolUrl ?? null,
-      isResolved: !isBlankOrUnknownSet(finalName) && !looksLikeRawSetCode(finalName, rawCode),
+      isResolved: !isBlankOrUnknownSet(finalName) && !looksLikeRawSetCode(finalName, cleanedCode ?? rawCode),
     };
   }
 
@@ -443,6 +491,24 @@ export function resolveReadableSetInfo(params: {
     };
   }
 
+  // 10. Riftbound
+  if (gameLower.includes('riftbound')) {
+    const denom = colNum.includes('/') ? colNum.split('/')[1]?.trim() ?? '' : '';
+    const isOrigins = rawCode === 'RAD' || rawCode === 'OGN' || denom === '167';
+    const finalName =
+      !isBlankOrUnknownSet(rawName) && !looksLikeRawSetCode(rawName, rawCode)
+        ? rawName
+        : isOrigins
+          ? 'Riftbound: Origins'
+          : rawCode || 'Unknown Set';
+    return {
+      setName: finalName,
+      setCode: rawCode || (isOrigins ? 'OGN' : null),
+      iconUrl: null,
+      isResolved: !isBlankOrUnknownSet(finalName) && !looksLikeRawSetCode(finalName, rawCode),
+    };
+  }
+
   return {
     setName: !isBlankOrUnknownSet(rawName) ? rawName : rawCode || 'Unknown Set',
     setCode: rawCode,
@@ -501,14 +567,11 @@ export function formatConfirmPrintingOption(params: {
 
   const line2Parts = [yearStr, rarityStr, finishStr, priceStr].filter(Boolean);
 
-  // Highlight what differs across candidates so the user can tell them apart at a glance
+  // Highlight what differs across candidates (omit duplicate `#...` since Line 1 already shows Set Name #CollectorNumber)
   let diffHint: string | undefined;
   if (allCandidates.length > 1) {
     const distinctSets = new Set(
       allCandidates.map((c) => (c.setName || c.setCode || '').trim().toLowerCase()).filter(Boolean),
-    );
-    const distinctNums = new Set(
-      allCandidates.map((c) => extractCollectorNumerator(c.collectorNumber)).filter(Boolean),
     );
     const distinctYears = new Set(
       allCandidates.map((c) => (c.year ? String(c.year) : '')).filter(Boolean),
@@ -517,9 +580,7 @@ export function formatConfirmPrintingOption(params: {
       allCandidates.map((c) => formatCleanFinish(c.finish).toLowerCase()).filter(Boolean),
     );
 
-    if (distinctNums.size > 1 && colNum) {
-      diffHint = `#${colNum}`;
-    } else if (distinctSets.size > 1 && resolved.setCode) {
+    if (distinctSets.size > 1 && resolved.setCode) {
       diffHint = resolved.setCode;
     } else if (distinctYears.size > 1 && yearStr) {
       diffHint = yearStr;
@@ -528,16 +589,18 @@ export function formatConfirmPrintingOption(params: {
     }
   }
 
-  // Subtle "Recommended" badge on the top candidate when it closely matches OCR collector # or finish
+  // Only attach "Recommended" when candidate genuinely matches extracted collectorNumber (and setTotal if present)
   const ocrNum = extractCollectorNumerator(ocrCollectorNumber);
   const candNum = extractCollectorNumerator(candidate.collectorNumber);
-  const numMatches = Boolean(ocrNum && candNum && ocrNum === candNum);
-  const finishMatches = Boolean(
-    ocrFinish &&
-      candidate.finish &&
-      ocrFinish.trim().toLowerCase() === candidate.finish.trim().toLowerCase(),
-  );
-  const badge = index === 0 && (numMatches || finishMatches) ? 'Recommended' : undefined;
+  const ocrTotalRaw = (ocrCollectorNumber ?? '').includes('/')
+    ? (ocrCollectorNumber ?? '').split('/')[1]?.trim().replace(/^0+(?=\d)/, '') ?? ''
+    : '';
+  const candTotalRaw = (candidate.collectorNumber ?? '').includes('/')
+    ? (candidate.collectorNumber ?? '').split('/')[1]?.trim().replace(/^0+(?=\d)/, '') ?? ''
+    : '';
+  const totalCompatible = !ocrTotalRaw || !candTotalRaw || ocrTotalRaw === candTotalRaw;
+  const numMatches = Boolean(ocrNum && candNum && ocrNum === candNum && totalCompatible);
+  const badge = numMatches ? 'Recommended' : undefined;
 
   return {
     value: String(index),
@@ -546,5 +609,256 @@ export function formatConfirmPrintingOption(params: {
     iconUrl: resolved.iconUrl ?? undefined,
     diffHint,
     badge,
+  };
+}
+
+/**
+ * Generates OCR-normalized variants for a raw set code (`O↔0`, `I↔1↔l`, `S↔5`, `B↔8`)
+ * so local lookups succeed even when Pass 1 misreads lookalike characters.
+ */
+export function buildOcrCodeVariants(rawCode: string | null | undefined): string[] {
+  const cleaned = (rawCode ?? '').trim().toUpperCase();
+  if (!cleaned) return [];
+  const variants = new Set<string>([cleaned]);
+  const swaps: Array<[RegExp, string]> = [
+    [/0/g, 'O'],
+    [/O/g, '0'],
+    [/1/g, 'I'],
+    [/I/g, '1'],
+    [/5/g, 'S'],
+    [/S/g, '5'],
+    [/8/g, 'B'],
+    [/B/g, '8'],
+  ];
+  for (const [pattern, replacement] of swaps) {
+    variants.add(cleaned.replace(pattern, replacement));
+  }
+  return Array.from(variants);
+}
+
+/**
+ * Deterministic local set resolution using all raw Pass 1 extraction fields
+ * (`raw_set_code`, `raw_collector_number`, `raw_set_total`, `raw_copyright_year`,
+ * `raw_set_symbol_description`) + OCR normalization before falling back to "Unknown Set".
+ */
+export function resolveSetFromRawExtraction(params: {
+  game?: string | null;
+  rawSetCode?: string | null;
+  rawCollectorNumber?: string | null;
+  rawSetTotal?: string | null;
+  rawCopyrightYear?: string | null;
+  rawSetSymbolDescription?: string | null;
+  setCode?: string | null;
+  setName?: string | null;
+  collectorNumber?: string | null;
+  year?: number | null;
+}): ReadableSetInfo {
+  const yearMatch = (params.rawCopyrightYear ?? '').match(/(19\d{2}|20\d{2})/);
+  const parsedYear =
+    params.year ?? (yearMatch ? Number.parseInt(yearMatch[1], 10) : null);
+  const combinedCollector =
+    params.collectorNumber ||
+    (params.rawCollectorNumber && params.rawSetTotal && !params.rawCollectorNumber.includes('/')
+      ? `${params.rawCollectorNumber}/${params.rawSetTotal}`
+      : params.rawCollectorNumber) ||
+    null;
+
+  const codeCandidates = [
+    ...buildOcrCodeVariants(params.setCode),
+    ...buildOcrCodeVariants(params.rawSetCode),
+  ];
+
+  for (const codeCandidate of codeCandidates) {
+    const attempt = resolveReadableSetInfo({
+      game: params.game,
+      setCode: codeCandidate,
+      setName: params.setName,
+      collectorNumber: combinedCollector,
+      year: parsedYear,
+    });
+    if (attempt.isResolved) {
+      return attempt;
+    }
+  }
+
+  // Try symbol description as a fallback query for Pokémon / MTG / Lorcana
+  if (params.rawSetSymbolDescription) {
+    const symAttempt = resolveReadableSetInfo({
+      game: params.game,
+      setCode: params.setCode || params.rawSetCode,
+      setName: params.rawSetSymbolDescription,
+      collectorNumber: combinedCollector,
+      year: parsedYear,
+    });
+    if (symAttempt.isResolved) {
+      return symAttempt;
+    }
+  }
+
+  return resolveReadableSetInfo({
+    game: params.game,
+    setCode: params.setCode || params.rawSetCode,
+    setName: params.setName,
+    collectorNumber: combinedCollector,
+    year: parsedYear,
+  });
+}
+
+export interface Pass2LocalSymbolCandidate {
+  filename: string;
+  label: string;
+  setCode: string | null;
+  mimeType: string;
+  base64Data: string;
+}
+
+/**
+ * Selects and loads up to `limit` (capped at 5) closest local symbol images from
+ * `public/assets/` filtered by game, copyright year, and/or set total denominator.
+ * Logs a clear warning if any file fails to load and continues gracefully.
+ */
+export async function loadPass2LocalSymbolCandidates(params: {
+  game: string | null | undefined;
+  year?: number | null;
+  setTotal?: string | null;
+  rawSetCode?: string | null;
+  setSymbolDescription?: string | null;
+  limit?: number;
+}): Promise<Pass2LocalSymbolCandidate[]> {
+  const cap = Math.max(1, Math.min(5, params.limit ?? 5));
+  const g = (params.game ?? '').trim().toLowerCase();
+  const desc = (params.setSymbolDescription ?? '').trim().toLowerCase();
+  const codeUpper = (params.rawSetCode ?? '').trim().toUpperCase();
+  const results: Pass2LocalSymbolCandidate[] = [];
+
+  if (g.includes('pok')) {
+    const scored = POKEMON_SET_SYMBOLS.map((entry, idx) => {
+      let score = 0;
+      const nameLower = entry.setName.toLowerCase();
+      if (desc && (nameLower.includes(desc) || desc.includes(nameLower))) score += 5;
+      if (codeUpper && nameLower.includes(codeUpper.toLowerCase())) score += 3;
+      if (params.year && entry.setName.toLowerCase().includes(String(params.year))) score += 2;
+      // Vintage vs modern heuristic when year is known
+      if (params.year && params.year <= 2003 && entry.index >= 165) score += 3;
+      if (params.year && params.year >= 2020 && entry.index <= 45) score += 3;
+      return {entry, score, idx};
+    });
+    scored.sort((a, b) => b.score - a.score || a.idx - b.idx);
+    const top = scored.slice(0, cap);
+    const loaded = await Promise.all(top.map((t) => loadPokemonSymbolBase64(t.entry.filename)));
+    top.forEach((t, i) => {
+      const data = loaded[i];
+      if (!data) return;
+      results.push({
+        filename: t.entry.filename,
+        label: t.entry.setName,
+        setCode: null,
+        mimeType: data.mimeType,
+        base64Data: data.base64Data,
+      });
+    });
+    return results.slice(0, cap);
+  }
+
+  if (g.includes('magic') || g === 'mtg') {
+    const scored = MTG_SET_SYMBOLS.map((entry, idx) => {
+      let score = 0;
+      if (codeUpper && entry.code.toUpperCase() === codeUpper) score += 6;
+      if (desc && entry.name.toLowerCase().includes(desc)) score += 4;
+      if (params.year && entry.releasedAt?.startsWith(String(params.year))) score += 4;
+      return {entry, score, idx};
+    });
+    scored.sort((a, b) => b.score - a.score || a.idx - b.idx);
+    const top = scored.slice(0, cap);
+    const loaded = await Promise.all(top.map((t) => loadMtgSymbolData(t.entry.filename)));
+    top.forEach((t, i) => {
+      const data = loaded[i];
+      if (!data || data.mimeType !== 'image/png') return;
+      results.push({
+        filename: t.entry.filename,
+        label: t.entry.name,
+        setCode: t.entry.code,
+        mimeType: data.mimeType,
+        base64Data: data.base64Data,
+      });
+    });
+    return results.slice(0, cap);
+  }
+
+  return results;
+}
+
+export interface ConfirmPrintingDiagnosticResult {
+  needsReview: boolean;
+  diagnosticReason: string | null;
+  safeConfidence: number;
+  status: 'manual_review' | 'confirmed';
+}
+
+/**
+ * Aligns Confirm printing / missing set_name rows with `needs_review` + `diagnostic_reason`
+ * so a row with `set_name: null` or `"Unknown Set"` never silently saves as
+ * `confidence: 1.00`, `needs_review: false`, `status: "confirmed"`.
+ */
+export function buildConfirmPrintingDiagnostic(params: {
+  setName?: string | null;
+  setCode?: string | null;
+  collectorNumber?: string | null;
+  candidateCount?: number;
+  verificationMethod?: string | null;
+  needsFinishReview?: boolean | null;
+  finish?: string | null;
+  existingDiagnosticReason?: string | null;
+  confidence?: number | null;
+}): ConfirmPrintingDiagnosticResult {
+  const rawConf = typeof params.confidence === 'number' && Number.isFinite(params.confidence)
+    ? params.confidence
+    : 0.75;
+  const setMissing = isBlankOrUnknownSet(params.setName);
+  const candCount = params.candidateCount ?? 0;
+  const existing = (params.existingDiagnosticReason ?? '').trim() || null;
+
+  if (setMissing) {
+    const col = (params.collectorNumber ?? '').trim();
+    const reason =
+      existing ||
+      (params.setCode?.trim()
+        ? 'raw_code_unmapped'
+        : candCount > 1
+          ? 'multiple_sets_same_number_total'
+          : col && !col.includes('/')
+            ? 'missing_set_total'
+            : 'missing_set_name');
+    return {
+      needsReview: true,
+      diagnosticReason: reason,
+      safeConfidence: Math.min(rawConf, 0.79),
+      status: 'manual_review',
+    };
+  }
+
+  if (candCount > 1 || (params.verificationMethod === 'needs_review' && candCount > 0)) {
+    return {
+      needsReview: true,
+      diagnosticReason: existing || 'multiple_sets_same_number_total',
+      safeConfidence: Math.min(rawConf, 0.84),
+      status: 'manual_review',
+    };
+  }
+
+  if (params.needsFinishReview || params.finish === 'unknown') {
+    return {
+      needsReview: true,
+      diagnosticReason: existing || 'needs_finish_review',
+      safeConfidence: rawConf,
+      status: 'manual_review',
+    };
+  }
+
+  return {
+    needsReview: false,
+    diagnosticReason: existing,
+    safeConfidence: rawConf,
+    status: 'confirmed',
   };
 }

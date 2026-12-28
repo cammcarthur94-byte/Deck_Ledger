@@ -201,6 +201,54 @@ export function getRegionKeysForMode(
   return includeMidRight ? [...base, 'midRight'] : base;
 }
 
+/**
+ * Selects the most relevant card crop(s) for Pass 2 visual symbol comparison based on
+ * the `set_identifier_zone` reported by Pass 1 (or the game's default symbol zones).
+ * Always includes `full` (when present) plus the targeted symbol zone crop(s).
+ */
+export function selectCropsForSetIdentifierZone<
+  T extends {region: string},
+>(
+  crops: T[],
+  setIdentifierZone: string | null | undefined,
+  game: string | null | undefined,
+): T[] {
+  if (crops.length <= 1) return crops;
+  const zone = (setIdentifierZone ?? '').trim().toLowerCase();
+  const g = (game ?? '').trim().toLowerCase();
+
+  const preferredRegions = new Set<string>(['full']);
+  if (zone.includes('bottom_left') || zone.includes('bottom-left') || zone === 'bl') {
+    preferredRegions.add('bottomLeft');
+    preferredRegions.add('bottomStrip');
+  } else if (zone.includes('bottom_right') || zone.includes('bottom-right') || zone === 'br') {
+    preferredRegions.add('bottomRight');
+    preferredRegions.add('bottomStrip');
+  } else if (zone.includes('under_art') || zone.includes('beside_art') || zone.includes('mid')) {
+    preferredRegions.add('midRight');
+  } else if (zone.includes('top_left') || zone.includes('top-left') || zone === 'tl') {
+    preferredRegions.add('topLeft');
+  } else if (zone.includes('top_right') || zone.includes('top-right') || zone === 'tr') {
+    preferredRegions.add('topRight');
+  } else if (zone.includes('bottom_center') || zone.includes('bottom-center') || zone === 'bottom') {
+    preferredRegions.add('bottomStrip');
+  } else if (g.includes('magic') || g === 'mtg' || g.includes('yugioh') || g.includes('yu-gi-oh')) {
+    preferredRegions.add('midRight');
+    preferredRegions.add('bottomLeft');
+  } else if (g.includes('pok')) {
+    preferredRegions.add('bottomLeft');
+    preferredRegions.add('bottomRight');
+    preferredRegions.add('midRight');
+  } else {
+    preferredRegions.add('bottomLeft');
+    preferredRegions.add('bottomRight');
+    preferredRegions.add('bottomStrip');
+  }
+
+  const selected = crops.filter((c) => preferredRegions.has(c.region));
+  return selected.length > 0 ? selected : crops;
+}
+
 export function computeRegionRects(
   sourceWidth: number,
   sourceHeight: number,

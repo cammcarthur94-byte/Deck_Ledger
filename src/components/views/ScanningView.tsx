@@ -110,6 +110,7 @@ import {sanitizeRarityValue} from '@/src/lib/scanning/decode-card-identifiers';
 import {getCardSetIcon} from '@/src/lib/scanning/setIcons';
 import {
   autoResolveUniqueCandidateByCollectorNumber,
+  buildConfirmPrintingDiagnostic,
   formatConfirmPrintingOption,
   resolveReadableSetInfo,
 } from '@/src/lib/scanning/printingDisplay';
@@ -431,7 +432,7 @@ function scanItemToQueueItem(item: ScanItem): ScanQueueItem {
     scanItemId: item.id,
     sessionId: item.session_id,
     fileName: `${item.title}.jpg`,
-    selected: item.status !== 'committed',
+    selected: false,
     cropsSent: ['full'],
     cropPreviews: imageUrl
       ? [
@@ -468,68 +469,101 @@ function scanItemToQueueItem(item: ScanItem): ScanQueueItem {
     sorterBinName: typeof raw.sorter_bin_name === 'string' ? raw.sorter_bin_name : undefined,
     rowPhase,
     rowError: item.status === 'failed' ? item.diagnostic_reason || 'Scan failed' : null,
-    result: {
-      game: item.category,
-      cardName: item.title,
-      setName: item.set_name || null,
-      setCode: typeof raw.setCode === 'string' ? raw.setCode : null,
-      collectorNumber: item.card_number || null,
-      cardNumberNumerator:
-        typeof raw.card_number_numerator === 'string'
-          ? raw.card_number_numerator
-          : item.card_number?.split('/')[0] || null,
-      cardNumberDenominator:
-        typeof raw.card_number_denominator === 'string'
-          ? raw.card_number_denominator
-          : item.card_number?.includes('/')
-            ? item.card_number.split('/')[1] || null
-            : null,
-      catalogVerified: Boolean(raw.catalog_verified),
-      verificationMethod:
-        raw.verification_method === 'exact_match' ||
-        raw.verification_method === 'visual_choice' ||
-        raw.verification_method === 'needs_review'
-          ? raw.verification_method
-          : undefined,
-      officialImageUrl:
-        typeof raw.official_image_url === 'string' ? raw.official_image_url : null,
-      rarity: sanitizeRarityValue(typeof raw.rarity === 'string' ? raw.rarity : null),
-      year: typeof raw.year === 'number' ? raw.year : null,
-      language: normalizeLanguage(typeof raw.language === 'string' ? raw.language : 'EN'),
-      languageConfidence:
-        typeof raw.languageConfidence === 'number' ? raw.languageConfidence : undefined,
-      finish: finishRaw,
-      allowedFinishes: allowedRaw,
-      autoLocked: false,
-      needsFinishReview: item.status === 'manual_review' || finishRaw === 'unknown',
-      conditionEstimate: item.condition || 'NM',
-      marketPrice: item.estimated_price > 0 ? item.estimated_price : null,
-      isEnRefPrice: Boolean(
-        (raw.marketQuote as {is_en_ref?: boolean} | undefined)?.is_en_ref,
-      ),
-      confidence: confUnit,
-      imageQuality: 'good',
-      identifiersRead: {
-        setSymbolDescription: null,
-        setCodeLocation: null,
-        rarityIndicatorDescription: null,
-        copyrightLine: null,
-        foilCueDescription: null,
-      },
-      candidatePrintings: Array.isArray(raw.suggested_matches)
+    result: (() => {
+      const rawSetCode =
+        typeof raw.setCode === 'string'
+          ? raw.setCode.trim().toUpperCase().replace(/^([A-Z0-9]{2,5})EN$/, '$1')
+          : null;
+      const rawCands = Array.isArray(raw.suggested_matches)
         ? (raw.suggested_matches as CandidatePrinting[])
         : Array.isArray(raw.candidatePrintings)
           ? (raw.candidatePrintings as CandidatePrinting[])
-          : undefined,
-      diagnosticReason:
-        typeof item.diagnostic_reason === 'string' && item.diagnostic_reason
-          ? item.diagnostic_reason
-          : typeof raw.diagnosticReason === 'string'
-            ? raw.diagnosticReason
-            : typeof raw.sorter_reason === 'string'
-              ? raw.sorter_reason
-              : 'Saved in scan session.',
-    },
+          : undefined;
+      const autoReeval =
+        rawCands && rawCands.length > 0
+          ? autoResolveUniqueCandidateByCollectorNumber({
+              game: item.category,
+              candidates: rawCands,
+              collectorNumber: item.card_number || null,
+              setCode: rawSetCode,
+              setName: item.set_name || null,
+              cardName: item.title,
+              year: typeof raw.year === 'number' ? raw.year : null,
+            })
+          : null;
+      const reevalSet = resolveReadableSetInfo({
+        game: item.category,
+        setCode: autoReeval?.resolved?.setCode ?? rawSetCode,
+        setName: autoReeval?.resolved?.setName ?? (item.set_name || null),
+        collectorNumber: autoReeval?.resolved?.collectorNumber ?? (item.card_number || null),
+        year: autoReeval?.resolved?.year ?? (typeof raw.year === 'number' ? raw.year : null),
+      });
+      return {
+        game: item.category,
+        cardName: autoReeval?.resolved?.cardName || item.title,
+        setName: reevalSet.isResolved ? reevalSet.setName : item.set_name || null,
+        setCode: reevalSet.setCode ?? rawSetCode,
+        collectorNumber: autoReeval?.resolved?.collectorNumber || item.card_number || null,
+        cardNumberNumerator:
+          typeof raw.card_number_numerator === 'string'
+            ? raw.card_number_numerator
+            : item.card_number?.split('/')[0] || null,
+        cardNumberDenominator:
+          typeof raw.card_number_denominator === 'string'
+            ? raw.card_number_denominator
+            : item.card_number?.includes('/')
+              ? item.card_number.split('/')[1] || null
+              : null,
+        catalogVerified: Boolean(raw.catalog_verified) || Boolean(autoReeval?.resolved),
+        verificationMethod: autoReeval?.resolved
+          ? ('exact_match' as const)
+          : raw.verification_method === 'exact_match' ||
+              raw.verification_method === 'visual_choice' ||
+              raw.verification_method === 'needs_review'
+            ? raw.verification_method
+            : undefined,
+        officialImageUrl:
+          typeof raw.official_image_url === 'string' ? raw.official_image_url : null,
+        rarity:
+          autoReeval?.resolved?.rarity ??
+          sanitizeRarityValue(typeof raw.rarity === 'string' ? raw.rarity : null),
+        year: autoReeval?.resolved?.year ?? (typeof raw.year === 'number' ? raw.year : null),
+        language: normalizeLanguage(typeof raw.language === 'string' ? raw.language : 'EN'),
+        languageConfidence:
+          typeof raw.languageConfidence === 'number' ? raw.languageConfidence : undefined,
+        finish: finishRaw,
+        allowedFinishes: allowedRaw,
+        autoLocked: false,
+        needsFinishReview: item.status === 'manual_review' || finishRaw === 'unknown',
+        conditionEstimate: item.condition || 'NM',
+        marketPrice:
+          item.estimated_price > 0
+            ? item.estimated_price
+            : autoReeval?.resolved?.marketPrice ?? null,
+        isEnRefPrice: Boolean(
+          (raw.marketQuote as {is_en_ref?: boolean} | undefined)?.is_en_ref,
+        ),
+        confidence: confUnit,
+        imageQuality: 'good' as const,
+        identifiersRead: {
+          setSymbolDescription: null,
+          setCodeLocation: null,
+          rarityIndicatorDescription: null,
+          copyrightLine: null,
+          foilCueDescription: null,
+        },
+        candidatePrintings: autoReeval?.resolved ? [] : autoReeval?.filteredCandidates ?? rawCands,
+        diagnosticReason: autoReeval?.resolved
+          ? ''
+          : typeof item.diagnostic_reason === 'string' && item.diagnostic_reason
+            ? item.diagnostic_reason
+            : typeof raw.diagnosticReason === 'string'
+              ? raw.diagnosticReason
+              : typeof raw.sorter_reason === 'string'
+                ? raw.sorter_reason
+                : 'Saved in scan session.',
+      };
+    })(),
   };
 }
 
@@ -570,7 +604,7 @@ interface ScanningViewProps {
   onBuyScanPack?: () => Promise<void>;
 }
 
-const CLIENT_SCAN_CONCURRENCY = 3;
+const CLIENT_SCAN_CONCURRENCY = 4;
 const SCAN_UPLOAD_TIMEOUT_MS = 35_000;
 
 export function ScanningView({
@@ -601,6 +635,7 @@ export function ScanningView({
   const runtimeMode = getRuntimeMode();
   const [hotkeysEnabled] = useHotkeysEnabled();
   const [shortcutSheetOpen, setShortcutSheetOpen] = useState(false);
+  const [batchSetupOpen, setBatchSetupOpen] = useState(false);
 
   // Session Hub vs Active Session state
   const [activeSessionId, setActiveSessionId] = useState<string | null>(initialSessionId);
@@ -633,7 +668,7 @@ export function ScanningView({
     workspace.storageLocations[0]?.id ?? '',
   );
   const [quickFilter, setQuickFilter] = useState<
-    'all' | 'needs_review' | 'needs_finish' | 'missing_price' | 'ready'
+    'all' | 'needs_review' | 'confirm_printing' | 'needs_finish' | 'missing_price' | 'ready'
   >(() => (initialNeedsReviewFilter ? 'needs_review' : 'all'));
   const [lightboxTarget, setLightboxTarget] = useState<LightboxImageTarget | null>(null);
   const [dragOver, setDragOver] = useState(false);
@@ -726,14 +761,19 @@ export function ScanningView({
     [workspace.organization.id, pushToast],
   );
 
+  const lastHydratedSessionIdRef = useRef<string | null>(null);
+
   // Hydrate queue from persisted scanItems whenever activeSession changes
   useEffect(() => {
     if (!activeSession) {
+      lastHydratedSessionIdRef.current = null;
       setQueue([]);
       return;
     }
+    const isNewSessionOpen = lastHydratedSessionIdRef.current !== activeSession.id;
+    lastHydratedSessionIdRef.current = activeSession.id;
     setEditingSessionName(activeSession.name);
-    if (activeMethod === 'mobile') {
+    if (isNewSessionOpen && activeMethod === 'mobile') {
       void openPairingModal(activeSession.id);
     }
     const sessionItems = workspace.scanItems
@@ -745,7 +785,7 @@ export function ScanningView({
       )
       .map(scanItemToQueueItem);
     setQueue((prev) => {
-      if (prev.length === 0) {
+      if (isNewSessionOpen || prev.length === 0) {
         return sessionItems;
       }
       const byId = new Map(prev.map((q) => [q.scanItemId ?? q.id, q]));
@@ -759,7 +799,9 @@ export function ScanningView({
       }
       return changed ? Array.from(byId.values()) : prev;
     });
-    setCardReviewIndex(0);
+    if (isNewSessionOpen) {
+      setCardReviewIndex(0);
+    }
   }, [activeSession?.id, workspace.scanItems]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const openSession = useCallback(
@@ -767,6 +809,10 @@ export function ScanningView({
       if (method) {
         setSessionMethodById((prev) => ({...prev, [sessionId]: method}));
       }
+      setQuickFilter('all');
+      setEditingCell(null);
+      setActiveRowId(null);
+      setExpandedIds({});
       setActiveSessionId(sessionId);
       setShowSorterPanel(false);
       onSessionIdChange?.(sessionId);
@@ -786,6 +832,27 @@ export function ScanningView({
         return;
       }
       const now = new Date().toISOString();
+      const resolvedPersistSet = resolveReadableSetInfo({
+        game: row.result.game,
+        setCode: row.result.setCode,
+        setName: row.result.setName,
+        collectorNumber: row.result.collectorNumber,
+        year: row.result.year,
+      });
+      const persistSetName = resolvedPersistSet.isResolved
+        ? resolvedPersistSet.setName
+        : row.result.setName ?? '';
+      const persistDiag = buildConfirmPrintingDiagnostic({
+        setName: persistSetName,
+        setCode: resolvedPersistSet.setCode ?? row.result.setCode,
+        collectorNumber: row.result.collectorNumber,
+        candidateCount: row.result.candidatePrintings?.length ?? 0,
+        verificationMethod: row.result.verificationMethod,
+        needsFinishReview: row.result.needsFinishReview,
+        finish: row.result.finish,
+        existingDiagnosticReason: row.result.diagnosticReason,
+        confidence: row.result.confidence,
+      });
       const scanItem: ScanItem = {
         id: row.scanItemId ?? row.id,
         org_id: workspace.organization.id,
@@ -794,15 +861,13 @@ export function ScanningView({
         assigned_bin_id: null,
         category: row.result.game,
         title: row.result.cardName,
-        set_name: row.result.setName ?? '',
-        card_number: row.result.collectorNumber ?? '',
+        set_name: persistSetName,
+        card_number: row.result.collectorNumber ?? row.result.printedCardNumber ?? '',
         condition: row.result.conditionEstimate || 'NM',
-        confidence: row.result.confidence,
+        confidence: persistDiag.safeConfidence,
         estimated_price: row.result.marketPrice ?? 0,
-        status:
-          row.result.needsFinishReview || row.result.finish === 'unknown'
-            ? 'manual_review'
-            : 'confirmed',
+        status: persistDiag.status,
+        diagnostic_reason: persistDiag.diagnosticReason,
         raw_ai_payload: {
           finish: row.result.finish,
           allowedFinishes: row.result.allowedFinishes,
@@ -1238,7 +1303,7 @@ export function ScanningView({
       scanItemId: id,
       sessionId: activeSession?.id,
       fileName: file.name,
-      selected: true,
+      selected: false,
       cropsSent: data.cropsSent,
       cropPreviews,
       result: data.result,
@@ -1258,7 +1323,7 @@ export function ScanningView({
       scanItemId: id,
       sessionId: activeSession?.id,
       fileName: file.name,
-      selected: true,
+      selected: false,
       cropsSent: ['full'],
       cropPreviews: [
         {
@@ -1312,6 +1377,27 @@ export function ScanningView({
   const persistSingleScannedRow = async (row: ScanQueueItem) => {
     if (!activeSession || !onSaveScanItems) return;
     const now = new Date().toISOString();
+    const resolvedPersistSet = resolveReadableSetInfo({
+      game: row.result.game,
+      setCode: row.result.setCode,
+      setName: row.result.setName,
+      collectorNumber: row.result.collectorNumber,
+      year: row.result.year,
+    });
+    const persistSetName = resolvedPersistSet.isResolved
+      ? resolvedPersistSet.setName
+      : row.result.setName ?? '';
+    const persistDiag = buildConfirmPrintingDiagnostic({
+      setName: persistSetName,
+      setCode: resolvedPersistSet.setCode ?? row.result.setCode,
+      collectorNumber: row.result.collectorNumber,
+      candidateCount: row.result.candidatePrintings?.length ?? 0,
+      verificationMethod: row.result.verificationMethod,
+      needsFinishReview: row.result.needsFinishReview,
+      finish: row.result.finish,
+      existingDiagnosticReason: row.result.diagnosticReason,
+      confidence: row.result.confidence,
+    });
     const scanItem: ScanItem = {
       id: row.scanItemId ?? row.id,
       org_id: workspace.organization.id,
@@ -1321,15 +1407,13 @@ export function ScanningView({
       assigned_bin_id: null,
       category: row.result.game,
       title: row.result.cardName,
-      set_name: row.result.setName ?? '',
-      card_number: row.result.collectorNumber ?? '',
+      set_name: persistSetName,
+      card_number: row.result.collectorNumber ?? row.result.printedCardNumber ?? '',
       condition: row.result.conditionEstimate || 'NM',
-      confidence: row.result.confidence,
+      confidence: persistDiag.safeConfidence,
       estimated_price: row.result.marketPrice ?? 0,
-      status:
-        row.result.needsFinishReview || row.result.finish === 'unknown'
-          ? 'manual_review'
-          : 'confirmed',
+      status: persistDiag.status,
+      diagnostic_reason: persistDiag.diagnosticReason,
       raw_ai_payload: {
         finish: row.result.finish,
         allowedFinishes: row.result.allowedFinishes,
@@ -1771,13 +1855,13 @@ export function ScanningView({
         if (!currentCard) {
           return;
         }
-        if (e.key === 'ArrowLeft') {
+        if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
           e.preventDefault();
           setCardReviewIndex((i) => Math.max(0, i - 1));
-        } else if (e.key === 'ArrowRight') {
+        } else if (e.key === 'ArrowRight' || e.key === 'ArrowDown' || e.key === 'Enter') {
           e.preventDefault();
           setCardReviewIndex((i) => Math.min(queue.length - 1, i + 1));
-        } else if (e.key.toLowerCase() === 'c' || e.key === 'Enter') {
+        } else if (e.key.toLowerCase() === 'c') {
           e.preventDefault();
           handleConfirmRowAndAdvance(currentCard.id);
         }
@@ -2296,6 +2380,16 @@ export function ScanningView({
     if (quickFilter === 'needs_review') {
       return queue.filter(isRowNeedsReview);
     }
+    if (quickFilter === 'confirm_printing') {
+      return queue.filter(
+        (r) =>
+          r.result.verificationMethod !== 'exact_match' &&
+          (r.result.candidatePrintings?.length ?? 0) > 0 &&
+          ((r.result.candidatePrintings?.length ?? 0) > 1 ||
+            !r.result.setCode ||
+            !r.result.setName),
+      );
+    }
     if (quickFilter === 'needs_finish') {
       return queue.filter((r) => r.result.needsFinishReview || r.result.finish === 'unknown');
     }
@@ -2383,53 +2477,45 @@ export function ScanningView({
 
   const queueColumns: DataTableColumn<ScanQueueItem>[] = [
     {
-      id: 'details',
-      header: 'Details',
+      id: 'image',
+      header: 'Image',
       sortable: false,
-      hideable: false,
       render: (row) => {
         const expanded = Boolean(expandedIds[row.id]);
         return (
-          <div className="flex items-center justify-center">
+          <div className="flex items-center gap-1">
             <button
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
                 setExpandedIds((prev) => ({...prev, [row.id]: !prev[row.id]}));
               }}
-              className="p-1 text-slate-400 hover:text-slate-800"
+              className="p-0.5 text-slate-400 hover:text-slate-800 shrink-0"
               aria-label={`Show scan details for ${row.result.cardName}`}
               title="Show scan details"
             >
               {expanded ? (
-                <ChevronDown className="h-4 w-4" />
+                <ChevronDown className="h-3.5 w-3.5" />
               ) : (
-                <ChevronRight className="h-4 w-4" />
+                <ChevronRight className="h-3.5 w-3.5" />
               )}
             </button>
+            <CardThumbnailCell
+              src={
+                (
+                  row.cropPreviews.find((c) => c.region === 'full') ??
+                  row.cropPreviews.find((c) => c.region !== 'composite') ??
+                  row.cropPreviews[0]
+                )?.dataUrl ?? null
+              }
+              title={row.result.cardName}
+              subtitle={`${row.result.setName ?? 'Unknown Set'} · #${row.result.collectorNumber || '—'}`}
+              density={tableDensity}
+              onOpenLightbox={setLightboxTarget}
+            />
           </div>
         );
       },
-    },
-    {
-      id: 'image',
-      header: 'Image',
-      sortable: false,
-      render: (row) => (
-        <CardThumbnailCell
-          src={
-            (
-              row.cropPreviews.find((c) => c.region === 'full') ??
-              row.cropPreviews.find((c) => c.region !== 'composite') ??
-              row.cropPreviews[0]
-            )?.dataUrl ?? null
-          }
-          title={row.result.cardName}
-          subtitle={`${row.result.setName ?? 'Unknown Set'} · #${row.result.collectorNumber || '—'}`}
-          density={tableDensity}
-          onOpenLightbox={setLightboxTarget}
-        />
-      ),
     },
     {
       id: 'name',
@@ -2561,6 +2647,7 @@ export function ScanningView({
           className={`min-w-[145px] p-0.5 ${cellFocusRing(row.id, 'game')}`}
         >
           <PortalSelect
+            borderless
             value={row.result.game}
             options={gameSelectOptions}
             ariaLabel={`Game for ${row.result.cardName}`}
@@ -2587,10 +2674,13 @@ export function ScanningView({
         const candidates = row.result.candidatePrintings ?? [];
         if (candidates.length > 0) {
           const {filteredCandidates} = autoResolveUniqueCandidateByCollectorNumber({
+            game: row.result.game,
             candidates,
             collectorNumber: row.result.collectorNumber,
             setCode: row.result.setCode,
+            setName: row.result.setName,
             cardName: row.result.cardName,
+            year: row.result.year,
           });
           const headerSet = resolveReadableSetInfo({
             game: row.result.game,
@@ -2636,6 +2726,7 @@ export function ScanningView({
                 </span>
               </div>
               <PortalSelect
+                borderless
                 value=""
                 options={candidateOptions}
                 menuMinWidth={300}
@@ -2896,9 +2987,6 @@ export function ScanningView({
                 })()}
               </div>
             )}
-            <div className="mt-0.5 text-[11px] font-medium text-slate-500 tabular-nums">
-              {row.result.setCode || '—'}
-            </div>
           </div>
         );
       },
@@ -2962,6 +3050,7 @@ export function ScanningView({
             className={`min-w-[120px] p-0.5 ${cellFocusRing(row.id, 'rarity')}`}
           >
             <PortalSelect
+              borderless
               value={row.result.rarity ?? ''}
               options={raritySelectOptions}
               ariaLabel={`Rarity for ${row.result.cardName}`}
@@ -3738,9 +3827,9 @@ export function ScanningView({
           </div>
         </div>
 
-        {/* Compact Action Strip */}
+        {/* Compact Single-Row Action Bar */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3">
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
             <input
               ref={fileInputRef}
               type="file"
@@ -3752,7 +3841,7 @@ export function ScanningView({
             <button
               type="button"
               onClick={() => void openPairingModal(activeSession.id)}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap"
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap"
             >
               <QrCode className="h-3.5 w-3.5" />
               <span>Pair Phone / QR Code</span>
@@ -3762,76 +3851,24 @@ export function ScanningView({
                 type="button"
                 disabled={busy}
                 onClick={() => fileInputRef.current?.click()}
-                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
               >
                 <Upload className="h-3.5 w-3.5" />
-                <span>{busy ? 'Scanning...' : '+ Upload Photos'}</span>
+                <span>{busy ? 'Scanning…' : 'Upload Photos'}</span>
               </button>
             )}
-
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-medium text-slate-500 whitespace-nowrap">
-                Inventory Location:
-              </span>
-              <PortalSelect
-                value={defaultDestinationId}
-                options={locationSelectOptions}
-                ariaLabel="Session default inventory location"
-                placeholder={locationSelectOptions.length > 0 ? 'Select Location' : 'No locations yet'}
-                onChange={setDefaultDestinationId}
-                className="min-w-[170px]"
-              />
-            </div>
-
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-xs font-medium text-slate-500 whitespace-nowrap">
-                Batch Hints:
-              </span>
-              <PortalSelect
-                value={hintGame}
-                options={[{value: '', label: 'Game: Auto-detect'}, ...gameSelectOptions]}
-                ariaLabel="Optional batch game hint"
-                onChange={setHintGame}
-                className="min-w-[140px]"
-              />
-              <input
-                type="text"
-                value={hintSet}
-                onChange={(e) => setHintSet(e.target.value)}
-                placeholder="Set: Auto-detect"
-                aria-label="Optional batch set hint"
-                className="h-[34px] w-[140px] rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-800 placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none"
-              />
-              <PortalSelect
-                value={hintLanguage}
-                options={[{value: '', label: 'Lang: Auto-detect'}, ...CARD_LANGUAGE_OPTIONS]}
-                ariaLabel="Optional batch language hint"
-                onChange={setHintLanguage}
-                className="min-w-[130px]"
-              />
-            </div>
-
-            {statusMessage && (
+            {(busy || statusMessage) && (
               <span
                 role="status"
                 aria-live="polite"
-                className="text-xs font-medium text-emerald-700"
+                className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50/70 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 tabular-nums"
               >
-                {statusMessage}
+                {statusMessage || `Scanning ${queue.filter((q) => !isRowPhasePending(q.rowPhase)).length}/${queue.length}`}
               </span>
             )}
           </div>
 
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setShortcutSheetOpen(true)}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
-            >
-              <Keyboard className="h-3.5 w-3.5 text-slate-500" />
-              <span>? Shortcuts</span>
-            </button>
-
+          <div className="relative flex flex-wrap items-center gap-2">
             <div
               role="tablist"
               aria-label="Review layout"
@@ -3847,100 +3884,157 @@ export function ScanningView({
                 role="tab"
                 aria-selected={viewMode === 'table'}
                 onClick={() => setViewMode('table')}
-                className={`relative z-10 inline-flex min-h-[34px] items-center justify-center gap-1.5 px-3 py-1 text-xs font-semibold whitespace-nowrap ${
+                className={`relative z-10 inline-flex min-h-[32px] items-center justify-center gap-1.5 px-3 py-1 text-xs font-semibold whitespace-nowrap ${
                   viewMode === 'table' ? 'text-slate-900' : 'text-slate-600'
                 }`}
               >
                 <Table2 className="h-3.5 w-3.5" />
-                <span>Table View</span>
+                <span>Table</span>
               </button>
               <button
                 type="button"
                 role="tab"
                 aria-selected={viewMode === 'card'}
                 onClick={() => setViewMode('card')}
-                className={`relative z-10 inline-flex min-h-[34px] items-center justify-center gap-1.5 px-3 py-1 text-xs font-semibold whitespace-nowrap ${
+                className={`relative z-10 inline-flex min-h-[32px] items-center justify-center gap-1.5 px-3 py-1 text-xs font-semibold whitespace-nowrap ${
                   viewMode === 'card' ? 'text-slate-900' : 'text-slate-600'
                 }`}
               >
                 <LayoutGrid className="h-3.5 w-3.5" />
-                <span>Card View</span>
+                <span>Single Card</span>
               </button>
             </div>
+
+            <button
+              type="button"
+              onClick={() => setBatchSetupOpen((v) => !v)}
+              aria-expanded={batchSetupOpen}
+              className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold whitespace-nowrap motion-safe:transition-colors ${
+                batchSetupOpen || defaultDestinationId || hintGame || hintSet || hintLanguage
+                  ? 'border-emerald-300 bg-emerald-50/70 text-emerald-800'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <span>Batch Setup</span>
+              <ChevronDown
+                className={`h-3.5 w-3.5 text-slate-400 motion-safe:transition-transform ${
+                  batchSetupOpen ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShortcutSheetOpen(true)}
+              title="Keyboard shortcuts & inline editing tips"
+              aria-label="Keyboard shortcuts"
+              className="inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+            >
+              ?
+            </button>
+
+            {batchSetupOpen && (
+              <div className="absolute right-0 top-full z-40 mt-2 w-[320px] sm:w-[360px] rounded-2xl border border-slate-200 bg-white p-4 shadow-xl space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-slate-900">Batch Setup</span>
+                  <button
+                    type="button"
+                    onClick={() => setBatchSetupOpen(false)}
+                    className="text-xs font-semibold text-slate-400 hover:text-slate-700"
+                  >
+                    Done
+                  </button>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                    Inventory Location
+                  </label>
+                  <PortalSelect
+                    value={defaultDestinationId}
+                    options={locationSelectOptions}
+                    ariaLabel="Session default inventory location"
+                    placeholder={locationSelectOptions.length > 0 ? 'Select Location' : 'No locations yet'}
+                    onChange={setDefaultDestinationId}
+                    className="w-full"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="block text-[11px] font-semibold text-slate-500">
+                    Batch Hints (optional)
+                  </label>
+                  <PortalSelect
+                    value={hintGame}
+                    options={[{value: '', label: 'Game: Auto-detect'}, ...gameSelectOptions]}
+                    ariaLabel="Optional batch game hint"
+                    onChange={setHintGame}
+                    className="w-full"
+                  />
+                  <input
+                    type="text"
+                    value={hintSet}
+                    onChange={(e) => setHintSet(e.target.value)}
+                    placeholder="Set: Auto-detect"
+                    aria-label="Optional batch set hint"
+                    className="h-[34px] w-full rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-800 placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none"
+                  />
+                  <PortalSelect
+                    value={hintLanguage}
+                    options={[{value: '', label: 'Lang: Auto-detect'}, ...CARD_LANGUAGE_OPTIONS]}
+                    ariaLabel="Optional batch language hint"
+                    onChange={setHintLanguage}
+                    className="w-full"
+                  />
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </div>
 
-      {/* Slimmer 4 KPI Summary Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+      {/* Slim Single-Line Summary Strip */}
+      <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-slate-200/80 bg-white px-4 py-2.5 text-xs shadow-[0_1px_6px_-2px_rgba(15,23,42,0.04)]">
         <button
           type="button"
           onClick={() => setQuickFilter('all')}
-          className={`text-left rounded-2xl border bg-white px-4 py-3.5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] hover:shadow-md motion-safe:hover:-translate-y-0.5 motion-safe:transition-all ${
-            quickFilter === 'all' ? 'border-emerald-300 ring-1 ring-emerald-200' : 'border-slate-200/80'
+          className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 font-semibold tabular-nums motion-safe:transition-colors ${
+            quickFilter === 'all'
+              ? 'bg-slate-900 text-white'
+              : 'text-slate-700 hover:bg-slate-100'
           }`}
         >
-          <div className="flex items-center gap-2">
-            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-700">
-              <ScanLine className="h-3.5 w-3.5" />
-            </span>
-            <span className="text-xs font-semibold text-slate-600">In Queue</span>
-          </div>
-          <div className="mt-2 text-xl font-bold tabular-nums text-slate-900">
-            {scanKpis.inQueue}
-          </div>
+          <span>{scanKpis.inQueue}</span>
+          <span className="font-normal opacity-80">In Queue</span>
         </button>
-
+        <span className="text-slate-300">·</span>
         <button
           type="button"
           onClick={() => setQuickFilter('needs_review')}
-          className={`text-left rounded-2xl border bg-white px-4 py-3.5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] hover:shadow-md motion-safe:hover:-translate-y-0.5 motion-safe:transition-all ${
-            quickFilter === 'needs_review' ? 'border-amber-300 ring-1 ring-amber-200' : 'border-slate-200/80'
+          className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 font-semibold tabular-nums motion-safe:transition-colors ${
+            quickFilter === 'needs_review'
+              ? 'bg-amber-600 text-white'
+              : 'text-amber-800 bg-amber-50 hover:bg-amber-100'
           }`}
         >
-          <div className="flex items-center gap-2">
-            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-amber-50 text-amber-700">
-              <AlertTriangle className="h-3.5 w-3.5" />
-            </span>
-            <span className="text-xs font-semibold text-slate-600">Needs Review</span>
-          </div>
-          <div className="mt-2 text-xl font-bold tabular-nums text-slate-900">
-            {scanKpis.needsReview}
-          </div>
+          <span>{scanKpis.needsReview}</span>
+          <span>Needs Review</span>
         </button>
-
-        <button
-          type="button"
-          onClick={() => setQuickFilter('all')}
-          className="text-left rounded-2xl border border-slate-200/80 bg-white px-4 py-3.5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] hover:border-emerald-300 hover:shadow-md motion-safe:hover:-translate-y-0.5 motion-safe:transition-all"
-        >
-          <div className="flex items-center gap-2">
-            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700">
-              <TrendingUp className="h-3.5 w-3.5" />
-            </span>
-            <span className="text-xs font-semibold text-slate-600">Est. Batch Market Value</span>
-          </div>
-          <div className="mt-2 text-xl font-bold tabular-nums text-emerald-700">
-            {formatMoney(scanKpis.estMarketValue, currency)}
-          </div>
-        </button>
-
+        <span className="text-slate-300">·</span>
+        <span className="inline-flex items-center gap-1 px-2 py-1 font-semibold tabular-nums text-emerald-700">
+          <span>{formatMoney(scanKpis.estMarketValue, currency)}</span>
+          <span className="font-normal text-slate-500">Est. Value</span>
+        </span>
+        <span className="text-slate-300">·</span>
         <button
           type="button"
           onClick={() => setQuickFilter('ready')}
-          className={`text-left rounded-2xl border bg-white px-4 py-3.5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] hover:shadow-md motion-safe:hover:-translate-y-0.5 motion-safe:transition-all ${
-            quickFilter === 'ready' ? 'border-indigo-300 ring-1 ring-indigo-200' : 'border-slate-200/80'
+          className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 font-semibold tabular-nums motion-safe:transition-colors ${
+            quickFilter === 'ready'
+              ? 'bg-indigo-600 text-white'
+              : 'text-indigo-700 bg-indigo-50 hover:bg-indigo-100'
           }`}
         >
-          <div className="flex items-center gap-2">
-            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-700">
-              <CheckCircle2 className="h-3.5 w-3.5" />
-            </span>
-            <span className="text-xs font-semibold text-slate-600">Ready to Confirm</span>
-          </div>
-          <div className="mt-2 text-xl font-bold tabular-nums text-slate-900">
-            {scanKpis.readyCount}
-          </div>
+          <span>{scanKpis.readyCount}</span>
+          <span>Ready to Confirm</span>
         </button>
       </div>
 
@@ -4010,10 +4104,9 @@ export function ScanningView({
       ) : (
         <DataTable
           title={`Session Queue (${queue.length})`}
-          subtitle="Click any cell or use Arrow keys + Enter to edit inline. Press C to confirm and jump to the next card."
           rows={filteredQueue}
           columns={queueColumns}
-          storageKey="deckledger_scanning_table_v2"
+          storageKey="deckledger_scanning_table_v3"
           onDensityChange={setTableDensity}
           getRowId={(row) => row.id}
           activeRowId={activeRowId}
@@ -4024,6 +4117,7 @@ export function ScanningView({
           searchPlaceholder="Search name, set, or #..."
           filters={queueFilters}
           filterLayout="sidebar"
+          defaultSideFiltersCollapsed
           selection={{
             selectedIds: selectedQueueIds,
             onChangeSelectedIds: (next) =>
@@ -4044,6 +4138,7 @@ export function ScanningView({
                   [
                     {id: 'all', label: 'All'},
                     {id: 'needs_review', label: 'Needs Review'},
+                    {id: 'confirm_printing', label: 'Confirm Printing'},
                     {id: 'needs_finish', label: 'Needs Finish'},
                     {id: 'missing_price', label: 'Missing Price'},
                     {id: 'ready', label: 'Ready to Confirm'},
@@ -4069,6 +4164,7 @@ export function ScanningView({
             latestFilteredQueueRef.current = filteredRows;
             return (
               <BulkEditBar
+                hideWhenEmpty
                 selectedCount={selectedCount}
                 filteredCount={totalFilteredCount}
                 locations={workspace.storageLocations}

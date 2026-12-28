@@ -188,6 +188,7 @@ interface BulkEditBarProps {
   onClearSelection?: () => void;
   onDeleteSelected?: () => void;
   busy?: boolean;
+  hideWhenEmpty?: boolean;
   onApply: (payload: BulkEditApplyPayload) => Promise<void>;
 }
 
@@ -201,6 +202,7 @@ export function BulkEditBar({
   onClearSelection,
   onDeleteSelected,
   busy = false,
+  hideWhenEmpty = false,
   onApply,
 }: BulkEditBarProps) {
   const [field, setField] = useState<BulkEditFieldId>('list_price');
@@ -246,6 +248,7 @@ export function BulkEditBar({
   };
 
   if (!open && selectedCount === 0) {
+    if (hideWhenEmpty) return null;
     return (
       <div className="border-b border-slate-100 bg-white px-4 sm:px-5 py-2 flex items-center justify-between gap-2">
         <button

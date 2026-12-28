@@ -28,6 +28,7 @@ interface PortalSelectProps {
   placeholder?: string;
   disabled?: boolean;
   className?: string;
+  borderless?: boolean;
   menuMinWidth?: number;
   leadingIcon?: ReactNode;
   openSignal?: number;
@@ -42,6 +43,7 @@ export function PortalSelect({
   placeholder = 'Select...',
   disabled = false,
   className = '',
+  borderless = false,
   menuMinWidth = 180,
   leadingIcon,
   openSignal,
@@ -194,7 +196,11 @@ export function PortalSelect({
             commitOption(options[highlightedIdx]);
           }
         }}
-        className={`inline-flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-left text-xs font-medium text-slate-800 hover:border-slate-300 focus:border-emerald-600 focus:outline-none disabled:opacity-60 whitespace-nowrap motion-safe:transition-colors ${className}`}
+        className={`group/select inline-flex items-center justify-between gap-1.5 rounded-xl px-2 py-1 text-left text-xs font-medium text-slate-800 focus:border-emerald-600 focus:bg-white focus:outline-none disabled:opacity-60 whitespace-nowrap motion-safe:transition-colors ${
+          borderless
+            ? 'border border-transparent bg-transparent hover:border-slate-200 hover:bg-slate-100/70'
+            : 'border border-slate-200 bg-white px-2.5 py-1.5 hover:border-slate-300'
+        } ${className}`}
       >
         <span className="flex items-center gap-1.5 min-w-0">
           {leadingIcon}
@@ -212,8 +218,12 @@ export function PortalSelect({
           <span>{selectedOption?.label ?? placeholder}</span>
         </span>
         <ChevronDown
-          className={`h-3.5 w-3.5 shrink-0 text-slate-400 motion-safe:transition-transform motion-safe:duration-150 ${
-            open ? 'rotate-180' : ''
+          className={`h-3.5 w-3.5 shrink-0 motion-safe:transition-all motion-safe:duration-150 ${
+            borderless
+              ? 'text-slate-300 opacity-0 group-hover/select:opacity-100 group-focus/select:opacity-100'
+              : 'text-slate-400'
+          } ${
+            open ? 'rotate-180 !opacity-100' : ''
           }`}
         />
       </button>

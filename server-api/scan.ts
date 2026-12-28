@@ -282,6 +282,10 @@ export default async function handler(req: Request, res: Response) {
 
     const totalServerMs = Date.now() - serverStartMs;
     const timings = {
+      upload_prep_ms: cropMs,
+      pass1_ms: pass1Ms,
+      catalog_ms: verification.timings.catalogAndSanityMs,
+      pass2_ms: verification.timings.pass2VisualChoiceMs,
       cropMs,
       pass1Ms,
       catalogAndSanityMs: verification.timings.catalogAndSanityMs,
@@ -290,7 +294,7 @@ export default async function handler(req: Request, res: Response) {
       totalServerMs,
     };
     console.info(
-      `[scan-timing] crop=${cropMs}ms pass1=${pass1Ms}ms catalog=${verification.timings.catalogAndSanityMs}ms price=${pricingMs}ms pass2=${verification.timings.pass2VisualChoiceMs}ms total=${totalServerMs}ms`,
+      `[scan-timing] upload_prep_ms=${cropMs} pass1_ms=${pass1Ms} catalog_ms=${verification.timings.catalogAndSanityMs} pass2_ms=${verification.timings.pass2VisualChoiceMs} price_ms=${pricingMs} total_ms=${totalServerMs}`,
     );
 
     const payload = {
