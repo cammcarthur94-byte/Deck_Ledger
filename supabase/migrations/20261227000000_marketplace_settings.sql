@@ -13,10 +13,10 @@ SELECT
   status,
   mode,
   token_expires_at,
-  settings,
   last_synced_at,
   created_at,
-  updated_at
+  updated_at,
+  settings
 FROM public.marketplace_connections;
 
 GRANT SELECT (
