@@ -305,6 +305,31 @@ export function DataTable<T>({
   };
   const [collapsedFilterGroups, setCollapsedFilterGroups] = useState<Record<string, boolean>>({});
   const [mobileFilterDrawerOpen, setMobileFilterDrawerOpen] = useState(false);
+  const [topFiltersOpen, setTopFiltersOpen] = useState<boolean>(() => {
+    try {
+      if (storageKey && typeof window !== 'undefined') {
+        const stored = localStorage.getItem(`${storageKey}:topFiltersOpen`);
+        if (stored === '0') return false;
+      }
+    } catch {
+      // Non-fatal
+    }
+    return true;
+  });
+
+  const toggleTopFilters = () => {
+    setTopFiltersOpen((prev) => {
+      const next = !prev;
+      try {
+        if (storageKey && typeof window !== 'undefined') {
+          localStorage.setItem(`${storageKey}:topFiltersOpen`, next ? '1' : '0');
+        }
+      } catch {
+        // Non-fatal
+      }
+      return next;
+    });
+  };
   const [lastSelectedRowId, setLastSelectedRowId] = useState<string | null>(null);
   const lastShiftKeyRef = useRef(false);
   const columnMenuRef = useRef<HTMLDivElement>(null);
@@ -904,7 +929,26 @@ export function DataTable<T>({
               )}
             </div>
 
-            {filters.map((filter) => (
+            {(filters.length > 0 || quickFilterBar) && (
+              <button
+                type="button"
+                onClick={toggleTopFilters}
+                className="inline-flex min-h-[44px] md:min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap motion-safe:transition-colors"
+                aria-expanded={topFiltersOpen}
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5 text-slate-500" />
+                <span>
+                  {topFiltersOpen
+                    ? 'Hide Filters'
+                    : totalActiveFilterCount > 0
+                      ? `Filters (${totalActiveFilterCount})`
+                      : 'Show Filters'}
+                </span>
+              </button>
+            )}
+
+            {topFiltersOpen &&
+              filters.map((filter) => (
               <label key={filter.id} className="flex items-center gap-1.5 text-xs font-medium text-slate-600">
                 <span className="sr-only">{filter.label}</span>
                 <select

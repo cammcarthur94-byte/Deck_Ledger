@@ -22,7 +22,7 @@ import {
   Tag,
   X,
 } from 'lucide-react';
-import {useRef, type ComponentType, type TouchEvent} from 'react';
+import {useEffect, useRef, useState, type ComponentType, type TouchEvent} from 'react';
 import {
   SETTINGS_NAV_ITEM,
   SIDEBAR_SECTIONS,
@@ -76,6 +76,23 @@ export function Sidebar({
 }: SidebarProps) {
   const planLabel = planTier.charAt(0).toUpperCase() + planTier.slice(1);
   const touchStartXRef = useRef<number | null>(null);
+  const [desktopCollapsed, setDesktopCollapsed] = useState<boolean>(() => {
+    try {
+      return typeof window !== 'undefined' && localStorage.getItem('deckledger_sidebar_collapsed') === '1';
+    } catch {
+      return false;
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('deckledger_sidebar_collapsed', desktopCollapsed ? '1' : '0');
+    } catch {
+      // Non-fatal
+    }
+  }, [desktopCollapsed]);
+
+  const toggleDesktopCollapsed = () => setDesktopCollapsed((prev) => !prev);
 
   const handleDrawerTouchStart = (e: TouchEvent<HTMLElement>) => {
     touchStartXRef.current = e.touches[0]?.clientX ?? null;
@@ -114,6 +131,18 @@ export function Sidebar({
             aria-label="Close navigation"
           >
             <X className="h-5 w-5" />
+          </button>
+        )}
+
+        {mode === 'desktop' && (
+          <button
+            type="button"
+            onClick={toggleDesktopCollapsed}
+            className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900 transition-colors"
+            aria-label="Collapse sidebar navigation"
+            title="Collapse sidebar"
+          >
+            <PanelLeftClose className="h-4 w-4" />
           </button>
         )}
 
@@ -216,7 +245,7 @@ export function Sidebar({
     </div>
   );
 
-  const tabletRailNav = (
+  const renderRailNav = (onExpand?: () => void, ariaLabel = 'Workspace navigation') => (
     <div className="flex h-full flex-col items-center bg-white border-r border-slate-200">
       <div className="flex flex-col items-center gap-2 py-3 border-b border-slate-200 w-full">
         <div
@@ -225,10 +254,10 @@ export function Sidebar({
         >
           <Layers className="h-4 w-4" />
         </div>
-        {onToggleTabletExpanded && (
+        {onExpand && (
           <button
             type="button"
-            onClick={onToggleTabletExpanded}
+            onClick={onExpand}
             className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors"
             aria-label="Expand sidebar navigation"
             title="Expand sidebar"
@@ -240,7 +269,7 @@ export function Sidebar({
 
       <nav
         className="flex-1 w-full overflow-y-auto overscroll-contain-strict py-3 px-2 space-y-3"
-        aria-label="Tablet workspace navigation"
+        aria-label={ariaLabel}
       >
         {SIDEBAR_SECTIONS.map((section, secIdx) => (
           <div
@@ -301,16 +330,26 @@ export function Sidebar({
 
   return (
     <>
-      {/* Desktop (1280px+): always full 256px sidebar */}
-      <aside className="hidden xl:block w-64 shrink-0">{renderFullNav('desktop')}</aside>
+      {/* Desktop (1280px+): collapsible between 256px sidebar and 68px icon rail */}
+      <aside
+        className={`hidden xl:block shrink-0 transition-[width] duration-200 ${
+          desktopCollapsed ? 'w-[68px]' : 'w-64'
+        }`}
+      >
+        {desktopCollapsed
+          ? renderRailNav(toggleDesktopCollapsed, 'Collapsed workspace navigation')
+          : renderFullNav('desktop')}
+      </aside>
 
-      {/* Tablet (768px–1279px): collapsible icon rail (64px) <-> expanded sidebar (256px) */}
+      {/* Tablet (768px–1279px): collapsible icon rail (68px) <-> expanded sidebar (256px) */}
       <aside
         className={`hidden md:block xl:hidden shrink-0 transition-[width] duration-200 ${
           tabletExpanded ? 'w-64' : 'w-[68px]'
         }`}
       >
-        {tabletExpanded ? renderFullNav('tablet-expanded') : tabletRailNav}
+        {tabletExpanded
+          ? renderFullNav('tablet-expanded')
+          : renderRailNav(onToggleTabletExpanded, 'Tablet workspace navigation')}
       </aside>
 
       {/* Phone (< 768px): slide-out navigation drawer */}
