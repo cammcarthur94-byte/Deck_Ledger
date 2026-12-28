@@ -1,7 +1,10 @@
 import type {Request, Response} from 'express';
 import {consumeOrgScanQuota, refundOrgScanQuota} from '../../src/lib/billing/serverQuota';
 import {
+  EXTERNAL_FETCH_TIMEOUT_MS,
   GeminiScannerError,
+  PASS1_TIMEOUT_MS,
+  PASS2_TIMEOUT_MS,
   resolveCatalogAndVisualVerification,
   runCardScan,
   withSoftTimeout,
@@ -229,46 +232,29 @@ export default async function handler(req: Request, res: Response) {
   };
 
   const serverStartMs = Date.now();
+  const cropMs =
+    typeof body.cropMs === 'number' && Number.isFinite(body.cropMs) && body.cropMs >= 0
+      ? Math.round(body.cropMs)
+      : 0;
   try {
     const pass1StartMs = Date.now();
-    let aiResult;
-    try {
-      aiResult = await withTimeout(
-        runCardScan({
-          crops: validation.data.crops,
-          backImage: validation.data.backImage,
-          backRoiStrip: validation.data.backRoiStrip,
-          isComposite: validation.data.isComposite,
-          includedRegions: validation.data.includedRegions,
-          catalogFinishes: validation.data.catalogFinishes,
-          useSingleCropPass1: !validation.data.isComposite && !validation.data.backImage,
-          escalationCropsResolver,
-        }),
-        GEMINI_TIMEOUT_MS,
-        'Gemini Vision request timed out after 12 seconds.',
-      );
-    } catch (firstErr) {
-      const retryable =
-        firstErr instanceof GeminiScannerError
-          ? firstErr.status >= 500 || firstErr.status === 429
-          : true;
-      if (!retryable) throw firstErr;
-
-      aiResult = await withTimeout(
-        runCardScan({
-          crops: validation.data.crops,
-          backImage: validation.data.backImage,
-          backRoiStrip: validation.data.backRoiStrip,
-          isComposite: validation.data.isComposite,
-          includedRegions: validation.data.includedRegions,
-          catalogFinishes: validation.data.catalogFinishes,
-          useSingleCropPass1: !validation.data.isComposite && !validation.data.backImage,
-          escalationCropsResolver,
-        }),
-        GEMINI_TIMEOUT_MS,
-        'Gemini Vision retry timed out after 12 seconds.',
-      );
-    }
+    let aiResult = await withTimeout(
+      runCardScan({
+        crops: validation.data.crops,
+        backImage: validation.data.backImage,
+        backRoiStrip: validation.data.backRoiStrip,
+        isComposite: validation.data.isComposite,
+        includedRegions: validation.data.includedRegions,
+        catalogFinishes: validation.data.catalogFinishes,
+        useSingleCropPass1: !validation.data.isComposite && !validation.data.backImage,
+        escalationCropsResolver,
+        skipPass2Escalation: true,
+        pass1TimeoutMs: PASS1_TIMEOUT_MS,
+        catalogTimeoutMs: EXTERNAL_FETCH_TIMEOUT_MS,
+      }),
+      GEMINI_TIMEOUT_MS,
+      'Gemini Vision request timed out after 12 seconds.',
+    );
 
     const pass1Ms = Date.now() - pass1StartMs;
 
@@ -317,35 +303,76 @@ export default async function handler(req: Request, res: Response) {
     }
 
     // 5. Hard catalog sanity checks + canonical overwrite + side-by-side Pass 2 verification
-    const verification = await resolveCatalogAndVisualVerification({
-      result: aiResult,
-      crops: validation.data.crops,
-      catalogFinishes: validation.data.catalogFinishes,
-      supabase,
-      route: 'api/scans/upload',
-      scanItemId,
-    });
+    let verification: Awaited<ReturnType<typeof resolveCatalogAndVisualVerification>>;
+    try {
+      verification = await resolveCatalogAndVisualVerification({
+        result: aiResult,
+        crops: validation.data.crops,
+        catalogFinishes: validation.data.catalogFinishes,
+        supabase,
+        route: 'api/scans/upload',
+        scanItemId,
+        catalogTimeoutMs: EXTERNAL_FETCH_TIMEOUT_MS,
+        pass2TimeoutMs: PASS2_TIMEOUT_MS,
+      });
+    } catch (verifyErr) {
+      console.warn('[DeckLedger:UploadVerifyFallback] saving Pass 1 partial result', {
+        scanItemId,
+        message: verifyErr instanceof Error ? verifyErr.message : String(verifyErr),
+      });
+      verification = {
+        result: {
+          ...aiResult,
+          catalogVerified: false,
+          verificationMethod: 'needs_review',
+          diagnosticReason: aiResult.diagnosticReason || 'Needs Review — Slow response',
+        },
+        catalogVerification: {
+          matched: false,
+          source: 'none',
+          record: null,
+          mismatchReason: null,
+          priceStale: false,
+        },
+        candidatePrintings: [],
+        timings: {catalogAndSanityMs: 0, pass2VisualChoiceMs: 0},
+      };
+    }
     aiResult = verification.result;
     const catalogVerification = verification.catalogVerification;
 
     const pricingStartMs = Date.now();
-    const priceRes = await withSoftTimeout(
-      resolveMarketPriceQuote(
-        {
-          game: aiResult.game,
-          setCode: aiResult.setCode,
-          setName: aiResult.setName,
-          cardNumber: aiResult.collectorNumber,
-          cardName: aiResult.cardName,
-          language: aiResult.language,
-          finish: aiResult.finish,
-        },
-        {supabase, allowEnglishRefFallback: true},
-      ),
-      5_500,
-      {quote: null, card_key: '', from_cache: false, missing_reason: 'upstream_unavailable'},
-      'resolveMarketPriceQuote(api/scans/upload)',
-    );
+    let priceRes: Awaited<ReturnType<typeof resolveMarketPriceQuote>>;
+    try {
+      priceRes = await withSoftTimeout(
+        resolveMarketPriceQuote(
+          {
+            game: aiResult.game,
+            setCode: aiResult.setCode,
+            setName: aiResult.setName,
+            cardNumber: aiResult.collectorNumber,
+            cardName: aiResult.cardName,
+            language: aiResult.language,
+            finish: aiResult.finish,
+          },
+          {supabase, allowEnglishRefFallback: true},
+        ),
+        EXTERNAL_FETCH_TIMEOUT_MS,
+        {quote: null, card_key: '', from_cache: false, missing_reason: 'upstream_unavailable'},
+        'resolveMarketPriceQuote(api/scans/upload)',
+      );
+    } catch (priceErr) {
+      console.warn('[DeckLedger:UploadPricingFallback] continuing without price', {
+        scanItemId,
+        message: priceErr instanceof Error ? priceErr.message : String(priceErr),
+      });
+      priceRes = {
+        quote: null,
+        card_key: '',
+        from_cache: false,
+        missing_reason: 'upstream_unavailable',
+      };
+    }
     const pricingMs = Date.now() - pricingStartMs;
 
     const hasMatchedCatalog = Boolean(priceRes.quote && priceRes.quote.amount_raw > 0);
@@ -535,6 +562,7 @@ export default async function handler(req: Request, res: Response) {
     const dbWriteMs = Date.now() - dbWriteStartMs;
     const totalServerMs = Date.now() - serverStartMs;
     const timings = {
+      cropMs,
       pass1Ms,
       catalogAndSanityMs: verification.timings.catalogAndSanityMs,
       pass2VisualChoiceMs: verification.timings.pass2VisualChoiceMs,
@@ -542,13 +570,9 @@ export default async function handler(req: Request, res: Response) {
       dbWriteMs,
       totalServerMs,
     };
-    console.info('[DeckLedger:ScanTiming]', {
-      route: 'api/scans/upload',
-      scanItemId,
-      game: aiResult.game,
-      verificationMethod: aiResult.verificationMethod ?? null,
-      ...timings,
-    });
+    console.info(
+      `[scan-timing] crop=${cropMs}ms pass1=${pass1Ms}ms catalog=${verification.timings.catalogAndSanityMs}ms price=${pricingMs}ms pass2=${verification.timings.pass2VisualChoiceMs}ms total=${totalServerMs}ms`,
+    );
 
     res.status(200).json({
       ok: true,

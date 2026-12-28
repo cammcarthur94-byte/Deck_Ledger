@@ -532,7 +532,7 @@ interface ScanningViewProps {
 }
 
 const CLIENT_SCAN_CONCURRENCY = 3;
-const SCAN_UPLOAD_TIMEOUT_MS = 90_000;
+const SCAN_UPLOAD_TIMEOUT_MS = 35_000;
 
 export function ScanningView({
   workspace,
@@ -1028,6 +1028,7 @@ export function ScanningView({
       orgId: workspace.organization.id,
       sessionId: activeSession?.id ?? null,
       planTier: workspace.organization.plan_tier,
+      cropMs: imagePrepMs,
       mode: sendDualWithBottomStrip
         ? 'full_corners'
         : compositePreview.region === 'composite'
@@ -1062,7 +1063,7 @@ export function ScanningView({
     > => {
       const controller = new AbortController();
       const timeoutId = window.setTimeout(
-        () => controller.abort(new Error('Card scan timed out after 90 seconds. Please try again.')),
+        () => controller.abort(new Error('Card scan timed out after 35 seconds. Please try again.')),
         SCAN_UPLOAD_TIMEOUT_MS,
       );
       try {
@@ -1091,7 +1092,7 @@ export function ScanningView({
         return parsed;
       } catch (fetchErr) {
         if (fetchErr instanceof Error && fetchErr.name === 'AbortError') {
-          const err = new Error('Card scan timed out after 90 seconds. Please try again.') as Error & {
+          const err = new Error('Card scan timed out after 35 seconds. Please try again.') as Error & {
             status?: number;
           };
           err.status = 504;
@@ -1320,7 +1321,8 @@ export function ScanningView({
         scanned.result.finish === 'unknown' ||
         isLanguageUncertain(scanned.result.language, scanned.result.languageConfidence) ||
         scanned.result.confidence < 0.75 ||
-        scanned.result.diagnosticReason === 'Needs Review — Slow response'
+        scanned.result.verificationMethod === 'needs_review' ||
+        scanned.result.diagnosticReason?.startsWith('Needs Review')
           ? 'needs_review'
           : 'ready';
       const finalRow: ScanQueueItem = {

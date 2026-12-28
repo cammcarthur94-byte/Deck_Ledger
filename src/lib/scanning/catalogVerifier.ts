@@ -1046,15 +1046,19 @@ async function lookupLiveFreeCatalog(
 
   const nowIso = new Date(nowMs).toISOString();
   const fetchJson = async (url: string): Promise<Record<string, unknown> | null> => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4000);
     try {
       const res = await fetch(url, {
-        signal: AbortSignal.timeout(3500),
+        signal: controller.signal,
         headers: {Accept: 'application/json'},
       });
       if (!res.ok) return null;
       return (await res.json()) as Record<string, unknown>;
     } catch {
       return null;
+    } finally {
+      clearTimeout(timer);
     }
   };
 
@@ -1379,42 +1383,51 @@ export async function findCandidatePrintingsByName(params: {
   if (candidates.length < limit && typeof fetch === 'function') {
     try {
       if (targetGame.includes('pokemon')) {
-        const res = await fetch(
-          `https://api.tcgdex.net/v2/en/cards?name=${encodeURIComponent(targetName)}`,
-          {signal: AbortSignal.timeout(3000), headers: {Accept: 'application/json'}},
-        );
-        if (res.ok) {
-          const list = (await res.json()) as Array<Record<string, unknown>>;
-          if (Array.isArray(list)) {
-            for (const item of list.slice(0, limit * 2)) {
-              if (candidates.length >= limit) break;
-              const idStr = typeof item.id === 'string' ? item.id : '';
-              const nameStr = typeof item.name === 'string' ? item.name : targetName;
-              const localId = typeof item.localId === 'string' ? item.localId : '';
-              const setPart = idStr.includes('-') ? idStr.split('-')[0].toUpperCase() : '';
-              const imgBase = typeof item.image === 'string' ? item.image : null;
-              pushUnique({
-                catalogId: idStr || null,
-                cardName: nameStr,
-                setCode: setPart,
-                setName: setPart,
-                collectorNumber: localId,
-                rarity: null,
-                finish: 'normal',
-                language: 'EN',
-                imageUrl: imgBase ? `${imgBase}/low.webp` : null,
-                marketPrice: null,
-                source: 'tcgdex',
-              });
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 4000);
+        try {
+          const res = await fetch(
+            `https://api.tcgdex.net/v2/en/cards?name=${encodeURIComponent(targetName)}`,
+            {signal: controller.signal, headers: {Accept: 'application/json'}},
+          );
+          if (res.ok) {
+            const list = (await res.json()) as Array<Record<string, unknown>>;
+            if (Array.isArray(list)) {
+              for (const item of list.slice(0, limit * 2)) {
+                if (candidates.length >= limit) break;
+                const idStr = typeof item.id === 'string' ? item.id : '';
+                const nameStr = typeof item.name === 'string' ? item.name : targetName;
+                const localId = typeof item.localId === 'string' ? item.localId : '';
+                const setPart = idStr.includes('-') ? idStr.split('-')[0].toUpperCase() : '';
+                const imgBase = typeof item.image === 'string' ? item.image : null;
+                pushUnique({
+                  catalogId: idStr || null,
+                  cardName: nameStr,
+                  setCode: setPart,
+                  setName: setPart,
+                  collectorNumber: localId,
+                  rarity: null,
+                  finish: 'normal',
+                  language: 'EN',
+                  imageUrl: imgBase ? `${imgBase}/low.webp` : null,
+                  marketPrice: null,
+                  source: 'tcgdex',
+                });
+              }
             }
           }
+        } finally {
+          clearTimeout(timer);
         }
       } else if (targetGame.includes('magic')) {
-        const res = await fetch(
-          `https://api.scryfall.com/cards/search?q=${encodeURIComponent(`!"${targetName}"`)}&unique=prints`,
-          {signal: AbortSignal.timeout(3000), headers: {Accept: 'application/json'}},
-        );
-        if (res.ok) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 4000);
+        try {
+          const res = await fetch(
+            `https://api.scryfall.com/cards/search?q=${encodeURIComponent(`!"${targetName}"`)}&unique=prints`,
+            {signal: controller.signal, headers: {Accept: 'application/json'}},
+          );
+          if (res.ok) {
           const json = (await res.json()) as {data?: Array<Record<string, unknown>>};
           for (const item of (json.data ?? []).slice(0, limit)) {
             if (candidates.length >= limit) break;
@@ -1445,6 +1458,9 @@ export async function findCandidatePrintingsByName(params: {
               source: 'scryfall',
             });
           }
+        }
+        } finally {
+          clearTimeout(timer);
         }
       }
     } catch {

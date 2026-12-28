@@ -2,7 +2,10 @@ import type {Request, Response} from 'express';
 import {consumeOrgScanQuota, refundOrgScanQuota} from '../src/lib/billing/serverQuota';
 import {convertAmount} from '../src/lib/currency';
 import {
+  EXTERNAL_FETCH_TIMEOUT_MS,
   GeminiScannerError,
+  PASS1_TIMEOUT_MS,
+  PASS2_TIMEOUT_MS,
   resolveCatalogAndVisualVerification,
   runCardScan,
   withSoftTimeout,
@@ -128,28 +131,60 @@ export default async function handler(req: Request, res: Response) {
   }
 
   const serverStartMs = Date.now();
+  const cropMs =
+    typeof body.cropMs === 'number' && Number.isFinite(body.cropMs) && body.cropMs >= 0
+      ? Math.round(body.cropMs)
+      : 0;
   try {
     const pass1StartMs = Date.now();
-    const pass1Result = await withTimeout(
-      runCardScan({
-        crops: validation.data.crops,
-        isComposite: validation.data.isComposite,
-        includedRegions: validation.data.includedRegions,
-        catalogFinishes: validation.data.catalogFinishes,
-      }),
-      45_000,
-      'Card recognition timed out after 45s. Please try again.',
-    );
+    const pass1Result = await runCardScan({
+      crops: validation.data.crops,
+      isComposite: validation.data.isComposite,
+      includedRegions: validation.data.includedRegions,
+      catalogFinishes: validation.data.catalogFinishes,
+      skipPass2Escalation: true,
+      pass1TimeoutMs: PASS1_TIMEOUT_MS,
+      catalogTimeoutMs: EXTERNAL_FETCH_TIMEOUT_MS,
+    });
     const pass1Ms = Date.now() - pass1StartMs;
 
-    const verification = await resolveCatalogAndVisualVerification({
-      result: pass1Result,
-      crops: validation.data.crops,
-      catalogFinishes: validation.data.catalogFinishes,
-      supabase,
-      route: 'api/scan',
-    });
-    const result = verification.result;
+    let verification: Awaited<ReturnType<typeof resolveCatalogAndVisualVerification>>;
+    try {
+      verification = await resolveCatalogAndVisualVerification({
+        result: pass1Result,
+        crops: validation.data.crops,
+        catalogFinishes: validation.data.catalogFinishes,
+        supabase,
+        route: 'api/scan',
+        catalogTimeoutMs: EXTERNAL_FETCH_TIMEOUT_MS,
+        pass2TimeoutMs: PASS2_TIMEOUT_MS,
+      });
+    } catch (verifyErr) {
+      console.warn('[DeckLedger:ScanVerifyFallback] saving Pass 1 partial result', {
+        message: verifyErr instanceof Error ? verifyErr.message : String(verifyErr),
+      });
+      verification = {
+        result: {
+          ...pass1Result,
+          catalogVerified: false,
+          verificationMethod: 'needs_review',
+          diagnosticReason: pass1Result.diagnosticReason || 'Needs Review — Slow response',
+        },
+        catalogVerification: {
+          matched: false,
+          source: 'none',
+          record: null,
+          mismatchReason: null,
+          priceStale: false,
+        },
+        candidatePrintings: [],
+        timings: {
+          catalogAndSanityMs: 0,
+          pass2VisualChoiceMs: 0,
+        },
+      };
+    }
+    let result = verification.result;
 
     let finalMarketPrice = result.marketPrice;
     let priceSource: string | null = result.scanMeta?.catalogMatched ? 'catalog_cache' : null;
@@ -158,23 +193,36 @@ export default async function handler(req: Request, res: Response) {
 
     if (!finalMarketPrice || finalMarketPrice <= 0) {
       const pricingStartMs = Date.now();
-      const priceRes = await withSoftTimeout(
-        resolveMarketPriceQuote(
-          {
-            game: result.game,
-            cardName: result.cardName,
-            setCode: result.setCode,
-            setName: result.setName,
-            cardNumber: result.collectorNumber,
-            finish: result.finish,
-            language: result.language,
-          },
-          {supabase, allowEnglishRefFallback: true},
-        ),
-        5_500,
-        {quote: null, card_key: '', from_cache: false, missing_reason: 'upstream_unavailable'},
-        'resolveMarketPriceQuote(api/scan)',
-      );
+      let priceRes: Awaited<ReturnType<typeof resolveMarketPriceQuote>>;
+      try {
+        priceRes = await withSoftTimeout(
+          resolveMarketPriceQuote(
+            {
+              game: result.game,
+              cardName: result.cardName,
+              setCode: result.setCode,
+              setName: result.setName,
+              cardNumber: result.collectorNumber,
+              finish: result.finish,
+              language: result.language,
+            },
+            {supabase, allowEnglishRefFallback: true},
+          ),
+          EXTERNAL_FETCH_TIMEOUT_MS,
+          {quote: null, card_key: '', from_cache: false, missing_reason: 'upstream_unavailable'},
+          'resolveMarketPriceQuote(api/scan)',
+        );
+      } catch (priceErr) {
+        console.warn('[DeckLedger:ScanPricingFallback] continuing without price', {
+          message: priceErr instanceof Error ? priceErr.message : String(priceErr),
+        });
+        priceRes = {
+          quote: null,
+          card_key: '',
+          from_cache: false,
+          missing_reason: 'upstream_unavailable',
+        };
+      }
       pricingMs = Date.now() - pricingStartMs;
       resolvedMarketQuote = priceRes.quote;
       console.info('[DeckLedger:ScanPricing]', {
@@ -203,6 +251,14 @@ export default async function handler(req: Request, res: Response) {
           finalMarketPrice = Math.round(priceRes.quote.amount_raw * 1.27 * 100) / 100;
         }
         priceSource = priceRes.quote.source;
+      } else if (
+        result.verificationMethod === 'needs_review' &&
+        !result.diagnosticReason
+      ) {
+        result = {
+          ...result,
+          diagnosticReason: 'Needs Review — Needs Price',
+        };
       }
     }
 
@@ -224,18 +280,16 @@ export default async function handler(req: Request, res: Response) {
 
     const totalServerMs = Date.now() - serverStartMs;
     const timings = {
+      cropMs,
       pass1Ms,
       catalogAndSanityMs: verification.timings.catalogAndSanityMs,
       pass2VisualChoiceMs: verification.timings.pass2VisualChoiceMs,
       pricingMs,
       totalServerMs,
     };
-    console.info('[DeckLedger:ScanTiming]', {
-      route: 'api/scan',
-      game: result.game,
-      verificationMethod: result.verificationMethod ?? null,
-      ...timings,
-    });
+    console.info(
+      `[scan-timing] crop=${cropMs}ms pass1=${pass1Ms}ms catalog=${verification.timings.catalogAndSanityMs}ms price=${pricingMs}ms pass2=${verification.timings.pass2VisualChoiceMs}ms total=${totalServerMs}ms`,
+    );
 
     const payload = {
       mode: validation.data.mode,

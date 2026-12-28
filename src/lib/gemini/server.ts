@@ -50,6 +50,11 @@ import {
 export const DEFAULT_GEMINI_MODEL_PASS1 = 'gemini-3.1-flash-lite';
 export const DEFAULT_GEMINI_MODEL_PASS2 = 'gemini-3-flash-preview';
 
+export const PASS1_TIMEOUT_MS = 12_000;
+export const EXTERNAL_FETCH_TIMEOUT_MS = 4_000;
+export const PASS2_TIMEOUT_MS = 10_000;
+export const PASS2_IMAGE_DOWNLOAD_TIMEOUT_MS = 4_000;
+
 export function getGeminiPass1Model(): string {
   return process.env.GEMINI_MODEL_PASS1?.trim() || DEFAULT_GEMINI_MODEL_PASS1;
 }
@@ -112,6 +117,8 @@ export interface GeminiPassCallRequest {
   responseMimeType: 'application/json';
   schema: Record<string, unknown>;
   thinkingBudget: number | null;
+  signal?: AbortSignal;
+  timeoutMs?: number;
 }
 
 export interface GeminiPassCallResponse {
@@ -413,6 +420,49 @@ function isRetryableRateLimitError(err: unknown): boolean {
   return msg.includes('429') || msg.includes('resource_exhausted') || msg.includes('rate limit');
 }
 
+export async function withAbortTimeout<T>(
+  task: (signal: AbortSignal) => Promise<T>,
+  ms: number,
+  timeoutMessage: string,
+  status = 504,
+  parentSignal?: AbortSignal,
+): Promise<T> {
+  if (parentSignal?.aborted) {
+    throw parentSignal.reason instanceof Error
+      ? parentSignal.reason
+      : new GeminiScannerError(timeoutMessage, status);
+  }
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const onParentAbort = () => {
+    controller.abort(
+      parentSignal?.reason instanceof Error
+        ? parentSignal.reason
+        : new GeminiScannerError(timeoutMessage, status),
+    );
+  };
+  parentSignal?.addEventListener('abort', onParentAbort, {once: true});
+
+  try {
+    return await Promise.race([
+      task(controller.signal),
+      new Promise<never>((_, reject) => {
+        const rejectWithAbort = () => {
+          const reason = controller.signal.reason;
+          reject(reason instanceof Error ? reason : new GeminiScannerError(timeoutMessage, status));
+        };
+        controller.signal.addEventListener('abort', rejectWithAbort, {once: true});
+        timer = setTimeout(() => {
+          controller.abort(new GeminiScannerError(timeoutMessage, status));
+        }, ms);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    parentSignal?.removeEventListener('abort', onParentAbort);
+  }
+}
+
 export async function runWithConcurrencyAndBackoff<T>(
   task: () => Promise<T>,
   options?: {
@@ -420,25 +470,57 @@ export async function runWithConcurrencyAndBackoff<T>(
     maxRetries?: number;
     baseDelayMs?: number;
     sleepFn?: (ms: number) => Promise<void>;
+    signal?: AbortSignal;
   },
 ): Promise<T> {
   const maxConcurrency = options?.maxConcurrency ?? MAX_CONCURRENT_GEMINI_SCANS;
-  const maxRetries = options?.maxRetries ?? 3;
-  const baseDelayMs = options?.baseDelayMs ?? 500;
-  const sleep = options?.sleepFn ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
+  const maxRetries = options?.maxRetries ?? 1;
+  const baseDelayMs = options?.baseDelayMs ?? 300;
+  const signal = options?.signal;
+  const sleep =
+    options?.sleepFn ??
+    ((ms: number) =>
+      new Promise<void>((resolve, reject) => {
+        if (signal?.aborted) {
+          reject(
+            signal.reason instanceof Error
+              ? signal.reason
+              : new GeminiScannerError('Operation aborted.', 504),
+          );
+          return;
+        }
+        const onAbort = () => {
+          clearTimeout(timer);
+          reject(
+            signal?.reason instanceof Error
+              ? signal.reason
+              : new GeminiScannerError('Operation aborted.', 504),
+          );
+        };
+        const timer = setTimeout(() => {
+          signal?.removeEventListener('abort', onAbort);
+          resolve();
+        }, ms);
+        signal?.addEventListener('abort', onAbort, {once: true});
+      }));
 
   const release = await acquireConcurrencySlot(maxConcurrency);
   try {
     let attempt = 0;
     while (true) {
+      if (signal?.aborted) {
+        throw signal.reason instanceof Error
+          ? signal.reason
+          : new GeminiScannerError('Operation aborted.', 504);
+      }
       try {
         return await task();
       } catch (err) {
-        if (!isRetryableRateLimitError(err) || attempt >= maxRetries) {
+        if (signal?.aborted || !isRetryableRateLimitError(err) || attempt >= maxRetries) {
           throw err;
         }
         const jitter = Math.floor(Math.random() * 120);
-        const delayMs = Math.min(2000, baseDelayMs * Math.pow(2, attempt) + jitter);
+        const delayMs = Math.min(1000, baseDelayMs * Math.pow(2, attempt) + jitter);
         attempt += 1;
         await sleep(delayMs);
       }
@@ -666,10 +748,15 @@ export type MultipleChoicePassInvoker = (params: {
 
 async function fetchCandidateThumbnailPart(
   url: string,
-): Promise<{mimeType: string; base64Data: string} | null> {
+  parentSignal?: AbortSignal,
+): Promise<{mimeType: string; base64Data: string; timedOut?: boolean} | null> {
   if (!url || typeof fetch !== 'function') return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), EXTERNAL_FETCH_TIMEOUT_MS);
+  const onParentAbort = () => controller.abort();
+  parentSignal?.addEventListener('abort', onParentAbort, {once: true});
   try {
-    const res = await fetch(url, {signal: AbortSignal.timeout(3000)});
+    const res = await fetch(url, {signal: controller.signal});
     if (!res.ok) return null;
     const contentType = res.headers.get('content-type') || 'image/webp';
     const buf = Buffer.from(await res.arrayBuffer());
@@ -678,8 +765,14 @@ async function fetchCandidateThumbnailPart(
       mimeType: contentType.split(';')[0].trim(),
       base64Data: buf.toString('base64'),
     };
-  } catch {
+  } catch (err) {
+    if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
+      return {mimeType: '', base64Data: '', timedOut: true};
+    }
     return null;
+  } finally {
+    clearTimeout(timer);
+    parentSignal?.removeEventListener('abort', onParentAbort);
   }
 }
 
@@ -692,12 +785,15 @@ export async function runSideBySideVisualChoicePass2(params: {
   correctionHints?: string;
   model?: string;
   invoker?: MultipleChoicePassInvoker;
+  imageDownloadTimeoutMs?: number;
+  pass2TimeoutMs?: number;
 }): Promise<{
   selectedCandidate: CandidatePrinting | null;
   selectedIndex: number | null;
   confidence: number;
   reason: string;
   usage: GeminiPassTokenUsage;
+  skippedPass2?: boolean;
 }> {
   const candidates = params.candidates.slice(0, 5);
   if (candidates.length === 0) {
@@ -710,10 +806,61 @@ export async function runSideBySideVisualChoicePass2(params: {
     };
   }
 
+  const imageDownloadTimeoutMs =
+    params.imageDownloadTimeoutMs ?? PASS2_IMAGE_DOWNLOAD_TIMEOUT_MS;
+  const pass2TimeoutMs = params.pass2TimeoutMs ?? PASS2_TIMEOUT_MS;
   const isPokemon = (params.game ?? '').toLowerCase().includes('pok');
-  const thumbs = await Promise.all(
-    candidates.map((c) => (c.imageUrl ? fetchCandidateThumbnailPart(c.imageUrl) : Promise.resolve(null))),
-  );
+  const hasCandidateImages = candidates.some((c) => Boolean(c.imageUrl));
+
+  const imageDownloadStartMs = Date.now();
+  let imageDownloadTimedOut = false;
+  const imgController = new AbortController();
+  const imgTimer = setTimeout(() => {
+    imageDownloadTimedOut = true;
+    imgController.abort();
+  }, imageDownloadTimeoutMs);
+
+  let thumbs: Array<{mimeType: string; base64Data: string; timedOut?: boolean} | null>;
+  try {
+    thumbs = await Promise.race([
+      Promise.all(
+        candidates.map((c) =>
+          c.imageUrl
+            ? fetchCandidateThumbnailPart(c.imageUrl, imgController.signal)
+            : Promise.resolve(null),
+        ),
+      ),
+      new Promise<Array<null>>((resolve) => {
+        imgController.signal.addEventListener(
+          'abort',
+          () => resolve(candidates.map(() => null)),
+          {once: true},
+        );
+      }),
+    ]);
+  } finally {
+    clearTimeout(imgTimer);
+  }
+  const imageDownloadElapsedMs = Date.now() - imageDownloadStartMs;
+  const anyThumbTimedOut = thumbs.some((t) => t?.timedOut);
+  if (
+    hasCandidateImages &&
+    (imageDownloadTimedOut || anyThumbTimedOut || imageDownloadElapsedMs > imageDownloadTimeoutMs)
+  ) {
+    console.warn('[DeckLedger:VisualChoicePass2] skipping Pass 2 — candidate image download timed out', {
+      imageDownloadElapsedMs,
+      imageDownloadTimeoutMs,
+    });
+    return {
+      selectedCandidate: null,
+      selectedIndex: null,
+      confidence: 0,
+      reason: 'Needs Review — Slow response',
+      usage: {inputTokens: 0, outputTokens: 0, thoughtsTokens: 0},
+      skippedPass2: true,
+    };
+  }
+  const validThumbs = thumbs.map((t) => (t && !t.timedOut && t.base64Data ? t : null));
   const vintageSymbolParts = isPokemon
     ? await Promise.all(
         candidates.map(async (c) => {
@@ -739,7 +886,7 @@ export async function runSideBySideVisualChoicePass2(params: {
 
   const candidateLines = candidates.map((c, idx) => {
     const num = idx + 1;
-    const thumb = thumbs[idx];
+    const thumb = validThumbs[idx];
     const symPart = vintageSymbolParts[idx];
     if (thumb) {
       parts.push({
@@ -789,16 +936,23 @@ export async function runSideBySideVisualChoicePass2(params: {
           inlineData: {mimeType: p.mimeType, data: p.base64Data},
         });
       }
-      const response = await ai.models.generateContent({
-        model: req.model,
-        contents: [{role: 'user', parts: contentParts}],
-        config: {
-          systemInstruction: req.systemInstruction,
-          temperature: req.temperature,
-          responseMimeType: 'application/json',
-          responseJsonSchema: req.schema,
-        },
-      });
+      const response = await withAbortTimeout(
+        (signal) =>
+          ai.models.generateContent({
+            model: req.model,
+            contents: [{role: 'user', parts: contentParts}],
+            config: {
+              systemInstruction: req.systemInstruction,
+              temperature: req.temperature,
+              responseMimeType: 'application/json',
+              responseJsonSchema: req.schema,
+              abortSignal: signal,
+            },
+          }),
+        Math.max(1_000, pass2TimeoutMs - imageDownloadElapsedMs),
+        'Pass 2 visual verification timed out.',
+        504,
+      );
       const parsed = JSON.parse(response.text || '{}') as MultipleChoicePass2Response;
       return {
         rawJson: parsed,
@@ -891,8 +1045,8 @@ export async function resolveCatalogAndVisualVerification(params: {
     pass2VisualChoiceMs: number;
   };
 }> {
-  const catalogTimeoutMs = params.catalogTimeoutMs ?? 5_500;
-  const pass2TimeoutMs = params.pass2TimeoutMs ?? 15_000;
+  const catalogTimeoutMs = params.catalogTimeoutMs ?? EXTERNAL_FETCH_TIMEOUT_MS;
+  const pass2TimeoutMs = params.pass2TimeoutMs ?? PASS2_TIMEOUT_MS;
   const catalogStartMs = Date.now();
   let pass2VisualChoiceMs = 0;
 
@@ -1229,6 +1383,8 @@ export async function resolveCatalogAndVisualVerification(params: {
           sanityCheckReason: sanityCheck.reason,
           correctionHints,
           invoker: params.visualChoiceInvoker,
+          pass2TimeoutMs,
+          imageDownloadTimeoutMs: Math.min(PASS2_IMAGE_DOWNLOAD_TIMEOUT_MS, pass2TimeoutMs),
         }),
         pass2TimeoutMs,
         {timedOut: true},
@@ -1236,7 +1392,10 @@ export async function resolveCatalogAndVisualVerification(params: {
       );
       pass2VisualChoiceMs = Date.now() - pass2StartMs;
 
-      if ('timedOut' in visualChoiceOutcome && visualChoiceOutcome.timedOut) {
+      if (
+        ('timedOut' in visualChoiceOutcome && visualChoiceOutcome.timedOut) ||
+        ('skippedPass2' in visualChoiceOutcome && visualChoiceOutcome.skippedPass2)
+      ) {
         current = {
           ...current,
           catalogVerified: false,
@@ -1489,6 +1648,8 @@ async function defaultInvokeGeminiPass(
 ): Promise<GeminiPassCallResponse> {
   const ai = getServerGeminiClient();
   const inputBlocks = buildInputBlocks(req.userPrompt, req.crops);
+  const timeoutMs =
+    req.timeoutMs ?? (req.pass === 'pass1' ? PASS1_TIMEOUT_MS : PASS2_TIMEOUT_MS);
 
   const generationConfig: Record<string, unknown> = {
     temperature: req.temperature,
@@ -1499,20 +1660,36 @@ async function defaultInvokeGeminiPass(
     generationConfig.thinking_level = 'minimal';
   }
 
-  const interaction = await runWithConcurrencyAndBackoff(async () => {
-    return ai.interactions.create({
-      model: req.model,
-      system_instruction: req.systemInstruction,
-      input: inputBlocks,
-      store: false,
-      generation_config: generationConfig as never,
-      response_format: {
-        type: 'text',
-        mime_type: req.responseMimeType,
-        schema: req.schema,
-      },
-    });
-  });
+  const interaction = await withAbortTimeout(
+    (signal) =>
+      runWithConcurrencyAndBackoff(
+        () =>
+          ai.interactions.create(
+            {
+              model: req.model,
+              system_instruction: req.systemInstruction,
+              input: inputBlocks,
+              store: false,
+              generation_config: generationConfig as never,
+              response_format: {
+                type: 'text',
+                mime_type: req.responseMimeType,
+                schema: req.schema,
+              },
+            },
+            {signal, timeout: timeoutMs},
+          ),
+        {
+          maxRetries: 1,
+          baseDelayMs: 300,
+          signal,
+        },
+      ),
+    timeoutMs,
+    `Gemini ${req.pass} timed out after ${Math.round(timeoutMs / 1000)}s.`,
+    504,
+    req.signal,
+  );
 
   const rawText = interaction.output_text?.trim();
   if (!rawText) {
@@ -1557,6 +1734,11 @@ export interface RunCardScanParams {
   catalogLookup?: CatalogLookupFn;
   pass1Model?: string;
   pass2Model?: string;
+  /** Skip Pass 2 escalation inside runCardScan when caller runs resolveCatalogAndVisualVerification */
+  skipPass2Escalation?: boolean;
+  pass1TimeoutMs?: number;
+  pass2TimeoutMs?: number;
+  catalogTimeoutMs?: number;
 }
 
 export async function analyzeCardCropsWithGemini(
@@ -1604,36 +1786,57 @@ export async function analyzeCardCropsWithGemini(
 
   const invokeWithJsonRetry = async (
     req: GeminiPassCallRequest,
+    budgetMs: number,
   ): Promise<GeminiPassCallResponse> => {
-    try {
-      return await invoke(req);
-    } catch (err) {
-      const isMalformedJson =
-        (err instanceof GeminiScannerError && err.status === 502) ||
-        err instanceof SyntaxError;
-      if (!isMalformedJson) {
-        throw err;
-      }
-      // Exactly one automatic retry on malformed/truncated JSON
-      return await invoke(req);
-    }
+    return withAbortTimeout(
+      async (signal) => {
+        const reqWithSignal: GeminiPassCallRequest = {
+          ...req,
+          signal,
+          timeoutMs: budgetMs,
+        };
+        try {
+          return await invoke(reqWithSignal);
+        } catch (err) {
+          if (signal.aborted) throw err;
+          const isMalformedJson =
+            (err instanceof GeminiScannerError && err.status === 502) ||
+            err instanceof SyntaxError;
+          if (!isMalformedJson) {
+            throw err;
+          }
+          // Exactly one automatic retry on malformed/truncated JSON
+          return await invoke(reqWithSignal);
+        }
+      },
+      budgetMs,
+      `Card recognition (${req.pass}) timed out after ${Math.round(budgetMs / 1000)}s. Please try again.`,
+      504,
+    );
   };
 
-  const pass1Response = await invokeWithJsonRetry({
-    pass: 'pass1',
-    model: pass1Model,
-    systemInstruction: isSportsFrontBack
-      ? SPORTS_FRONT_BACK_INSTRUCTION
-      : CARD_SCAN_PASS1_INSTRUCTION,
-    userPrompt: pass1Prompt,
-    crops: pass1Crops,
-    temperature: 0,
-    responseMimeType: 'application/json',
-    schema: (isSportsFrontBack
-      ? SPORTS_FRONT_BACK_JSON_SCHEMA
-      : CARD_SCAN_PASS1_JSON_SCHEMA) as unknown as Record<string, unknown>,
-    thinkingBudget: 0,
-  });
+  const pass1TimeoutMs = params.pass1TimeoutMs ?? PASS1_TIMEOUT_MS;
+  const pass2TimeoutMs = params.pass2TimeoutMs ?? PASS2_TIMEOUT_MS;
+  const catalogTimeoutMs = params.catalogTimeoutMs ?? EXTERNAL_FETCH_TIMEOUT_MS;
+
+  const pass1Response = await invokeWithJsonRetry(
+    {
+      pass: 'pass1',
+      model: pass1Model,
+      systemInstruction: isSportsFrontBack
+        ? SPORTS_FRONT_BACK_INSTRUCTION
+        : CARD_SCAN_PASS1_INSTRUCTION,
+      userPrompt: pass1Prompt,
+      crops: pass1Crops,
+      temperature: 0,
+      responseMimeType: 'application/json',
+      schema: (isSportsFrontBack
+        ? SPORTS_FRONT_BACK_JSON_SCHEMA
+        : CARD_SCAN_PASS1_JSON_SCHEMA) as unknown as Record<string, unknown>,
+      thinkingBudget: 0,
+    },
+    pass1TimeoutMs,
+  );
 
   const pass1LatencyMs = Math.max(0, Date.now() - startMs);
   const pass1Usage = extractTokenUsage(pass1Response.usageMetadata);
@@ -1651,17 +1854,29 @@ export async function analyzeCardCropsWithGemini(
     : null;
 
   // --- CATALOG CROSS-VERIFICATION (Pass 1) ---
-  const pass1Catalog = await verifyCardAgainstCatalog(
-    {
-      game: pass1NormalizedGame,
-      setCode: pass1Response.rawJson.setCode,
-      collectorNumber: pass1Response.rawJson.collectorNumber,
-      cardName: pass1Response.rawJson.cardName,
-      setName: pass1Response.rawJson.setName,
-      rarity: pass1Response.rawJson.rarity,
-      language: normalizeLanguage(pass1Response.rawJson.language),
-    },
-    {customLookup: params.catalogLookup},
+  const pass1CatalogFallback: CatalogVerificationResult = {
+    matched: false,
+    source: 'none',
+    record: null,
+    mismatchReason: null,
+    priceStale: false,
+  };
+  const pass1Catalog = await withSoftTimeout(
+    verifyCardAgainstCatalog(
+      {
+        game: pass1NormalizedGame,
+        setCode: pass1Response.rawJson.setCode,
+        collectorNumber: pass1Response.rawJson.collectorNumber,
+        cardName: pass1Response.rawJson.cardName,
+        setName: pass1Response.rawJson.setName,
+        rarity: pass1Response.rawJson.rarity,
+        language: normalizeLanguage(pass1Response.rawJson.language),
+      },
+      {customLookup: params.catalogLookup},
+    ),
+    catalogTimeoutMs,
+    pass1CatalogFallback,
+    'verifyCardAgainstCatalog(pass1)',
   );
 
   // Post-process + foil-detection.ts single-finish auto-lock
@@ -1708,13 +1923,13 @@ export async function analyzeCardCropsWithGemini(
     catalogResult: pass1Catalog,
   });
 
-  if (!escalation.shouldEscalate) {
+  if (params.skipPass2Escalation || !escalation.shouldEscalate) {
     const latencyMs = Math.max(0, Date.now() - startMs);
     const scanMeta: ScanMeta = {
       modelUsed: 'pass1',
       pass1Model,
       pass2Model: null,
-      escalationReason: null,
+      escalationReason: params.skipPass2Escalation ? null : escalation.reason,
       inputTokens: totalInputTokens,
       outputTokens: totalOutputTokens,
       latencyMs,
@@ -1763,17 +1978,44 @@ export async function analyzeCardCropsWithGemini(
     .filter(Boolean)
     .join(' ');
 
-  const pass2Response = await invokeWithJsonRetry({
-    pass: 'pass2',
-    model: pass2Model,
-    systemInstruction: CARD_SCAN_SYSTEM_INSTRUCTION,
-    userPrompt: pass2Prompt,
-    crops: pass2Crops,
-    temperature: 0,
-    responseMimeType: 'application/json',
-    schema: CARD_SCAN_JSON_SCHEMA as unknown as Record<string, unknown>,
-    thinkingBudget: null,
-  });
+  let pass2Response: GeminiPassCallResponse;
+  try {
+    pass2Response = await invokeWithJsonRetry(
+      {
+        pass: 'pass2',
+        model: pass2Model,
+        systemInstruction: CARD_SCAN_SYSTEM_INSTRUCTION,
+        userPrompt: pass2Prompt,
+        crops: pass2Crops,
+        temperature: 0,
+        responseMimeType: 'application/json',
+        schema: CARD_SCAN_JSON_SCHEMA as unknown as Record<string, unknown>,
+        thinkingBudget: null,
+      },
+      pass2TimeoutMs,
+    );
+  } catch (pass2Err) {
+    console.warn('[DeckLedger:Pass2Escalation] timed out or failed; returning Pass 1 partial result', {
+      message: pass2Err instanceof Error ? pass2Err.message : String(pass2Err),
+    });
+    const latencyMs = Math.max(0, Date.now() - startMs);
+    return {
+      ...processedPass1,
+      catalogVerified: false,
+      verificationMethod: 'needs_review',
+      diagnosticReason: processedPass1.diagnosticReason || 'Needs Review — Slow response',
+      scanMeta: {
+        modelUsed: 'pass1',
+        pass1Model,
+        pass2Model: null,
+        escalationReason: escalation.reason,
+        inputTokens: totalInputTokens,
+        outputTokens: totalOutputTokens,
+        latencyMs,
+        catalogMatched: pass1Catalog.matched,
+      },
+    };
+  }
 
   const pass2LatencyMs = Math.max(0, Date.now() - pass2StartMs);
   const pass2Usage = extractTokenUsage(pass2Response.usageMetadata);

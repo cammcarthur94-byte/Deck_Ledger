@@ -61,20 +61,20 @@ async function fetchJsonSafe(
   url: string,
   fetchImpl: PricingFetchFn,
 ): Promise<Record<string, unknown> | null> {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 4000) : undefined;
   try {
-    const signal =
-      typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
-        ? AbortSignal.timeout(5000)
-        : undefined;
     const res = await fetchImpl(url, {
       headers: {Accept: 'application/json', 'User-Agent': 'DeckLedger/1.0'},
-      signal,
+      signal: controller?.signal,
     });
     if (!res.ok) return null;
     const data = (await res.json()) as unknown;
     return data && typeof data === 'object' ? (data as Record<string, unknown>) : null;
   } catch {
     return null;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
 }
 
