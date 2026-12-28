@@ -12,6 +12,10 @@ import {createPortal} from 'react-dom';
 export interface PortalSelectOption {
   value: string;
   label: string;
+  description?: string;
+  badge?: string;
+  diffHint?: string;
+  iconUrl?: string;
   disabled?: boolean;
   dotColor?: 'amber' | 'emerald' | 'slate';
 }
@@ -245,7 +249,9 @@ export function PortalSelect({
                     e.stopPropagation();
                     commitOption(opt);
                   }}
-                  className={`flex w-full min-h-[36px] items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-xs whitespace-nowrap motion-safe:transition-colors ${
+                  className={`flex w-full min-h-[36px] items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-xs motion-safe:transition-colors ${
+                    opt.description ? 'whitespace-normal' : 'whitespace-nowrap'
+                  } ${
                     opt.disabled
                       ? 'text-slate-300 cursor-not-allowed'
                       : isSelected
@@ -255,10 +261,20 @@ export function PortalSelect({
                           : 'text-slate-700 hover:bg-slate-50'
                   }`}
                 >
-                  <span className="flex items-center gap-2">
+                  <span className="flex items-start gap-2 min-w-0 flex-1">
+                    {opt.iconUrl && (
+                      <img
+                        src={opt.iconUrl}
+                        alt=""
+                        className="mt-0.5 h-4 w-4 shrink-0 object-contain"
+                        onError={(e) => {
+                          e.currentTarget.style.display = 'none';
+                        }}
+                      />
+                    )}
                     {opt.dotColor && (
                       <span
-                        className={`h-2 w-2 rounded-full shrink-0 ${
+                        className={`mt-1 h-2 w-2 rounded-full shrink-0 ${
                           opt.dotColor === 'amber'
                             ? 'bg-amber-500'
                             : opt.dotColor === 'emerald'
@@ -267,7 +283,28 @@ export function PortalSelect({
                         }`}
                       />
                     )}
-                    <span>{opt.label}</span>
+                    <span className="min-w-0 flex-1">
+                      <span className="flex flex-wrap items-center gap-1.5">
+                        <span className={opt.description ? 'font-semibold text-slate-900' : ''}>
+                          {opt.label}
+                        </span>
+                        {opt.badge && (
+                          <span className="inline-flex items-center rounded-md border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
+                            {opt.badge}
+                          </span>
+                        )}
+                        {opt.diffHint && (
+                          <span className="inline-flex items-center rounded-md border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 tabular-nums">
+                            {opt.diffHint}
+                          </span>
+                        )}
+                      </span>
+                      {opt.description && (
+                        <span className="mt-0.5 block text-[11px] font-normal text-slate-500 tabular-nums">
+                          {opt.description}
+                        </span>
+                      )}
+                    </span>
                   </span>
                   {isSelected && <Check className="h-3.5 w-3.5 text-emerald-600 shrink-0" />}
                 </button>

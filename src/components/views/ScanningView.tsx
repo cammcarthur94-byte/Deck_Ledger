@@ -109,6 +109,11 @@ import {
 import {sanitizeRarityValue} from '@/src/lib/scanning/decode-card-identifiers';
 import {getCardSetIcon} from '@/src/lib/scanning/setIcons';
 import {
+  autoResolveUniqueCandidateByCollectorNumber,
+  formatConfirmPrintingOption,
+  resolveReadableSetInfo,
+} from '@/src/lib/scanning/printingDisplay';
+import {
   findYugiohSetByCode,
   formatYugiohRarityEditionPill,
   isYugiohGame,
@@ -2580,26 +2585,71 @@ export function ScanningView({
         const isEditing = editingCell?.rowId === row.id && editingCell.col === 'set';
         const candidates = row.result.candidatePrintings ?? [];
         if (candidates.length > 0) {
-          const candidateOptions: PortalSelectOption[] = candidates.map((c, idx) => ({
-            value: String(idx),
-            label: `${c.setCode || '—'} · #${c.collectorNumber || '—'} · ${c.rarity || '—'} · ${FINISH_LABELS[c.finish as NormalizedFinish] ?? c.finish}`,
-          }));
+          const {filteredCandidates} = autoResolveUniqueCandidateByCollectorNumber({
+            candidates,
+            collectorNumber: row.result.collectorNumber,
+            setCode: row.result.setCode,
+            cardName: row.result.cardName,
+          });
+          const headerSet = resolveReadableSetInfo({
+            game: row.result.game,
+            setCode: row.result.setCode,
+            setName: row.result.setName,
+            collectorNumber: row.result.collectorNumber,
+            year: row.result.year,
+          });
+          const candidateOptions: PortalSelectOption[] = filteredCandidates.map((c, idx) =>
+            formatConfirmPrintingOption({
+              candidate: c,
+              index: idx,
+              allCandidates: filteredCandidates,
+              game: row.result.game,
+              ocrCollectorNumber: row.result.collectorNumber,
+              ocrFinish: row.result.finish,
+            }),
+          );
           return (
             <div
               onClick={(e) => e.stopPropagation()}
-              className={`min-w-[200px] p-1 space-y-1 ${cellFocusRing(row.id, 'set')}`}
+              className={`min-w-[220px] p-1 space-y-1 ${cellFocusRing(row.id, 'set')}`}
             >
-              <div className="text-xs font-medium text-slate-900">
-                {row.result.setName || 'Unknown Set'}
+              <div className="flex items-center gap-1.5 text-xs font-medium text-slate-900">
+                {headerSet.iconUrl && (
+                  <img
+                    src={headerSet.iconUrl}
+                    alt=""
+                    className="h-4 w-4 shrink-0 object-contain"
+                    onError={(e) => {
+                      e.currentTarget.style.display = 'none';
+                    }}
+                  />
+                )}
+                <span>
+                  {headerSet.setName}
+                  {headerSet.setCode &&
+                  headerSet.setName.toUpperCase() !== headerSet.setCode.toUpperCase() ? (
+                    <span className="ml-1 text-[11px] font-normal text-slate-500">
+                      ({headerSet.setCode})
+                    </span>
+                  ) : null}
+                </span>
               </div>
               <PortalSelect
                 value=""
                 options={candidateOptions}
+                menuMinWidth={300}
                 ariaLabel={`Select printing for ${row.result.cardName}`}
                 placeholder="Confirm printing..."
                 onChange={(idxStr) => {
-                  const chosen = candidates[Number(idxStr)];
+                  const chosen = filteredCandidates[Number(idxStr)];
                   if (!chosen) return;
+                  const resolvedChosen = resolveReadableSetInfo({
+                    game: row.result.game,
+                    setCode: chosen.setCode,
+                    setName: chosen.setName,
+                    collectorNumber: chosen.collectorNumber,
+                    year: chosen.year,
+                  });
                   const mappedFinish = NORMALIZED_FINISH_OPTIONS.includes(
                     chosen.finish as NormalizedFinish,
                   )
@@ -2612,8 +2662,8 @@ export function ScanningView({
                       result: {
                         ...cur.result,
                         cardName: chosen.cardName || cur.result.cardName,
-                        setCode: chosen.setCode || null,
-                        setName: chosen.setName || cur.result.setName,
+                        setCode: resolvedChosen.setCode || chosen.setCode || null,
+                        setName: resolvedChosen.setName || chosen.setName || cur.result.setName,
                         collectorNumber: chosen.collectorNumber || cur.result.collectorNumber,
                         rarity: chosen.rarity ?? cur.result.rarity,
                         finish: mappedFinish,
@@ -2623,7 +2673,7 @@ export function ScanningView({
                         diagnosticReason: '',
                       },
                     }),
-                    `Printing → ${chosen.setCode} #${chosen.collectorNumber}`,
+                    `Printing → ${resolvedChosen.setName} #${chosen.collectorNumber}`,
                   );
                 }}
                 className="w-full"
@@ -2789,11 +2839,21 @@ export function ScanningView({
                       </>
                     );
                   }
-                  const sym = getCardSetIcon(
-                    row.result.game,
-                    row.result.setName || row.result.setCode,
-                    row.result.year,
-                  );
+                  const resolvedSet = resolveReadableSetInfo({
+                    game: row.result.game,
+                    setCode: row.result.setCode,
+                    setName: row.result.setName,
+                    collectorNumber: row.result.collectorNumber,
+                    year: row.result.year,
+                  });
+                  const sym =
+                    resolvedSet.iconUrl
+                      ? {iconUrl: resolvedSet.iconUrl}
+                      : getCardSetIcon(
+                          row.result.game,
+                          resolvedSet.setName || row.result.setCode,
+                          row.result.year,
+                        );
                   return (
                     <>
                       {sym ? (
@@ -2815,7 +2875,16 @@ export function ScanningView({
                             </span>
                           ) : null;
                         })()}
-                      <span>{row.result.setName || 'Unknown Set'}</span>
+                      <span>
+                        {resolvedSet.setName}
+                        {resolvedSet.setCode &&
+                        resolvedSet.isResolved &&
+                        resolvedSet.setName.toUpperCase() !== resolvedSet.setCode.toUpperCase() ? (
+                          <span className="ml-1 text-[11px] font-normal text-slate-500">
+                            ({resolvedSet.setCode})
+                          </span>
+                        ) : null}
+                      </span>
                     </>
                   );
                 })()}

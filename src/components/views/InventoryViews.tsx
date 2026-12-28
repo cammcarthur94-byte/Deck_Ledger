@@ -50,6 +50,7 @@ import {
   NORMALIZED_FINISH_OPTIONS,
 } from '@/src/lib/scanning/foil-detection';
 import {getCardSetIcon} from '@/src/lib/scanning/setIcons';
+import {resolveReadableSetInfo} from '@/src/lib/scanning/printingDisplay';
 import {
   findYugiohSetByCode,
   formatYugiohRarityEditionPill,
@@ -1115,16 +1116,37 @@ export function InventoryViews({
                 .toUpperCase() ||
                 null)
             : null;
+          const isBadgeGame =
+            isYugioh || isOnePiece || isFab || isNaruto || isDigimon || isDbs;
+          const resolvedFallbackSet = !isBadgeGame
+            ? resolveReadableSetInfo({
+                game: item.category,
+                setCode: meta.setCode,
+                setName: item.set_name,
+                collectorNumber: item.card_number,
+                year: meta.year,
+              })
+            : null;
           const displaySetName =
-            item.set_name || ygoSet?.set_name || opSet?.set_name || fabSet?.name || narutoSet?.set_name || digimonSet?.set_name || dbsSet?.set_name || meta.setCode || 'Unknown Set';
+            (resolvedFallbackSet?.isResolved ? resolvedFallbackSet.setName : item.set_name) ||
+            ygoSet?.set_name ||
+            opSet?.set_name ||
+            fabSet?.name ||
+            narutoSet?.set_name ||
+            digimonSet?.set_name ||
+            dbsSet?.set_name ||
+            meta.setCode ||
+            'Unknown Set';
           const setIcon =
-            isYugioh || isOnePiece || isFab || isNaruto || isDigimon || isDbs
+            isBadgeGame
               ? null
-              : getCardSetIcon(
-                  item.category,
-                  item.set_name || meta.setCode,
-                  meta.year,
-                );
+              : resolvedFallbackSet?.iconUrl
+                ? {iconUrl: resolvedFallbackSet.iconUrl}
+                : getCardSetIcon(
+                    item.category,
+                    displaySetName || meta.setCode,
+                    meta.year,
+                  );
           return (
             <button
               type="button"

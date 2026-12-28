@@ -73,6 +73,10 @@ import {
   shouldAttachLorcanaPass2References,
 } from '@/src/lib/scanning/lorcanaReferences';
 import {
+  autoResolveUniqueCandidateByCollectorNumber,
+  resolveReadableSetInfo,
+} from '@/src/lib/scanning/printingDisplay';
+import {
   getDigimonReferenceCandidates,
   isDigimonGame,
   loadDigimonReferenceBase64,
@@ -1837,37 +1841,51 @@ export async function resolveCatalogAndVisualVerification(params: {
     sanityReason: sanityCheck.reason,
   });
 
-  // Auto-resolve when card name + collector number (or set + number) uniquely identifies 1 printing
-  const targetNumLeft = parseCollectorNumber(current.collectorNumber).card_number_numerator?.toUpperCase() ?? '';
-  const exactCandidateMatches = targetNumLeft
-    ? candidates.filter((c) => {
-        const candLeft = parseCollectorNumber(c.collectorNumber).card_number_numerator?.toUpperCase() ?? '';
-        if (candLeft !== targetNumLeft) return false;
-        if (current.setCode) {
-          return c.setCode.toUpperCase() === current.setCode.toUpperCase();
-        }
-        return true;
-      })
-    : [];
+  // Filter candidates by extracted collector number (e.g. "22" from "22/132") before Pass 2 / Confirm printing
+  const {resolved: collectorResolved, filteredCandidates: numberFilteredCandidates} =
+    autoResolveUniqueCandidateByCollectorNumber({
+      candidates,
+      collectorNumber: current.collectorNumber,
+      setCode: current.setCode,
+      cardName: current.cardName,
+    });
+  const effectiveCandidates = numberFilteredCandidates.map((c) => {
+    const resolved = resolveReadableSetInfo({
+      game: current.game,
+      setCode: c.setCode,
+      setName: c.setName,
+      collectorNumber: c.collectorNumber,
+      year: c.year,
+    });
+    return resolved.isResolved && resolved.setName !== c.setName
+      ? {...c, setName: resolved.setName, setCode: resolved.setCode ?? c.setCode}
+      : c;
+  });
+
   const autoResolvedCandidate =
-    candidates.length === 1 && (!targetNumLeft || exactCandidateMatches.length === 1)
-      ? candidates[0]
-      : exactCandidateMatches.length === 1
-        ? exactCandidateMatches[0]
-        : null;
+    collectorResolved ??
+    (effectiveCandidates.length === 1 ? effectiveCandidates[0] : null);
 
   const canAutoResolveUnique =
-    sanityCheck.passed &&
-    (current.confidence >= 0.8 ||
-      Boolean(
-        autoResolvedCandidate &&
-          current.setCode &&
-          current.setCode.toUpperCase() === autoResolvedCandidate.setCode.toUpperCase(),
-      ));
+    Boolean(collectorResolved) ||
+    (sanityCheck.passed &&
+      (current.confidence >= 0.8 ||
+        Boolean(
+          autoResolvedCandidate &&
+            current.setCode &&
+            current.setCode.toUpperCase() === autoResolvedCandidate.setCode.toUpperCase(),
+        )));
 
   if (autoResolvedCandidate && canAutoResolveUnique) {
     const parsedNum = parseCollectorNumber(autoResolvedCandidate.collectorNumber || current.collectorNumber);
     const sanitizedCandRarity = sanitizeRarityValue(autoResolvedCandidate.rarity) ?? current.rarity;
+    const resolvedSet = resolveReadableSetInfo({
+      game: current.game,
+      setCode: autoResolvedCandidate.setCode || current.setCode,
+      setName: autoResolvedCandidate.setName || current.setName,
+      collectorNumber: parsedNum.collector_number,
+      year: autoResolvedCandidate.year ?? current.year,
+    });
     const finishLock = resolveFinishLock({
       game: current.game,
       rarity: sanitizedCandRarity,
@@ -1879,8 +1897,8 @@ export async function resolveCatalogAndVisualVerification(params: {
     current = {
       ...current,
       cardName: autoResolvedCandidate.cardName || current.cardName,
-      setCode: autoResolvedCandidate.setCode || current.setCode,
-      setName: autoResolvedCandidate.setName || current.setName,
+      setCode: resolvedSet.setCode || autoResolvedCandidate.setCode || current.setCode,
+      setName: resolvedSet.setName || autoResolvedCandidate.setName || current.setName,
       collectorNumber: parsedNum.collector_number,
       cardNumberNumerator: parsedNum.card_number_numerator,
       cardNumberDenominator: parsedNum.card_number_denominator,
@@ -2113,7 +2131,7 @@ export async function resolveCatalogAndVisualVerification(params: {
   }
 
   const canRunVisualChoice =
-    candidates.length >= 1 &&
+    effectiveCandidates.length >= 1 &&
     params.crops.length > 0 &&
     (Boolean(params.visualChoiceInvoker) || Boolean(process.env.GEMINI_API_KEY?.trim()));
 
@@ -2136,7 +2154,7 @@ export async function resolveCatalogAndVisualVerification(params: {
       >(
         runSideBySideVisualChoicePass2({
           scanCrops: params.crops,
-          candidates,
+          candidates: effectiveCandidates,
           game: current.game,
           cardName: current.cardName,
           sanityCheckReason: sanityCheck.reason,
@@ -2164,13 +2182,13 @@ export async function resolveCatalogAndVisualVerification(params: {
           catalogVerified: false,
           verificationMethod: 'needs_review',
           diagnosticReason: 'Needs Review — Slow response',
-          suggestedMatches: candidates,
-          candidatePrintings: candidates,
+          suggestedMatches: effectiveCandidates,
+          candidatePrintings: effectiveCandidates,
         };
         return {
           result: current,
           catalogVerification,
-          candidatePrintings: candidates,
+          candidatePrintings: effectiveCandidates,
           timings: {catalogAndSanityMs, pass2VisualChoiceMs},
         };
       }
@@ -2195,6 +2213,13 @@ export async function resolveCatalogAndVisualVerification(params: {
       if (visualChoice.selectedCandidate) {
         const chosen = visualChoice.selectedCandidate;
         const parsedNum = parseCollectorNumber(chosen.collectorNumber || current.collectorNumber);
+        const resolvedSet = resolveReadableSetInfo({
+          game: current.game,
+          setCode: chosen.setCode || current.setCode,
+          setName: chosen.setName || current.setName,
+          collectorNumber: parsedNum.collector_number,
+          year: chosen.year ?? current.year,
+        });
         const finishLock = resolveFinishLock({
           game: current.game,
           rarity: chosen.rarity ?? current.rarity,
@@ -2206,8 +2231,8 @@ export async function resolveCatalogAndVisualVerification(params: {
         current = {
           ...current,
           cardName: chosen.cardName || current.cardName,
-          setCode: chosen.setCode || current.setCode,
-          setName: chosen.setName || current.setName,
+          setCode: resolvedSet.setCode || chosen.setCode || current.setCode,
+          setName: resolvedSet.setName || chosen.setName || current.setName,
           collectorNumber: parsedNum.collector_number,
           cardNumberNumerator: parsedNum.card_number_numerator,
           cardNumberDenominator: parsedNum.card_number_denominator,
@@ -2263,17 +2288,26 @@ export async function resolveCatalogAndVisualVerification(params: {
     }
   }
 
+  const fallbackSet = resolveReadableSetInfo({
+    game: current.game,
+    setCode: current.setCode,
+    setName: current.setName,
+    collectorNumber: current.collectorNumber,
+    year: current.year,
+  });
   current = {
     ...current,
+    setCode: fallbackSet.setCode ?? current.setCode,
+    setName: fallbackSet.isResolved ? fallbackSet.setName : current.setName,
     catalogVerified: false,
     verificationMethod: 'needs_review',
-    suggestedMatches: candidates,
-    candidatePrintings: candidates,
+    suggestedMatches: effectiveCandidates,
+    candidatePrintings: effectiveCandidates,
   };
   return {
     result: current,
     catalogVerification,
-    candidatePrintings: candidates,
+    candidatePrintings: effectiveCandidates,
     timings: {catalogAndSanityMs, pass2VisualChoiceMs},
   };
 }
