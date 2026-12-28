@@ -1,0 +1,64 @@
+set_prefix,raw_set_id,set_name,category
+EB01,EB-01,Extra Booster: Memorial Collection,booster
+EB02,EB-02,Extra Booster: Anime 25th Collection,booster
+EB03,EB-03,Extra Booster: One Piece Heroines Edition,booster
+EB04,EB04,The Azure Sea's Seven,booster
+EB05,EB-05,Extra Booster: One Piece Heroines Edition Vol. 2,booster
+OP01,OP-01,Romance Dawn,booster
+OP02,OP-02,Paramount War,booster
+OP03,OP-03,Pillars of Strength,booster
+OP04,OP-04,Kingdoms of Intrigue,booster
+OP05,OP-05,Awakening of the New Era,booster
+OP06,OP-06,Wings of the Captain,booster
+OP07,OP-07,500 Years in the Future,booster
+OP08,OP-08,Two Legends,booster
+OP09,OP-09,Emperors in the New World,booster
+OP10,OP-10,Royal Blood,booster
+OP11,OP-11,A Fist of Divine Speed,booster
+OP12,OP-12,Legacy of the Master,booster
+OP13,OP-13,Carrying On His Will,booster
+OP14,OP14,The Azure Sea's Seven,booster
+OP14EB04,OP14-EB04,The Azure Sea's Seven,booster
+OP15,OP15,Adventure on Kami's Island,booster
+OP15EB04,OP15-EB04,Adventure on Kami's Island,booster
+OP16,OP-16,The Time of Battle,booster
+OP17,OP-17,The World's Strongest Warriors,booster
+OP18,OP-18,The Dominance of God,booster
+P,P,One Piece Promotional Cards,promo
+PRB01,PRB-01,Premium Booster - The Best,booster
+PRB02,PRB-02,Premium Booster - The Best - Vol. 2,booster
+ST01,ST-01,Starter Deck 1: Straw Hat Crew,starter_deck
+ST02,ST-02,Starter Deck 2: Worst Generation,starter_deck
+ST03,ST-03,Starter Deck 3: The Seven Warlords of The Sea,starter_deck
+ST04,ST-04,Starter Deck 4: Animal Kingdom Pirates,starter_deck
+ST05,ST-05,Starter Deck 5: Film Edition,starter_deck
+ST06,ST-06,Starter Deck 6: Absolute Justice,starter_deck
+ST07,ST-07,Starter Deck 7: Big Mom Pirates,starter_deck
+ST08,ST-08,Starter Deck 8: Monkey.D.Luffy,starter_deck
+ST09,ST-09,Starter Deck 9: Yamato,starter_deck
+ST10,ST-10,Ultra Deck: The Three Captains,starter_deck
+ST11,ST-11,Starter Deck 11: Uta,starter_deck
+ST12,ST-12,Starter Deck 12: Zoro and Sanji,starter_deck
+ST13,ST-13,Ultra Deck: The Three Brothers,starter_deck
+ST14,ST-14,Starter Deck 14: 3D2Y,starter_deck
+ST15,ST-15,Starter Deck 15: RED Edward.Newgate,starter_deck
+ST16,ST-16,Starter Deck 16: GREEN Uta,starter_deck
+ST17,ST-17,Starter Deck 17: BLUE Donquixote Doflamingo,starter_deck
+ST18,ST-18,Starter Deck 18: PURPLE Monkey.D.Luffy,starter_deck
+ST19,ST-19,Starter Deck 19: BLACK Smoker,starter_deck
+ST20,ST-20,Starter Deck 20: YELLOW Charlotte Katakuri,starter_deck
+ST21,ST-21,Starter Deck EX: Gear 5,starter_deck
+ST22,ST-22,Starter Deck 22: Ace & Newgate,starter_deck
+ST23,ST-23,Starter Deck 23: RED Shanks,starter_deck
+ST24,ST-24,Starter Deck 24: GREEN Jewelry Bonney,starter_deck
+ST25,ST-25,Starter Deck 25: BLUE Buggy,starter_deck
+ST26,ST-26,Starter Deck 26: PURPLE/BLACK Monkey.D.Luffy,starter_deck
+ST27,ST-27,Starter Deck 27: BLACK Marshall.D.Teach,starter_deck
+ST28,ST-28,Starter Deck 28: GREEN/YELLOW Yamato,starter_deck
+ST30,ST-30,Starter Deck EX: Luffy & Ace,starter_deck
+ST31,ST-31,Starter Deck 31: RED Monkey.D.Luffy,starter_deck
+ST32,ST-32,Starter Deck 32: GREEN Roronoa Zoro,starter_deck
+ST33,ST-33,Starter Deck 33: BLUE Kuzan,starter_deck
+ST34,ST-34,Starter Deck 34: PURPLE Charlotte Katakuri,starter_deck
+ST35,ST-35,Starter Deck 35: RED/BLACK Sabo,starter_deck
+ST36,ST-36,"Starter Deck 36: YELLOW Eustass""Captain""Kid",starter_deck

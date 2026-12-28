@@ -1,8 +1,13 @@
 import type {SupabaseClient} from '@supabase/supabase-js';
 import {extractCardMetadata} from '@/src/components/ui/CardTableCells';
+import {normalizeCurrency} from '@/src/lib/currency';
 import {createDemoWorkspace} from '@/src/lib/demoData';
 import {resolveFinishLock} from '@/src/lib/scanning/foil-detection';
-import {calculatePlatformFees, computeNextLocationSlot} from '@/src/lib/formatters';
+import {
+  calculatePlatformFees,
+  computeNextLocationSlot,
+  ensureAllPlatformFeeConfigs,
+} from '@/src/lib/formatters';
 import {
   readLocalMarketplaceSettings,
   writeLocalMarketplaceSettings,
@@ -346,7 +351,11 @@ export async function loadTenantWorkspace(
       return {
         ...item,
         finish: safeFinish,
-        ...(match?.[1] ? {tcgplayer_id: match[1]} : {}),
+        ...(item.tcgplayer_id
+          ? {tcgplayer_id: item.tcgplayer_id}
+          : match?.[1]
+            ? {tcgplayer_id: match[1]}
+            : {}),
       };
     }),
     marketplaceConnections: ((connectionsRes.data ?? []) as MarketplaceConnectionSafe[]).map((c) => ({
@@ -360,7 +369,14 @@ export async function loadTenantWorkspace(
     orders: (ordersRes.data ?? []) as TenantWorkspace['orders'],
     orderItems: (orderItemsRes.data ?? []) as TenantWorkspace['orderItems'],
     activityLog: (activityRes.data ?? []) as ActivityLogEntry[],
-    platformFeeConfigs: (feeConfigsRes.data ?? []) as TenantWorkspace['platformFeeConfigs'],
+    platformFeeConfigs: ensureAllPlatformFeeConfigs(
+      orgId,
+      (feeConfigsRes.data ?? []) as TenantWorkspace['platformFeeConfigs'],
+      normalizeCurrency(
+        (orgRes.data as Organization).base_currency ?? (orgRes.data as Organization).currency,
+        'USD',
+      ),
+    ),
     repricingRules: (repricingRulesRes.data ?? []) as TenantWorkspace['repricingRules'],
     repricingProposals: (repricingProposalsRes.data ?? []) as TenantWorkspace['repricingProposals'],
     siftRuleSets: (siftRuleSetsRes.data ?? []) as TenantWorkspace['siftRuleSets'],

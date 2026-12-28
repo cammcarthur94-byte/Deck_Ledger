@@ -67,6 +67,7 @@ export function shortenGameName(category: string): string {
 export function extractCardMetadata(item: InventoryItem): {
   setCode: string | null;
   rarity: string | null;
+  edition: string | null;
   year: number | null;
   marketAgeTooltip: string;
 } {
@@ -84,8 +85,9 @@ export function extractCardMetadata(item: InventoryItem): {
     }
   }
 
-  // Parse rarity & year if present in notes (e.g. "Chute BIN_1 · Rare · 2024")
+  // Parse rarity, edition & year if present in notes (e.g. "Chute BIN_1 · Rare · 2024")
   let rarity: string | null = null;
+  let edition: string | null = null;
   let year: number | null = null;
   const noteParts = (item.notes ?? '')
     .split('·')
@@ -97,9 +99,13 @@ export function extractCardMetadata(item: InventoryItem): {
       year = Number(part);
       continue;
     }
+    if (!edition && /^(1st\s*ed(ition)?|limited\s*ed(ition)?|unlimited)$/i.test(part)) {
+      edition = part;
+      continue;
+    }
     if (
       !rarity &&
-      /^(sir|special illustration rare|mythic|mythic rare|rare|uncommon|common|alt art|enchanted|secret rare|ultra rare|super rare|leader|promo|holo rare)$/i.test(
+      /^(sir|special illustration rare|mythic|mythic rare|rare|uncommon|common|alt art|enchanted|secret rare|ultra rare|super rare|ghost rare|starlight rare|quarter century secret rare|qcr|gold rare|ultimate rare|collector's rare|leader|promo|holo rare)$/i.test(
         part,
       )
     ) {
@@ -129,7 +135,7 @@ export function extractCardMetadata(item: InventoryItem): {
     ? `TCGCSV · ${ageText}`
     : `Cache · ${ageText}`;
 
-  return {setCode, rarity, year, marketAgeTooltip};
+  return {setCode, rarity, edition, year, marketAgeTooltip};
 }
 
 export function CardThumbnailCell({

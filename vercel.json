@@ -2,11 +2,11 @@
   "functions": {
     "api/index.js": {
       "maxDuration": 60,
-      "includeFiles": "{public/assets/pokemon-symbols/**,public/assets/mtg-symbols/**,public/assets/lorcana-references/**}"
+      "includeFiles": "{public/assets/pokemon-symbols/**,public/assets/mtg-symbols/**,public/assets/lorcana-references/**,public/assets/yugioh-references/**,public/assets/fab-references/**,public/assets/onepiece-references/**,public/assets/naruto-references/**,public/assets/dbs-references/**,public/assets/digimon-references/**}"
     },
     "api/**/*.ts": {
       "maxDuration": 60,
-      "includeFiles": "{public/assets/pokemon-symbols/**,public/assets/mtg-symbols/**,public/assets/lorcana-references/**}"
+      "includeFiles": "{public/assets/pokemon-symbols/**,public/assets/mtg-symbols/**,public/assets/lorcana-references/**,public/assets/yugioh-references/**,public/assets/fab-references/**,public/assets/onepiece-references/**,public/assets/naruto-references/**,public/assets/dbs-references/**,public/assets/digimon-references/**}"
     }
   },
   "rewrites": [

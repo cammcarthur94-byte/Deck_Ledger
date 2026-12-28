@@ -1,0 +1,6 @@
+filename,rarity_label,variant_cue,visual_cue
+common_uncommon.png,Common/Uncommon,Matte Non-Foil Surface,Matte card face with plain printed title text and standard dot or circle rarity marker near bottom-right card ID
+rare.png,Rare,Foil Name or Silver/Holo Accent,Subtle holofoil sheen on artwork or metallic silver/foil title lettering with Rare indicator
+super_rare.png,Super Rare,Full Holo + Embossed Sheen,Vibrant rainbow or prismatic foil across artwork and frame with Super Rare mark
+gold_foil_stamp.png,Gold/Foil Stamp,Gold-Stamped Seal or Title,Metallic gold-stamped title lettering or gold foil emblem/border stamp
+edition_promo.png,Edition/Promo,1st Edition or Promo Stamp,1st Edition text/mark or PR/TP promotional series stamp beside the card ID

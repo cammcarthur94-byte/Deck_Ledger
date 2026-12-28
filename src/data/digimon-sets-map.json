@@ -1,0 +1,488 @@
+{
+  "AD1": {
+    "set_code": "AD1",
+    "set_name": "AD1",
+    "card_count": 25,
+    "sample_card_number": "AD1-002"
+  },
+  "BD01": {
+    "set_code": "BD01",
+    "set_name": "BD01",
+    "card_count": 10,
+    "sample_card_number": "BD01-02"
+  },
+  "BD02": {
+    "set_code": "BD02",
+    "set_name": "BD02",
+    "card_count": 10,
+    "sample_card_number": "BD02-05"
+  },
+  "BD03": {
+    "set_code": "BD03",
+    "set_name": "BD03",
+    "card_count": 10,
+    "sample_card_number": "BD03-09"
+  },
+  "BD04": {
+    "set_code": "BD04",
+    "set_name": "BD04",
+    "card_count": 10,
+    "sample_card_number": "BD04-09"
+  },
+  "BD05": {
+    "set_code": "BD05",
+    "set_name": "BD05",
+    "card_count": 10,
+    "sample_card_number": "BD05-04"
+  },
+  "BD06": {
+    "set_code": "BD06",
+    "set_name": "BD06",
+    "card_count": 5,
+    "sample_card_number": "BD06-04"
+  },
+  "BT1": {
+    "set_code": "BT1",
+    "set_name": "BT1",
+    "card_count": 115,
+    "sample_card_number": "BT1-010"
+  },
+  "BT10": {
+    "set_code": "BT10",
+    "set_name": "BT10",
+    "card_count": 112,
+    "sample_card_number": "BT10-040"
+  },
+  "BT11": {
+    "set_code": "BT11",
+    "set_name": "BT11",
+    "card_count": 112,
+    "sample_card_number": "BT11-029"
+  },
+  "BT12": {
+    "set_code": "BT12",
+    "set_name": "BT12",
+    "card_count": 112,
+    "sample_card_number": "BT12-034"
+  },
+  "BT13": {
+    "set_code": "BT13",
+    "set_name": "BT13",
+    "card_count": 112,
+    "sample_card_number": "BT13-008"
+  },
+  "BT14": {
+    "set_code": "BT14",
+    "set_name": "BT14",
+    "card_count": 102,
+    "sample_card_number": "BT14-007"
+  },
+  "BT15": {
+    "set_code": "BT15",
+    "set_name": "BT15",
+    "card_count": 102,
+    "sample_card_number": "BT15-059"
+  },
+  "BT16": {
+    "set_code": "BT16",
+    "set_name": "BT16",
+    "card_count": 102,
+    "sample_card_number": "BT16-047"
+  },
+  "BT17": {
+    "set_code": "BT17",
+    "set_name": "BT17",
+    "card_count": 102,
+    "sample_card_number": "BT17-007"
+  },
+  "BT18": {
+    "set_code": "BT18",
+    "set_name": "BT18",
+    "card_count": 102,
+    "sample_card_number": "BT18-011"
+  },
+  "BT19": {
+    "set_code": "BT19",
+    "set_name": "BT19",
+    "card_count": 102,
+    "sample_card_number": "BT19-078"
+  },
+  "BT2": {
+    "set_code": "BT2",
+    "set_name": "BT2",
+    "card_count": 112,
+    "sample_card_number": "BT2-028"
+  },
+  "BT20": {
+    "set_code": "BT20",
+    "set_name": "BT20",
+    "card_count": 102,
+    "sample_card_number": "BT20-056"
+  },
+  "BT21": {
+    "set_code": "BT21",
+    "set_name": "BT21",
+    "card_count": 102,
+    "sample_card_number": "BT21-007"
+  },
+  "BT22": {
+    "set_code": "BT22",
+    "set_name": "BT22",
+    "card_count": 102,
+    "sample_card_number": "BT22-023"
+  },
+  "BT23": {
+    "set_code": "BT23",
+    "set_name": "BT23",
+    "card_count": 102,
+    "sample_card_number": "BT23-027"
+  },
+  "BT24": {
+    "set_code": "BT24",
+    "set_name": "BT24",
+    "card_count": 102,
+    "sample_card_number": "BT24-090"
+  },
+  "BT25": {
+    "set_code": "BT25",
+    "set_name": "BT25",
+    "card_count": 104,
+    "sample_card_number": "BT25-025"
+  },
+  "BT26": {
+    "set_code": "BT26",
+    "set_name": "BT26",
+    "card_count": 104,
+    "sample_card_number": "BT26-073"
+  },
+  "BT27": {
+    "set_code": "BT27",
+    "set_name": "BT27",
+    "card_count": 104,
+    "sample_card_number": "BT27-098"
+  },
+  "BT28": {
+    "set_code": "BT28",
+    "set_name": "BT28",
+    "card_count": 2,
+    "sample_card_number": "BT28-101"
+  },
+  "BT3": {
+    "set_code": "BT3",
+    "set_name": "BT3",
+    "card_count": 112,
+    "sample_card_number": "BT3-097"
+  },
+  "BT4": {
+    "set_code": "BT4",
+    "set_name": "BT4",
+    "card_count": 115,
+    "sample_card_number": "BT4-008"
+  },
+  "BT5": {
+    "set_code": "BT5",
+    "set_name": "BT5",
+    "card_count": 112,
+    "sample_card_number": "BT5-103"
+  },
+  "BT6": {
+    "set_code": "BT6",
+    "set_name": "BT6",
+    "card_count": 112,
+    "sample_card_number": "BT6-099"
+  },
+  "BT7": {
+    "set_code": "BT7",
+    "set_name": "BT7",
+    "card_count": 112,
+    "sample_card_number": "BT7-014"
+  },
+  "BT8": {
+    "set_code": "BT8",
+    "set_name": "BT8",
+    "card_count": 112,
+    "sample_card_number": "BT8-058"
+  },
+  "BT9": {
+    "set_code": "BT9",
+    "set_name": "BT9",
+    "card_count": 112,
+    "sample_card_number": "BT9-008"
+  },
+  "ED01": {
+    "set_code": "ED01",
+    "set_name": "ED01",
+    "card_count": 4,
+    "sample_card_number": "ED01-09"
+  },
+  "EX1": {
+    "set_code": "EX1",
+    "set_name": "EX1",
+    "card_count": 73,
+    "sample_card_number": "EX1-001"
+  },
+  "EX10": {
+    "set_code": "EX10",
+    "set_name": "EX10",
+    "card_count": 74,
+    "sample_card_number": "EX10-006"
+  },
+  "EX11": {
+    "set_code": "EX11",
+    "set_name": "EX11",
+    "card_count": 74,
+    "sample_card_number": "EX11-007"
+  },
+  "EX12": {
+    "set_code": "EX12",
+    "set_name": "EX12",
+    "card_count": 77,
+    "sample_card_number": "EX12-005"
+  },
+  "EX13": {
+    "set_code": "EX13",
+    "set_name": "EX13",
+    "card_count": 77,
+    "sample_card_number": "EX13-022"
+  },
+  "EX14": {
+    "set_code": "EX14",
+    "set_name": "EX14",
+    "card_count": 63,
+    "sample_card_number": "EX14-009"
+  },
+  "EX2": {
+    "set_code": "EX2",
+    "set_name": "EX2",
+    "card_count": 74,
+    "sample_card_number": "EX2-049"
+  },
+  "EX3": {
+    "set_code": "EX3",
+    "set_name": "EX3",
+    "card_count": 74,
+    "sample_card_number": "EX3-026"
+  },
+  "EX4": {
+    "set_code": "EX4",
+    "set_name": "EX4",
+    "card_count": 74,
+    "sample_card_number": "EX4-066"
+  },
+  "EX5": {
+    "set_code": "EX5",
+    "set_name": "EX5",
+    "card_count": 74,
+    "sample_card_number": "EX5-019"
+  },
+  "EX6": {
+    "set_code": "EX6",
+    "set_name": "EX6",
+    "card_count": 74,
+    "sample_card_number": "EX6-019"
+  },
+  "EX7": {
+    "set_code": "EX7",
+    "set_name": "EX7",
+    "card_count": 74,
+    "sample_card_number": "EX7-063"
+  },
+  "EX8": {
+    "set_code": "EX8",
+    "set_name": "EX8",
+    "card_count": 74,
+    "sample_card_number": "EX8-029"
+  },
+  "EX9": {
+    "set_code": "EX9",
+    "set_name": "EX9",
+    "card_count": 74,
+    "sample_card_number": "EX9-055"
+  },
+  "LM": {
+    "set_code": "LM",
+    "set_name": "LM",
+    "card_count": 68,
+    "sample_card_number": "LM-021"
+  },
+  "P": {
+    "set_code": "P",
+    "set_name": "P",
+    "card_count": 255,
+    "sample_card_number": "P-021"
+  },
+  "RB1": {
+    "set_code": "RB1",
+    "set_name": "RB1",
+    "card_count": 36,
+    "sample_card_number": "RB1-004"
+  },
+  "SD01": {
+    "set_code": "SD01",
+    "set_name": "SD01",
+    "card_count": 7,
+    "sample_card_number": "SD01-07"
+  },
+  "SD02": {
+    "set_code": "SD02",
+    "set_name": "SD02",
+    "card_count": 7,
+    "sample_card_number": "SD02-07"
+  },
+  "SD03": {
+    "set_code": "SD03",
+    "set_name": "SD03",
+    "card_count": 7,
+    "sample_card_number": "SD03-03"
+  },
+  "ST1": {
+    "set_code": "ST1",
+    "set_name": "ST1",
+    "card_count": 16,
+    "sample_card_number": "ST1-03"
+  },
+  "ST10": {
+    "set_code": "ST10",
+    "set_name": "ST10",
+    "card_count": 15,
+    "sample_card_number": "ST10-05"
+  },
+  "ST12": {
+    "set_code": "ST12",
+    "set_name": "ST12",
+    "card_count": 16,
+    "sample_card_number": "ST12-14"
+  },
+  "ST13": {
+    "set_code": "ST13",
+    "set_name": "ST13",
+    "card_count": 16,
+    "sample_card_number": "ST13-14"
+  },
+  "ST14": {
+    "set_code": "ST14",
+    "set_name": "ST14",
+    "card_count": 12,
+    "sample_card_number": "ST14-11"
+  },
+  "ST15": {
+    "set_code": "ST15",
+    "set_name": "ST15",
+    "card_count": 16,
+    "sample_card_number": "ST15-02"
+  },
+  "ST16": {
+    "set_code": "ST16",
+    "set_name": "ST16",
+    "card_count": 16,
+    "sample_card_number": "ST16-06"
+  },
+  "ST17": {
+    "set_code": "ST17",
+    "set_name": "ST17",
+    "card_count": 13,
+    "sample_card_number": "ST17-09"
+  },
+  "ST18": {
+    "set_code": "ST18",
+    "set_name": "ST18",
+    "card_count": 15,
+    "sample_card_number": "ST18-15"
+  },
+  "ST19": {
+    "set_code": "ST19",
+    "set_name": "ST19",
+    "card_count": 15,
+    "sample_card_number": "ST19-14"
+  },
+  "ST2": {
+    "set_code": "ST2",
+    "set_name": "ST2",
+    "card_count": 16,
+    "sample_card_number": "ST2-04"
+  },
+  "ST20": {
+    "set_code": "ST20",
+    "set_name": "ST20",
+    "card_count": 15,
+    "sample_card_number": "ST20-10"
+  },
+  "ST21": {
+    "set_code": "ST21",
+    "set_name": "ST21",
+    "card_count": 15,
+    "sample_card_number": "ST21-05"
+  },
+  "ST22": {
+    "set_code": "ST22",
+    "set_name": "ST22",
+    "card_count": 14,
+    "sample_card_number": "ST22-10"
+  },
+  "ST23": {
+    "set_code": "ST23",
+    "set_name": "ST23",
+    "card_count": 15,
+    "sample_card_number": "ST23-07"
+  },
+  "ST24": {
+    "set_code": "ST24",
+    "set_name": "ST24",
+    "card_count": 15,
+    "sample_card_number": "ST24-04"
+  },
+  "ST25": {
+    "set_code": "ST25",
+    "set_name": "ST25",
+    "card_count": 6,
+    "sample_card_number": "ST25-02"
+  },
+  "ST26": {
+    "set_code": "ST26",
+    "set_name": "ST26",
+    "card_count": 6,
+    "sample_card_number": "ST26-02"
+  },
+  "ST3": {
+    "set_code": "ST3",
+    "set_name": "ST3",
+    "card_count": 16,
+    "sample_card_number": "ST3-05"
+  },
+  "ST4": {
+    "set_code": "ST4",
+    "set_name": "ST4",
+    "card_count": 16,
+    "sample_card_number": "ST4-16"
+  },
+  "ST5": {
+    "set_code": "ST5",
+    "set_name": "ST5",
+    "card_count": 16,
+    "sample_card_number": "ST5-03"
+  },
+  "ST6": {
+    "set_code": "ST6",
+    "set_name": "ST6",
+    "card_count": 16,
+    "sample_card_number": "ST6-13"
+  },
+  "ST7": {
+    "set_code": "ST7",
+    "set_name": "ST7",
+    "card_count": 12,
+    "sample_card_number": "ST7-02"
+  },
+  "ST8": {
+    "set_code": "ST8",
+    "set_name": "ST8",
+    "card_count": 12,
+    "sample_card_number": "ST8-08"
+  },
+  "ST9": {
+    "set_code": "ST9",
+    "set_name": "ST9",
+    "card_count": 15,
+    "sample_card_number": "ST9-03"
+  }
+}

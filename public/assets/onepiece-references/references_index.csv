@@ -1,0 +1,6 @@
+filename,rarity_label,variant_cue,visual_cue
+standard_art.png,Standard Art,No Star Above Rarity Code,Standard framed artwork with no star icon above the bottom-right rarity code (C/UC/R/SR/SEC/L)
+parallel_alt_art.png,Parallel / Alt-Art,Star Icon Above Rarity Code + Full-Bleed Art,Small ★ star icon directly above the bottom-right rarity code (OP05+ printings) with alternate full-bleed or textured foil artwork
+manga_rare.png,Manga Rare,Star Icon + Black-and-White Manga Panel Background,Small ★ star icon above rarity code with monochrome manga comic panels behind the character art and textured gold/foil border
+sp_special.png,SP (Special Card),SP Rarity Code + Textured Foil Frame,Bottom-right rarity code reads SP (often with ★ icon) and ornate textured foil background
+star_icon_rarity_cue.png,Star Icon Rarity Cue,★ Above Bottom-Right Rarity Code,Close-up of bottom-right corner showing the small ★ star icon printed directly above C/UC/R/SR/SEC/L on Parallel/Alt-Art/Manga printings

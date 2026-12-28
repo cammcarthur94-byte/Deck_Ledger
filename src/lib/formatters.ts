@@ -1,4 +1,9 @@
-import type {MarketplacePlatform, PlatformFeeConfig, StorageLocation} from '@/src/types/domain';
+import type {
+  MarketplacePlatform,
+  PlatformFeeConfig,
+  StorageLocation,
+  SupportedCurrency,
+} from '@/src/types/domain';
 
 const currencyFormatter = new Intl.NumberFormat('en-US', {
   style: 'currency',
@@ -26,6 +31,52 @@ export const DEFAULT_PLATFORM_FEES: Record<MarketplacePlatform, {percentFee: num
   tcgplayer: {percentFee: 10.25, fixedFee: 0.3},
   cardmarket: {percentFee: 5.0, fixedFee: 0.0},
 };
+
+export const ALL_MARKETPLACE_PLATFORMS: MarketplacePlatform[] = [
+  'ebay',
+  'shopify',
+  'square',
+  'wix',
+  'tcgplayer',
+  'cardmarket',
+  'mana_pool',
+  'woocommerce',
+];
+
+/**
+ * Ensures every supported MarketplacePlatform has a PlatformFeeConfig entry,
+ * backfilling any missing platforms with DEFAULT_PLATFORM_FEES.
+ */
+export function ensureAllPlatformFeeConfigs(
+  orgId: string,
+  existing: PlatformFeeConfig[],
+  defaultCurrency: SupportedCurrency = 'USD',
+): PlatformFeeConfig[] {
+  const byPlatform = new Map<MarketplacePlatform, PlatformFeeConfig>();
+  for (const cfg of existing) {
+    if (!byPlatform.has(cfg.platform)) {
+      byPlatform.set(cfg.platform, cfg);
+    }
+  }
+  const now = new Date().toISOString();
+  return ALL_MARKETPLACE_PLATFORMS.map((platform) => {
+    const found = byPlatform.get(platform);
+    if (found) return found;
+    const defaults = DEFAULT_PLATFORM_FEES[platform];
+    return {
+      id: typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `fee-${platform}`,
+      org_id: orgId,
+      platform,
+      currency: defaultCurrency,
+      percent_fee: defaults.percentFee,
+      fixed_fee: defaults.fixedFee,
+      created_at: now,
+      updated_at: now,
+    };
+  });
+}
 
 export function calculatePlatformFees(
   platform: MarketplacePlatform,

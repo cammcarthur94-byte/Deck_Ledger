@@ -34,6 +34,12 @@ import type {
   ValidatedCropInput,
 } from '@/src/lib/scanning/requestValidation';
 import {
+  getDbsReferenceCandidates,
+  isDbsGame,
+  loadDbsReferenceBase64,
+  shouldAttachDbsReferencesInPass2,
+} from '@/src/lib/scanning/dbsReferences';
+import {
   buildGameCheatSheetPromptSection,
 } from '@/src/lib/scanning/card-identifiers-cheat-sheet';
 import {
@@ -53,11 +59,47 @@ import {
   shouldAttachMtgSymbolInPass2,
 } from '@/src/lib/scanning/mtgSetSymbols';
 import {
+  fetchYgoprodeckSetCardInfo,
+  findYugiohSetByCode,
+  getYugiohRarityReferenceCandidates,
+  isYugiohGame,
+  loadYugiohReferenceBase64,
+  shouldAttachYugiohReferencesInPass2,
+} from '@/src/lib/scanning/yugiohReferences';
+import {
   findLorcanaSet,
   getLorcanaReferenceCandidates,
   loadLorcanaReferenceBase64,
   shouldAttachLorcanaPass2References,
 } from '@/src/lib/scanning/lorcanaReferences';
+import {
+  getDigimonReferenceCandidates,
+  isDigimonGame,
+  loadDigimonReferenceBase64,
+  shouldAttachDigimonReferencesInPass2,
+  shouldShortCircuitDigimonPass2,
+} from '@/src/lib/scanning/digimonReferences';
+import {
+  findFabSetByCode,
+  getFabReferenceCandidates,
+  loadFabReferenceBase64,
+  shouldAttachFabReferencesInPass2,
+  shouldBypassFabPass2,
+} from '@/src/lib/scanning/fabReferences';
+import {
+  findOnePieceSetByCode,
+  getOnePieceReferenceCandidates,
+  isOnePieceGame,
+  loadOnePieceReferenceBase64,
+  shouldAttachOnePieceReferencesInPass2,
+  shouldShortCircuitOnePiecePass2,
+} from '@/src/lib/scanning/onepieceReferences';
+import {
+  getNarutoReferenceCandidates,
+  isNarutoGame,
+  loadNarutoReferenceBase64,
+  shouldAttachNarutoPass2References,
+} from '@/src/lib/scanning/narutoReferences';
 import {
   getRoiCropRegions,
   isSportsFrontOnlyGame,
@@ -799,13 +841,13 @@ function buildPass2GameComparisonGuidance(game: string | null | undefined): stri
     return 'Focus on bottom-left 3-letter set code + collector number + language, middle-right expansion symbol shape & color (Black=Common, Silver=Uncommon, Gold=Rare, Orange-Red=Mythic), promo/planeswalker stamps, and Borderless/Showcase/Extended Art/Foil-Etched frame.';
   }
   if (g.includes('yugioh') || g.includes('yu-gi-oh')) {
-    return 'Focus on mid-right set/card code below art box (e.g., LOB-EN005), 1st/Limited Edition text, and holofoil pattern (Super=art holo, Ultra=art+gold name, Secret=diagonal sparkle+silver/rainbow name, Ghost/QCR/Starlight).';
+    return 'Focus ROI checks on the right-side set code directly below the art box (e.g., LOB-EN005, SDY-046), the Edition text (1st Edition, Limited Edition, or blank for Unlimited), and holofoil pattern (Super=holo art only, Ultra=holo art+gold name, Secret=diagonal sparkle+silver/rainbow name, QCR/Starlight=full-card grid sheen+stamp, Ghost=washed-out 3D holo).';
   }
   if (g.includes('lorcana')) {
     return 'Focus on bottom-left collector number/set total + set number, bottom-center rarity ink symbol, and Cold Foil vs Non-Foil vs Enchanted rainbow full-art.';
   }
   if (g.includes('one piece')) {
-    return 'Focus on bottom-right card code (e.g., OP05-042), rarity code (C/UC/R/SR/SEC/L/SP), and star icon above rarity / Alt-Art / Manga Rare bleed.';
+    return 'Focus on bottom-right card code (e.g., OP05-042, ST01-001), rarity code (C/UC/R/SR/SEC/L/SP), and star icon above rarity / Parallel / Alt-Art / Manga Rare bleed.';
   }
   if (g.includes('flesh')) {
     return 'Focus on bottom-center set+collector code (e.g., WTR001), edition dot/stamp, top color pitch strip (Red/Yellow/Blue), and Cold Foil vs Rainbow Foil vs Normal.';
@@ -813,8 +855,17 @@ function buildPass2GameComparisonGuidance(game: string | null | undefined): stri
   if (g.includes('sports')) {
     return 'Focus on player name, team, year, brand/set, card number, RC/Auto/Patch/Relic badges, serial (/99, /25, 1/1), and Refractor/Prizm/Chrome parallel color.';
   }
-  if (g.includes('dragon ball') || g.includes('digimon') || g.includes('star wars') || g.includes('riftbound') || g.includes('naruto')) {
-    return 'Focus on the printed alphanumeric card ID (e.g., BT1-001, FB01-001, BT14-012, SOR 001/252), Hyperspace/Showcase/Alt-Art/Box Topper cues, and foil/parallel texture.';
+  if (g.includes('naruto')) {
+    return 'Focus ROI on the printed card ID / collector number (e.g., N-001, J-042, N-PR001), edition/series mark (1st Edition, PR, TP, or set symbol), and foil/gold-stamp cues (Common/Uncommon matte, Rare foil name/art, Super Rare full holo, or Gold-stamped seal/title).';
+  }
+  if (isDbsGame(game)) {
+    return 'Focus ROI on the printed card ID (e.g., BT1-001, FB01-001, SD1-001, FS01-001), printed rarity code (C/UC/R/SR/SPR/SCR/L/PR), and alternate-art/parallel/box-topper cues (★ star icon beside rarity, full-bleed alt illustration, gold-stamped SPR, textured SCR, or Box Topper stamp).';
+  }
+  if (g.includes('digimon')) {
+    return 'Focus ROI on the printed card number (e.g., BT14-012, BT4-016, EX1-001), rarity code (C/U/R/SR/SEC/P), and alternate-art cues (Standard frame vs. Alternate Art / Parallel / Box Topper / Foil / Textured treatment).';
+  }
+  if (g.includes('star wars') || g.includes('riftbound')) {
+    return 'Focus on the printed alphanumeric card ID (e.g., SOR 001/252), Hyperspace/Showcase/Alt-Art/Box Topper cues, and foil/parallel texture.';
   }
   return 'Pay closest attention to the set symbol/code, collector number, copyright text, language, and border/foil cues.';
 }
@@ -826,6 +877,17 @@ export async function runSideBySideVisualChoicePass2(params: {
   cardName: string;
   sanityCheckReason?: string | null;
   correctionHints?: string;
+  pass1Confidence?: number | null;
+  pass1Rarity?: string | null;
+  pass1Finish?: string | null;
+  pass1CardNumber?: string | null;
+  pass1Variant?: string | null;
+  needsFinishReview?: boolean | null;
+  yugiohReferencesDir?: string;
+  fabReferencesDir?: string;
+  narutoReferencesDir?: string;
+  digimonReferencesDir?: string;
+  dbsReferencesDir?: string;
   model?: string;
   invoker?: MultipleChoicePassInvoker;
   imageDownloadTimeoutMs?: number;
@@ -846,6 +908,56 @@ export async function runSideBySideVisualChoicePass2(params: {
       confidence: 0,
       reason: 'No catalog candidates available for comparison.',
       usage: {inputTokens: 0, outputTokens: 0, thoughtsTokens: 0},
+    };
+  }
+
+  if (isDigimonGame(params.game)) {
+    const digimonBypass = shouldShortCircuitDigimonPass2({
+      pass1Confidence: params.pass1Confidence,
+      pass1CardNumber: params.pass1CardNumber,
+      pass1Variant: params.pass1Variant ?? params.pass1Finish,
+      pass1Rarity: params.pass1Rarity,
+      sanityCheckReason: params.sanityCheckReason,
+      candidates,
+    });
+    if (digimonBypass.shortCircuit && digimonBypass.selectedCandidate) {
+      return {
+        selectedCandidate: digimonBypass.selectedCandidate,
+        selectedIndex: digimonBypass.selectedIndex,
+        confidence: params.pass1Confidence ?? 0.95,
+        reason: digimonBypass.reason,
+        usage: {inputTokens: 0, outputTokens: 0, thoughtsTokens: 0},
+        skippedPass2: true,
+      };
+    }
+  }
+
+  const isDbs = isDbsGame(params.game);
+  const attachDbsRefs = isDbs
+    ? shouldAttachDbsReferencesInPass2({
+        confidence: params.pass1Confidence,
+        rarity: params.pass1Rarity,
+        finish: params.pass1Finish ?? candidates[0]?.finish,
+        needsFinishReview: params.needsFinishReview,
+        sanityCheckReason: params.sanityCheckReason,
+        candidateRarities: candidates.map((c) => c.rarity),
+        candidateFinishes: candidates.map((c) => c.finish),
+      })
+    : false;
+
+  if (
+    isDbs &&
+    !attachDbsRefs &&
+    candidates.length === 1 &&
+    (params.pass1Confidence ?? 0) >= 0.9
+  ) {
+    return {
+      selectedCandidate: candidates[0],
+      selectedIndex: 1,
+      confidence: params.pass1Confidence ?? 0.9,
+      reason: 'Short-circuited Pass 2 on exact high-confidence Dragon Ball Super match.',
+      usage: {inputTokens: 0, outputTokens: 0, thoughtsTokens: 0},
+      skippedPass2: true,
     };
   }
 
@@ -907,6 +1019,7 @@ export async function runSideBySideVisualChoicePass2(params: {
   const isMtg =
     (params.game ?? '').toLowerCase().includes('magic') ||
     (params.game ?? '').toLowerCase() === 'mtg';
+  const isYugioh = isYugiohGame(params.game);
   const vintageSymbolParts = isPokemon
     ? await Promise.all(
         candidates.map(async (c) => {
@@ -944,12 +1057,62 @@ export async function runSideBySideVisualChoicePass2(params: {
         )
       : candidates.map(() => null);
 
+  const yugiohReferenceParts: Array<{
+    label: string;
+    description: string;
+    mimeType: string;
+    base64Data: string;
+  }> = [];
+  if (
+    isYugioh &&
+    shouldAttachYugiohReferencesInPass2({
+      confidence: params.pass1Confidence,
+      rarity: params.pass1Rarity,
+      sanityCheckReason: params.sanityCheckReason,
+      candidateRarities: candidates.map((c) => c.rarity),
+    })
+  ) {
+    const hintLabels = [
+      params.pass1Rarity ?? '',
+      params.sanityCheckReason ?? '',
+      ...candidates.map((c) => c.rarity ?? ''),
+    ].filter(Boolean);
+    const refCandidates = await getYugiohRarityReferenceCandidates(
+      hintLabels,
+      5,
+      params.yugiohReferencesDir,
+    );
+    const loadedRefs = await Promise.all(
+      refCandidates.map((ref) =>
+        loadYugiohReferenceBase64(ref.filename, params.yugiohReferencesDir),
+      ),
+    );
+    refCandidates.forEach((ref, idx) => {
+      const loaded = loadedRefs[idx];
+      if (!loaded) return;
+      const refNum = yugiohReferenceParts.length + 1;
+      yugiohReferenceParts.push({
+        label: `CANDIDATE_${refNum}_REFERENCE`,
+        description: `${ref.rarityLabel} (${ref.editionOrCue}): ${ref.visualCue}`,
+        mimeType: loaded.mimeType,
+        base64Data: loaded.base64Data,
+      });
+    });
+  }
+
   const parts: Array<{mimeType: string; base64Data: string; label?: string}> = [];
   for (const crop of params.scanCrops) {
     parts.push({
       mimeType: crop.mimeType,
       base64Data: crop.base64Data,
       label: `SCANNED_CARD (${crop.region})`,
+    });
+  }
+  for (const refPart of yugiohReferenceParts) {
+    parts.push({
+      mimeType: refPart.mimeType,
+      base64Data: refPart.base64Data,
+      label: refPart.label,
     });
   }
 
@@ -997,11 +1160,289 @@ export async function runSideBySideVisualChoicePass2(params: {
     }
   }
 
+  const isFab =
+    (params.game ?? '').toLowerCase().includes('flesh') ||
+    (params.game ?? '').toLowerCase() === 'fab';
+  const fabReferenceParts: Array<{
+    label: string;
+    description: string;
+    mimeType: string;
+    base64Data: string;
+  }> = [];
+  if (
+    isFab &&
+    shouldAttachFabReferencesInPass2({
+      confidence: params.pass1Confidence,
+      finish: params.pass1Finish ?? candidates[0]?.finish,
+      needsFinishReview: params.needsFinishReview,
+      sanityCheckReason: params.sanityCheckReason,
+      candidateFinishes: candidates.map((c) => c.finish),
+    })
+  ) {
+    const fabHints = [
+      params.pass1Finish ?? '',
+      params.sanityCheckReason ?? '',
+      ...candidates.map((c) => c.finish ?? ''),
+    ].filter(Boolean);
+    const fabRefs = await getFabReferenceCandidates(fabHints, 5, params.fabReferencesDir);
+    const loadedFabRefs = await Promise.all(
+      fabRefs.map((ref) => loadFabReferenceBase64(ref.filename, params.fabReferencesDir)),
+    );
+    fabRefs.forEach((ref, idx) => {
+      const loaded = loadedFabRefs[idx];
+      if (!loaded) return;
+      const refNum = fabReferenceParts.length + 1;
+      fabReferenceParts.push({
+        label: `FAB_REF_${refNum}`,
+        description: `${ref.label} (${ref.cueType}): ${ref.visualCue}`,
+        mimeType: loaded.mimeType,
+        base64Data: loaded.base64Data,
+      });
+      parts.push({
+        mimeType: loaded.mimeType,
+        base64Data: loaded.base64Data,
+        label: `FAB_REF_${refNum} (${ref.label})`,
+      });
+    });
+  }
+
+  const narutoReferenceParts: Array<{
+    label: string;
+    description: string;
+    mimeType: string;
+    base64Data: string;
+  }> = [];
+  if (
+    isNarutoGame(params.game) &&
+    shouldAttachNarutoPass2References({
+      confidence: params.pass1Confidence,
+      rarity: params.pass1Rarity ?? candidates[0]?.rarity,
+      finish: params.pass1Finish ?? candidates[0]?.finish,
+      needsFinishReview: params.needsFinishReview,
+      sanityCheckReason: params.sanityCheckReason,
+    })
+  ) {
+    const narutoRefs = await getNarutoReferenceCandidates(
+      {
+        rarity: params.pass1Rarity ?? candidates[0]?.rarity,
+        finish: params.pass1Finish ?? candidates[0]?.finish,
+        edition: params.sanityCheckReason,
+      },
+      5,
+      params.narutoReferencesDir,
+    );
+    const loadedNarutoRefs = await Promise.all(
+      narutoRefs.map((ref) =>
+        loadNarutoReferenceBase64(ref.filename, params.narutoReferencesDir),
+      ),
+    );
+    narutoRefs.forEach((ref, idx) => {
+      const loaded = loadedNarutoRefs[idx];
+      if (!loaded) return;
+      const refNum = narutoReferenceParts.length + 1;
+      narutoReferenceParts.push({
+        label: `NARUTO_REF_${refNum}`,
+        description: `${ref.rarityLabel} (${ref.variantCue}): ${ref.visualCue}`,
+        mimeType: loaded.mimeType,
+        base64Data: loaded.base64Data,
+      });
+      parts.push({
+        mimeType: loaded.mimeType,
+        base64Data: loaded.base64Data,
+        label: `NARUTO_REF_${refNum} (${ref.rarityLabel})`,
+      });
+    });
+  }
+
+  const digimonReferenceParts: Array<{
+    label: string;
+    description: string;
+    mimeType: string;
+    base64Data: string;
+  }> = [];
+  if (
+    isDigimonGame(params.game) &&
+    shouldAttachDigimonReferencesInPass2({
+      confidence: params.pass1Confidence,
+      variant: params.pass1Variant ?? params.pass1Finish,
+      rarity: params.pass1Rarity,
+      sanityCheckReason: params.sanityCheckReason,
+      candidateVariants: candidates.map((c) => c.finish ?? c.rarity),
+    })
+  ) {
+    const digimonHints = [
+      params.pass1Variant ?? '',
+      params.pass1Finish ?? '',
+      params.pass1Rarity ?? '',
+      params.sanityCheckReason ?? '',
+      ...candidates.map((c) => c.finish ?? c.rarity ?? ''),
+    ].filter(Boolean);
+    const digimonRefs = await getDigimonReferenceCandidates(
+      digimonHints,
+      5,
+      params.digimonReferencesDir,
+    );
+    const loadedDigimonRefs = await Promise.all(
+      digimonRefs.map((ref) =>
+        loadDigimonReferenceBase64(ref.filename, params.digimonReferencesDir),
+      ),
+    );
+    digimonRefs.forEach((ref, idx) => {
+      const loaded = loadedDigimonRefs[idx];
+      if (!loaded) return;
+      const refNum = digimonReferenceParts.length + 1;
+      digimonReferenceParts.push({
+        label: `DIGIMON_REF_${refNum}`,
+        description: `${ref.variantLabel} (${ref.cueType}): ${ref.visualCue}`,
+        mimeType: loaded.mimeType,
+        base64Data: loaded.base64Data,
+      });
+      parts.push({
+        mimeType: loaded.mimeType,
+        base64Data: loaded.base64Data,
+        label: `DIGIMON_REF_${refNum} (${ref.variantLabel})`,
+      });
+    });
+  }
+
+  const yugiohRefLines =
+    yugiohReferenceParts.length > 0
+      ? [
+          'Foil/Edition Reference Crops Attached:',
+          ...yugiohReferenceParts.map((r) => `- ${r.label}: ${r.description}`),
+        ]
+      : [];
+  const fabRefLines =
+    fabReferenceParts.length > 0
+      ? [
+          'FaB Foil/Edition Reference Crops Attached:',
+          ...fabReferenceParts.map((r) => `- ${r.label}: ${r.description}`),
+        ]
+      : [];
+
+  const isOnePiece = isOnePieceGame(params.game);
+  const onepieceReferenceParts: Array<{
+    label: string;
+    description: string;
+    mimeType: string;
+    base64Data: string;
+  }> = [];
+  if (
+    isOnePiece &&
+    shouldAttachOnePieceReferencesInPass2({
+      rarity: params.pass1Rarity ?? candidates[0]?.rarity,
+      variant: candidates[0]?.finish,
+      sanityCheckReason: params.sanityCheckReason,
+      confidence: params.pass1Confidence,
+    })
+  ) {
+    const opRefs = getOnePieceReferenceCandidates(
+      {
+        rarity: params.pass1Rarity ?? candidates[0]?.rarity,
+        variant: candidates[0]?.finish,
+        cardName: params.cardName,
+        reason: params.sanityCheckReason,
+      },
+      5,
+    );
+    const loadedOpRefs = await Promise.all(
+      opRefs.map((ref) => loadOnePieceReferenceBase64(ref.filename)),
+    );
+    opRefs.forEach((ref, idx) => {
+      const loaded = loadedOpRefs[idx];
+      if (!loaded) return;
+      const refNum = onepieceReferenceParts.length + 1;
+      onepieceReferenceParts.push({
+        label: `ONEPIECE_REF_${refNum}`,
+        description: `${ref.rarityLabel} (${ref.variantCue}): ${ref.visualCue}`,
+        mimeType: loaded.mimeType,
+        base64Data: loaded.base64Data,
+      });
+      parts.push({
+        mimeType: loaded.mimeType,
+        base64Data: loaded.base64Data,
+        label: `ONEPIECE_REF_${refNum} (${ref.rarityLabel})`,
+      });
+    });
+  }
+  const onepieceRefLines =
+    onepieceReferenceParts.length > 0
+      ? [
+          'One Piece Parallel / Alt-Art / Manga Rare Reference Crops Attached:',
+          ...onepieceReferenceParts.map((r) => `- ${r.label}: ${r.description}`),
+        ]
+      : [];
+
+  const dbsReferenceParts: Array<{
+    label: string;
+    description: string;
+    mimeType: string;
+    base64Data: string;
+  }> = [];
+  if (isDbs && attachDbsRefs) {
+    const dbsHints = [
+      params.pass1Rarity ?? '',
+      params.pass1Finish ?? '',
+      params.sanityCheckReason ?? '',
+      ...candidates.map((c) => c.rarity ?? ''),
+      ...candidates.map((c) => c.finish ?? ''),
+    ].filter(Boolean);
+    const dbsRefs = await getDbsReferenceCandidates(dbsHints, 5, params.dbsReferencesDir);
+    const loadedDbsRefs = await Promise.all(
+      dbsRefs.map((ref) => loadDbsReferenceBase64(ref.filename, params.dbsReferencesDir)),
+    );
+    dbsRefs.forEach((ref, idx) => {
+      const loaded = loadedDbsRefs[idx];
+      if (!loaded) return;
+      const refNum = dbsReferenceParts.length + 1;
+      dbsReferenceParts.push({
+        label: `DBS_REF_${refNum}`,
+        description: `${ref.rarityLabel} (${ref.variantCue}): ${ref.visualCue}`,
+        mimeType: loaded.mimeType,
+        base64Data: loaded.base64Data,
+      });
+      parts.push({
+        mimeType: loaded.mimeType,
+        base64Data: loaded.base64Data,
+        label: `DBS_REF_${refNum} (${ref.rarityLabel})`,
+      });
+    });
+  }
+
+  const dbsRefLines =
+    dbsReferenceParts.length > 0
+      ? [
+          'DBS Reference Crops Attached:',
+          ...dbsReferenceParts.map((r) => `- ${r.label}: ${r.description}`),
+        ]
+      : [];
+
+  const narutoRefLines =
+    narutoReferenceParts.length > 0
+      ? [
+          'Naruto Rarity/Foil/Edition Reference Crops Attached:',
+          ...narutoReferenceParts.map((r) => `- ${r.label}: ${r.description}`),
+        ]
+      : [];
+  const digimonRefLines =
+    digimonReferenceParts.length > 0
+      ? [
+          'Digimon Alt-Art / Finish Reference Crops Attached:',
+          ...digimonReferenceParts.map((r) => `- ${r.label}: ${r.description}`),
+        ]
+      : [];
+
   const userPrompt = [
     `Game: ${params.game ?? 'Unknown'} | Pass 1 Name: ${params.cardName}`,
     gameGuidance,
     params.sanityCheckReason ? `Trigger: ${params.sanityCheckReason}` : '',
     params.correctionHints ? params.correctionHints : '',
+    ...yugiohRefLines,
+    ...fabRefLines,
+    ...onepieceRefLines,
+    ...narutoRefLines,
+    ...dbsRefLines,
+    ...digimonRefLines,
     'Numbered Official Candidates:',
     ...candidateLines,
     'Return selectedCandidateIndex (1..N, or null if none clearly match), confidence (0-1), and reason.',
@@ -1169,6 +1610,16 @@ export async function resolveCatalogAndVisualVerification(params: {
         ...current,
         setCode: lorcanaSet.code || current.setCode,
         setName: current.setName || lorcanaSet.name,
+      };
+    }
+  }
+  if (current.game.toLowerCase().includes('flesh')) {
+    const fabSet = findFabSetByCode(current.setCode || current.collectorNumber);
+    if (fabSet) {
+      current = {
+        ...current,
+        setCode: fabSet.set_code || current.setCode,
+        setName: current.setName || fabSet.name,
       };
     }
   }
@@ -1354,7 +1805,11 @@ export async function resolveCatalogAndVisualVerification(params: {
   const knownSetName =
     sanityCheck.passed && current.game === 'Pokémon'
       ? resolvePokemonSetDisplayName(sanityCheck.sanitizedSetCode)
-      : null;
+      : sanityCheck.passed && current.game === 'Yu-Gi-Oh!'
+        ? (findYugiohSetByCode(sanityCheck.sanitizedSetCode)?.set_name ?? null)
+        : sanityCheck.passed && current.game === 'Flesh and Blood'
+          ? (findFabSetByCode(sanityCheck.sanitizedSetCode)?.name ?? null)
+          : null;
   current = {
     ...current,
     setCode: sanityCheck.sanitizedSetCode,
@@ -1476,6 +1931,187 @@ export async function resolveCatalogAndVisualVerification(params: {
     };
   }
 
+  // Short-circuit Pass 2 for Yu-Gi-Oh! when setCode + cardName + rarity yields a single high-confidence match
+  if (
+    current.game === 'Yu-Gi-Oh!' &&
+    sanityCheck.passed &&
+    current.confidence >= 0.85 &&
+    current.setCode &&
+    current.cardName &&
+    current.rarity &&
+    current.rarity.toLowerCase() !== 'unknown'
+  ) {
+    const ygoSet = findYugiohSetByCode(current.setCode);
+    const ygoCardInfo = await withSoftTimeout(
+      fetchYgoprodeckSetCardInfo(current.setCode),
+      2_500,
+      null,
+      'fetchYgoprodeckSetCardInfo',
+    );
+    const nameMatches =
+      ygoCardInfo &&
+      ygoCardInfo.name.trim().toLowerCase() === current.cardName.trim().toLowerCase();
+    if (ygoCardInfo && nameMatches) {
+      const sanitizedYgoRarity = sanitizeRarityValue(ygoCardInfo.set_rarity) ?? current.rarity;
+      const finishLock = resolveFinishLock({
+        game: current.game,
+        rarity: sanitizedYgoRarity,
+        cardName: ygoCardInfo.name || current.cardName,
+        rawFinish: current.finish,
+        imageQuality: current.imageQuality,
+        catalogFinishes: params.catalogFinishes,
+      });
+      const parsedNum = parseCollectorNumber(current.collectorNumber || current.setCode);
+      current = {
+        ...current,
+        cardName: ygoCardInfo.name || current.cardName,
+        setCode: ygoCardInfo.set_code || current.setCode,
+        setName: ygoCardInfo.set_name || ygoSet?.set_name || current.setName,
+        collectorNumber: parsedNum.collector_number,
+        cardNumberNumerator: parsedNum.card_number_numerator,
+        cardNumberDenominator: parsedNum.card_number_denominator,
+        rarity: sanitizedYgoRarity,
+        finish: finishLock.finish,
+        allowedFinishes: finishLock.allowedFinishes,
+        autoLocked: finishLock.autoLocked,
+        needsFinishReview: finishLock.needsFinishReview,
+        catalogVerified: true,
+        verificationMethod: 'exact_match',
+        suggestedMatches: [],
+        candidatePrintings: [],
+        scanMeta: current.scanMeta
+          ? {...current.scanMeta, catalogMatched: true}
+          : undefined,
+      };
+      return {
+        result: current,
+        catalogVerification: {
+          ...catalogVerification,
+          matched: true,
+          mismatchReason: null,
+        },
+        candidatePrintings: [],
+        timings: {catalogAndSanityMs, pass2VisualChoiceMs},
+      };
+    }
+  }
+
+  // Short-circuit Pass 2 for One Piece on exact high-confidence cardCode + variant match
+  if (
+    shouldShortCircuitOnePiecePass2({
+      game: current.game,
+      cardCode: current.collectorNumber || current.setCode,
+      variant: current.finish,
+      rarity: current.rarity,
+      confidence: current.confidence,
+      catalogMatched: catalogVerification.matched,
+      sanityPassed: sanityCheck.passed,
+    })
+  ) {
+    const opSet = findOnePieceSetByCode(current.collectorNumber || current.setCode);
+    current = {
+      ...current,
+      setCode: opSet?.set_prefix || current.setCode,
+      setName: current.setName || opSet?.set_name || null,
+      catalogVerified: true,
+      verificationMethod: 'exact_match',
+      suggestedMatches: [],
+      candidatePrintings: [],
+      scanMeta: current.scanMeta
+        ? {...current.scanMeta, catalogMatched: true}
+        : undefined,
+    };
+    return {
+      result: current,
+      catalogVerification: {
+        ...catalogVerification,
+        matched: true,
+        mismatchReason: null,
+      },
+      candidatePrintings: [],
+      timings: {catalogAndSanityMs, pass2VisualChoiceMs},
+    };
+  }
+
+  // Short-circuit Pass 2 for Flesh and Blood on exact high-confidence setCode + number + pitch + finish match
+  if (current.game === 'Flesh and Blood' && sanityCheck.passed) {
+    const pitchSource = `${current.cardName} ${current.identifiersRead?.rarityIndicatorDescription ?? ''} ${current.identifiersRead?.setSymbolDescription ?? ''} ${current.identifiersRead?.foilCueDescription ?? ''}`;
+    const pitchMatch = pitchSource.match(/\b(red|yellow|blue|pitch\s*[123])\b/i);
+    const detectedPitch = pitchMatch ? pitchMatch[1] : null;
+    if (
+      shouldBypassFabPass2({
+        game: current.game,
+        confidence: current.confidence,
+        setCode: current.setCode,
+        collectorNumber: current.collectorNumber,
+        pitch: detectedPitch,
+        finish: current.finish,
+        needsFinishReview: current.needsFinishReview,
+      })
+    ) {
+      const fabSet = findFabSetByCode(current.setCode || current.collectorNumber);
+      current = {
+        ...current,
+        setCode: fabSet?.set_code || current.setCode,
+        setName: current.setName || fabSet?.name || null,
+        catalogVerified: true,
+        verificationMethod: 'exact_match',
+        suggestedMatches: [],
+        candidatePrintings: [],
+        scanMeta: current.scanMeta
+          ? {...current.scanMeta, catalogMatched: true}
+          : undefined,
+      };
+      return {
+        result: current,
+        catalogVerification: {
+          ...catalogVerification,
+          matched: true,
+          mismatchReason: null,
+        },
+        candidatePrintings: [],
+        timings: {catalogAndSanityMs, pass2VisualChoiceMs},
+      };
+    }
+  }
+
+  // Short-circuit Pass 2 for One Piece on exact high-confidence cardCode + variant match
+  if (
+    shouldShortCircuitOnePiecePass2({
+      game: current.game,
+      cardCode: current.collectorNumber || current.setCode,
+      variant: current.finish,
+      rarity: current.rarity,
+      confidence: current.confidence,
+      catalogMatched: catalogVerification.matched,
+      sanityPassed: sanityCheck.passed,
+    })
+  ) {
+    const opSet = findOnePieceSetByCode(current.collectorNumber || current.setCode);
+    current = {
+      ...current,
+      setCode: opSet?.set_prefix || current.setCode,
+      setName: current.setName || opSet?.set_name || null,
+      catalogVerified: true,
+      verificationMethod: 'exact_match',
+      suggestedMatches: [],
+      candidatePrintings: [],
+      scanMeta: current.scanMeta
+        ? {...current.scanMeta, catalogMatched: true}
+        : undefined,
+    };
+    return {
+      result: current,
+      catalogVerification: {
+        ...catalogVerification,
+        matched: true,
+        mismatchReason: null,
+      },
+      candidatePrintings: [],
+      timings: {catalogAndSanityMs, pass2VisualChoiceMs},
+    };
+  }
+
   const canRunVisualChoice =
     candidates.length >= 1 &&
     params.crops.length > 0 &&
@@ -1504,6 +2140,10 @@ export async function resolveCatalogAndVisualVerification(params: {
           game: current.game,
           cardName: current.cardName,
           sanityCheckReason: sanityCheck.reason,
+          pass1Confidence: current.confidence,
+          pass1Rarity: current.rarity,
+          pass1Finish: current.finish,
+          needsFinishReview: current.needsFinishReview,
           correctionHints,
           invoker: params.visualChoiceInvoker,
           pass2TimeoutMs,

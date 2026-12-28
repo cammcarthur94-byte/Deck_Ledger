@@ -1,0 +1,7 @@
+filename,finish_or_edition_label,cue_type,visual_cue
+cold_foil.png,Cold Foil,Foil Finish,Metallic specular sheen on card frame/borders/weapon/equipment art while text box remains matte
+rainbow_foil.png,Rainbow Foil,Foil Finish,Prismatic rainbow sheen across card artwork and/or full card surface
+normal.png,Normal,Non-Foil Finish,Matte non-reflective surface with no metallic or rainbow foil sheen
+edition_alpha.png,Alpha,Edition Stamp / Dot,Alpha print run marker or WTR Alpha frame/dot indicator beside set code
+edition_1st.png,1st Edition,Edition Stamp / Dot,1st Edition circle/dot or stamp indicator beside bottom-center set+collector code
+edition_unlimited.png,Unlimited,Edition Stamp / Dot,Unlimited print run (no 1st Edition / Alpha dot or Unlimited marker beside set code)

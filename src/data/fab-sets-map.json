@@ -1,0 +1,592 @@
+{
+  "1HB": {
+    "set_code": "1HB",
+    "name": "History Pack 1 - Bravo Blitz Deck",
+    "unique_id": "fRLqTzrtTt6mhdpGdcCWT"
+  },
+  "1HD": {
+    "set_code": "1HD",
+    "name": "History Pack 1 - Dash Blitz Deck",
+    "unique_id": "wD6NncrcKDRKnRNqJjPgq"
+  },
+  "1HK": {
+    "set_code": "1HK",
+    "name": "History Pack 1 - Kano Blitz Deck",
+    "unique_id": "zHtRgTHMPH7mM8q6p7CTb"
+  },
+  "1HP": {
+    "set_code": "1HP",
+    "name": "History Pack 1",
+    "unique_id": "QpnqjpTwQfwKpmdtd8H6N"
+  },
+  "1HR": {
+    "set_code": "1HR",
+    "name": "History Pack 1 - Rhinar Blitz Deck",
+    "unique_id": "rPLfPFcgRwjLRtWcw79bd"
+  },
+  "1HT": {
+    "set_code": "1HT",
+    "name": "History Pack 1 - Dorinthea Blitz Deck",
+    "unique_id": "JDFpMrdk8nnBqcRMcWd6q"
+  },
+  "1HV": {
+    "set_code": "1HV",
+    "name": "History Pack 1 - Viserai Blitz Deck",
+    "unique_id": "HGDbNN6KpqzWbzWDMHt9G"
+  },
+  "AAC": {
+    "set_code": "AAC",
+    "name": "Armory Deck - Arakni",
+    "unique_id": "zWBwqgLbrnMCHq9rWGFhT"
+  },
+  "AAZ": {
+    "set_code": "AAZ",
+    "name": "Armory Deck - Azalea",
+    "unique_id": "zNF9Rtkg998WkCBCgfJQR"
+  },
+  "AGB": {
+    "set_code": "AGB",
+    "name": "Armory Deck - Gravy Bones",
+    "unique_id": "TPTpTTGwGRcpmpjLhpMmH"
+  },
+  "AHA": {
+    "set_code": "AHA",
+    "name": "Armory Deck Origins - Hala",
+    "unique_id": "GnCkQJBcdrfnddKT7NqFj"
+  },
+  "AIO": {
+    "set_code": "AIO",
+    "name": "Armory Deck - Dash I/O",
+    "unique_id": "QPwGGk7Tnrtpj7RfD6BJP"
+  },
+  "AJV": {
+    "set_code": "AJV",
+    "name": "Armory Deck Origins - Jarl Vetreiði",
+    "unique_id": "NhqdzMMTrtNQdB6DphMGh"
+  },
+  "AKO": {
+    "set_code": "AKO",
+    "name": "Armory Deck - Kayo",
+    "unique_id": "HJ8Dqhq7tCwKWFCwkjw86"
+  },
+  "AMX": {
+    "set_code": "AMX",
+    "name": "Amory Deck - Maxx",
+    "unique_id": "BrRjNCgcqCj7TrJPbrmKk"
+  },
+  "ANQ": {
+    "set_code": "ANQ",
+    "name": "Compendium of Rathe - Antiquity Pack",
+    "unique_id": "Gc8MTgWpCN6wJKdQqftFq"
+  },
+  "AOL": {
+    "set_code": "AOL",
+    "name": "Armory Deck - Olympia",
+    "unique_id": "MhBtKrkKHNK7qzhDTHBj7"
+  },
+  "APR": {
+    "set_code": "APR",
+    "name": "Armory Deck Legends - Prism",
+    "unique_id": "7JCQ7LLWpwmJJ9JFLNgpF"
+  },
+  "APS": {
+    "set_code": "APS",
+    "name": "Armory Deck - Pleiades",
+    "unique_id": "qRrM9fKHKgwWwzh9rcrGg"
+  },
+  "ARA": {
+    "set_code": "ARA",
+    "name": "Arakni Blitz Deck",
+    "unique_id": "7LbfKJbkWGGwFJDWJn8GB"
+  },
+  "ARC": {
+    "set_code": "ARC",
+    "name": "Arcane Rising",
+    "unique_id": "F7brMw6wh6mW98Ln9Hh6f"
+  },
+  "ARK": {
+    "set_code": "ARK",
+    "name": "Arakni Blitz Deck",
+    "unique_id": "QhLgwK96z8KFMrnWHWD8G"
+  },
+  "ARR": {
+    "set_code": "ARR",
+    "name": "Armory Deck - Rhinar",
+    "unique_id": "6wPzLbFHJRQCghFTMnwtJ"
+  },
+  "ASB": {
+    "set_code": "ASB",
+    "name": "Armory Deck - Boltyn",
+    "unique_id": "gmPW6zdL8Fkcd7T6Fghdb"
+  },
+  "ASR": {
+    "set_code": "ASR",
+    "name": "Armory Deck - Ira",
+    "unique_id": "rDTjHH7pgRNCFrrWqpcmQ"
+  },
+  "AST": {
+    "set_code": "AST",
+    "name": "Armory Deck - Aurora",
+    "unique_id": "gcgDfrrqpwPjzM9KJ6nhF"
+  },
+  "AUA": {
+    "set_code": "AUA",
+    "name": "Aurora Blitz Deck",
+    "unique_id": "kL8Njk8QtNN7dGchTQqQf"
+  },
+  "AUR": {
+    "set_code": "AUR",
+    "name": "First Strike - Aurora",
+    "unique_id": "8Ft6TJJCLmmfnFDnwddMR"
+  },
+  "AVS": {
+    "set_code": "AVS",
+    "name": "Armory Deck Legends - Viserai",
+    "unique_id": "mJpgFHnK99p6HDdWWhzML"
+  },
+  "AZL": {
+    "set_code": "AZL",
+    "name": "Azalea Blitz Deck",
+    "unique_id": "7DwGmMt7dfMKMwTKFQ6hB"
+  },
+  "AZS": {
+    "set_code": "AZS",
+    "name": "Armory Deck - Zyggy",
+    "unique_id": "97NzCKbWKpHMkrJnDWR7M"
+  },
+  "BDD": {
+    "set_code": "BDD",
+    "name": "Bravo Demo Deck",
+    "unique_id": "mGktWtqzRWGPg6F78RFqh"
+  },
+  "BEN": {
+    "set_code": "BEN",
+    "name": "Benji Blitz Deck",
+    "unique_id": "bppTqJLgqJpNMjBcRrcp7"
+  },
+  "BET": {
+    "set_code": "BET",
+    "name": "Betsy Blitz Deck",
+    "unique_id": "KP7GC9CdJBWjqNjcpbBDN"
+  },
+  "BOL": {
+    "set_code": "BOL",
+    "name": "Boltyn Blitz Deck",
+    "unique_id": "HPKkthwQKdFTDgK6WTQqR"
+  },
+  "BRI": {
+    "set_code": "BRI",
+    "name": "Briar Blitz Deck",
+    "unique_id": "h8mR6RdH6nnMFGTdF6ffF"
+  },
+  "BVO": {
+    "set_code": "BVO",
+    "name": "Bravo Hero Deck",
+    "unique_id": "6T9cpCjmwNtMRkD6c6pNC"
+  },
+  "CHN": {
+    "set_code": "CHN",
+    "name": "Chane Blitz Deck",
+    "unique_id": "t8PhhW96tJJTnN7f77C7b"
+  },
+  "CIN": {
+    "set_code": "CIN",
+    "name": "Cindra Blitz Deck",
+    "unique_id": "DPzPjHGgBmc7mDjfjBk9P"
+  },
+  "CON": {
+    "set_code": "CON",
+    "name": "Convention Promos",
+    "unique_id": "RWNBtLDFGTfQcPNpfGfrj"
+  },
+  "CRU": {
+    "set_code": "CRU",
+    "name": "Crucible of War",
+    "unique_id": "K8MGfzFdqWGwrcJgpDqRR"
+  },
+  "DDD": {
+    "set_code": "DDD",
+    "name": "Dorinthea Demo Deck",
+    "unique_id": "D6ppJRdChMn7bKGDwBK8J"
+  },
+  "DRO": {
+    "set_code": "DRO",
+    "name": "Dromai Blitz Deck",
+    "unique_id": "KhcHnWztNdGbLgJbtzbHC"
+  },
+  "DTD": {
+    "set_code": "DTD",
+    "name": "Dusk till Dawn",
+    "unique_id": "bJBqr7QFQcKcdNMbw9JMB"
+  },
+  "DVR": {
+    "set_code": "DVR",
+    "name": "Classic Battles: Rhinar vs Dorinthea – Dorinthea",
+    "unique_id": "kqQtDHQ8pMgcGBRBRFT7c"
+  },
+  "DYN": {
+    "set_code": "DYN",
+    "name": "Dynasty",
+    "unique_id": "HWKQRtfbPPRGqh6dMdQFK"
+  },
+  "ELE": {
+    "set_code": "ELE",
+    "name": "Tales of Aria",
+    "unique_id": "TWQdqjJfGzCjjCRJzM6PG"
+  },
+  "ENG": {
+    "set_code": "ENG",
+    "name": "Enigma Blitz Deck",
+    "unique_id": "BjgNW9MLKq9TfgrDzqrCT"
+  },
+  "EVO": {
+    "set_code": "EVO",
+    "name": "Bright Lights",
+    "unique_id": "L8K8FRNNHFL9HJdLbJPdr"
+  },
+  "EVR": {
+    "set_code": "EVR",
+    "name": "Everfest",
+    "unique_id": "pfLLLbcmBpfkqrR9fKGtj"
+  },
+  "FAB": {
+    "set_code": "FAB",
+    "name": "Promos",
+    "unique_id": "zpj7gQ6k67FP97MMMhFRr"
+  },
+  "FAI": {
+    "set_code": "FAI",
+    "name": "Fai Blitz Deck",
+    "unique_id": "GN9B6QcH6BCdcJtNCNTwJ"
+  },
+  "FLR": {
+    "set_code": "FLR",
+    "name": "Florian Blitz Deck",
+    "unique_id": "GLKrFtFbrPjmdFQBQdhCg"
+  },
+  "FNG": {
+    "set_code": "FNG",
+    "name": "Fang Blitz Deck",
+    "unique_id": "TwzRhRnKNBdWbmnt8JMBN"
+  },
+  "GEM": {
+    "set_code": "GEM",
+    "name": "GEM Pack Promos",
+    "unique_id": "mMCpM6zqkdb7wKmw6qP6n"
+  },
+  "HER": {
+    "set_code": "HER",
+    "name": "Hero Card Promos",
+    "unique_id": "zQFpFP9kJrcgWJmR8w6Nr"
+  },
+  "HNT": {
+    "set_code": "HNT",
+    "name": "The Hunted",
+    "unique_id": "NHqKhjGQLWB6DqFwcDRWr"
+  },
+  "HVY": {
+    "set_code": "HVY",
+    "name": "Heavy Hitters",
+    "unique_id": "9GGpwPrfzfDL7Pg9wdbFQ"
+  },
+  "IAR": {
+    "set_code": "IAR",
+    "name": "??? Set 20 ???",
+    "unique_id": "qJrJThgkdr8NzCz8C8hLM"
+  },
+  "IRA": {
+    "set_code": "IRA",
+    "name": "Ira Welcome Deck",
+    "unique_id": "NJH6TM8ThDgd6GKNbMbKm"
+  },
+  "JDG": {
+    "set_code": "JDG",
+    "name": "Judge Unique Promos",
+    "unique_id": "Q7kcdgCRNm6fWmNjgTbnF"
+  },
+  "KAT": {
+    "set_code": "KAT",
+    "name": "Katsu Blitz Deck",
+    "unique_id": "MMLdCDCHzbczh9qc9bzGp"
+  },
+  "KSI": {
+    "set_code": "KSI",
+    "name": "Kassai Blitz Deck",
+    "unique_id": "rgRWRm9GbMpPTt789kgHW"
+  },
+  "KSU": {
+    "set_code": "KSU",
+    "name": "Katsu Hero Deck",
+    "unique_id": "Wp8RnQbnhjM8dPR7CjJLj"
+  },
+  "KYO": {
+    "set_code": "KYO",
+    "name": "Kayo Blitz Deck",
+    "unique_id": "DmbjR8R9B8jPfCgcn7dL8"
+  },
+  "LEV": {
+    "set_code": "LEV",
+    "name": "Levia Blitz Deck",
+    "unique_id": "Mm8n6LDWrjhRKmghDpH8F"
+  },
+  "LGS": {
+    "set_code": "LGS",
+    "name": "Local Game Store Promos",
+    "unique_id": "Q7pWcKBwRPzjFthNTWWnR"
+  },
+  "LSS": {
+    "set_code": "LSS",
+    "name": "LSS Promos",
+    "unique_id": "FbC6d7CCD9frkFTJ8BMLJ"
+  },
+  "LXI": {
+    "set_code": "LXI",
+    "name": "Lexi Blitz Deck",
+    "unique_id": "NtFmMN7FrrD9T7wNmRfbP"
+  },
+  "MON": {
+    "set_code": "MON",
+    "name": "Monarch",
+    "unique_id": "RqqtdMH8fDBPCnjDcLNdT"
+  },
+  "MPG": {
+    "set_code": "MPG",
+    "name": "Mastery Pack Guardian",
+    "unique_id": "bLQtwmQ8wzKq7Q7WJGtTr"
+  },
+  "MPW": {
+    "set_code": "MPW",
+    "name": "Mastery Pack Warrior",
+    "unique_id": "MD7gpbMkTTHFgGrkKpNqB"
+  },
+  "MST": {
+    "set_code": "MST",
+    "name": "Part the Mistveil",
+    "unique_id": "CcM86B8czTkgchQFnGmkQ"
+  },
+  "NUU": {
+    "set_code": "NUU",
+    "name": "Nuu Blitz Deck",
+    "unique_id": "W8669Tr9cwthfDthNjKP9"
+  },
+  "OLA": {
+    "set_code": "OLA",
+    "name": "Olympia Blitz Deck",
+    "unique_id": "pRmKczPQQff9T6HTkqHkm"
+  },
+  "OLD": {
+    "set_code": "OLD",
+    "name": "Oldhim Blitz Deck",
+    "unique_id": "jHCNJwm8Q6Gm7L8mLQ8Tg"
+  },
+  "OMN": {
+    "set_code": "OMN",
+    "name": "Omens of the Third Age",
+    "unique_id": "JQhMnwghQ7WDjJbcPKDWc"
+  },
+  "OSC": {
+    "set_code": "OSC",
+    "name": "Oscilio Blitz Deck",
+    "unique_id": "cFBW9t8bwBJGHtjBFfHLK"
+  },
+  "OUT": {
+    "set_code": "OUT",
+    "name": "Outsiders",
+    "unique_id": "rqprmGL98FMqcPzPBpKmQ"
+  },
+  "OXO": {
+    "set_code": "OXO",
+    "name": "Slingshot Underground Promos",
+    "unique_id": "bNCWTDLLz6CHGDJzCMCjk"
+  },
+  "PEN": {
+    "set_code": "PEN",
+    "name": "Compendium of Rathe",
+    "unique_id": "7KtM6HBqwGfTpGNmCQbt9"
+  },
+  "PSM": {
+    "set_code": "PSM",
+    "name": "Prism Blitz Deck",
+    "unique_id": "NGqTPbzCC6QN6Nkwjrthj"
+  },
+  "RHI": {
+    "set_code": "RHI",
+    "name": "Rhinar Blitz Deck",
+    "unique_id": "BqWfHnHgd8BtnF9FHBNHG"
+  },
+  "RIP": {
+    "set_code": "RIP",
+    "name": "Riptide Blitz Deck",
+    "unique_id": "kjKBztc6Jwkbjm8FfTgtL"
+  },
+  "RNR": {
+    "set_code": "RNR",
+    "name": "Rhinar Hero Deck",
+    "unique_id": "PNQNFFcPRnMQMHmB6t9t6"
+  },
+  "ROS": {
+    "set_code": "ROS",
+    "name": "Rosetta",
+    "unique_id": "NbL9J9Mqb9QHc9FRJGTwd"
+  },
+  "RVD": {
+    "set_code": "RVD",
+    "name": "Classic Battles: Rhinar vs Dorinthea – Rhinar",
+    "unique_id": "fwzFkTTtW8gqwTCbLRNbP"
+  },
+  "SAR": {
+    "set_code": "SAR",
+    "name": "Silver Age Chapter 2 - Arakni, Web of Deceit",
+    "unique_id": "Rjj6Bmh9qqzdJdd7ckQbg"
+  },
+  "SAZ": {
+    "set_code": "SAZ",
+    "name": "Silver Age Chapter 2 - Azalea",
+    "unique_id": "Q9J7zq9bG8ppKB8THHFMC"
+  },
+  "SBA": {
+    "set_code": "SBA",
+    "name": "Silver Age Chapter 3 - Briar",
+    "unique_id": "kd7Wk96zd6Kz66nWhBwJJ"
+  },
+  "SBL": {
+    "set_code": "SBL",
+    "name": "Silver Age Chapter 3 - Boltyn",
+    "unique_id": "PWfChPBFJPrP8mwBKctN8"
+  },
+  "SBR": {
+    "set_code": "SBR",
+    "name": "Silver Age Chapter 1 - Bravo, Flattering Showman",
+    "unique_id": "9HNctTgFBzmpGMqfm9htF"
+  },
+  "SBZ": {
+    "set_code": "SBZ",
+    "name": "Silver Age Chapter 3 - Blaze, Firemind",
+    "unique_id": "cGzCRBm9nbNfLJjjDrHHT"
+  },
+  "SDA": {
+    "set_code": "SDA",
+    "name": "Silver Age Chapter 1 - Dash",
+    "unique_id": "QGpqWbPMDWPn7RKMJFtjP"
+  },
+  "SDO": {
+    "set_code": "SDO",
+    "name": "Silver Age Chapter 2 - Dorinthea",
+    "unique_id": "HfpzLjmDRw6qDGMGWc7N6"
+  },
+  "SEA": {
+    "set_code": "SEA",
+    "name": "High Seas",
+    "unique_id": "wgpfKBFMGm8WqjnkbBkcw"
+  },
+  "SEN": {
+    "set_code": "SEN",
+    "name": "Silver Age Chapter 2 - Enigma",
+    "unique_id": "NJtgtNMRWjppPT9rFbcJp"
+  },
+  "SFA": {
+    "set_code": "SFA",
+    "name": "Silver Age Chapter 2 - Fai",
+    "unique_id": "gcm9RnTbGttwffjFhTzFP"
+  },
+  "SGB": {
+    "set_code": "SGB",
+    "name": "Silver Age Chapter 3 - Gravy Bones",
+    "unique_id": "bwPNhzGJBHmdTFTmHdqjc"
+  },
+  "SIY": {
+    "set_code": "SIY",
+    "name": "Silver Age Chapter 1 - Iyslander",
+    "unique_id": "jzP8pqcCmfgWD7tmGNRcL"
+  },
+  "SKA": {
+    "set_code": "SKA",
+    "name": "Silver Age Chapter 1 - Kayo",
+    "unique_id": "TKgjzj6bqCdpBFtWdTDbB"
+  },
+  "SLY": {
+    "set_code": "SLY",
+    "name": "Silver Age Chapter 3 - Lyath Goldmane",
+    "unique_id": "pkHkHrrTm66K9BCRKDfGp"
+  },
+  "SMP": {
+    "set_code": "SMP",
+    "name": "Smash Palace",
+    "unique_id": "kbPrb6NpWfFwMJHzBb8kn"
+  },
+  "SUP": {
+    "set_code": "SUP",
+    "name": "Super Slam",
+    "unique_id": "HwFzNL9HbGLbfB8TjDrBF"
+  },
+  "SVI": {
+    "set_code": "SVI",
+    "name": "Silver Age Chapter 1 - Viserai",
+    "unique_id": "jc6DftRfhMjf9rP8g8wGH"
+  },
+  "TCC": {
+    "set_code": "TCC",
+    "name": "Round the Table: TCC X LSS",
+    "unique_id": "NnTrbw6jDGjwPJBMNqdd8"
+  },
+  "TEA": {
+    "set_code": "TEA",
+    "name": "Dorinthea Hero Deck",
+    "unique_id": "dnrqf9WmFbQNHTkkk6htL"
+  },
+  "TER": {
+    "set_code": "TER",
+    "name": "First Strike - Terra",
+    "unique_id": "bPGJ6JwTbtmJHQQDbMhjg"
+  },
+  "TNP": {
+    "set_code": "TNP",
+    "name": "Tournament Pack",
+    "unique_id": "hPLgdFQPqGfn8GpJ8Rqg6"
+  },
+  "UPR": {
+    "set_code": "UPR",
+    "name": "Uprising",
+    "unique_id": "dBgRbDmcFzW9kGnPFrqQ8"
+  },
+  "UZU": {
+    "set_code": "UZU",
+    "name": "Uzuri Blitz Deck",
+    "unique_id": "7tp6jGn6pHTfDJLhKTpFz"
+  },
+  "VER": {
+    "set_code": "VER",
+    "name": "Verdance Blitz Deck",
+    "unique_id": "hgDchLgGMBd8gnntLfmnn"
+  },
+  "VIC": {
+    "set_code": "VIC",
+    "name": "Victor Goldmane Blitz Deck",
+    "unique_id": "RJdbhzKTCkTW9HCbphgJn"
+  },
+  "WIN": {
+    "set_code": "WIN",
+    "name": "Worlds / Pro Tour Prize Cards",
+    "unique_id": "bKWKRDkTtWgGww6kjtfhR"
+  },
+  "WOD": {
+    "set_code": "WOD",
+    "name": "Arakni, Web of Deceit Blitz Deck",
+    "unique_id": "FcJD8jDhLNKKtBDhLnNLt"
+  },
+  "WTR": {
+    "set_code": "WTR",
+    "name": "Welcome to Rathe",
+    "unique_id": "z76hC7kM6jcNzPgqkTwqf"
+  },
+  "XXX": {
+    "set_code": "XXX",
+    "name": "OP Event Tokens",
+    "unique_id": "CbWCHFq7RhQzDBjCtLcRj"
+  },
+  "ZEN": {
+    "set_code": "ZEN",
+    "name": "Zen Blitz Deck",
+    "unique_id": "qbQ7PPMpCBwbmdw7qPLLG"
+  }
+}

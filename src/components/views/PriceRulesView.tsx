@@ -22,7 +22,7 @@ import {
   normalizeCurrency,
   SUPPORTED_CURRENCIES,
 } from '@/src/lib/currency';
-import {calculatePlatformFees} from '@/src/lib/formatters';
+import {calculatePlatformFees, ensureAllPlatformFeeConfigs} from '@/src/lib/formatters';
 import {
   evaluateRepricingRuleForItem,
   getRulePlatforms,
@@ -687,11 +687,15 @@ export function PriceRulesView({
         <div className="border-b border-slate-200 px-5 py-4">
           <h2 className="text-sm font-semibold text-slate-900">Marketplace Fees</h2>
           <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
-            Defaults: eBay 13.25% + $0.40 · Shopify, Wix, and Square 2.90% + $0.30. Used to calculate your exact net payout and minimum profit floors.
+            Defaults: eBay 13.25% + $0.40 · Shopify, Wix, Square &amp; WooCommerce 2.90% + $0.30 · Mana Pool 8.50% + $0.30 · TCGplayer 10.25% + $0.30 · Cardmarket 5.00% + $0.00. Used to calculate your exact net payout and minimum profit floors.
           </p>
         </div>
         <div className="divide-y divide-slate-100">
-          {workspace.platformFeeConfigs.map((cfg) => {
+          {ensureAllPlatformFeeConfigs(
+            workspace.organization.id,
+            workspace.platformFeeConfigs,
+            currencyCtx.baseCurrency,
+          ).map((cfg) => {
             const channelCurrency = normalizeCurrency(cfg.currency, currencyCtx.baseCurrency);
             return (
               <div

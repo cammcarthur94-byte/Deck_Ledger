@@ -24,6 +24,10 @@ export function createDemoWorkspace(): TenantWorkspace {
     {id: 'fee-shopify', org_id: DEMO_ORG_ID, platform: 'shopify', currency: 'CAD', percent_fee: 2.9, fixed_fee: 0.3, created_at: dayAgo, updated_at: dayAgo},
     {id: 'fee-wix', org_id: DEMO_ORG_ID, platform: 'wix', currency: 'CAD', percent_fee: 2.9, fixed_fee: 0.3, created_at: dayAgo, updated_at: dayAgo},
     {id: 'fee-square', org_id: DEMO_ORG_ID, platform: 'square', currency: 'CAD', percent_fee: 2.9, fixed_fee: 0.3, created_at: dayAgo, updated_at: dayAgo},
+    {id: 'fee-tcgplayer', org_id: DEMO_ORG_ID, platform: 'tcgplayer', currency: 'CAD', percent_fee: 10.25, fixed_fee: 0.3, created_at: dayAgo, updated_at: dayAgo},
+    {id: 'fee-cardmarket', org_id: DEMO_ORG_ID, platform: 'cardmarket', currency: 'CAD', percent_fee: 5.0, fixed_fee: 0.0, created_at: dayAgo, updated_at: dayAgo},
+    {id: 'fee-mana-pool', org_id: DEMO_ORG_ID, platform: 'mana_pool', currency: 'CAD', percent_fee: 8.5, fixed_fee: 0.3, created_at: dayAgo, updated_at: dayAgo},
+    {id: 'fee-woocommerce', org_id: DEMO_ORG_ID, platform: 'woocommerce', currency: 'CAD', percent_fee: 2.9, fixed_fee: 0.3, created_at: dayAgo, updated_at: dayAgo},
   ];
 
   const makeListing = (

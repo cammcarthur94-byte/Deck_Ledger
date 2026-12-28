@@ -1,0 +1,5 @@
+filename,variant_label,cue_type,visual_cue
+standard.png,Standard,Base Art & Frame,Standard non-alternate artwork matching catalog base printing; clean frame without alt-art bleed
+alternate_art.png,Alternate Art,Full / Alt Illustration,Different artwork from standard printing; often borderless/full-art with parallel star/AA indicator
+box_topper.png,Box Topper,Promo / Box Topper Stamp,Box Topper / Promotion stamp or special foil treatment distinct from regular booster printing
+foil_textured.png,Foil / Textured,Textured Etched Foil,Raised/etched textured foil surface or gold/rainbow parallel sheen across card surface

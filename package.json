@@ -15,7 +15,10 @@
     "sync:tcgcsv": "tsx scripts/sync-tcgcsv.ts",
     "sync:mtg-symbols": "node scripts/download-mtg-symbols.mjs",
     "sync:yugioh-sets": "node scripts/sync-yugioh-sets.mjs",
+    "sync:digimon-sets": "node scripts/sync-digimon-sets.mjs",
+    "sync:fab-sets": "node scripts/sync-fab-sets.mjs",
     "sync:lorcana-sets": "node scripts/sync-lorcana-sets.mjs",
+    "sync:onepiece-sets": "node scripts/sync-onepiece-sets.mjs",
     "benchmark:scans": "tsx scripts/benchmark-scans.ts"
   },
   "dependencies": {

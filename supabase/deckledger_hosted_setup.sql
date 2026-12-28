@@ -1249,7 +1249,11 @@ BEGIN
     (p_org_id, 'ebay', 13.2500, 0.40),
     (p_org_id, 'shopify', 2.9000, 0.30),
     (p_org_id, 'wix', 2.9000, 0.30),
-    (p_org_id, 'square', 2.9000, 0.30)
+    (p_org_id, 'square', 2.9000, 0.30),
+    (p_org_id, 'mana_pool', 8.5000, 0.30),
+    (p_org_id, 'woocommerce', 2.9000, 0.30),
+    (p_org_id, 'tcgplayer', 10.2500, 0.30),
+    (p_org_id, 'cardmarket', 5.0000, 0.00)
   ON CONFLICT (org_id, platform) DO NOTHING;
 END;
 $$;

@@ -1,0 +1,380 @@
+{
+  "EB01": {
+    "set_prefix": "EB01",
+    "raw_set_id": "EB-01",
+    "set_name": "Extra Booster: Memorial Collection",
+    "category": "booster"
+  },
+  "EB02": {
+    "set_prefix": "EB02",
+    "raw_set_id": "EB-02",
+    "set_name": "Extra Booster: Anime 25th Collection",
+    "category": "booster"
+  },
+  "EB03": {
+    "set_prefix": "EB03",
+    "raw_set_id": "EB-03",
+    "set_name": "Extra Booster: One Piece Heroines Edition",
+    "category": "booster"
+  },
+  "EB04": {
+    "set_prefix": "EB04",
+    "raw_set_id": "EB04",
+    "set_name": "The Azure Sea's Seven",
+    "category": "booster"
+  },
+  "EB05": {
+    "set_prefix": "EB05",
+    "raw_set_id": "EB-05",
+    "set_name": "Extra Booster: One Piece Heroines Edition Vol. 2",
+    "category": "booster"
+  },
+  "OP01": {
+    "set_prefix": "OP01",
+    "raw_set_id": "OP-01",
+    "set_name": "Romance Dawn",
+    "category": "booster"
+  },
+  "OP02": {
+    "set_prefix": "OP02",
+    "raw_set_id": "OP-02",
+    "set_name": "Paramount War",
+    "category": "booster"
+  },
+  "OP03": {
+    "set_prefix": "OP03",
+    "raw_set_id": "OP-03",
+    "set_name": "Pillars of Strength",
+    "category": "booster"
+  },
+  "OP04": {
+    "set_prefix": "OP04",
+    "raw_set_id": "OP-04",
+    "set_name": "Kingdoms of Intrigue",
+    "category": "booster"
+  },
+  "OP05": {
+    "set_prefix": "OP05",
+    "raw_set_id": "OP-05",
+    "set_name": "Awakening of the New Era",
+    "category": "booster"
+  },
+  "OP06": {
+    "set_prefix": "OP06",
+    "raw_set_id": "OP-06",
+    "set_name": "Wings of the Captain",
+    "category": "booster"
+  },
+  "OP07": {
+    "set_prefix": "OP07",
+    "raw_set_id": "OP-07",
+    "set_name": "500 Years in the Future",
+    "category": "booster"
+  },
+  "OP08": {
+    "set_prefix": "OP08",
+    "raw_set_id": "OP-08",
+    "set_name": "Two Legends",
+    "category": "booster"
+  },
+  "OP09": {
+    "set_prefix": "OP09",
+    "raw_set_id": "OP-09",
+    "set_name": "Emperors in the New World",
+    "category": "booster"
+  },
+  "OP10": {
+    "set_prefix": "OP10",
+    "raw_set_id": "OP-10",
+    "set_name": "Royal Blood",
+    "category": "booster"
+  },
+  "OP11": {
+    "set_prefix": "OP11",
+    "raw_set_id": "OP-11",
+    "set_name": "A Fist of Divine Speed",
+    "category": "booster"
+  },
+  "OP12": {
+    "set_prefix": "OP12",
+    "raw_set_id": "OP-12",
+    "set_name": "Legacy of the Master",
+    "category": "booster"
+  },
+  "OP13": {
+    "set_prefix": "OP13",
+    "raw_set_id": "OP-13",
+    "set_name": "Carrying On His Will",
+    "category": "booster"
+  },
+  "OP14": {
+    "set_prefix": "OP14",
+    "raw_set_id": "OP14",
+    "set_name": "The Azure Sea's Seven",
+    "category": "booster"
+  },
+  "OP14EB04": {
+    "set_prefix": "OP14EB04",
+    "raw_set_id": "OP14-EB04",
+    "set_name": "The Azure Sea's Seven",
+    "category": "booster"
+  },
+  "OP15": {
+    "set_prefix": "OP15",
+    "raw_set_id": "OP15",
+    "set_name": "Adventure on Kami's Island",
+    "category": "booster"
+  },
+  "OP15EB04": {
+    "set_prefix": "OP15EB04",
+    "raw_set_id": "OP15-EB04",
+    "set_name": "Adventure on Kami's Island",
+    "category": "booster"
+  },
+  "OP16": {
+    "set_prefix": "OP16",
+    "raw_set_id": "OP-16",
+    "set_name": "The Time of Battle",
+    "category": "booster"
+  },
+  "OP17": {
+    "set_prefix": "OP17",
+    "raw_set_id": "OP-17",
+    "set_name": "The World's Strongest Warriors",
+    "category": "booster"
+  },
+  "OP18": {
+    "set_prefix": "OP18",
+    "raw_set_id": "OP-18",
+    "set_name": "The Dominance of God",
+    "category": "booster"
+  },
+  "P": {
+    "set_prefix": "P",
+    "raw_set_id": "P",
+    "set_name": "One Piece Promotional Cards",
+    "category": "promo"
+  },
+  "PRB01": {
+    "set_prefix": "PRB01",
+    "raw_set_id": "PRB-01",
+    "set_name": "Premium Booster - The Best",
+    "category": "booster"
+  },
+  "PRB02": {
+    "set_prefix": "PRB02",
+    "raw_set_id": "PRB-02",
+    "set_name": "Premium Booster - The Best - Vol. 2",
+    "category": "booster"
+  },
+  "ST01": {
+    "set_prefix": "ST01",
+    "raw_set_id": "ST-01",
+    "set_name": "Starter Deck 1: Straw Hat Crew",
+    "category": "starter_deck"
+  },
+  "ST02": {
+    "set_prefix": "ST02",
+    "raw_set_id": "ST-02",
+    "set_name": "Starter Deck 2: Worst Generation",
+    "category": "starter_deck"
+  },
+  "ST03": {
+    "set_prefix": "ST03",
+    "raw_set_id": "ST-03",
+    "set_name": "Starter Deck 3: The Seven Warlords of The Sea",
+    "category": "starter_deck"
+  },
+  "ST04": {
+    "set_prefix": "ST04",
+    "raw_set_id": "ST-04",
+    "set_name": "Starter Deck 4: Animal Kingdom Pirates",
+    "category": "starter_deck"
+  },
+  "ST05": {
+    "set_prefix": "ST05",
+    "raw_set_id": "ST-05",
+    "set_name": "Starter Deck 5: Film Edition",
+    "category": "starter_deck"
+  },
+  "ST06": {
+    "set_prefix": "ST06",
+    "raw_set_id": "ST-06",
+    "set_name": "Starter Deck 6: Absolute Justice",
+    "category": "starter_deck"
+  },
+  "ST07": {
+    "set_prefix": "ST07",
+    "raw_set_id": "ST-07",
+    "set_name": "Starter Deck 7: Big Mom Pirates",
+    "category": "starter_deck"
+  },
+  "ST08": {
+    "set_prefix": "ST08",
+    "raw_set_id": "ST-08",
+    "set_name": "Starter Deck 8: Monkey.D.Luffy",
+    "category": "starter_deck"
+  },
+  "ST09": {
+    "set_prefix": "ST09",
+    "raw_set_id": "ST-09",
+    "set_name": "Starter Deck 9: Yamato",
+    "category": "starter_deck"
+  },
+  "ST10": {
+    "set_prefix": "ST10",
+    "raw_set_id": "ST-10",
+    "set_name": "Ultra Deck: The Three Captains",
+    "category": "starter_deck"
+  },
+  "ST11": {
+    "set_prefix": "ST11",
+    "raw_set_id": "ST-11",
+    "set_name": "Starter Deck 11: Uta",
+    "category": "starter_deck"
+  },
+  "ST12": {
+    "set_prefix": "ST12",
+    "raw_set_id": "ST-12",
+    "set_name": "Starter Deck 12: Zoro and Sanji",
+    "category": "starter_deck"
+  },
+  "ST13": {
+    "set_prefix": "ST13",
+    "raw_set_id": "ST-13",
+    "set_name": "Ultra Deck: The Three Brothers",
+    "category": "starter_deck"
+  },
+  "ST14": {
+    "set_prefix": "ST14",
+    "raw_set_id": "ST-14",
+    "set_name": "Starter Deck 14: 3D2Y",
+    "category": "starter_deck"
+  },
+  "ST15": {
+    "set_prefix": "ST15",
+    "raw_set_id": "ST-15",
+    "set_name": "Starter Deck 15: RED Edward.Newgate",
+    "category": "starter_deck"
+  },
+  "ST16": {
+    "set_prefix": "ST16",
+    "raw_set_id": "ST-16",
+    "set_name": "Starter Deck 16: GREEN Uta",
+    "category": "starter_deck"
+  },
+  "ST17": {
+    "set_prefix": "ST17",
+    "raw_set_id": "ST-17",
+    "set_name": "Starter Deck 17: BLUE Donquixote Doflamingo",
+    "category": "starter_deck"
+  },
+  "ST18": {
+    "set_prefix": "ST18",
+    "raw_set_id": "ST-18",
+    "set_name": "Starter Deck 18: PURPLE Monkey.D.Luffy",
+    "category": "starter_deck"
+  },
+  "ST19": {
+    "set_prefix": "ST19",
+    "raw_set_id": "ST-19",
+    "set_name": "Starter Deck 19: BLACK Smoker",
+    "category": "starter_deck"
+  },
+  "ST20": {
+    "set_prefix": "ST20",
+    "raw_set_id": "ST-20",
+    "set_name": "Starter Deck 20: YELLOW Charlotte Katakuri",
+    "category": "starter_deck"
+  },
+  "ST21": {
+    "set_prefix": "ST21",
+    "raw_set_id": "ST-21",
+    "set_name": "Starter Deck EX: Gear 5",
+    "category": "starter_deck"
+  },
+  "ST22": {
+    "set_prefix": "ST22",
+    "raw_set_id": "ST-22",
+    "set_name": "Starter Deck 22: Ace & Newgate",
+    "category": "starter_deck"
+  },
+  "ST23": {
+    "set_prefix": "ST23",
+    "raw_set_id": "ST-23",
+    "set_name": "Starter Deck 23: RED Shanks",
+    "category": "starter_deck"
+  },
+  "ST24": {
+    "set_prefix": "ST24",
+    "raw_set_id": "ST-24",
+    "set_name": "Starter Deck 24: GREEN Jewelry Bonney",
+    "category": "starter_deck"
+  },
+  "ST25": {
+    "set_prefix": "ST25",
+    "raw_set_id": "ST-25",
+    "set_name": "Starter Deck 25: BLUE Buggy",
+    "category": "starter_deck"
+  },
+  "ST26": {
+    "set_prefix": "ST26",
+    "raw_set_id": "ST-26",
+    "set_name": "Starter Deck 26: PURPLE/BLACK Monkey.D.Luffy",
+    "category": "starter_deck"
+  },
+  "ST27": {
+    "set_prefix": "ST27",
+    "raw_set_id": "ST-27",
+    "set_name": "Starter Deck 27: BLACK Marshall.D.Teach",
+    "category": "starter_deck"
+  },
+  "ST28": {
+    "set_prefix": "ST28",
+    "raw_set_id": "ST-28",
+    "set_name": "Starter Deck 28: GREEN/YELLOW Yamato",
+    "category": "starter_deck"
+  },
+  "ST30": {
+    "set_prefix": "ST30",
+    "raw_set_id": "ST-30",
+    "set_name": "Starter Deck EX: Luffy & Ace",
+    "category": "starter_deck"
+  },
+  "ST31": {
+    "set_prefix": "ST31",
+    "raw_set_id": "ST-31",
+    "set_name": "Starter Deck 31: RED Monkey.D.Luffy",
+    "category": "starter_deck"
+  },
+  "ST32": {
+    "set_prefix": "ST32",
+    "raw_set_id": "ST-32",
+    "set_name": "Starter Deck 32: GREEN Roronoa Zoro",
+    "category": "starter_deck"
+  },
+  "ST33": {
+    "set_prefix": "ST33",
+    "raw_set_id": "ST-33",
+    "set_name": "Starter Deck 33: BLUE Kuzan",
+    "category": "starter_deck"
+  },
+  "ST34": {
+    "set_prefix": "ST34",
+    "raw_set_id": "ST-34",
+    "set_name": "Starter Deck 34: PURPLE Charlotte Katakuri",
+    "category": "starter_deck"
+  },
+  "ST35": {
+    "set_prefix": "ST35",
+    "raw_set_id": "ST-35",
+    "set_name": "Starter Deck 35: RED/BLACK Sabo",
+    "category": "starter_deck"
+  },
+  "ST36": {
+    "set_prefix": "ST36",
+    "raw_set_id": "ST-36",
+    "set_name": "Starter Deck 36: YELLOW Eustass\"Captain\"Kid",
+    "category": "starter_deck"
+  }
+}

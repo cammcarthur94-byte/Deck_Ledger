@@ -1,0 +1,6 @@
+filename,rarity_label,variant_cue,visual_cue
+standard.png,Standard,Standard Frame & Rarity Code,Standard framed artwork with regular C/UC/R/SR rarity code and no alternate-art star or ★ suffix
+alternate_art.png,Alternate Art,Alt-Art Full-Bleed + ★ / AA Cue,Full-bleed or borderless alternate illustration with ★ star icon beside rarity code or AA/Alt-Art stamp
+spr.png,SPR,Special Rare (SPR) Gold Foil & Stamp,SPR rarity code with gold-stamped borders, textured foil finish, and character signature/foil accents
+scr.png,SCR,Secret Rare (SCR) Full-Art Textured Holo,SCR rarity code with dense textured rainbow/gold foil across the entire card and dramatic full-art framing
+foil_parallel.png,Foil / Parallel,Parallel Foil Sheen / Box Topper,Parallel holo foil pattern or Box Topper stamp distinguishing parallel/foil printings from non-foil standard cards

@@ -53,8 +53,34 @@ import {getCardSetIcon} from '@/src/lib/scanning/setIcons';
 import {
   findYugiohSetByCode,
   formatYugiohRarityEditionPill,
+  isYugiohGame,
 } from '@/src/lib/scanning/yugiohReferences';
 import {findLorcanaSet} from '@/src/lib/scanning/lorcanaReferences';
+import {
+  findOnePieceSetByCode,
+  formatOnePieceRarityPill,
+  isOnePieceGame,
+} from '@/src/lib/scanning/onepieceReferences';
+import {
+  findDbsSetByCode,
+  formatDbsRarityPill,
+  isDbsGame,
+} from '@/src/lib/scanning/dbsReferences';
+import {
+  findDigimonSetByCode,
+  formatDigimonRarityAltArtPill,
+  isDigimonGame,
+} from '@/src/lib/scanning/digimonReferences';
+import {
+  findFabSetByCode,
+  formatFabTraitPill,
+  isFabGame,
+} from '@/src/lib/scanning/fabReferences';
+import {
+  findNarutoSetByCode,
+  formatNarutoRarityFoilPill,
+  isNarutoGame,
+} from '@/src/lib/scanning/narutoReferences';
 import {
   DataTable,
   type DataTableColumn,
@@ -1032,7 +1058,9 @@ export function InventoryViews({
               </div>
             );
           }
-          const isYugioh = (item.category ?? '').toLowerCase().includes('yugi');
+          const isYugioh = isYugiohGame(item.category);
+          const isOnePiece = isOnePieceGame(item.category);
+          const isFab = isFabGame(item.category);
           const ygoSet = isYugioh
             ? findYugiohSetByCode(meta.setCode || item.set_name)
             : null;
@@ -1040,15 +1068,63 @@ export function InventoryViews({
             ? ygoSet?.set_code ??
               (meta.setCode ? meta.setCode.split('-')[0]?.trim().toUpperCase() || null : null)
             : null;
+          const opSet = isOnePiece
+            ? findOnePieceSetByCode(item.card_number || meta.setCode || item.set_name)
+            : null;
+          const opPrefix = isOnePiece
+            ? opSet?.set_prefix ??
+              (meta.setCode ? meta.setCode.split('-')[0]?.trim().toUpperCase() || null : null)
+            : null;
+          const fabSet = isFab
+            ? findFabSetByCode(meta.setCode || item.card_number || item.set_name)
+            : null;
+          const fabCode = isFab
+            ? fabSet?.set_code ??
+              (meta.setCode ? meta.setCode.slice(0, 3).toUpperCase() || null : null)
+            : null;
+          const isNaruto = isNarutoGame(item.category);
+          const narutoSet = isNaruto
+            ? findNarutoSetByCode(item.card_number || meta.setCode || item.set_name)
+            : null;
+          const narutoCode = isNaruto
+            ? narutoSet?.set_code ??
+              (meta.setCode ? meta.setCode.split('-')[0]?.trim().toUpperCase() || null : null) ??
+              (item.card_number ? item.card_number.split('-')[0]?.trim().toUpperCase() || null : null)
+            : null;
+          const isDigimon = isDigimonGame(item.category);
+          const digimonSet = isDigimon
+            ? findDigimonSetByCode(item.card_number || meta.setCode || item.set_name)
+            : null;
+          const digimonCode = isDigimon
+            ? digimonSet?.set_code ??
+              ((item.card_number || meta.setCode || '')
+                .split('-')[0]
+                ?.trim()
+                .toUpperCase() ||
+                null)
+            : null;
+          const isDbs = isDbsGame(item.category);
+          const dbsSet = isDbs
+            ? findDbsSetByCode(item.card_number || meta.setCode || item.set_name)
+            : null;
+          const dbsCode = isDbs
+            ? dbsSet?.set_code ??
+              ((item.card_number || meta.setCode || '')
+                .split('-')[0]
+                ?.trim()
+                .toUpperCase() ||
+                null)
+            : null;
           const displaySetName =
-            item.set_name || ygoSet?.set_name || meta.setCode || 'Unknown Set';
-          const setIcon = isYugioh
-            ? null
-            : getCardSetIcon(
-                item.category,
-                item.set_name || meta.setCode,
-                meta.year,
-              );
+            item.set_name || ygoSet?.set_name || opSet?.set_name || fabSet?.name || narutoSet?.set_name || digimonSet?.set_name || dbsSet?.set_name || meta.setCode || 'Unknown Set';
+          const setIcon =
+            isYugioh || isOnePiece || isFab || isNaruto || isDigimon || isDbs
+              ? null
+              : getCardSetIcon(
+                  item.category,
+                  item.set_name || meta.setCode,
+                  meta.year,
+                );
           return (
             <button
               type="button"
@@ -1064,6 +1140,26 @@ export function InventoryViews({
                 {ygoCode ? (
                   <span className="inline-flex h-4 items-center rounded border border-orange-200 bg-orange-50 px-1 text-[10px] font-bold tracking-wide text-orange-800 shrink-0 tabular-nums">
                     {ygoCode}
+                  </span>
+                ) : opPrefix ? (
+                  <span className="inline-flex h-4 items-center rounded border border-rose-200 bg-rose-50 px-1 text-[10px] font-bold tracking-wide text-rose-800 shrink-0 tabular-nums">
+                    {opPrefix}
+                  </span>
+                ) : fabCode ? (
+                  <span className="inline-flex h-4 items-center rounded border border-amber-200 bg-amber-50 px-1 text-[10px] font-bold tracking-wide text-amber-800 shrink-0 tabular-nums">
+                    {fabCode}
+                  </span>
+                ) : narutoCode ? (
+                  <span className="inline-flex h-4 items-center rounded border border-amber-300 bg-amber-50 px-1 text-[10px] font-bold tracking-wide text-amber-900 shrink-0 tabular-nums">
+                    {narutoCode}
+                  </span>
+                ) : digimonCode ? (
+                  <span className="inline-flex h-4 items-center rounded border border-cyan-200 bg-cyan-50 px-1 text-[10px] font-bold tracking-wide text-cyan-800 shrink-0 tabular-nums">
+                    {digimonCode}
+                  </span>
+                ) : dbsCode ? (
+                  <span className="inline-flex h-4 items-center rounded border border-sky-200 bg-sky-50 px-1 text-[10px] font-bold tracking-wide text-sky-800 shrink-0 tabular-nums">
+                    {dbsCode}
                   </span>
                 ) : (
                   setIcon && (
@@ -1162,7 +1258,7 @@ export function InventoryViews({
         sortValue: (item) => extractCardMetadata(item).rarity ?? '',
         render: (item) => {
           const meta = extractCardMetadata(item);
-          const isYugioh = (item.category ?? '').toLowerCase().includes('yugi');
+          const isYugioh = isYugiohGame(item.category);
           if (isYugioh) {
             const pill = formatYugiohRarityEditionPill({
               rarity: meta.rarity,
@@ -1172,6 +1268,72 @@ export function InventoryViews({
             if (pill) {
               return (
                 <span className="inline-flex items-center rounded-md border border-orange-200/80 bg-orange-50/70 px-2 py-0.5 text-[11px] font-semibold text-orange-800 whitespace-nowrap">
+                  {pill}
+                </span>
+              );
+            }
+          }
+          if (isDigimonGame(item.category)) {
+            const pill = formatDigimonRarityAltArtPill({
+              rarity: meta.rarity,
+              finish: item.finish,
+              hintText: item.notes,
+            });
+            if (pill) {
+              return (
+                <span className="inline-flex items-center rounded-md border border-cyan-200/80 bg-cyan-50/70 px-2 py-0.5 text-[11px] font-semibold text-cyan-800 whitespace-nowrap">
+                  {pill}
+                </span>
+              );
+            }
+          }
+          if (isOnePieceGame(item.category)) {
+            const pill = formatOnePieceRarityPill(meta.rarity, item.notes);
+            if (pill) {
+              return (
+                <span className="inline-flex items-center rounded-md border border-rose-200/80 bg-rose-50/70 px-2 py-0.5 text-[11px] font-semibold text-rose-800 whitespace-nowrap">
+                  {pill}
+                </span>
+              );
+            }
+          }
+          if (isDbsGame(item.category)) {
+            const pill = formatDbsRarityPill({
+              rarity: meta.rarity,
+              finish: item.finish,
+              hintText: item.notes,
+            });
+            if (pill) {
+              return (
+                <span className="inline-flex items-center rounded-md border border-sky-200/80 bg-sky-50/70 px-2 py-0.5 text-[11px] font-semibold text-sky-800 whitespace-nowrap">
+                  {pill}
+                </span>
+              );
+            }
+          }
+          if (isFabGame(item.category)) {
+            const pill = formatFabTraitPill({
+              cardName: item.title,
+              finish: item.finish,
+              notes: item.notes,
+            });
+            if (pill) {
+              return (
+                <span className="inline-flex items-center rounded-md border border-amber-200/80 bg-amber-50/70 px-2 py-0.5 text-[11px] font-semibold text-amber-800 whitespace-nowrap">
+                  {pill}
+                </span>
+              );
+            }
+          }
+          if (isNarutoGame(item.category)) {
+            const pill = formatNarutoRarityFoilPill({
+              rarity: meta.rarity,
+              finish: item.finish,
+              hintText: item.notes,
+            });
+            if (pill) {
+              return (
+                <span className="inline-flex items-center rounded-md border border-amber-300/80 bg-amber-50/80 px-2 py-0.5 text-[11px] font-semibold text-amber-900 whitespace-nowrap">
                   {pill}
                 </span>
               );
