@@ -272,6 +272,50 @@ export default async function handler(req: Request, res: Response) {
 
     const pass1Ms = Date.now() - pass1StartMs;
 
+    // Stage B: Push Pass 1 card identification immediately so desktop table populates progressively
+    const stageBParsed = parseCollectorNumber(aiResult.collectorNumber);
+    const stageBPayload: ScanItem = {
+      ...processingRow,
+      category: aiResult.game,
+      title: aiResult.cardName || 'Identifying...',
+      set_name: aiResult.setName ?? '',
+      card_number: stageBParsed.collector_number ?? '',
+      condition: aiResult.conditionEstimate || 'NM',
+      confidence: aiResult.confidence,
+      status: 'processing',
+      raw_ai_payload: {
+        ...(processingRow.raw_ai_payload ?? {}),
+        finish: aiResult.finish,
+        allowedFinishes: aiResult.allowedFinishes,
+        rarity: aiResult.rarity,
+        year: aiResult.year,
+        setCode: aiResult.setCode,
+        card_number_numerator: stageBParsed.card_number_numerator,
+        card_number_denominator: stageBParsed.card_number_denominator,
+        language: aiResult.language,
+        languageConfidence: aiResult.languageConfidence,
+      },
+      updated_at: new Date().toISOString(),
+    };
+    if (supabase) {
+      void supabase
+        .from('scan_items')
+        .update({
+          category: stageBPayload.category,
+          title: stageBPayload.title,
+          set_name: stageBPayload.set_name,
+          card_number: stageBPayload.card_number,
+          condition: stageBPayload.condition,
+          confidence: stageBPayload.confidence,
+          status: 'processing',
+          raw_ai_payload: stageBPayload.raw_ai_payload,
+          updated_at: stageBPayload.updated_at,
+        })
+        .eq('id', scanItemId);
+    } else {
+      upsertInMemoryBatchScanItem(batchId, stageBPayload);
+    }
+
     // 5. Hard catalog sanity checks + canonical overwrite + side-by-side Pass 2 verification
     const verification = await resolveCatalogAndVisualVerification({
       result: aiResult,

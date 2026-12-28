@@ -13,6 +13,7 @@ import {
   MonitorUp,
   Plus,
   QrCode,
+  RotateCcw,
   ScanLine,
   Smartphone,
   Table2,
@@ -97,6 +98,12 @@ import {
   recordScanCorrection,
   type ScanPredictionSnapshot,
 } from '@/src/lib/scanning/scanCorrections';
+import {
+  deriveRowPhaseFromScanItem,
+  isRowPhasePending,
+  runConcurrentQueue,
+  type ScanRowPhase,
+} from '@/src/lib/scanning/progressiveQueue';
 import {findPokemonSetSymbol} from '@/src/lib/scanning/pokemonSetSymbols';
 import {
   MANUAL_REVIEW_CHUTE_CODE,
@@ -129,6 +136,9 @@ export interface ScanQueueItem {
   aiPrediction?: ScanPredictionSnapshot;
   sorterBinCode?: string;
   sorterBinName?: string;
+  rowPhase?: ScanRowPhase;
+  rowError?: string | null;
+  sourceFile?: File;
 }
 
 const ESCALATION_REASON_LABELS: Record<ScanEscalationReason, string> = {
@@ -366,6 +376,15 @@ function scanItemToQueueItem(item: ScanItem): ScanQueueItem {
   const confVal = Number(item.confidence ?? 0);
   const confUnit = confVal > 1 ? confVal / 100 : confVal;
   const imageUrl = item.image_url;
+  const needsFinishRev = item.status === 'manual_review' || finishRaw === 'unknown';
+  const langNorm = normalizeLanguage(typeof raw.language === 'string' ? raw.language : 'EN');
+  const langConf = typeof raw.languageConfidence === 'number' ? raw.languageConfidence : undefined;
+  const needsRev =
+    needsFinishRev ||
+    isLanguageUncertain(langNorm, langConf) ||
+    raw.sorter_bin_code === MANUAL_REVIEW_CHUTE_CODE ||
+    confUnit < 0.75;
+  const rowPhase = deriveRowPhaseFromScanItem(item, needsRev);
 
   return {
     id: item.id,
@@ -407,6 +426,8 @@ function scanItemToQueueItem(item: ScanItem): ScanQueueItem {
           },
     sorterBinCode: typeof raw.sorter_bin_code === 'string' ? raw.sorter_bin_code : undefined,
     sorterBinName: typeof raw.sorter_bin_name === 'string' ? raw.sorter_bin_name : undefined,
+    rowPhase,
+    rowError: item.status === 'failed' ? item.diagnostic_reason || 'Scan failed' : null,
     result: {
       game: item.category,
       cardName: item.title,
@@ -509,7 +530,7 @@ interface ScanningViewProps {
   onBuyScanPack?: () => Promise<void>;
 }
 
-const CLIENT_SCAN_CONCURRENCY = 1;
+const CLIENT_SCAN_CONCURRENCY = 3;
 const SCAN_UPLOAD_TIMEOUT_MS = 90_000;
 
 export function ScanningView({
@@ -825,7 +846,11 @@ export function ScanningView({
         );
         if (idx >= 0) {
           const next = [...prev];
-          next[idx] = {...next[idx], ...stagedItem};
+          next[idx] = {
+            ...next[idx],
+            ...stagedItem,
+            selected: prev[idx].selected,
+          };
           return next;
         }
         return [stagedItem, ...prev];
@@ -886,11 +911,19 @@ export function ScanningView({
           const idx = next.findIndex((q) => q.id === item.id);
           if (idx >= 0) {
             if (
+              next[idx].rowPhase !== item.rowPhase ||
               next[idx].result.cardName !== item.result.cardName ||
+              next[idx].result.setName !== item.result.setName ||
+              next[idx].result.finish !== item.result.finish ||
+              next[idx].result.marketPrice !== item.result.marketPrice ||
               next[idx].result.confidence !== item.result.confidence ||
               next[idx].result.diagnosticReason !== item.result.diagnosticReason
             ) {
-              next[idx] = {...next[idx], ...item};
+              next[idx] = {
+                ...next[idx],
+                ...item,
+                selected: next[idx].selected,
+              };
               changed = true;
             }
           } else {
@@ -972,8 +1005,17 @@ export function ScanningView({
     });
   };
 
-  const processSingleFile = async (file: File): Promise<ScanQueueItem> => {
-    setStatusMessage(`Preparing card scan… (${file.name})`);
+  const processSingleFile = async (
+    file: File,
+    opts?: {
+      rowId?: string;
+      onPhaseChange?: (phase: ScanRowPhase) => void;
+    },
+  ): Promise<ScanQueueItem> => {
+    opts?.onPhaseChange?.('scanning');
+    if (!opts?.onPhaseChange) {
+      setStatusMessage(`Preparing card scan… (${file.name})`);
+    }
     const prepStartMs = performance.now();
     const prepared = await safePrepareScanImages(file);
     const imagePrepMs = Math.round(performance.now() - prepStartMs);
@@ -1060,7 +1102,9 @@ export function ScanningView({
       }
     };
 
-    setStatusMessage(`Identifying card details… (${file.name})`);
+    if (!opts?.onPhaseChange) {
+      setStatusMessage(`Identifying card details… (${file.name})`);
+    }
     let data: ScanApiResponse & {
       error?: string;
       duplicate?: boolean;
@@ -1072,8 +1116,12 @@ export function ScanningView({
       const status = (firstErr as Error & {status?: number})?.status;
       const isTransient = status === 429 || status === 504;
       if (!isTransient) throw firstErr;
-      setStatusMessage(`Retrying… (${file.name})`);
+      opts?.onPhaseChange?.('retrying');
+      if (!opts?.onPhaseChange) {
+        setStatusMessage(`Retrying… (${file.name})`);
+      }
       await new Promise((r) => window.setTimeout(r, 800));
+      opts?.onPhaseChange?.('scanning');
       data = await executeFetch();
     }
 
@@ -1098,7 +1146,7 @@ export function ScanningView({
         ? [fullFrontPreview, compositePreview]
         : [compositePreview];
 
-    const id = crypto.randomUUID();
+    const id = opts?.rowId ?? crypto.randomUUID();
     const aiPrediction: ScanPredictionSnapshot = {
       name: data.result.cardName,
       set_name: data.result.setName ?? null,
@@ -1124,102 +1172,265 @@ export function ScanningView({
     };
   };
 
+  const buildPlaceholderRow = (file: File): {row: ScanQueueItem; objectUrl: string} => {
+    const id = crypto.randomUUID();
+    const objectUrl = URL.createObjectURL(file);
+    const baseTitle = file.name.replace(/\.[^.]+$/, '') || 'Card photo';
+    const row: ScanQueueItem = {
+      id,
+      scanItemId: id,
+      sessionId: activeSession?.id,
+      fileName: file.name,
+      selected: true,
+      cropsSent: ['full'],
+      cropPreviews: [
+        {
+          region: 'full',
+          label: 'Card Photo',
+          mimeType:
+            file.type === 'image/png' || file.type === 'image/webp'
+              ? file.type
+              : 'image/jpeg',
+          base64Data: '',
+          dataUrl: objectUrl,
+          width: 300,
+          height: 420,
+          byteLength: file.size,
+        },
+      ],
+      rowPhase: 'queued',
+      rowError: null,
+      sourceFile: file,
+      destinationLocationId: defaultDestinationId || null,
+      result: {
+        game: 'Pokémon',
+        cardName: baseTitle,
+        setName: null,
+        setCode: null,
+        collectorNumber: null,
+        rarity: null,
+        finish: 'normal',
+        allowedFinishes: ['normal', 'holo', 'reverse_holo'],
+        autoLocked: false,
+        needsFinishReview: false,
+        language: 'EN',
+        year: null,
+        conditionEstimate: 'Near Mint',
+        imageQuality: 'good',
+        confidence: 0,
+        marketPrice: null,
+        identifiersRead: {
+          setSymbolDescription: null,
+          setCodeLocation: null,
+          rarityIndicatorDescription: null,
+          copyrightLine: null,
+          foilCueDescription: null,
+        },
+        diagnosticReason: '',
+      },
+    };
+    return {row, objectUrl};
+  };
+
+  const persistSingleScannedRow = async (row: ScanQueueItem) => {
+    if (!activeSession || !onSaveScanItems) return;
+    const now = new Date().toISOString();
+    const scanItem: ScanItem = {
+      id: row.scanItemId ?? row.id,
+      org_id: workspace.organization.id,
+      session_id: activeSession.id,
+      batch_id: activeSession.id,
+      inventory_item_id: null,
+      assigned_bin_id: null,
+      category: row.result.game,
+      title: row.result.cardName,
+      set_name: row.result.setName ?? '',
+      card_number: row.result.collectorNumber ?? '',
+      condition: row.result.conditionEstimate || 'NM',
+      confidence: row.result.confidence,
+      estimated_price: row.result.marketPrice ?? 0,
+      status:
+        row.result.needsFinishReview || row.result.finish === 'unknown'
+          ? 'manual_review'
+          : 'confirmed',
+      raw_ai_payload: {
+        finish: row.result.finish,
+        allowedFinishes: row.result.allowedFinishes,
+        rarity: row.result.rarity,
+        year: row.result.year,
+        setCode: row.result.setCode,
+        card_number_numerator:
+          row.result.cardNumberNumerator ??
+          row.result.collectorNumber?.split('/')[0] ??
+          null,
+        card_number_denominator:
+          row.result.cardNumberDenominator ??
+          (row.result.collectorNumber?.includes('/')
+            ? row.result.collectorNumber.split('/')[1] || null
+            : null),
+        catalog_verified: Boolean(row.result.catalogVerified),
+        verification_method: row.result.verificationMethod ?? 'needs_review',
+        official_image_url: row.result.officialImageUrl ?? null,
+        suggested_matches: row.result.suggestedMatches ?? row.result.candidatePrintings ?? [],
+        marketQuote: row.result.marketQuote ?? null,
+        language: row.result.language,
+        languageConfidence: row.result.languageConfidence,
+        destinationLocationId: row.destinationLocationId ?? null,
+        costBasis: row.costBasis ?? null,
+        listPrice: row.listPrice ?? null,
+      },
+      image_url:
+        (
+          row.cropPreviews.find((c) => c.region === 'full') ??
+          row.cropPreviews.find((c) => c.region !== 'composite') ??
+          row.cropPreviews[0]
+        )?.dataUrl ?? null,
+      created_at: now,
+      updated_at: now,
+    };
+    try {
+      await onSaveScanItems([scanItem]);
+    } catch (saveErr) {
+      pushToast({
+        tone: 'error',
+        title: 'Scanned card could not be saved to database',
+        description:
+          saveErr instanceof Error ? saveErr.message : 'Failed to save scan_items row.',
+      });
+    }
+  };
+
+  const runSingleFileIntoRow = async (
+    rowId: string,
+    file: File,
+    objectUrlToRevoke?: string,
+  ): Promise<boolean> => {
+    try {
+      const scanned = await processSingleFile(file, {
+        rowId,
+        onPhaseChange: (phase) => {
+          setQueue((prev) =>
+            prev.map((q) => (q.id === rowId ? {...q, rowPhase: phase, rowError: null} : q)),
+          );
+        },
+      });
+      const resolvedPhase: ScanRowPhase =
+        scanned.result.needsFinishReview ||
+        scanned.result.finish === 'unknown' ||
+        isLanguageUncertain(scanned.result.language, scanned.result.languageConfidence) ||
+        scanned.result.confidence < 0.75 ||
+        scanned.result.diagnosticReason === 'Needs Review — Slow response'
+          ? 'needs_review'
+          : 'ready';
+      const finalRow: ScanQueueItem = {
+        ...scanned,
+        rowPhase: resolvedPhase,
+        rowError: null,
+        sourceFile: file,
+      };
+      setQueue((prev) =>
+        prev.map((q) =>
+          q.id === rowId ? {...finalRow, selected: q.selected} : q,
+        ),
+      );
+      if (objectUrlToRevoke) {
+        URL.revokeObjectURL(objectUrlToRevoke);
+      }
+      await persistSingleScannedRow(finalRow);
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Card recognition failed';
+      setQueue((prev) =>
+        prev.map((q) =>
+          q.id === rowId
+            ? {
+                ...q,
+                rowPhase: 'failed',
+                rowError: msg,
+                result: {
+                  ...q.result,
+                  diagnosticReason: msg,
+                },
+              }
+            : q,
+        ),
+      );
+      return false;
+    }
+  };
+
+  const handleRetryRow = async (rowId: string) => {
+    const target = queue.find((r) => r.id === rowId);
+    if (!target?.sourceFile) {
+      pushToast({
+        tone: 'warning',
+        title: 'Original photo unavailable',
+        description: 'Re-upload the photo to scan this card again.',
+      });
+      return;
+    }
+    setQueue((prev) =>
+      prev.map((q) => (q.id === rowId ? {...q, rowPhase: 'retrying', rowError: null} : q)),
+    );
+    const ok = await runSingleFileIntoRow(rowId, target.sourceFile);
+    if (ok) {
+      pushToast({
+        tone: 'success',
+        title: 'Card scan succeeded',
+      });
+    }
+  };
+
   const handleFilesArray = async (files: File[]) => {
     if (files.length === 0) {
       return;
     }
     setBusy(true);
     setScanError(null);
+    const placeholders = files.map((file) => buildPlaceholderRow(file));
+    setQueue((prev) => [...placeholders.map((p) => p.row), ...prev]);
+
+    let completed = 0;
+    let succeeded = 0;
+    let failed = 0;
+    setStatusMessage(`Scanning 0 of ${files.length} ${files.length === 1 ? 'card' : 'cards'}…`);
+
     try {
-      const results: ScanQueueItem[] = [];
-      for (let i = 0; i < files.length; i += CLIENT_SCAN_CONCURRENCY) {
-        const batch = files.slice(i, i + CLIENT_SCAN_CONCURRENCY);
-        const batchResults = await Promise.all(batch.map((file) => processSingleFile(file)));
-        results.push(...batchResults);
-      }
-      setQueue((prev) => [...results, ...prev]);
-      if (activeSession && onSaveScanItems) {
-        const now = new Date().toISOString();
-        const scanItems: ScanItem[] = results.map((row) => ({
-          id: row.scanItemId ?? row.id,
-          org_id: workspace.organization.id,
-          session_id: activeSession.id,
-          batch_id: activeSession.id,
-          inventory_item_id: null,
-          assigned_bin_id: null,
-          category: row.result.game,
-          title: row.result.cardName,
-          set_name: row.result.setName ?? '',
-          card_number: row.result.collectorNumber ?? '',
-          condition: row.result.conditionEstimate || 'NM',
-          confidence: row.result.confidence,
-          estimated_price: row.result.marketPrice ?? 0,
-          status:
-            row.result.needsFinishReview || row.result.finish === 'unknown'
-              ? 'manual_review'
-              : 'confirmed',
-          raw_ai_payload: {
-            finish: row.result.finish,
-            allowedFinishes: row.result.allowedFinishes,
-            rarity: row.result.rarity,
-            year: row.result.year,
-            setCode: row.result.setCode,
-            card_number_numerator:
-              row.result.cardNumberNumerator ??
-              row.result.collectorNumber?.split('/')[0] ??
-              null,
-            card_number_denominator:
-              row.result.cardNumberDenominator ??
-              (row.result.collectorNumber?.includes('/')
-                ? row.result.collectorNumber.split('/')[1] || null
-                : null),
-            catalog_verified: Boolean(row.result.catalogVerified),
-            verification_method: row.result.verificationMethod ?? 'needs_review',
-            official_image_url: row.result.officialImageUrl ?? null,
-            suggested_matches: row.result.suggestedMatches ?? row.result.candidatePrintings ?? [],
-            marketQuote: row.result.marketQuote ?? null,
-            language: row.result.language,
-            languageConfidence: row.result.languageConfidence,
-            destinationLocationId: row.destinationLocationId ?? null,
-            costBasis: row.costBasis ?? null,
-            listPrice: row.listPrice ?? null,
-          },
-          image_url:
-            (
-              row.cropPreviews.find((c) => c.region === 'full') ??
-              row.cropPreviews.find((c) => c.region !== 'composite') ??
-              row.cropPreviews[0]
-            )?.dataUrl ?? null,
-          created_at: now,
-          updated_at: now,
-        }));
-        try {
-          await onSaveScanItems(scanItems);
-        } catch (saveErr) {
-          pushToast({
-            tone: 'error',
-            title: 'Scanned card could not be saved to database',
-            description:
-              saveErr instanceof Error ? saveErr.message : 'Failed to save scan_items row.',
-          });
+      await runConcurrentQueue(placeholders, CLIENT_SCAN_CONCURRENCY, async ({row, objectUrl}) => {
+        const ok = await runSingleFileIntoRow(row.id, row.sourceFile!, objectUrl);
+        completed += 1;
+        if (ok) {
+          succeeded += 1;
+        } else {
+          failed += 1;
         }
+        setStatusMessage(
+          `Scanning ${completed} of ${files.length} ${files.length === 1 ? 'card' : 'cards'}…`,
+        );
+      });
+
+      setStatusMessage(null);
+      if (failed > 0 && succeeded > 0) {
+        pushToast({
+          tone: 'warning',
+          title: `Scanned ${succeeded} of ${files.length} cards`,
+          description: `${failed} ${failed === 1 ? 'card needs' : 'cards need'} a quick retry — click Retry on that row.`,
+        });
+      } else if (failed > 0) {
+        pushToast({
+          tone: 'error',
+          title: 'Card scan failed',
+          description: 'Click Retry on any failed row to try again.',
+        });
+      } else {
+        pushToast({
+          tone: 'success',
+          title: `Scanned ${succeeded} ${succeeded === 1 ? 'card' : 'cards'}`,
+          description: 'Verify card finishes and click Add Selected to Stock when ready.',
+        });
       }
-      setStatusMessage(null);
-      pushToast({
-        tone: 'success',
-        title: `Scanned ${results.length} ${results.length === 1 ? 'card' : 'cards'}`,
-        description: 'Verify card finishes and click Add Selected to Stock when ready.',
-      });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Card recognition failed';
-      setStatusMessage(null);
-      setScanError(msg);
-      pushToast({
-        tone: 'error',
-        title: 'Card scan failed',
-        description: msg,
-      });
     } finally {
+      setStatusMessage(null);
       setBusy(false);
     }
   };
@@ -1309,12 +1520,17 @@ export function ScanningView({
   );
 
   const isRowNeedsReview = useCallback(
-    (row: ScanQueueItem) =>
-      row.result.needsFinishReview ||
-      row.result.finish === 'unknown' ||
-      isLanguageUncertain(row.result.language, row.result.languageConfidence) ||
-      row.sorterBinCode === MANUAL_REVIEW_CHUTE_CODE ||
-      row.result.confidence < 0.75,
+    (row: ScanQueueItem) => {
+      if (isRowPhasePending(row.rowPhase)) return false;
+      if (row.rowPhase === 'failed') return true;
+      return (
+        row.result.needsFinishReview ||
+        row.result.finish === 'unknown' ||
+        isLanguageUncertain(row.result.language, row.result.languageConfidence) ||
+        row.sorterBinCode === MANUAL_REVIEW_CHUTE_CODE ||
+        row.result.confidence < 0.75
+      );
+    },
     [],
   );
 
@@ -1972,13 +2188,17 @@ export function ScanningView({
     }
     return map;
   }, [queue]);
-  const readyToCommitCount = queue.filter((q) => !isRowNeedsReview(q)).length;
+  const readyToCommitCount = queue.filter(
+    (q) => !isRowPhasePending(q.rowPhase) && q.rowPhase !== 'failed' && !isRowNeedsReview(q),
+  ).length;
   const commitTargetCount = selectedCount > 0 ? selectedCount : readyToCommitCount;
 
   const scanKpis = useMemo(() => {
     const inQueue = queue.length;
     const needsReview = queue.filter(isRowNeedsReview).length;
-    const readyCount = inQueue - needsReview;
+    const readyCount = queue.filter(
+      (q) => !isRowPhasePending(q.rowPhase) && q.rowPhase !== 'failed' && !isRowNeedsReview(q),
+    ).length;
     const estMarketValue = queue.reduce((sum, row) => {
       const rawUsd =
         typeof row.result.marketPrice === 'number' && row.result.marketPrice > 0
@@ -2164,9 +2384,37 @@ export function ScanningView({
                 onBlur={() => setEditingCell(null)}
                 className="w-full rounded-lg border border-emerald-500 bg-white px-2.5 py-1 text-sm font-semibold text-slate-900 focus:outline-none"
               />
+            ) : isRowPhasePending(row.rowPhase) &&
+              (row.rowPhase === 'queued' || row.rowPhase === 'scanning') ? (
+              <div className="space-y-1.5">
+                <div className="h-4 w-36 rounded bg-slate-200/80 animate-pulse" />
+                <div className="text-xs text-slate-500 truncate max-w-[200px]">
+                  {row.fileName}
+                </div>
+              </div>
             ) : (
               <div className="text-sm font-semibold text-slate-900 leading-snug">
                 {row.result.cardName}
+              </div>
+            )}
+            {isRowPhasePending(row.rowPhase) && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
+                  {row.rowPhase === 'queued'
+                    ? 'Queued'
+                    : row.rowPhase === 'verifying'
+                      ? 'Verifying…'
+                      : row.rowPhase === 'retrying'
+                        ? 'Retrying…'
+                        : 'Scanning…'}
+                </span>
+              </div>
+            )}
+            {row.rowPhase === 'failed' && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                <span className="inline-flex items-center gap-1 rounded-full border border-red-200 bg-red-50 px-2 py-0.5 text-[11px] font-semibold text-red-700">
+                  {row.rowError || 'Scan failed'}
+                </span>
               </div>
             )}
             {row.sorterBinCode && (
@@ -2319,6 +2567,11 @@ export function ScanningView({
                 placeholder="Set name"
                 className="w-full rounded-lg border border-emerald-500 bg-white px-2 py-1 text-xs font-medium text-slate-900 focus:outline-none"
               />
+            ) : isRowPhasePending(row.rowPhase) && !row.result.setName ? (
+              <div className="space-y-1 py-0.5">
+                <div className="h-3.5 w-24 rounded bg-slate-200/80 animate-pulse" />
+                <div className="h-3 w-12 rounded bg-slate-200/60 animate-pulse" />
+              </div>
             ) : (
               <div className="flex items-center gap-1.5 text-xs font-medium text-slate-900">
                 {row.result.game.toLowerCase().includes('pok') &&
@@ -2390,44 +2643,55 @@ export function ScanningView({
       header: 'Rarity',
       accessor: (r) => r.result.rarity ?? '',
       sortValue: (r) => r.result.rarity ?? '',
-      render: (row) => (
-        <div
-          onClick={() => {
-            setActiveRowId(row.id);
-            setActiveCol('rarity');
-          }}
-          className={`min-w-[120px] p-0.5 ${cellFocusRing(row.id, 'rarity')}`}
-        >
-          <PortalSelect
-            value={row.result.rarity ?? ''}
-            options={raritySelectOptions}
-            ariaLabel={`Rarity for ${row.result.cardName}`}
-            placeholder="Rarity"
-            openSignal={dropdownOpenSignal[`${row.id}:rarity`]}
-            onChange={(val) =>
-              updateRow(
-                row.id,
-                (cur) => ({...cur, result: {...cur.result, rarity: val || null}}),
-                `Rarity → ${val}`,
-              )
-            }
-            className="w-full"
-          />
-        </div>
-      ),
+      render: (row) =>
+        isRowPhasePending(row.rowPhase) && !row.result.rarity ? (
+          <div className="min-w-[120px] p-1.5">
+            <div className="h-4 w-20 rounded bg-slate-200/80 animate-pulse" />
+          </div>
+        ) : (
+          <div
+            onClick={() => {
+              setActiveRowId(row.id);
+              setActiveCol('rarity');
+            }}
+            className={`min-w-[120px] p-0.5 ${cellFocusRing(row.id, 'rarity')}`}
+          >
+            <PortalSelect
+              value={row.result.rarity ?? ''}
+              options={raritySelectOptions}
+              ariaLabel={`Rarity for ${row.result.cardName}`}
+              placeholder="Rarity"
+              openSignal={dropdownOpenSignal[`${row.id}:rarity`]}
+              onChange={(val) =>
+                updateRow(
+                  row.id,
+                  (cur) => ({...cur, result: {...cur.result, rarity: val || null}}),
+                  `Rarity → ${val}`,
+                )
+              }
+              className="w-full"
+            />
+          </div>
+        ),
     },
     {
       id: 'finish',
       header: 'Finish',
       accessor: (r) => FINISH_LABELS[r.result.finish],
-      render: (row) => (
-        <div
-          onClick={() => {
-            setActiveRowId(row.id);
-            setActiveCol('finish');
-          }}
-          className={`min-w-[170px] space-y-1 p-0.5 ${cellFocusRing(row.id, 'finish')}`}
-        >
+      render: (row) =>
+        isRowPhasePending(row.rowPhase) &&
+        (row.rowPhase === 'queued' || row.rowPhase === 'scanning') ? (
+          <div className="min-w-[170px] p-1.5">
+            <div className="h-4 w-24 rounded bg-slate-200/80 animate-pulse" />
+          </div>
+        ) : (
+          <div
+            onClick={() => {
+              setActiveRowId(row.id);
+              setActiveCol('finish');
+            }}
+            className={`min-w-[170px] space-y-1 p-0.5 ${cellFocusRing(row.id, 'finish')}`}
+          >
           <FinishPicker
             usePortal
             value={row.result.finish}
@@ -2467,7 +2731,7 @@ export function ScanningView({
           )}
           <InlineSavedCheck visible={Boolean(savedRowIds[row.id])} label="Saved" />
         </div>
-      ),
+        ),
     },
     {
       id: 'language',
@@ -2577,6 +2841,16 @@ export function ScanningView({
             row.result.marketQuote?.is_en_ref ||
             row.scanMeta?.isEnRefPrice,
         );
+        if (isRowPhasePending(row.rowPhase) && rawUsd === null) {
+          return (
+            <div className="min-w-[130px] flex flex-col items-end justify-center gap-1 py-1">
+              <div className="h-4 w-16 rounded bg-slate-200/80 animate-pulse" />
+              {row.rowPhase === 'verifying' && (
+                <span className="text-[10px] font-medium text-slate-500">Fetching price…</span>
+              )}
+            </div>
+          );
+        }
         return (
           <div className="min-w-[130px]">
             <MarketPriceCell
@@ -2610,6 +2884,54 @@ export function ScanningView({
       hideable: false,
       align: 'right',
       render: (row) => {
+        if (isRowPhasePending(row.rowPhase)) {
+          const phaseLabel =
+            row.rowPhase === 'queued'
+              ? 'Queued'
+              : row.rowPhase === 'verifying'
+                ? 'Verifying…'
+                : row.rowPhase === 'retrying'
+                  ? 'Retrying…'
+                  : 'Scanning…';
+          return (
+            <div className="inline-flex items-center justify-end gap-2 whitespace-nowrap">
+              <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700">
+                {phaseLabel}
+              </span>
+            </div>
+          );
+        }
+        if (row.rowPhase === 'failed') {
+          return (
+            <div className="inline-flex items-center justify-end gap-2 whitespace-nowrap">
+              {row.sourceFile && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void handleRetryRow(row.id);
+                  }}
+                  className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800 hover:bg-amber-100 motion-safe:transition-colors"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  <span>Retry</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleRemoveRowWithUndo(row.id);
+                }}
+                title="Remove card"
+                aria-label={`Remove ${row.result.cardName}`}
+                className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-xl text-slate-400 hover:bg-red-50 hover:text-red-600 motion-safe:transition-colors"
+              >
+                <Trash2 className="h-4 w-4" />
+              </button>
+            </div>
+          );
+        }
         const confPct = Math.round(row.result.confidence * 100);
         const needsReview = isRowNeedsReview(row);
         return (
@@ -3052,7 +3374,13 @@ export function ScanningView({
             </div>
 
             {statusMessage && (
-              <span className="text-xs font-medium text-emerald-700">{statusMessage}</span>
+              <span
+                role="status"
+                aria-live="polite"
+                className="text-xs font-medium text-emerald-700"
+              >
+                {statusMessage}
+              </span>
             )}
           </div>
 
