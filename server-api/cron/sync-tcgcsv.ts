@@ -1,7 +1,11 @@
 import {timingSafeEqual} from 'crypto';
 import type {Request, Response} from 'express';
-import {runTcgcsvSync} from '../../src/lib/catalog/tcgcsvSync';
+import {runTcgcsvSync, type TcgcsvSyncSummary} from '../../src/lib/catalog/tcgcsvSync';
 import {reportError} from '../../src/lib/observability/reportError';
+
+export const ACTIVE_CRON_TCGCSV_CATEGORY_IDS = [
+  1, 2, 3, 62, 63, 68, 71, 79, 80, 81, 85, 86, 89, 93,
+] as const;
 
 /**
  * Constant-time fail-closed verification for `Authorization: Bearer ${CRON_SECRET}`.
@@ -78,8 +82,8 @@ export default async function handler(req: Request, res: Response) {
     return;
   }
 
-  // Default to categoryId=3 (Pokémon) when omitted so single-game cron triggers stay bounded
-  const categoryId = parsedCategoryId ?? 3;
+  const categoryIds: number[] =
+    parsedCategoryId !== null ? [parsedCategoryId] : [...ACTIVE_CRON_TCGCSV_CATEGORY_IDS];
 
   const rawLimitGroups = query.limitGroups ?? body.limitGroups;
   const parsedLimitGroups = parseOptionalPositiveInt(rawLimitGroups);
@@ -92,31 +96,71 @@ export default async function handler(req: Request, res: Response) {
   const dryRun =
     rawDryRun === true || rawDryRun === 'true' || rawDryRun === '1';
 
+  const startedAt = Date.now();
   try {
-    const summary = await runTcgcsvSync({
-      categoryIds: [categoryId],
-      limitGroups: parsedLimitGroups ?? undefined,
+    const batchSize = 3;
+    const summary: TcgcsvSyncSummary = {
       dryRun,
-      concurrency: 3,
-    });
+      categoriesSynced: 0,
+      groupsFetched: 0,
+      emptyGroupsSkipped: 0,
+      sealedProductsSkipped: 0,
+      productsProcessed: 0,
+      rowsPrepared: 0,
+      rowsUpserted: 0,
+      errors: [],
+      elapsedMs: 0,
+      categoryReports: [],
+    };
+
+    for (let i = 0; i < categoryIds.length; i += batchSize) {
+      const batch = categoryIds.slice(i, i + batchSize);
+      const batchSummary = await runTcgcsvSync({
+        categoryIds: batch,
+        limitGroups: parsedLimitGroups ?? undefined,
+        dryRun,
+        concurrency: 3,
+      });
+      summary.categoriesSynced += batchSummary.categoriesSynced;
+      summary.groupsFetched += batchSummary.groupsFetched;
+      summary.emptyGroupsSkipped += batchSummary.emptyGroupsSkipped;
+      summary.sealedProductsSkipped += batchSummary.sealedProductsSkipped;
+      summary.productsProcessed += batchSummary.productsProcessed;
+      summary.rowsPrepared += batchSummary.rowsPrepared;
+      summary.rowsUpserted += batchSummary.rowsUpserted;
+      summary.errors.push(...batchSummary.errors);
+      summary.categoryReports.push(...batchSummary.categoryReports);
+    }
+
+    const durationMs = Date.now() - startedAt;
+    summary.elapsedMs = durationMs;
+    const syncedAt = new Date().toISOString();
 
     console.info('[DeckLedger:TcgcsvSync]', {
-      timestamp: new Date().toISOString(),
-      categoryId,
+      timestamp: syncedAt,
+      categoryIds,
       groupsFetched: summary.groupsFetched,
+      cardsProcessed: summary.productsProcessed,
       rowsUpserted: summary.rowsUpserted,
+      durationMs,
       errorCount: summary.errors.length,
     });
 
     res.status(200).json({
       ok: summary.errors.length === 0 || summary.groupsFetched > 0,
-      categoryId,
+      syncedAt,
+      categoriesUpdated: summary.categoriesSynced,
+      categoriesAttempted: categoryIds.length,
+      cardsProcessed: summary.productsProcessed,
+      rowsUpserted: summary.rowsUpserted,
+      durationMs,
       summary,
     });
   } catch (err) {
-    reportError(err, 'api/cron/sync-tcgcsv', {categoryId});
+    reportError(err, 'api/cron/sync-tcgcsv', {categoryIds});
     res.status(500).json({
       error: err instanceof Error ? err.message : 'TCGCSV catalog sync failed.',
+      durationMs: Date.now() - startedAt,
     });
   }
 }

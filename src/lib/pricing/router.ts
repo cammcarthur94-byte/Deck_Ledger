@@ -1,5 +1,6 @@
 import type {SupabaseClient} from '@supabase/supabase-js';
 import {
+  fetchJustTcgQuote,
   fetchLorcastQuote,
   fetchScryfallQuote,
   fetchSwuDbQuote,
@@ -205,6 +206,8 @@ export async function resolveMarketPriceQuote(
     fresh = await fetchLorcastQuote(input, fetchImpl, nowMs);
   } else if (gameSlug === 'swu') {
     fresh = await fetchSwuDbQuote(input, fetchImpl, nowMs);
+  } else if (gameSlug === 'union_arena') {
+    fresh = await fetchJustTcgQuote(input, fetchImpl, nowMs);
   }
 
   // 3. Fallback to TCGCSV in card_catalog_cache (English only)

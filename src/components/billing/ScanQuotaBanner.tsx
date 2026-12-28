@@ -59,10 +59,10 @@ export function ScanQuotaBanner({
                     ? 'text-red-700'
                     : summary.isAt80Pct
                       ? 'text-amber-700'
-                      : 'text-slate-500'
+                      : 'text-emerald-700'
                 }`}
               >
-                {summary.usagePct}%
+                {summary.totalRemaining.toLocaleString()} remaining · {summary.usagePct}%
               </span>
             </div>
             <div className="h-2 w-full rounded-full bg-slate-100 overflow-hidden">

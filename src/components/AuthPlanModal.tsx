@@ -1,5 +1,6 @@
 import {Check, Copy, ExternalLink, RefreshCw, ShieldCheck, X} from 'lucide-react';
-import {useState, type FormEvent} from 'react';
+import {useEffect, useState, type FormEvent} from 'react';
+import {createPortal} from 'react-dom';
 import {formatCurrency} from '@/src/lib/formatters';
 import {getSupabaseSqlEditorUrl} from '@/src/lib/supabaseClient';
 import HOSTED_SETUP_SQL from '@/supabase/deckledger_hosted_setup.sql?raw';
@@ -66,6 +67,22 @@ export function AuthPlanModal({
   const [notice, setNotice] = useState<string | null>(null);
   const [sqlCopied, setSqlCopied] = useState(false);
   const [showRawSql, setShowRawSql] = useState(false);
+
+  useEffect(() => {
+    if (!open) {
+      setBillingAnnual(false);
+      return;
+    }
+    if (!canClose) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, canClose, onClose]);
 
   if (!open) {
     return null;
@@ -159,7 +176,7 @@ export function AuthPlanModal({
   const needsSupabaseLogin = runtimeMode === 'supabase' && !isAuthenticated;
   const needsOrgOnboarding = runtimeMode === 'supabase' && isAuthenticated && !organization;
 
-  return (
+  const modalContent = (
     <div
       className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/45 sm:p-4 overscroll-contain-strict"
       role="dialog"
@@ -568,4 +585,6 @@ export function AuthPlanModal({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : modalContent;
 }

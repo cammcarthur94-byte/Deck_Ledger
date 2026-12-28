@@ -39,6 +39,7 @@ import {
 } from '@/src/components/views/ScanningHub';
 import {
   createDefaultOrgBilling,
+  resolveWorkspaceBillingRecord,
   SCAN_PACK_ADDON,
   toBillingPlanId,
   toLegacyPlanTier,
@@ -88,6 +89,7 @@ import {normalizeLanguage} from '@/src/lib/scanning/language';
 import {
   closeSessionModel,
   dismissUnaddedSessionItems,
+  getClosedSessions,
   reopenSessionModel,
 } from '@/src/lib/scanning/sessions';
 import type {SorterScanHardwareResponse} from '@/src/lib/sorter/bridge';
@@ -422,6 +424,9 @@ export default function App() {
         : '';
     const openOrdersCount =
       openOrdersKey && !dismissedIds.has(openOrdersKey) ? rawOpenOrders.length : 0;
+    const pendingBuylistsCount = workspace.buylistSessions.filter(
+      (s) => (s.status === 'draft' || s.status === 'quoted') && !dismissedIds.has(`buylist:${s.id}`),
+    ).length;
     const cleanupCount =
       findMissingCostItems(workspace.inventoryItems).length +
       findMissingLocationItems(workspace.inventoryItems).length +
@@ -434,6 +439,7 @@ export default function App() {
       agingCount +
       priceGuardCount +
       openOrdersCount +
+      pendingBuylistsCount +
       cleanupCount
     );
   }, [workspace, dismissedIds]);
@@ -528,15 +534,7 @@ export default function App() {
     if (!workspace) {
       return createDefaultOrgBilling('demo-org', 'shop_pro', 0, 0);
     }
-    return (
-      workspace.billing ??
-      createDefaultOrgBilling(
-        workspace.organization.id,
-        toBillingPlanId(workspace.organization.plan_tier),
-        workspace.scanItems.length,
-        0,
-      )
-    );
+    return resolveWorkspaceBillingRecord(workspace);
   };
 
   const handleStartBillingCheckout = async (params: {
@@ -1520,49 +1518,107 @@ export default function App() {
 
   const handleSimulateOrder = async (params: {
     platform: OrderPlatform;
-    inventoryItemId: string;
-    quantity: number;
+    externalOrderId?: string;
+    orderedAt?: string;
+    status?: Order['status'];
     buyerName: string;
+    buyerEmail?: string;
+    notes?: string;
+    trackingNumber?: string;
+    shippingAmount?: number;
+    items: Array<{inventoryItemId: string; quantity: number; unitPrice?: number}>;
   }) => {
     if (!workspace) {
       return;
     }
     const orgId = workspace.organization.id;
-    const inv = workspace.inventoryItems.find((i) => i.id === params.inventoryItemId);
-    if (!inv) {
-      throw new Error('Selected inventory item not found');
+    const resolvedItems = params.items.map((line) => {
+      const inv = workspace.inventoryItems.find((i) => i.id === line.inventoryItemId);
+      if (!inv) {
+        throw new Error('Selected inventory item not found');
+      }
+      if (inv.quantity < line.quantity) {
+        throw new Error(`Insufficient stock for ${inv.title} (only ${inv.quantity} available)`);
+      }
+      return {
+        inv,
+        quantity: line.quantity,
+        unitPrice: line.unitPrice ?? inv.list_price,
+      };
+    });
+    if (resolvedItems.length === 0) {
+      throw new Error('Add at least one item to record an order');
     }
-    const subtotal = inv.list_price * params.quantity;
+
+    const subtotal = resolvedItems.reduce(
+      (sum, line) => sum + line.unitPrice * line.quantity,
+      0,
+    );
+    const shippingAmount = params.shippingAmount ?? 0;
     const fee =
       params.platform === 'manual'
         ? 0
         : calculatePlatformFees(params.platform, subtotal, workspace.platformFeeConfigs).estimatedFees;
 
-    await processMarketplaceOrder({
+    const createdOrder = await processMarketplaceOrder({
       orgId,
       platform: params.platform,
-      externalOrderId: `ORD-${Math.floor(10000 + Math.random() * 90000)}`,
+      externalOrderId:
+        params.externalOrderId?.trim() || `ORD-${Math.floor(10000 + Math.random() * 90000)}`,
       buyerName: params.buyerName,
       subtotal,
-      shippingAmount: 0,
+      shippingAmount,
       feeAmount: fee,
-      totalAmount: subtotal,
-      items: [{inventoryItemId: inv.id, quantity: params.quantity, unitPrice: inv.list_price}],
+      totalAmount: subtotal + shippingAmount,
+      items: resolvedItems.map((line) => ({
+        inventoryItemId: line.inv.id,
+        quantity: line.quantity,
+        unitPrice: line.unitPrice,
+      })),
     });
 
-    const newQty = Math.max(0, inv.quantity - params.quantity);
-    const crossChannelJobs = buildCrossChannelSyncJobs({
-      orgId,
-      inventoryItemId: inv.id,
-      sku: inv.sku,
-      newQuantity: newQty,
-      connections: workspace.marketplaceConnections,
-      listings: workspace.marketplaceListings,
-      excludePlatform: params.platform,
-    });
-    if (crossChannelJobs.length > 0) {
+    const noteParts = [params.buyerEmail ? `Email: ${params.buyerEmail}` : null, params.notes]
+      .filter(Boolean)
+      .join(' · ');
+    const needsOrderPatch =
+      (params.status && params.status !== createdOrder.status) ||
+      Boolean(params.orderedAt) ||
+      Boolean(params.trackingNumber) ||
+      Boolean(noteParts);
+
+    if (needsOrderPatch) {
       await persistWorkspaceDiff(orgId, {
-        syncQueue: {upserts: crossChannelJobs},
+        orders: {
+          upserts: [
+            {
+              ...createdOrder,
+              status: params.status ?? createdOrder.status,
+              ordered_at: params.orderedAt ?? createdOrder.ordered_at,
+              tracking_number: params.trackingNumber?.trim() || createdOrder.tracking_number || null,
+              fulfillment_note: noteParts || createdOrder.fulfillment_note || null,
+              value_of_products: subtotal,
+              updated_at: new Date().toISOString(),
+            },
+          ],
+        },
+      });
+    }
+
+    const allSyncJobs = resolvedItems.flatMap((line) => {
+      const newQty = Math.max(0, line.inv.quantity - line.quantity);
+      return buildCrossChannelSyncJobs({
+        orgId,
+        inventoryItemId: line.inv.id,
+        sku: line.inv.sku,
+        newQuantity: newQty,
+        connections: workspace.marketplaceConnections,
+        listings: workspace.marketplaceListings,
+        excludePlatform: params.platform,
+      });
+    });
+    if (allSyncJobs.length > 0) {
+      await persistWorkspaceDiff(orgId, {
+        syncQueue: {upserts: allSyncJobs},
       });
     }
     await reloadCurrentOrg();
@@ -2440,6 +2496,9 @@ export default function App() {
     setActiveView(targetView);
     setHubTab(targetTab);
     setNavPreset(preset ?? {});
+    if (typeof window !== 'undefined') {
+      window.scrollTo({top: 0, behavior: 'auto'});
+    }
     if (typeof window !== 'undefined' && window.history?.replaceState) {
       const targetPath = VIEW_TO_PATH[targetView] ?? '/dashboard';
       const nextUrl = targetTab
@@ -2490,6 +2549,21 @@ export default function App() {
     });
     await reloadCurrentOrg();
     return newSession;
+  };
+
+  const handleDeleteBuylistSession = async (sessionId: string) => {
+    if (!workspace) {
+      return;
+    }
+    const orgId = workspace.organization.id;
+    const sessionItemIds = workspace.buylistItems
+      .filter((item) => item.session_id === sessionId)
+      .map((item) => item.id);
+    await persistWorkspaceDiff(orgId, {
+      ...(sessionItemIds.length > 0 ? {buylistItems: {deleteIds: sessionItemIds}} : {}),
+      buylistSessions: {deleteIds: [sessionId]},
+    });
+    await reloadCurrentOrg();
   };
 
   const handleUpdateBuylistSession = async (session: BuylistSession) => {
@@ -3131,8 +3205,8 @@ export default function App() {
       <Sidebar
         activeView={activeView}
         onSelectView={navigateToView}
-        orgName={workspace?.organization.name ?? 'DeckLedger'}
-        planTier={workspace?.organization.plan_tier ?? 'pro'}
+        orgName={workspace?.organization.name ?? ''}
+        planTier={workspace?.organization.plan_tier ?? 'starter'}
         actionCount={actionCount}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
@@ -3143,6 +3217,7 @@ export default function App() {
           activeView={activeView}
           runtimeMode={runtimeMode}
           userEmail={userEmail}
+          orgBilling={workspace ? getCurrentBillingRecord() : null}
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
           onOpenAddInventory={() => setAddModalOpen(true)}
           onQuickScan={() => navigateToView('scanning')}
@@ -3316,6 +3391,7 @@ export default function App() {
                   categories={categories}
                   onCreateSession={handleCreateBuylistSession}
                   onUpdateSession={handleUpdateBuylistSession}
+                  onDeleteSession={handleDeleteBuylistSession}
                   onUpsertBuylistItem={handleUpsertBuylistItem}
                   onUpsertBuylistItems={handleUpsertBuylistItems}
                   onDeleteBuylistItem={handleDeleteBuylistItem}
@@ -3333,8 +3409,8 @@ export default function App() {
                       : 'queue'
                   }
                   onTabChange={(tab) => updateHubTab(tab)}
-                  siftItemCount={workspace.scanItems.length}
-                  historyCount={workspace.scanSessions.length}
+                  siftItemCount={workspace.scanItems.filter((item) => item.status !== 'committed').length}
+                  historyCount={getClosedSessions(workspace.scanSessions).length}
                   queueContent={
                     <ScanningView
                       workspace={workspace}
@@ -3444,6 +3520,7 @@ export default function App() {
           orgId={workspace.organization.id}
           categories={categories}
           locations={workspace.storageLocations}
+          currency={getOrgCurrencyContext(workspace.organization).baseCurrency}
           onClose={() => setAddModalOpen(false)}
           onAdd={handleAddInventory}
         />

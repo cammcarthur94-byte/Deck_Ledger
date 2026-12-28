@@ -277,3 +277,42 @@ export function createDefaultOrgBilling(
     updated_at: now.toISOString(),
   };
 }
+
+export function countMonthlyScans(
+  scanItems: ReadonlyArray<{created_at: string}>,
+  scanSessions: ReadonlyArray<{created_at: string; total_scanned: number}> = [],
+  nowDate: Date = new Date(),
+): number {
+  const currentYear = nowDate.getFullYear();
+  const currentMonth = nowDate.getMonth();
+  const isThisMonth = (iso: string): boolean => {
+    const d = new Date(iso);
+    return (
+      Number.isFinite(d.getTime()) &&
+      d.getFullYear() === currentYear &&
+      d.getMonth() === currentMonth
+    );
+  };
+  const itemsThisMonth = scanItems.filter((item) => isThisMonth(item.created_at)).length;
+  const sessionsThisMonth = scanSessions
+    .filter((sess) => isThisMonth(sess.created_at))
+    .reduce((sum, sess) => sum + Math.max(0, sess.total_scanned), 0);
+  return Math.max(itemsThisMonth, sessionsThisMonth);
+}
+
+export function resolveWorkspaceBillingRecord(workspace: {
+  organization: {id: string; plan_tier: PlanTier};
+  scanItems: ReadonlyArray<{created_at: string}>;
+  scanSessions?: ReadonlyArray<{created_at: string; total_scanned: number}>;
+  billing?: OrgBillingRecord | null;
+}): OrgBillingRecord {
+  if (workspace.billing) {
+    return workspace.billing;
+  }
+  return createDefaultOrgBilling(
+    workspace.organization.id,
+    toBillingPlanId(workspace.organization.plan_tier),
+    countMonthlyScans(workspace.scanItems, workspace.scanSessions),
+    0,
+  );
+}

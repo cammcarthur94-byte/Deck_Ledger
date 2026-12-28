@@ -1,5 +1,6 @@
 import type {SupabaseClient} from '@supabase/supabase-js';
 import {extractCardMetadata} from '@/src/components/ui/CardTableCells';
+import {toBillingPlanId, type OrgBillingRecord} from '@/src/lib/billing/plans';
 import {normalizeCurrency} from '@/src/lib/currency';
 import {createDemoWorkspace} from '@/src/lib/demoData';
 import {resolveFinishLock} from '@/src/lib/scanning/foil-detection';
@@ -283,6 +284,7 @@ export async function loadTenantWorkspace(
     buylistRulesRes,
     buylistSessionsRes,
     buylistItemsRes,
+    orgBillingRes,
   ] = await Promise.all([
     supabase.from('organizations').select('*').eq('id', orgId).single(),
     supabase.from('org_members').select('*').eq('org_id', orgId).order('created_at', {ascending: true}),
@@ -307,6 +309,7 @@ export async function loadTenantWorkspace(
     supabase.from('buylist_payout_rules').select('*').eq('org_id', orgId).order('priority', {ascending: true}),
     supabase.from('buylist_sessions').select('*').eq('org_id', orgId).order('created_at', {ascending: false}),
     supabase.from('buylist_items').select('*').eq('org_id', orgId).order('created_at', {ascending: false}),
+    supabase.from('org_billing').select('*').eq('org_id', orgId).limit(1),
   ]);
 
   assertOk(orgRes, 'Failed to load organization');
@@ -391,6 +394,25 @@ export async function loadTenantWorkspace(
     buylistSessions: buylistSessionsRes.error ? [] : ((buylistSessionsRes.data ?? []) as TenantWorkspace['buylistSessions']),
     buylistItems: buylistItemsRes.error ? [] : ((buylistItemsRes.data ?? []) as TenantWorkspace['buylistItems']),
     customCategories: [],
+    billing: (() => {
+      if (orgBillingRes.error || !orgBillingRes.data) return undefined;
+      const rawRow = Array.isArray(orgBillingRes.data)
+        ? orgBillingRes.data[0]
+        : orgBillingRes.data;
+      if (!rawRow) return undefined;
+      const row = rawRow as OrgBillingRecord;
+      const org = orgRes.data as Organization;
+      if (!row.stripe_subscription_id && row.plan_id === 'trial') {
+        const expectedPlanId = toBillingPlanId(org.plan_tier);
+        return {
+          ...row,
+          plan_id: expectedPlanId,
+          status: 'active',
+          trial_ends_at: null,
+        };
+      }
+      return row;
+    })(),
   };
 }
 
@@ -523,6 +545,28 @@ export async function persistWorkspaceDiff(
       })
       .eq('id', orgId);
     assertOk(res, 'Failed to update organization');
+
+    // Keep non-Stripe org_billing rows in sync when plan_tier changes
+    const expectedPlanId = toBillingPlanId(diff.organization.plan_tier);
+    const {data: existingBilling} = await supabase
+      .from('org_billing')
+      .select('stripe_subscription_id')
+      .eq('org_id', orgId)
+      .maybeSingle();
+    if (!existingBilling || !(existingBilling as {stripe_subscription_id?: string | null}).stripe_subscription_id) {
+      await supabase
+        .from('org_billing')
+        .upsert(
+          {
+            org_id: orgId,
+            plan_id: expectedPlanId,
+            status: expectedPlanId === 'trial' ? 'trialing' : 'active',
+            trial_ends_at: null,
+            updated_at: new Date().toISOString(),
+          },
+          {onConflict: 'org_id'},
+        );
+    }
   }
 
   if (diff.storageLocations?.upserts?.length) {
@@ -682,9 +726,27 @@ function normalizeInventoryCondition(
   }
 
   if (diff.repricingRules?.upserts?.length) {
-    const res = await supabase
+    const payload = diff.repricingRules.upserts.map((r) => ({...r, org_id: orgId}));
+    let res = await supabase
       .from('repricing_rules')
-      .upsert(diff.repricingRules.upserts.map((r) => ({...r, org_id: orgId})), {onConflict: 'id'});
+      .upsert(payload, {onConflict: 'id'});
+    if (res.error && /condition_filter|language_filter|min_market_price|skip_non_english|fee_percent_override|fixed_fee_override|platforms|priority|schema cache/i.test(res.error.message)) {
+      const legacyPayload = payload.map((row) => {
+        const clone = {...row} as Record<string, unknown>;
+        delete clone.platforms;
+        delete clone.condition_filter;
+        delete clone.language_filter;
+        delete clone.min_market_price;
+        delete clone.skip_non_english;
+        delete clone.fee_percent_override;
+        delete clone.fixed_fee_override;
+        delete clone.priority;
+        return clone;
+      });
+      res = await supabase
+        .from('repricing_rules')
+        .upsert(legacyPayload, {onConflict: 'id'});
+    }
     assertOk(res, 'Failed to upsert repricing_rules');
   }
 

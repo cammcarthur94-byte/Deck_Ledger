@@ -40,7 +40,7 @@ import {
   type BuylistLocationAssignmentMode,
 } from '@/src/lib/buylist/payouts';
 import {triggerTextDownload} from '@/src/lib/catalog/intelligence';
-import {formatMoney, formatMoneyOrDash, getOrgCurrencyContext} from '@/src/lib/currency';
+import {formatMoney, formatMoneyOrDash, getCurrencySymbol, getOrgCurrencyContext} from '@/src/lib/currency';
 import {buildCompositeScanImage} from '@/src/lib/scanning/cropRegions';
 import type {
   BuylistCondition,
@@ -57,6 +57,7 @@ interface BuylistViewProps {
   categories: string[];
   onCreateSession: (customerName?: string, customerEmail?: string) => Promise<BuylistSession>;
   onUpdateSession: (session: BuylistSession) => Promise<void>;
+  onDeleteSession?: (sessionId: string) => Promise<void>;
   onUpsertBuylistItem: (item: BuylistItem) => Promise<void>;
   onUpsertBuylistItems: (items: BuylistItem[]) => Promise<void>;
   onDeleteBuylistItem: (itemId: string) => Promise<void>;
@@ -82,6 +83,7 @@ export function BuylistView({
   categories,
   onCreateSession,
   onUpdateSession,
+  onDeleteSession,
   onUpsertBuylistItem,
   onUpsertBuylistItems,
   onDeleteBuylistItem,
@@ -97,6 +99,8 @@ export function BuylistView({
   const currency = currencyCtx.baseCurrency;
 
   const [subTab, setSubTab] = useState<'quote' | 'rules' | 'history'>('quote');
+  const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
+  const [discardingDraft, setDiscardingDraft] = useState(false);
   const [previewMarket, setPreviewMarket] = useState('20.00');
   const [previewCondition, setPreviewCondition] = useState<BuylistCondition>('NM');
   const [previewGame, setPreviewGame] = useState(categories[0] ?? 'Pokémon');
@@ -215,10 +219,32 @@ export function BuylistView({
   };
 
   const handleStartNewQuote = async () => {
-    const created = await onCreateSession('', '');
-    setSelectedSessionId(created.id);
-    setSubTab('quote');
-    showToast(`Started new trade-in quote ${created.reference_code}.`, 'success');
+    try {
+      const created = await onCreateSession('', '');
+      setSelectedSessionId(created.id);
+      setSubTab('quote');
+      showToast(`Started new trade-in quote ${created.reference_code}.`, 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to start quote.', 'error');
+    }
+  };
+
+  const handleDiscardDraft = async () => {
+    if (!activeSession || !onDeleteSession || isLocked) {
+      return;
+    }
+    setDiscardingDraft(true);
+    try {
+      const deletedCode = activeSession.reference_code;
+      await onDeleteSession(activeSession.id);
+      setConfirmDiscardOpen(false);
+      setSelectedSessionId('');
+      showToast(`Discarded draft quote ${deletedCode}.`, 'info');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to discard draft quote.', 'error');
+    } finally {
+      setDiscardingDraft(false);
+    }
   };
 
   const handleManualAdd = async (e: FormEvent) => {
@@ -1042,6 +1068,7 @@ export function BuylistView({
     {
       id: 'game',
       label: 'Game',
+      allLabel: 'Games',
       options: Array.from(new Set(activeItems.map((i) => i.game))).map((g) => ({
         value: g,
         label: g,
@@ -1051,12 +1078,14 @@ export function BuylistView({
     {
       id: 'condition',
       label: 'Condition',
+      allLabel: 'Conditions',
       options: BUYLIST_CONDITIONS.map((c) => ({value: c, label: c})),
       predicate: (row, val) => row.condition === val,
     },
     {
       id: 'status',
       label: 'Decision',
+      allLabel: 'Decisions',
       options: [
         {value: 'accepted', label: 'Accepted'},
         {value: 'pending', label: 'Pending'},
@@ -1082,7 +1111,7 @@ export function BuylistView({
       : 0;
 
   return (
-    <div className="space-y-5 pb-24">
+    <div className="space-y-5 pb-36">
       {/* Top Bar: Session Switcher & View Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white px-5 py-4 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] print:hidden">
         <div>
@@ -1149,8 +1178,19 @@ export function BuylistView({
             className="inline-flex min-h-[44px] sm:min-h-[40px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 whitespace-nowrap motion-safe:transition-colors"
           >
             <Plus className="h-3.5 w-3.5" />
-            <span>+ New Quote</span>
+            <span>New Quote</span>
           </button>
+
+          {subTab === 'quote' && activeSession && !isLocked && onDeleteSession && (
+            <button
+              type="button"
+              onClick={() => setConfirmDiscardOpen(true)}
+              className="inline-flex min-h-[44px] sm:min-h-[40px] items-center gap-1.5 rounded-xl border border-red-200 bg-white px-3.5 py-2 text-xs font-semibold text-red-700 hover:bg-red-50 whitespace-nowrap motion-safe:transition-colors"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>Discard Draft</span>
+            </button>
+          )}
 
           <HotkeyToolbarControls
             enabled={hotkeysEnabled}
@@ -1470,7 +1510,9 @@ export function BuylistView({
 
             <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-3">
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Min Market</label>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Min Market ({getCurrencySymbol(currency)})
+                </label>
                 <input
                   type="number"
                   step="0.01"
@@ -1482,7 +1524,9 @@ export function BuylistView({
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Max Market</label>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Max Market ({getCurrencySymbol(currency)})
+                </label>
                 <input
                   type="number"
                   step="0.01"
@@ -1494,7 +1538,9 @@ export function BuylistView({
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Min Payout</label>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Min Payout ({getCurrencySymbol(currency)})
+                </label>
                 <input
                   type="number"
                   step="0.01"
@@ -1900,9 +1946,9 @@ export function BuylistView({
 
           {/* Sticky Summary Footer */}
           {activeSession && (
-            <div className="sticky bottom-3 z-10 rounded-xl border border-slate-200 bg-white/95 backdrop-blur-xs shadow-sm px-5 py-4 print:hidden">
-              <div className="flex flex-wrap items-center justify-between gap-4">
-                <div className="flex flex-wrap items-center gap-6">
+            <div className="sm:sticky sm:bottom-3 z-10 rounded-xl border border-slate-200 bg-white/95 backdrop-blur-xs shadow-sm px-4 py-3 sm:px-5 sm:py-4 print:hidden">
+              <div className="flex flex-wrap items-center justify-between gap-3 sm:gap-4">
+                <div className="flex flex-wrap items-center gap-3 sm:gap-6">
                   <div>
                     <div className="text-xs text-slate-500">Market Value</div>
                     <div className="tabular-nums text-sm font-semibold text-slate-900">
@@ -2282,6 +2328,65 @@ export function BuylistView({
               >
                 <CheckCircle2 className="h-3.5 w-3.5" />
                 <span>{committing ? 'Adding to Inventory...' : 'Confirm & Add to Inventory'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {confirmDiscardOpen && activeSession && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-[1px]"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="discard-buylist-draft-title"
+          onClick={() => !discardingDraft && setConfirmDiscardOpen(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3
+                  id="discard-buylist-draft-title"
+                  className="text-sm font-semibold text-slate-900"
+                >
+                  Discard Draft Quote {activeSession.reference_code}?
+                </h3>
+                <p className="mt-1 text-xs text-slate-500">
+                  {activeItems.length > 0
+                    ? `This will permanently remove ${activeSession.reference_code} and its ${activeItems.length} line item(s).`
+                    : `This will remove the empty draft quote ${activeSession.reference_code}.`}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={discardingDraft}
+                onClick={() => setConfirmDiscardOpen(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                aria-label="Close"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={discardingDraft}
+                onClick={() => setConfirmDiscardOpen(false)}
+                className="rounded-lg border border-slate-200 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Keep Draft
+              </button>
+              <button
+                type="button"
+                disabled={discardingDraft}
+                onClick={() => void handleDiscardDraft()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>{discardingDraft ? 'Discarding...' : 'Discard Draft'}</span>
               </button>
             </div>
           </div>

@@ -7,6 +7,7 @@ import {
   PackageCheck,
   RotateCcw,
   ShieldAlert,
+  Sparkles,
   TrendingDown,
   X,
 } from 'lucide-react';
@@ -83,6 +84,9 @@ export function OverviewViews({
   const rawErrorConnections = workspace.marketplaceConnections.filter(
     (c) => c.status === 'error',
   );
+  const rawPendingBuylists = workspace.buylistSessions.filter(
+    (s) => s.status === 'draft' || s.status === 'quoted',
+  );
 
   const openOrdersAlertKey =
     rawOpenOrders.length > 0
@@ -108,6 +112,9 @@ export function OverviewViews({
   );
   const manualReviewItems = rawManualReviewItems.filter(
     (item) => !dismissedIds.has(`scan_review:${item.id}`),
+  );
+  const pendingBuylists = rawPendingBuylists.filter(
+    (s) => !dismissedIds.has(`buylist:${s.id}`),
   );
 
   const agingStock = useMemo(
@@ -147,6 +154,7 @@ export function OverviewViews({
       failedSyncJobs.length +
       errorConnections.length +
       openOrders.length +
+      pendingBuylists.length +
       priceOutlierEntries.length +
       manualReviewItems.length;
     const cleanupCount =
@@ -184,6 +192,7 @@ export function OverviewViews({
                   for (const job of failedSyncJobs) allIds.push(`sync_job:${job.id}`);
                   for (const {item} of priceOutlierEntries) allIds.push(`price_guard:${item.id}`);
                   for (const item of manualReviewItems) allIds.push(`scan_review:${item.id}`);
+                  for (const s of pendingBuylists) allIds.push(`buylist:${s.id}`);
                   dismissAlerts(allIds);
                   pushToast({
                     tone: 'success',
@@ -312,6 +321,48 @@ export function OverviewViews({
                 </div>
               </div>
             )}
+
+            {pendingBuylists.map((sess) => (
+              <div
+                key={sess.id}
+                className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-slate-50/70 px-5 py-4"
+              >
+                <div className="flex items-center gap-3">
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-100 text-emerald-700">
+                    <Sparkles className="h-4 w-4" />
+                  </span>
+                  <div>
+                    <div className="text-sm font-semibold text-slate-900">
+                      Pending trade-in quote {sess.reference_code}
+                    </div>
+                    <div className="text-xs text-slate-600 mt-0.5">
+                      {sess.customer_name
+                        ? `${sess.customer_name} · Cash offer ${formatMoney(sess.total_cash_offer, currency)}`
+                        : `Cash offer ${formatMoney(sess.total_cash_offer, currency)} awaiting counter approval.`}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('buylist')}
+                    className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 whitespace-nowrap motion-safe:transition-colors"
+                  >
+                    <span>Open Buylist</span>
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Dismiss buylist quote ${sess.reference_code}`}
+                    title="Dismiss alert"
+                    onClick={() => dismissAlert(`buylist:${sess.id}`)}
+                    className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-[38px] sm:min-w-[38px] items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-500 hover:text-slate-800"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+            ))}
 
             {errorConnections.length > 0 && (
               <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-amber-200 bg-amber-50/70 px-5 py-4">

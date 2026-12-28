@@ -1,4 +1,9 @@
 import {describe, expect, it, vi} from 'vitest';
+import {
+  ACTIVE_SCHEDULE_TCGCSV_CATEGORY_IDS,
+  executeScheduledTcgcsvSync,
+  resetScheduleSyncStateForTest,
+} from '@/api/schedules/sync-tcgcsv';
 import {verifyCronAuthorization} from '@/server-api/cron/sync-tcgcsv';
 import {
   buildCatalogRows,
@@ -14,7 +19,7 @@ import {runTcgcsvSync, type TcgcsvFetchFn} from '@/src/lib/catalog/tcgcsvSync';
 
 describe('TCGCSV Catalog & Price Mapper', () => {
   it('enables the Big 5 games by default in the configurable category map', () => {
-    expect(DEFAULT_TCGCSV_CATEGORY_IDS).toEqual([3, 1, 2, 71, 68]);
+    expect(DEFAULT_TCGCSV_CATEGORY_IDS).toEqual([3, 1, 2, 71, 68, 81]);
   });
 
   it('normalizeSubTypeToFinish maps Normal, Holofoil, Reverse Holofoil, Etched Foil, and unknown variants accurately', () => {
@@ -307,5 +312,49 @@ describe('TCGCSV Sync Engine & Cron Auth', () => {
     expect(verifyCronAuthorization('Bearer wrong-key', 'top-secret-cron-key')).toBe(false);
     expect(verifyCronAuthorization('Basic top-secret-cron-key', 'top-secret-cron-key')).toBe(false);
     expect(verifyCronAuthorization('Bearer top-secret-cron-key', 'top-secret-cron-key')).toBe(true);
+  });
+
+  it('registers all 14 active TCGCSV categories on the Vercel Schedule and skips duplicate executionId deliveries', async () => {
+    expect(ACTIVE_SCHEDULE_TCGCSV_CATEGORY_IDS).toEqual([
+      1, 2, 3, 62, 63, 68, 71, 79, 80, 81, 85, 86, 89, 93,
+    ]);
+    resetScheduleSyncStateForTest();
+
+    const tcgcsvSyncMod = await import('@/src/lib/catalog/tcgcsvSync');
+    const spy = vi.spyOn(tcgcsvSyncMod, 'runTcgcsvSync').mockResolvedValue({
+      dryRun: false,
+      categoriesSynced: 3,
+      groupsFetched: 10,
+      emptyGroupsSkipped: 0,
+      sealedProductsSkipped: 1,
+      productsProcessed: 25,
+      rowsPrepared: 25,
+      rowsUpserted: 25,
+      errors: [],
+      elapsedMs: 10,
+      categoryReports: [],
+    });
+
+    try {
+      const first = await executeScheduledTcgcsvSync({
+        executionId: 'exec-123',
+        name: 'sync-tcgcsv',
+        scheduledAt: new Date('2026-12-28T05:00:00-05:00'),
+      });
+      expect(first.skipped).toBe(false);
+      expect(first.summary?.categoriesSynced).toBe(15); // 5 batches of up to 3 categories
+      expect(spy).toHaveBeenCalledTimes(5);
+
+      const duplicate = await executeScheduledTcgcsvSync({
+        executionId: 'exec-123',
+        name: 'sync-tcgcsv',
+        scheduledAt: new Date('2026-12-28T05:00:00-05:00'),
+      });
+      expect(duplicate.skipped).toBe(true);
+      expect(duplicate.reason).toBe('duplicate_execution_id');
+      expect(spy).toHaveBeenCalledTimes(5);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

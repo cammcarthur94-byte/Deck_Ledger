@@ -4,6 +4,7 @@ export type PriceSource =
   | 'tcgdex'
   | 'lorcast'
   | 'swu_db'
+  | 'justtcg'
   | 'tcgcsv'
   | 'manual_override';
 
@@ -68,6 +69,7 @@ export function normalizeGameSlug(game: string): string {
   if (g === 'one piece' || g === 'one piece card game') return 'one_piece';
   if (g === 'flesh and blood' || g === 'fab') return 'fab';
   if (g === 'dragon ball super' || g === 'dbs') return 'dbs';
+  if (g.includes('union arena') || g === 'unionarena' || g === 'ua') return 'union_arena';
   return g.replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'tcg';
 }
 

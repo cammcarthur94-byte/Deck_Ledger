@@ -87,9 +87,9 @@ describe('DeckLedger Stage 1 Domain & Formatting', () => {
 
   it('enforces paid-only SaaS tiers, full card categories, and 4 lifecycle sidebar groups without single-item headers', () => {
     expect(PAID_SAAS_PLANS.map((p) => [p.tier, p.monthlyPrice])).toEqual([
-      ['starter', 29],
-      ['pro', 79],
-      ['business', 199],
+      ['starter', 19],
+      ['pro', 49],
+      ['business', 99],
     ]);
     expect(DEFAULT_CARD_CATEGORIES.length).toBe(14);
     expect(SIDEBAR_SECTIONS).toHaveLength(4);

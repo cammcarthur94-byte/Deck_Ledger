@@ -23,6 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import {useEffect, useRef, useState, type ComponentType, type TouchEvent} from 'react';
+import {getBillingPlanConfig, toBillingPlanId} from '@/src/lib/billing/plans';
 import {
   SETTINGS_NAV_ITEM,
   SIDEBAR_SECTIONS,
@@ -114,11 +115,11 @@ export function Sidebar({
       }`}
     >
       <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-slate-200 min-h-[52px]">
-        <div className="flex items-center gap-2.5 min-w-0">
+        <div className="flex items-center gap-2.5 min-w-0 flex-1 overflow-hidden">
           <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-emerald-600 text-white shadow-xs">
             <Layers className="h-4 w-4" />
           </div>
-          <span className="text-base font-bold tracking-tight text-slate-900 whitespace-nowrap">
+          <span className="text-base font-bold tracking-tight text-slate-900 whitespace-nowrap truncate">
             DeckLedger
           </span>
         </div>
@@ -127,7 +128,7 @@ export function Sidebar({
           <button
             type="button"
             onClick={onCloseMobile}
-            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+            className="inline-flex shrink-0 min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900"
             aria-label="Close navigation"
           >
             <X className="h-5 w-5" />
@@ -138,7 +139,7 @@ export function Sidebar({
           <button
             type="button"
             onClick={toggleDesktopCollapsed}
-            className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900 transition-colors"
+            className="inline-flex shrink-0 min-h-[40px] min-w-[40px] items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900 transition-colors"
             aria-label="Collapse sidebar navigation"
             title="Collapse sidebar"
           >
@@ -150,7 +151,7 @@ export function Sidebar({
           <button
             type="button"
             onClick={onToggleTabletExpanded}
-            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+            className="inline-flex shrink-0 min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900"
             aria-label="Collapse sidebar to icon rail"
             title="Collapse sidebar"
           >
@@ -160,16 +161,25 @@ export function Sidebar({
       </div>
 
       <div className="px-4 py-2.5 border-b border-slate-100 bg-slate-50/70">
-        <div className="text-xs font-semibold text-slate-900 leading-snug">{orgName}</div>
-        <div className="mt-0.5 text-[11px] text-slate-500">
-          <span>{planLabel} Plan</span>
-          <span className="mx-1.5" aria-hidden="true">·</span>
-          <span>Shop Workspace</span>
-        </div>
+        {orgName ? (
+          <>
+            <div className="text-xs font-semibold text-slate-900 leading-snug">{orgName}</div>
+            <div className="mt-0.5 text-[11px] text-slate-500">
+              <span>{getBillingPlanConfig(toBillingPlanId(planTier)).name} Plan</span>
+              <span className="mx-1.5" aria-hidden="true">·</span>
+              <span>Shop Workspace</span>
+            </div>
+          </>
+        ) : (
+          <div className="space-y-1.5 py-0.5" aria-label="Loading workspace">
+            <div className="h-3.5 w-28 rounded bg-slate-200/80 animate-pulse" />
+            <div className="h-3 w-36 rounded bg-slate-200/60 animate-pulse" />
+          </div>
+        )}
       </div>
 
       <nav
-        className="flex-1 overflow-y-auto overscroll-contain-strict px-3 py-2.5 space-y-3"
+        className="flex-1 overflow-y-auto overflow-x-hidden overscroll-contain-strict px-3 py-2.5 space-y-3"
         aria-label="Workspace navigation"
       >
         {SIDEBAR_SECTIONS.map((section) => (
@@ -332,7 +342,7 @@ export function Sidebar({
     <>
       {/* Desktop (1280px+): collapsible between 256px sidebar and 68px icon rail */}
       <aside
-        className={`hidden xl:block shrink-0 transition-[width] duration-200 ${
+        className={`hidden xl:block sticky top-0 h-screen shrink-0 overflow-x-hidden transition-[width] duration-200 ${
           desktopCollapsed ? 'w-[68px]' : 'w-64'
         }`}
       >
@@ -343,7 +353,7 @@ export function Sidebar({
 
       {/* Tablet (768px–1279px): collapsible icon rail (68px) <-> expanded sidebar (256px) */}
       <aside
-        className={`hidden md:block xl:hidden shrink-0 transition-[width] duration-200 ${
+        className={`hidden md:block xl:hidden sticky top-0 h-screen shrink-0 overflow-x-hidden transition-[width] duration-200 ${
           tabletExpanded ? 'w-64' : 'w-[68px]'
         }`}
       >

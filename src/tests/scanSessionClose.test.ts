@@ -3,8 +3,11 @@ import {
   closeSessionModel,
   dismissUnaddedSessionItems,
   evaluatePostCommitSessionState,
+  formatDefaultSessionName,
+  formatSessionDisplayName,
   getClosedSessions,
   getOpenSessions,
+  partitionOpenSessions,
   reopenSessionModel,
 } from '@/src/lib/scanning/sessions';
 import type {ScanItem, ScanSession} from '@/src/types/domain';
@@ -181,5 +184,94 @@ describe('Scan session close & lifecycle behavior', () => {
     expect(restoredItems).toHaveLength(2);
     expect(restoredItems.find((i) => i.id === 'item-2')?.status).toBe('confirmed');
     expect(restoredItems.find((i) => i.id === 'item-3')?.status).toBe('manual_review');
+  });
+
+  it('6. Default session names include start time and legacy default names disambiguate via created_at', () => {
+    const sampleDate = new Date(2026, 11, 28, 16, 15, 0);
+    const computerName = formatDefaultSessionName('computer', sampleDate);
+    const mobileName = formatDefaultSessionName('mobile', sampleDate);
+
+    expect(computerName).toMatch(/^Dec 28 · 4:15\s?PM Counter Stack$/);
+    expect(mobileName).toMatch(/^Dec 28 · 4:15\s?PM Mobile Stack$/);
+
+    expect(
+      formatSessionDisplayName({
+        name: 'Dec 28 Counter Stack',
+        created_at: sampleDate.toISOString(),
+      }),
+    ).toMatch(/^Dec 28 · 4:15\s?PM Counter Stack$/);
+
+    // Custom renamed titles are preserved verbatim
+    expect(
+      formatSessionDisplayName({
+        name: 'Trade Binder Buy',
+        created_at: sampleDate.toISOString(),
+      }),
+    ).toBe('Trade Binder Buy');
+  });
+
+  it('7. Partitions open sessions into active batches and empty 0-scanned drafts with batch previews', () => {
+    const activeTop = makeSession({
+      id: 'sess-active-top',
+      total_scanned: 3,
+      updated_at: '2026-12-28T16:30:00.000Z',
+    });
+    const activeOlder = makeSession({
+      id: 'sess-active-older',
+      total_scanned: 1,
+      updated_at: '2026-12-28T14:00:00.000Z',
+    });
+    const emptyDraft = makeSession({
+      id: 'sess-empty-1',
+      total_scanned: 0,
+      updated_at: '2026-12-28T16:40:00.000Z',
+    });
+
+    const items: ScanItem[] = [
+      makeScanItem('a1', {
+        session_id: 'sess-active-top',
+        category: 'Pokémon',
+        estimated_price: 15,
+        image_url: 'https://example.com/1.jpg',
+      }),
+      makeScanItem('a2', {
+        session_id: 'sess-active-top',
+        category: 'Magic',
+        estimated_price: 25,
+        image_url: 'https://example.com/2.jpg',
+      }),
+      makeScanItem('a3', {
+        session_id: 'sess-active-top',
+        category: 'Pokémon',
+        status: 'manual_review',
+        estimated_price: 10,
+      }),
+      makeScanItem('b1', {
+        session_id: 'sess-active-older',
+        category: 'One Piece',
+        estimated_price: 8,
+      }),
+    ];
+
+    const {activeSessions, emptyDraftSessions} = partitionOpenSessions(
+      [emptyDraft, activeOlder, activeTop],
+      items,
+    );
+
+    expect(activeSessions.map((e) => e.session.id)).toEqual([
+      'sess-active-top',
+      'sess-active-older',
+    ]);
+    expect(emptyDraftSessions.map((e) => e.session.id)).toEqual(['sess-empty-1']);
+
+    expect(activeSessions[0].summary.scannedTotal).toBe(3);
+    expect(activeSessions[0].summary.needReviewCount).toBe(1);
+    expect(activeSessions[0].summary.totalEstimatedUsd).toBe(50);
+    expect(activeSessions[0].summary.thumbnails).toHaveLength(2);
+    expect(activeSessions[0].summary.gameBreakdown).toEqual([
+      {game: 'Pokémon', count: 2},
+      {game: 'Magic', count: 1},
+    ]);
+    expect(emptyDraftSessions[0].summary.isEmptyDraft).toBe(true);
   });
 });

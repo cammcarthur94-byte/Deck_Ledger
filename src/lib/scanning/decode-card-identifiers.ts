@@ -54,9 +54,79 @@ const RAW_SYMBOL_WORDS = new Set([
   'n/a',
 ]);
 
+const UPPERCASE_RARITY_ACRONYMS = new Set([
+  'GX',
+  'EX',
+  'V',
+  'VMAX',
+  'VSTAR',
+  'LV',
+  'SR',
+  'SSR',
+  'UR',
+  'HR',
+  'IR',
+  'SIR',
+  'SAR',
+  'AR',
+  'CHR',
+  'CSR',
+  'CSR',
+  'SEC',
+  'SP',
+  'L',
+  'PR',
+  'QCR',
+  'SPR',
+  'SCR',
+  'UC',
+  'C',
+  'R',
+  'M',
+  'P',
+  'AA',
+]);
+
+/**
+ * Formats snake_case or internal rarity strings (e.g. "rare_holo_gx" -> "Rare Holo GX")
+ * into clean human-readable labels.
+ */
+export function formatRarityDisplayLabel(raw: string | null | undefined): string | null {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return null;
+  const lower = trimmed.toLowerCase();
+  if (lower === 'rarity' || lower === 'unknown' || lower === 'n/a' || lower === 'none' || lower === '—') {
+    return null;
+  }
+  if (trimmed.includes('_') || /^[a-z0-9]+(?:_[a-z0-9]+)+$/.test(trimmed)) {
+    return trimmed
+      .split('_')
+      .filter(Boolean)
+      .map((part) => {
+        const upper = part.toUpperCase();
+        if (UPPERCASE_RARITY_ACRONYMS.has(upper)) return upper;
+        return part.charAt(0).toUpperCase() + part.slice(1).toLowerCase();
+      })
+      .join(' ');
+  }
+  if (trimmed === lower) {
+    return trimmed
+      .split(/\s+/)
+      .filter(Boolean)
+      .map((part) => {
+        const upper = part.toUpperCase();
+        if (UPPERCASE_RARITY_ACRONYMS.has(upper)) return upper;
+        return part.charAt(0).toUpperCase() + part.slice(1).toLowerCase();
+      })
+      .join(' ');
+  }
+  return trimmed;
+}
+
 /**
  * Prevents raw transcriber symbol colors/shapes (e.g. "white", "black", "gold star")
- * from leaking into the displayed `rarity` column when not decoded to a real rarity.
+ * from leaking into the displayed `rarity` column when not decoded to a real rarity,
+ * and formats snake_case rarity tokens cleanly.
  */
 export function sanitizeRarityValue(raw: string | null | undefined): string | null {
   const trimmed = (raw ?? '').trim();
@@ -66,7 +136,7 @@ export function sanitizeRarityValue(raw: string | null | undefined): string | nu
   if (/^\d*\s*(black|white|silver|gold|orange|purple)\s*(circle|diamond|star|stars|pentagon|gem)s?$/i.test(lower)) {
     return null;
   }
-  return trimmed;
+  return formatRarityDisplayLabel(trimmed);
 }
 
 function normalizeDecoderToken(raw: string | null | undefined): string {

@@ -1,3 +1,4 @@
+import {getBillingUsageSummary} from '@/src/lib/billing/plans';
 import {
   DEFAULT_AGING_DAYS_THRESHOLD,
   DEFAULT_PRICE_VARIANCE_THRESHOLD,
@@ -29,12 +30,14 @@ export interface DashboardKpiSummary {
   totalCostBasis: number;
   estimatedMarginPct: number | null;
   retailTrend30dPct: number | null;
+  retailAdded30dValue: number;
   totalCardEntries: number;
   totalCopiesInStock: number;
   openOrdersCount: number;
   openOrdersValue: number;
   totalOrdersCount: number;
   activeListingsCount: number;
+  listedCopiesCount: number;
   connectedChannelsCount: number;
   listedStockPct: number;
   alertsTotal: number;
@@ -44,6 +47,7 @@ export interface DashboardKpiSummary {
   pendingProposalsCount: number;
   failedSyncCount: number;
   priceOutlierCount: number;
+  otherAlertsCount: number;
 }
 
 export interface TrendPoint {
@@ -96,9 +100,9 @@ export interface MonthlyScanAllowance {
 }
 
 const PLAN_MONTHLY_SCAN_LIMITS: Record<PlanTier, {limit: number; label: string}> = {
-  starter: {limit: 1000, label: 'Starter'},
-  pro: {limit: 10000, label: 'Pro'},
-  business: {limit: 50000, label: 'Business'},
+  starter: {limit: 1500, label: 'Starter'},
+  pro: {limit: 6000, label: 'Shop Pro'},
+  business: {limit: 15000, label: 'Scale'},
 };
 
 const GAME_CHART_COLORS = [
@@ -229,12 +233,14 @@ export function computeDashboardKpis(
     totalCostBasis,
     estimatedMarginPct,
     retailTrend30dPct,
+    retailAdded30dValue: roundMoney(recentAddedValue),
     totalCardEntries,
     totalCopiesInStock,
     openOrdersCount: openOrders.length,
     openOrdersValue,
     totalOrdersCount: workspace.orders.length,
     activeListingsCount: activeListings.length,
+    listedCopiesCount,
     connectedChannelsCount,
     listedStockPct,
     alertsTotal,
@@ -244,6 +250,7 @@ export function computeDashboardKpis(
     pendingProposalsCount,
     failedSyncCount,
     priceOutlierCount,
+    otherAlertsCount: pendingProposalsCount + failedSyncCount + priceOutlierCount,
   };
 }
 
@@ -439,6 +446,59 @@ export function computeGameSnapshot(workspace: TenantWorkspace): GameSnapshotSli
   }));
 }
 
+/**
+ * Groups game snapshot slices beyond `maxPrimary` into an "Other" bucket and
+ * reconciles rounding so legend percentages always sum to 100%.
+ */
+export function groupGameSnapshotWithOther(
+  slices: GameSnapshotSlice[],
+  maxPrimary: number = 5,
+): GameSnapshotSlice[] {
+  if (slices.length === 0) {
+    return [];
+  }
+
+  const totalValue = slices.reduce((sum, s) => sum + s.value, 0);
+  const totalUnits = slices.reduce((sum, s) => sum + s.units, 0);
+
+  if (slices.length <= maxPrimary) {
+    const cloned = slices.map((s) => ({...s}));
+    if (totalValue > 0) {
+      const valueSum = cloned.reduce((sum, s) => sum + s.valuePct, 0);
+      if (valueSum !== 100) {
+        cloned[0].valuePct = Math.max(0, cloned[0].valuePct + (100 - valueSum));
+      }
+    }
+    if (totalUnits > 0) {
+      const unitsSum = cloned.reduce((sum, s) => sum + s.unitsPct, 0);
+      if (unitsSum !== 100) {
+        cloned[0].unitsPct = Math.max(0, cloned[0].unitsPct + (100 - unitsSum));
+      }
+    }
+    return cloned;
+  }
+
+  const primary = slices.slice(0, maxPrimary).map((s) => ({...s}));
+  const rest = slices.slice(maxPrimary);
+
+  const otherValue = roundMoney(rest.reduce((sum, s) => sum + s.value, 0));
+  const otherUnits = rest.reduce((sum, s) => sum + s.units, 0);
+  const primaryValuePct = primary.reduce((sum, s) => sum + s.valuePct, 0);
+  const primaryUnitsPct = primary.reduce((sum, s) => sum + s.unitsPct, 0);
+
+  primary.push({
+    category: 'Other',
+    shortName: 'Other',
+    value: otherValue,
+    units: otherUnits,
+    valuePct: totalValue > 0 ? Math.max(0, 100 - primaryValuePct) : 0,
+    unitsPct: totalUnits > 0 ? Math.max(0, 100 - primaryUnitsPct) : 0,
+    color: '#94A3B8', // slate-400
+  });
+
+  return primary;
+}
+
 export function computeCardPipeline(workspace: TenantWorkspace): PipelineStage[] {
   const sessionScanTotal = workspace.scanSessions.reduce(
     (sum, sess) => sum + Math.max(0, sess.total_scanned),
@@ -627,6 +687,29 @@ export function computeMonthlyScanAllowance(
   workspace: TenantWorkspace,
   nowDate: Date = new Date(),
 ): MonthlyScanAllowance {
+  if (workspace.billing) {
+    const summary = getBillingUsageSummary(workspace.billing, nowDate.getTime());
+    const limit = summary.monthlyCap + summary.bonusBalance;
+    const used = summary.scansUsed;
+    const remaining = summary.totalRemaining;
+    const percent = limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 100;
+    let status: MonthlyScanAllowance['status'] = 'healthy';
+    if (summary.isPaused || percent >= 95) {
+      status = 'critical';
+    } else if (summary.isAt80Pct || percent >= 80) {
+      status = 'warning';
+    }
+    return {
+      planTier: summary.plan.legacyTier,
+      planLabel: summary.plan.name,
+      used,
+      limit,
+      remaining,
+      percent,
+      status,
+    };
+  }
+
   const planTier = workspace.organization.plan_tier;
   const planMeta = PLAN_MONTHLY_SCAN_LIMITS[planTier] ?? PLAN_MONTHLY_SCAN_LIMITS.starter;
   const currentYear = nowDate.getFullYear();

@@ -1,5 +1,5 @@
 import {Image as ImageIcon, Sparkles, Store, X} from 'lucide-react';
-import {useEffect} from 'react';
+import {useEffect, useState} from 'react';
 import type {TableDensity} from '@/src/components/ui/DataTable';
 import {MarketplaceLogo} from '@/src/components/ui/MarketplaceLogo';
 import {
@@ -8,6 +8,11 @@ import {
   isMarketPriceStale,
   type SupportedCurrency,
 } from '@/src/lib/currency';
+import {
+  type CatalogCardRecord,
+  LOCAL_REFERENCE_CATALOG,
+  normalizeCollectorNumber,
+} from '@/src/lib/scanning/catalogVerifier';
 import {FINISH_LABELS, normalizeFinish} from '@/src/lib/scanning/foil-detection';
 import type {InventoryItem, OrderPlatform} from '@/src/types/domain';
 
@@ -64,6 +69,71 @@ export function shortenGameName(category: string): string {
   return SHORT_GAME_LABELS[category] ?? category;
 }
 
+function findLocalCatalogMatch(
+  item: InventoryItem,
+  setCode: string | null,
+): CatalogCardRecord | null {
+  const normTitle = item.title.trim().toLowerCase();
+  const normSet = item.set_name.trim().toLowerCase();
+  const normNum = normalizeCollectorNumber(item.card_number);
+  const normCode = (setCode ?? '').trim().toUpperCase();
+
+  for (const entry of LOCAL_REFERENCE_CATALOG) {
+    const entryCode = entry.setCode.trim().toUpperCase();
+    const entrySet = entry.setName.trim().toLowerCase();
+    const entryNum = normalizeCollectorNumber(entry.collectorNumber);
+    const entryTitle = entry.cardName.trim().toLowerCase();
+
+    const setMatches =
+      (normCode && entryCode === normCode) || (normSet && entrySet === normSet);
+    const numMatches = normNum && entryNum && normNum === entryNum;
+    const titleMatches =
+      normTitle === entryTitle ||
+      normTitle.startsWith(`${entryTitle} `) ||
+      entryTitle.startsWith(`${normTitle} `);
+
+    if (setMatches && numMatches) {
+      return entry;
+    }
+    if (setMatches && titleMatches) {
+      return entry;
+    }
+    if (titleMatches && numMatches) {
+      return entry;
+    }
+  }
+  return null;
+}
+
+function inferRarityFromTitle(title: string): string | null {
+  const trimmed = title.trim();
+  if (/\bSIR\b/i.test(trimmed)) return 'Special Illustration Rare';
+  if (/\bManga Rare\b/i.test(trimmed)) return 'Manga Rare';
+  if (/\bEnchanted\b/i.test(trimmed)) return 'Enchanted';
+  return null;
+}
+
+export function resolveInventoryThumbnailUrl(
+  item: InventoryItem,
+  catalogImageUrl?: string | null,
+): string | null {
+  if (item.image_url?.trim()) {
+    return item.image_url.trim();
+  }
+  if (catalogImageUrl?.trim()) {
+    return catalogImageUrl.trim();
+  }
+  const meta = extractCardMetadata(item);
+  const catalogMatch = findLocalCatalogMatch(item, meta.setCode);
+  if (catalogMatch?.imageUrl?.trim()) {
+    return catalogMatch.imageUrl.trim();
+  }
+  if (item.tcgplayer_id?.trim()) {
+    return `https://tcgplayer-cdn.tcgplayer.com/product/${encodeURIComponent(item.tcgplayer_id.trim())}_in_200x200.jpg`;
+  }
+  return null;
+}
+
 export function extractCardMetadata(item: InventoryItem): {
   setCode: string | null;
   rarity: string | null;
@@ -113,6 +183,16 @@ export function extractCardMetadata(item: InventoryItem): {
     }
   }
 
+  // Fallback rarity from local catalog metadata or title suffix
+  if (!rarity) {
+    const catalogMatch = findLocalCatalogMatch(item, setCode);
+    if (catalogMatch?.rarity) {
+      rarity = catalogMatch.rarity;
+    } else {
+      rarity = inferRarityFromTitle(item.title);
+    }
+  }
+
   // Fallback year from created_at if not explicitly stored
   if (!year) {
     const createdYear = new Date(item.created_at).getFullYear();
@@ -151,9 +231,15 @@ export function CardThumbnailCell({
   density: TableDensity;
   onOpenLightbox?: (target: LightboxImageTarget) => void;
 }) {
+  const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [src]);
+
   const sizeClass = density === 'compact' ? 'h-[44px] w-[32px]' : 'h-[56px] w-[40px]';
 
-  if (!src) {
+  if (!src || imgFailed) {
     return (
       <div
         className={`${sizeClass} shrink-0 rounded-lg border border-dashed border-slate-200 bg-slate-50/80 flex flex-col items-center justify-center text-slate-300`}
@@ -179,6 +265,7 @@ export function CardThumbnailCell({
         src={src}
         alt={title}
         loading="lazy"
+        onError={() => setImgFailed(true)}
         className="h-full w-full object-cover motion-safe:group-hover:scale-105 motion-safe:transition-transform motion-safe:duration-200"
       />
     </button>

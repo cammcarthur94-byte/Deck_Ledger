@@ -41,7 +41,8 @@ import {
   computeTopMovers,
   type AnalyticsTimeframe,
 } from '@/src/lib/analytics/metrics';
-import {formatMoney, getOrgCurrencyContext, roundMoney} from '@/src/lib/currency';
+import {formatMoney, getCurrencySymbol, getOrgCurrencyContext, roundMoney} from '@/src/lib/currency';
+import {getBillingUsageSummary, resolveWorkspaceBillingRecord} from '@/src/lib/billing/plans';
 import {serializeCsv} from '@/src/lib/exports/marketplaceCsv';
 import {getLanguageShortBadge, normalizeLanguage} from '@/src/lib/scanning/language';
 import type {
@@ -142,14 +143,15 @@ function abbreviateCategory(name: string): string {
   return SHORT_GAME_NAMES[name] ?? (name.length > 12 ? `${name.slice(0, 11)}…` : name);
 }
 
-function formatCompactAxisTick(value: number): string {
+function formatCompactAxisTick(value: number, currency: SupportedCurrency = 'USD'): string {
   const abs = Math.abs(value);
   const sign = value < 0 ? '-' : '';
+  const sym = getCurrencySymbol(currency);
   if (abs >= 1000) {
     const k = abs / 1000;
-    return `${sign}$${Number.isInteger(k) ? k : k.toFixed(1)}k`;
+    return `${sign}${sym}${Number.isInteger(k) ? k : k.toFixed(1)}k`;
   }
-  return `${sign}$${Math.round(abs)}`;
+  return `${sign}${sym}${Math.round(abs)}`;
 }
 
 const CHART_COLORS = ['#059669', '#2563EB', '#4F46E5', '#D97706', '#64748B'];
@@ -939,7 +941,7 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
                       />
                       <YAxis
                         width={60}
-                        tickFormatter={formatCompactAxisTick}
+                        tickFormatter={(v) => formatCompactAxisTick(Number(v), currency)}
                         tick={{fontSize: 11, fill: '#64748B'}}
                         axisLine={false}
                         tickLine={false}
@@ -1599,7 +1601,7 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
                           <XAxis dataKey="date" tick={{fontSize: 12, fill: '#475569'}} />
                           <YAxis
                             width={68}
-                            tickFormatter={formatCompactAxisTick}
+                            tickFormatter={(v) => formatCompactAxisTick(Number(v), currency)}
                             tick={{fontSize: 12, fill: '#475569'}}
                           />
                           <Tooltip
@@ -1633,7 +1635,7 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
                           <XAxis dataKey="date" tick={{fontSize: 12, fill: '#475569'}} />
                           <YAxis
                             width={68}
-                            tickFormatter={formatCompactAxisTick}
+                            tickFormatter={(v) => formatCompactAxisTick(Number(v), currency)}
                             tick={{fontSize: 12, fill: '#475569'}}
                           />
                           <Tooltip
@@ -1667,7 +1669,7 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
                           <XAxis dataKey="date" tick={{fontSize: 12, fill: '#475569'}} />
                           <YAxis
                             width={68}
-                            tickFormatter={formatCompactAxisTick}
+                            tickFormatter={(v) => formatCompactAxisTick(Number(v), currency)}
                             tick={{fontSize: 12, fill: '#475569'}}
                           />
                           <Tooltip
@@ -1829,7 +1831,7 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
                         />
                         <YAxis
                           width={64}
-                          tickFormatter={formatCompactAxisTick}
+                          tickFormatter={(v) => formatCompactAxisTick(Number(v), currency)}
                           tick={{fontSize: 11, fill: '#475569'}}
                           axisLine={false}
                           tickLine={false}
@@ -2566,21 +2568,23 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
               </div>
               <div className="text-[11px] text-slate-500 mt-0.5">Protected from double-adds</div>
             </div>
-            <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
-              <div className="text-xs font-semibold text-slate-500">Monthly Scan Allowance</div>
-              <div className="mt-1.5 text-xl font-bold tabular-nums text-emerald-700">
-                {scanStats.total.toLocaleString()} /{' '}
-                {(workspace.organization.plan_tier === 'pro'
-                  ? 5000
-                  : workspace.organization.plan_tier === 'business'
-                    ? 2500
-                    : 1000
-                ).toLocaleString()}
-              </div>
-              <div className="text-[11px] text-slate-500 mt-0.5 capitalize">
-                {workspace.organization.plan_tier} plan
-              </div>
-            </div>
+            {(() => {
+              const billingSummary = getBillingUsageSummary(
+                resolveWorkspaceBillingRecord(workspace),
+              );
+              return (
+                <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
+                  <div className="text-xs font-semibold text-slate-500">Monthly Scan Allowance</div>
+                  <div className="mt-1.5 text-xl font-bold tabular-nums text-emerald-700">
+                    {billingSummary.scansUsed.toLocaleString()} /{' '}
+                    {(billingSummary.monthlyCap + billingSummary.bonusBalance).toLocaleString()}
+                  </div>
+                  <div className="text-[11px] text-slate-500 mt-0.5">
+                    {billingSummary.plan.name} plan
+                  </div>
+                </div>
+              );
+            })()}
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -2661,22 +2665,28 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
               </div>
             ) : (
               <div className="divide-y divide-slate-100">
-                {workspace.scanSessions.map((sess) => (
-                  <div
-                    key={sess.id}
-                    className="flex items-center justify-between px-5 py-3.5 text-sm"
-                  >
-                    <div>
-                      <div className="font-semibold text-slate-900">{sess.name}</div>
-                      <div className="text-xs text-slate-500">
-                        {sess.mode === 'scan_and_sift' ? 'Scan & Sift Sorting' : 'Standard Scan'}
+                {workspace.scanSessions.map((sess) => {
+                  const sessionItemCount = workspace.scanItems.filter(
+                    (i) => i.session_id === sess.id || i.batch_id === sess.id,
+                  ).length;
+                  const cardCount = Math.max(sess.total_scanned, sessionItemCount);
+                  return (
+                    <div
+                      key={sess.id}
+                      className="flex items-center justify-between px-5 py-3.5 text-sm"
+                    >
+                      <div>
+                        <div className="font-semibold text-slate-900">{sess.name}</div>
+                        <div className="text-xs text-slate-500">
+                          {sess.mode === 'scan_and_sift' ? 'Scan & Sift Sorting' : 'Standard Scan'}
+                        </div>
+                      </div>
+                      <div className="tabular-nums text-xs font-semibold text-slate-700 whitespace-nowrap">
+                        {cardCount} {cardCount === 1 ? 'card' : 'cards'}
                       </div>
                     </div>
-                    <div className="tabular-nums text-xs font-semibold text-slate-700 whitespace-nowrap">
-                      {sess.total_scanned} cards
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>

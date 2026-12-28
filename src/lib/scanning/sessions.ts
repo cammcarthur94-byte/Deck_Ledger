@@ -170,3 +170,130 @@ export function evaluatePostCommitSessionState(params: {
     updatedSession,
   };
 }
+
+const LEGACY_DEFAULT_NAME_RE =
+  /^((?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{1,2})\s+(Counter Stack|Mobile Stack)$/;
+
+export function formatDefaultSessionName(
+  method: 'computer' | 'mobile',
+  now: Date = new Date(),
+): string {
+  const datePrefix = now.toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+  });
+  const timePrefix = now.toLocaleTimeString('en-US', {
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+  const label = method === 'mobile' ? 'Mobile Stack' : 'Counter Stack';
+  return `${datePrefix} · ${timePrefix} ${label}`;
+}
+
+export function formatSessionDisplayName(
+  session: Pick<ScanSession, 'name' | 'created_at'>,
+): string {
+  const match = session.name.trim().match(LEGACY_DEFAULT_NAME_RE);
+  if (!match) {
+    return session.name;
+  }
+  const created = new Date(session.created_at);
+  if (Number.isNaN(created.getTime())) {
+    return session.name;
+  }
+  const timePrefix = created.toLocaleTimeString('en-US', {
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+  return `${match[1]} · ${timePrefix} ${match[2]}`;
+}
+
+export interface SessionRowSummary {
+  unaddedItems: ScanItem[];
+  scannedTotal: number;
+  needReviewCount: number;
+  isEmptyDraft: boolean;
+  thumbnails: Array<{id: string; title: string; imageUrl: string}>;
+  gameBreakdown: Array<{game: string; count: number}>;
+  totalEstimatedUsd: number;
+}
+
+export interface PartitionedSessionEntry {
+  session: ScanSession;
+  summary: SessionRowSummary;
+}
+
+export function getSessionRowSummary(
+  session: ScanSession,
+  allScanItems: ScanItem[],
+): SessionRowSummary {
+  const unaddedItems = allScanItems.filter(
+    (item) =>
+      item.session_id === session.id &&
+      item.status !== 'committed' &&
+      item.status !== 'dismissed',
+  );
+  const needReviewCount = unaddedItems.filter(
+    (item) => item.status === 'manual_review',
+  ).length;
+  const scannedTotal = Math.max(session.total_scanned, unaddedItems.length);
+  const isEmptyDraft = scannedTotal === 0 && needReviewCount === 0;
+
+  const thumbnails = unaddedItems
+    .filter((item): item is ScanItem & {image_url: string} =>
+      Boolean(item.image_url && item.image_url.trim().length > 0),
+    )
+    .slice(0, 3)
+    .map((item) => ({
+      id: item.id,
+      title: item.title,
+      imageUrl: item.image_url,
+    }));
+
+  const gameCounts = new Map<string, number>();
+  let totalEstimatedUsd = 0;
+  for (const item of unaddedItems) {
+    const game = item.category?.trim() || 'Other';
+    gameCounts.set(game, (gameCounts.get(game) ?? 0) + 1);
+    if (typeof item.estimated_price === 'number' && Number.isFinite(item.estimated_price)) {
+      totalEstimatedUsd += item.estimated_price;
+    }
+  }
+
+  const gameBreakdown = Array.from(gameCounts.entries())
+    .sort((a, b) => b[1] - a[1])
+    .map(([game, count]) => ({game, count}));
+
+  return {
+    unaddedItems,
+    scannedTotal,
+    needReviewCount,
+    isEmptyDraft,
+    thumbnails,
+    gameBreakdown,
+    totalEstimatedUsd,
+  };
+}
+
+export function partitionOpenSessions(
+  sessions: ScanSession[],
+  allScanItems: ScanItem[],
+): {
+  activeSessions: PartitionedSessionEntry[];
+  emptyDraftSessions: PartitionedSessionEntry[];
+} {
+  const openSessions = getOpenSessions(sessions);
+  const activeSessions: PartitionedSessionEntry[] = [];
+  const emptyDraftSessions: PartitionedSessionEntry[] = [];
+
+  for (const session of openSessions) {
+    const summary = getSessionRowSummary(session, allScanItems);
+    if (summary.isEmptyDraft) {
+      emptyDraftSessions.push({session, summary});
+    } else {
+      activeSessions.push({session, summary});
+    }
+  }
+
+  return {activeSessions, emptyDraftSessions};
+}

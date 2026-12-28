@@ -1,4 +1,5 @@
 import {describe, expect, it} from 'vitest';
+import {formatRarityDisplayLabel} from '@/src/lib/scanning/decode-card-identifiers';
 import {
   isDigitalSetForGame,
   resolvePrintingCandidates,
@@ -423,5 +424,10 @@ describe('Printing Display, Collector-Number Auto-Match & Confirm Printing Forma
       collectorNumber: '28',
     });
     expect(promo.setName).toBe('Wizards Black Star Promos');
+
+    // Rarity display formatting prevents snake_case from leaking into UI
+    expect(formatRarityDisplayLabel('rare_holo_gx')).toBe('Rare Holo GX');
+    expect(formatRarityDisplayLabel('special_illustration_rare')).toBe('Special Illustration Rare');
+    expect(formatRarityDisplayLabel('double_rare')).toBe('Double Rare');
   });
 });

@@ -1,3 +1,8 @@
+import {
+  detectUnionArenaLanguageFromPrefix,
+  isUnionArenaGame,
+} from '@/src/lib/scanning/unionarenaReferences';
+
 export const CANONICAL_CARD_LANGUAGES = [
   'EN',
   'JP',
@@ -205,3 +210,20 @@ export const CARD_LANGUAGE_OPTIONS = CANONICAL_CARD_LANGUAGES.map((code) => ({
   value: code,
   label: code === 'UNKNOWN' ? 'Unknown' : `${code} · ${CARD_LANGUAGE_LABELS[code]}`,
 }));
+
+export function resolveCardLanguageWithGameHints(params: {
+  game?: string | null;
+  language?: string | null;
+  setCode?: string | null;
+  collectorNumber?: string | null;
+}): CardLanguageCode {
+  if (isUnionArenaGame(params.game)) {
+    const fromPrefix =
+      detectUnionArenaLanguageFromPrefix(params.setCode) ??
+      detectUnionArenaLanguageFromPrefix(params.collectorNumber);
+    if (fromPrefix) {
+      return fromPrefix;
+    }
+  }
+  return normalizeLanguage(params.language);
+}

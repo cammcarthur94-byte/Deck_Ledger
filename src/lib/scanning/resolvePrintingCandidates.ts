@@ -1,3 +1,10 @@
+import {
+  findUnionArenaSet,
+  normalizeUnionArenaRarity,
+  parseUnionArenaCardCode,
+  type UnionArenaParallelStars,
+} from '@/src/lib/scanning/unionarenaReferences';
+
 export interface PrintingCandidateLike {
   catalogId?: string | null;
   cardName?: string | null;
@@ -5,6 +12,7 @@ export interface PrintingCandidateLike {
   setName?: string | null;
   collectorNumber?: string | null;
   rarity?: string | null;
+  parallel_stars?: UnionArenaParallelStars | null;
   finish?: string | null;
   allowedFinishes?: string[];
   language?: string | null;
@@ -26,6 +34,7 @@ export type CanonicalPrintingGameKey =
   | 'dbs'
   | 'naruto'
   | 'riftbound'
+  | 'unionarena'
   | 'sports'
   | 'generic';
 
@@ -175,6 +184,13 @@ export const GAME_PRINTING_CONFIGS: Record<CanonicalPrintingGameKey, GamePrintin
     stripTrailingEnOnSetCode: false,
     isDigitalSetCode: () => false,
   },
+  unionarena: {
+    key: 'unionarena',
+    usesFullPrefixedCode: true,
+    usesSetTotalDenominator: false,
+    stripTrailingEnOnSetCode: false,
+    isDigitalSetCode: () => false,
+  },
   sports: {
     key: 'sports',
     usesFullPrefixedCode: false,
@@ -207,6 +223,7 @@ export function resolveCanonicalPrintingGameKey(
   if (g.includes('dragon ball') || g === 'dbs') return 'dbs';
   if (g.includes('naruto')) return 'naruto';
   if (g.includes('riftbound')) return 'riftbound';
+  if (g.includes('union arena') || g === 'unionarena' || g === 'ua') return 'unionarena';
   if (g.includes('sport')) return 'sports';
   return 'generic';
 }
@@ -238,8 +255,22 @@ export function parsePrintedIdentifier(
   fullCode: string;
   normalizedSetCode: string;
   prefixFromNum: string;
+  seriesCode?: string | null;
 } {
   const cleanedCol = (collectorNumber ?? '').trim().replace(/^#/, '').toUpperCase();
+  const uaParsed = parseUnionArenaCardCode(cleanedCol);
+  if (uaParsed) {
+    const normCode = (setCode ?? '').trim().toUpperCase();
+    return {
+      num: uaParsed.canonicalCode,
+      total: '',
+      fullCode: uaParsed.canonicalCode,
+      normalizedSetCode: normCode || uaParsed.setCode,
+      prefixFromNum: uaParsed.setCode || uaParsed.seriesCode || '',
+      seriesCode: uaParsed.seriesCode,
+    };
+  }
+
   const parts = cleanedCol.split('/');
   const left = parts[0]?.trim() ?? '';
   const right = parts[1]?.trim() ?? '';
@@ -272,6 +303,8 @@ export interface ResolvePrintingCandidatesParams<T extends PrintingCandidateLike
   setCode?: string | null;
   setName?: string | null;
   collectorNumber?: string | null;
+  rarity?: string | null;
+  parallelStars?: UnionArenaParallelStars | null;
   year?: number | null;
   includeDigitalSets?: boolean;
   limit?: number;
@@ -285,6 +318,7 @@ export interface ResolvePrintingCandidatesResult<T extends PrintingCandidateLike
   diagnosticReason:
     | 'multiple_sets_same_number_total'
     | 'missing_set_total'
+    | 'uncertain_parallel_stars'
     | 'catalog_miss'
     | null;
 }
@@ -384,6 +418,16 @@ export function resolvePrintingCandidates<T extends PrintingCandidateLike>(
 
     if (fullCodeMatches || (setMatches && numMatches && totalMatches)) {
       tier1.push(c);
+    } else if (
+      gameKey === 'unionarena' &&
+      target.seriesCode &&
+      cand.seriesCode &&
+      target.seriesCode === cand.seriesCode &&
+      parseUnionArenaCardCode(cand.fullCode)?.cardNumber ===
+        parseUnionArenaCardCode(target.fullCode)?.cardNumber
+    ) {
+      // Union Arena series fallback (e.g. OCR misread set prefix, but BLC + 041 match)
+      tier2.push(c);
     } else if (numMatches && strictTotalMatches) {
       tier2.push(c);
     } else if (numMatches || (setMatches && !target.num)) {
@@ -412,8 +456,34 @@ export function resolvePrintingCandidates<T extends PrintingCandidateLike>(
     ranked = refineByYear(tier3);
   }
 
+  // Union Arena star-parallel separation: never merge SR, SR*, SR**, SR***
+  let uncertainParallelStars = false;
+  if (gameKey === 'unionarena' && ranked.length > 0) {
+    const getCandStars = (c: T): UnionArenaParallelStars =>
+      c.parallel_stars ?? normalizeUnionArenaRarity(c.rarity, c.cardName).parallelStars;
+    const explicitStars =
+      params.parallelStars !== undefined && params.parallelStars !== null
+        ? params.parallelStars
+        : params.rarity && /[*★]|parallel|alt/i.test(params.rarity)
+          ? normalizeUnionArenaRarity(params.rarity).parallelStars
+          : null;
+
+    if (explicitStars !== null) {
+      const starMatched = ranked.filter((c) => getCandStars(c) === explicitStars);
+      if (starMatched.length > 0) {
+        ranked = starMatched;
+      }
+    } else {
+      const distinctStars = new Set(ranked.map(getCandStars));
+      if (distinctStars.size > 1) {
+        uncertainParallelStars = true;
+      }
+    }
+  }
+
   const sliced = ranked.slice(0, limit);
   const autoConfirmed =
+    !uncertainParallelStars &&
     (winningTier === 1 || winningTier === 2 || (winningTier === 3 && target.num !== '')) &&
     ranked.length === 1 &&
     matchesNameIfPresent(ranked[0])
@@ -427,11 +497,13 @@ export function resolvePrintingCandidates<T extends PrintingCandidateLike>(
 
   const diagnosticReason = autoConfirmed
     ? null
-    : ranked.length > 1 && target.num && target.total
-      ? 'multiple_sets_same_number_total'
-      : target.num && !target.total && config.usesSetTotalDenominator
-        ? 'missing_set_total'
-        : 'catalog_miss';
+    : uncertainParallelStars
+      ? 'uncertain_parallel_stars'
+      : ranked.length > 1 && target.num && target.total
+        ? 'multiple_sets_same_number_total'
+        : target.num && !target.total && config.usesSetTotalDenominator
+          ? 'missing_set_total'
+          : 'catalog_miss';
 
   return {
     tier: winningTier,

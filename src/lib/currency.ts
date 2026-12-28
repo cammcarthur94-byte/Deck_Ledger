@@ -222,6 +222,13 @@ export function getDisplayMarketPrice(
   };
 }
 
+export function getCurrencySymbol(currency: SupportedCurrency = 'USD'): string {
+  const safe = normalizeCurrency(currency, 'USD');
+  if (safe === 'CAD') return 'CA$';
+  if (safe === 'EUR') return '€';
+  return '$';
+}
+
 export function getChannelCurrency(
   platform: string,
   feeConfigs: Array<{platform: string; currency?: string | null}>,

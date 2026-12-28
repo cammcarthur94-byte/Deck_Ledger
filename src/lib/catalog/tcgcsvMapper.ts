@@ -1,4 +1,5 @@
 import type {NormalizedFinish} from '../scanning/foil-detection';
+import {normalizeUnionArenaRarity} from '../scanning/unionarenaReferences';
 
 export interface TcgcsvCategoryConfig {
   categoryId: number;
@@ -43,6 +44,12 @@ export const TCGCSV_CATEGORY_CONFIGS: TcgcsvCategoryConfig[] = [
     matchNames: ['one piece', 'one piece card game'],
     enabledByDefault: true,
   },
+  {
+    categoryId: 81,
+    game: 'Union Arena',
+    matchNames: ['union arena', 'union arena tcg'],
+    enabledByDefault: true,
+  },
   // Additional games ready to toggle on or sync via --categories=
   {
     categoryId: 79,
@@ -60,6 +67,36 @@ export const TCGCSV_CATEGORY_CONFIGS: TcgcsvCategoryConfig[] = [
     categoryId: 63,
     game: 'Digimon Card Game',
     matchNames: ['digimon', 'digimon card game'],
+    enabledByDefault: false,
+  },
+  {
+    categoryId: 80,
+    game: 'Dragon Ball Super',
+    matchNames: ['dragon ball super', 'dragon ball super: fusion world', 'fusion world'],
+    enabledByDefault: false,
+  },
+  {
+    categoryId: 85,
+    game: 'Pokémon Japan',
+    matchNames: ['pokemon japan', 'pokémon japan'],
+    enabledByDefault: false,
+  },
+  {
+    categoryId: 86,
+    game: 'Gundam',
+    matchNames: ['gundam', 'gundam card game'],
+    enabledByDefault: false,
+  },
+  {
+    categoryId: 89,
+    game: 'Riftbound',
+    matchNames: ['riftbound'],
+    enabledByDefault: false,
+  },
+  {
+    categoryId: 93,
+    game: 'Naruto',
+    matchNames: ['naruto'],
     enabledByDefault: false,
   },
 ];
@@ -457,6 +494,10 @@ export function buildCatalogRows(
     }
 
     cardsProcessed += 1;
+    const isUnionArena = game.toLowerCase().includes('union arena') || categoryId === 81;
+    const normalizedRarity = isUnionArena
+      ? normalizeUnionArenaRarity(ext.rarity, product.name).canonicalRarity ?? ext.rarity
+      : ext.rarity;
     const productPrices = pricesByProductId.get(product.productId) ?? [];
 
     // Deduplicate per normalized finish so (source, tcgplayer_product_id, finish) is strictly unique
@@ -483,7 +524,7 @@ export function buildCatalogRows(
         set_name: group.name.trim(),
         set_code: setCode,
         collector_number: ext.collectorNumber,
-        rarity: ext.rarity,
+        rarity: normalizedRarity,
         release_year: releaseYear,
         finish: 'unknown',
         allowed_finishes: [],
@@ -516,7 +557,7 @@ export function buildCatalogRows(
         set_name: group.name.trim(),
         set_code: setCode,
         collector_number: ext.collectorNumber,
-        rarity: ext.rarity,
+        rarity: normalizedRarity,
         release_year: releaseYear,
         finish,
         allowed_finishes: allowedFinishes,

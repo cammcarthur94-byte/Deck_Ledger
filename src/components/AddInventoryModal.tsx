@@ -1,5 +1,7 @@
 import {X} from 'lucide-react';
-import {useState, type FormEvent} from 'react';
+import {useEffect, useState, type FormEvent} from 'react';
+import {createPortal} from 'react-dom';
+import {getCurrencySymbol, type SupportedCurrency} from '@/src/lib/currency';
 import {formatCurrency} from '@/src/lib/formatters';
 import type {InventoryItem, StorageLocation} from '@/src/types/domain';
 
@@ -8,6 +10,7 @@ interface AddInventoryModalProps {
   orgId: string;
   categories: string[];
   locations: StorageLocation[];
+  currency?: SupportedCurrency;
   onClose: () => void;
   onAdd: (payload: {
     item: Omit<InventoryItem, 'id' | 'org_id' | 'created_at' | 'updated_at' | 'location_id' | 'location_slot'>;
@@ -19,6 +22,7 @@ export function AddInventoryModal({
   open,
   categories,
   locations,
+  currency = 'CAD',
   onClose,
   onAdd,
 }: AddInventoryModalProps) {
@@ -37,6 +41,18 @@ export function AddInventoryModal({
   const [locationId, setLocationId] = useState(locations[0]?.id ?? '');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
 
   if (!open) {
     return null;
@@ -87,7 +103,7 @@ export function AddInventoryModal({
 
   const selectedLoc = locations.find((l) => l.id === locationId);
 
-  return (
+  const modalContent = (
     <div
       className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/45 sm:p-4 overscroll-contain-strict"
       role="dialog"
@@ -227,7 +243,9 @@ export function AddInventoryModal({
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Cost ($)</label>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Cost ({getCurrencySymbol(currency)})
+              </label>
               <input
                 type="number"
                 inputMode="decimal"
@@ -239,7 +257,9 @@ export function AddInventoryModal({
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">List Price ($)</label>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                List Price ({getCurrencySymbol(currency)})
+              </label>
               <input
                 type="number"
                 inputMode="decimal"
@@ -317,4 +337,6 @@ export function AddInventoryModal({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : modalContent;
 }

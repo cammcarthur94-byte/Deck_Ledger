@@ -13,6 +13,7 @@ import {
   Upload,
 } from 'lucide-react';
 import {useEffect, useMemo, useRef, useState} from 'react';
+import {createPortal} from 'react-dom';
 import {MarketplaceLogo} from '@/src/components/ui/MarketplaceLogo';
 import {
   buildCardmarketInventoryCsv,
@@ -505,8 +506,31 @@ export function MarketplaceSettingsDrawer({
     policiesNote && /reconnect/i.test(policiesNote) && connection.platform === 'ebay',
   );
 
-  return (
-    <div className="space-y-5 pb-8">
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
+  const drawerContent = (
+    <div
+      className="fixed inset-0 z-50 flex justify-end bg-slate-900/45 backdrop-blur-[1px]"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`${PLATFORM_TITLES[connection.platform]} settings`}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) {
+          onClose();
+        }
+      }}
+    >
+      <div className="flex h-full w-full max-w-4xl flex-col bg-slate-50 shadow-2xl overflow-hidden">
+        <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5">
       {/* Top Channel Settings Header Card */}
       <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
         <div className="flex flex-wrap items-center justify-between gap-4">
@@ -1882,7 +1906,7 @@ export function MarketplaceSettingsDrawer({
                           <option value="flat_above">$ Above Market</option>
                           <option value="flat_below">$ Below Market</option>
                           <option value="match_market">Match Market</option>
-                          <option value="fee_offset">Keep Net % After Fees</option>
+                          <option value="fee_offset">Fee Offset (Target Net %)</option>
                         </select>
                       </label>
                       <label className="block text-xs font-medium text-slate-700">
@@ -1955,7 +1979,7 @@ export function MarketplaceSettingsDrawer({
           })()}
 
           {/* Sticky Bottom Save Bar */}
-          <div className="sticky bottom-4 z-20 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white/95 backdrop-blur px-5 py-3.5 shadow-[0_8px_24px_-6px_rgba(15,23,42,0.12)]">
+          <div className="sticky bottom-0 z-20 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white/95 backdrop-blur px-5 py-3.5 shadow-[0_8px_24px_-6px_rgba(15,23,42,0.12)] mt-6">
             <p className="text-xs text-slate-500">
               Changes apply to new {PLATFORM_NAMES[connection.platform]} listings and sync jobs.
             </p>
@@ -2303,6 +2327,10 @@ export function MarketplaceSettingsDrawer({
           )}
         </div>
       )}
+        </div>
+      </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(drawerContent, document.body) : drawerContent;
 }

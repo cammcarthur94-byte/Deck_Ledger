@@ -46,6 +46,65 @@ export function getInMemoryOrgBilling(orgId: string): OrgBillingRecord | null {
   return inMemoryBillingStore.get(orgId) ?? null;
 }
 
+async function syncNonStripeTrialFromOrgPlan(
+  supabase: SupabaseClient,
+  orgId: string,
+): Promise<boolean> {
+  try {
+    const [{data: orgRow}, {data: billingRow}] = await Promise.all([
+      supabase.from('organizations').select('plan_tier, billing_status').eq('id', orgId).maybeSingle(),
+      supabase
+        .from('org_billing')
+        .select('plan_id, status, stripe_subscription_id')
+        .eq('org_id', orgId)
+        .maybeSingle(),
+    ]);
+
+    const orgPlanTier = (orgRow as {plan_tier?: string | null} | null)?.plan_tier;
+    const orgBillingStatus = (orgRow as {billing_status?: string | null} | null)?.billing_status;
+    if (orgPlanTier !== 'starter' && orgPlanTier !== 'pro' && orgPlanTier !== 'business') {
+      return false;
+    }
+
+    const expectedPlanId = toBillingPlanId(orgPlanTier);
+    const existing = billingRow as {
+      plan_id?: string | null;
+      status?: string | null;
+      stripe_subscription_id?: string | null;
+    } | null;
+
+    if (existing?.stripe_subscription_id) {
+      return false;
+    }
+    if (existing && existing.plan_id !== 'trial') {
+      return false;
+    }
+
+    const nextStatus: BillingStatus =
+      orgBillingStatus === 'past_due' ||
+      orgBillingStatus === 'canceled' ||
+      orgBillingStatus === 'expired'
+        ? orgBillingStatus
+        : 'active';
+
+    const {error} = await supabase
+      .from('org_billing')
+      .upsert(
+        {
+          org_id: orgId,
+          plan_id: expectedPlanId,
+          status: nextStatus,
+          trial_ends_at: null,
+          updated_at: new Date().toISOString(),
+        },
+        {onConflict: 'org_id'},
+      );
+    return !error;
+  } catch {
+    return false;
+  }
+}
+
 export async function consumeOrgScanQuota(params: {
   orgId: string;
   planTier?: string | null;
@@ -61,7 +120,19 @@ export async function consumeOrgScanQuota(params: {
       p_monthly_cap: null,
     });
     if (!error && data && typeof data === 'object') {
-      const row = data as Partial<ConsumeScanQuotaResult>;
+      let row = data as Partial<ConsumeScanQuotaResult>;
+      if (!row.allowed) {
+        const synced = await syncNonStripeTrialFromOrgPlan(params.supabase, params.orgId);
+        if (synced) {
+          const retry = await params.supabase.rpc('consume_scan_quota', {
+            p_org_id: params.orgId,
+            p_monthly_cap: null,
+          });
+          if (!retry.error && retry.data && typeof retry.data === 'object') {
+            row = retry.data as Partial<ConsumeScanQuotaResult>;
+          }
+        }
+      }
       return {
         allowed: Boolean(row.allowed),
         source: row.source === 'monthly' || row.source === 'bonus' ? row.source : 'none',

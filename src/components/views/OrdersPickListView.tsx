@@ -2,18 +2,25 @@ import {
   AlertTriangle,
   CheckCircle2,
   CheckSquare,
+  ChevronDown,
   ClipboardList,
   Download,
   Image as ImageIcon,
   Link2,
+  Plus,
   Printer,
   RotateCcw,
   ShoppingBag,
   Upload,
   X,
 } from 'lucide-react';
-import {useEffect, useMemo, useState, type ChangeEvent, type DragEvent, type FormEvent} from 'react';
+import {useEffect, useMemo, useState} from 'react';
+import {ImportShippingCsvModal} from '@/src/components/orders/ImportShippingCsvModal';
 import {PullSheetPrintModal} from '@/src/components/orders/PullSheetPrintModal';
+import {
+  RecordOrderModal,
+  type RecordOrderSubmitPayload,
+} from '@/src/components/orders/RecordOrderModal';
 import {FinishBadge, MarketplaceChannelBadge} from '@/src/components/ui/CardTableCells';
 import {DataTable, type DataTableColumn, type DataTableFilterDef} from '@/src/components/ui/DataTable';
 import {InlineSavedCheck, useToast} from '@/src/components/ui/ToastProvider';
@@ -47,12 +54,7 @@ interface OrdersPickListViewProps {
   workspace: TenantWorkspace;
   initialStatusFilter?: string;
   onStatusFilterConsumed?: () => void;
-  onSimulateOrder: (params: {
-    platform: OrderPlatform;
-    inventoryItemId: string;
-    quantity: number;
-    buyerName: string;
-  }) => Promise<void>;
+  onSimulateOrder: (params: RecordOrderSubmitPayload) => Promise<void>;
   onUpdateOrderStatus: (order: Order, nextStatus: Order['status']) => Promise<void>;
   onBulkUpdateOrders?: (orders: Order[]) => Promise<void>;
   onUpdateOrderTracking?: (order: Order, trackingNumber: string, carrier: string) => Promise<void>;
@@ -126,19 +128,13 @@ export function OrdersPickListView({
   );
 
   const [subTab, setSubTab] = useState<'orders' | 'pick_list'>('orders');
-  const [orderItemId, setOrderItemId] = useState(
-    workspace.inventoryItems.find((i) => i.quantity > 0)?.id ?? '',
-  );
-  const [orderPlatform, setOrderPlatform] = useState<OrderPlatform>('ebay');
-  const [orderQty, setOrderQty] = useState('1');
-  const [buyerName, setBuyerName] = useState('Walk-In / Online Collector');
-  const [orderError, setOrderError] = useState<string | null>(null);
+  const [recordOrderOpen, setRecordOrderOpen] = useState(false);
+  const [importCsvModalOpen, setImportCsvModalOpen] = useState(false);
   const [savedOrderId, setSavedOrderId] = useState<string | null>(null);
   const [quickStatusPreset, setQuickStatusPreset] = useState<string>(initialStatusFilter ?? 'all');
 
   // TCGplayer CSV Round-Trip state
   const [tcgCsvText, setTcgCsvText] = useState('');
-  const [tcgDragActive, setTcgDragActive] = useState(false);
   const [tcgImporting, setTcgImporting] = useState(false);
   const [unmatchedSkus, setUnmatchedSkus] = useState<TcgplayerUnmatchedLineItem[]>([]);
   const [skuLinkSelections, setSkuLinkSelections] = useState<Record<string, string>>({});
@@ -241,30 +237,8 @@ export function OrdersPickListView({
     return parseTcgplayerOrderCsv(tcgCsvText, workspace.inventoryItems, workspace.orders);
   }, [tcgCsvText, workspace.inventoryItems, workspace.orders]);
 
-  const handleTcgCsvFile = async (file: File) => {
-    const text = await file.text();
-    setTcgCsvText(text);
-  };
-
-  const handleTcgDrop = async (e: DragEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    setTcgDragActive(false);
-    const file = e.dataTransfer.files?.[0];
-    if (file) {
-      await handleTcgCsvFile(file);
-    }
-  };
-
-  const handleTcgFileInput = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      await handleTcgCsvFile(file);
-    }
-    e.target.value = '';
-  };
-
-  const handleCommitTcgImport = async () => {
-    if (!tcgParsePreview || !onImportTcgplayerOrders) return;
+  const handleCommitTcgImport = async (): Promise<boolean> => {
+    if (!tcgParsePreview || !onImportTcgplayerOrders) return false;
     setTcgImporting(true);
     try {
       const tcgFee = workspace.platformFeeConfigs.find((f) => f.platform === 'tcgplayer');
@@ -283,7 +257,7 @@ export function OrdersPickListView({
           'info',
         );
         setTcgCsvText('');
-        return;
+        return true;
       }
 
       await onImportTcgplayerOrders({
@@ -310,11 +284,13 @@ export function OrdersPickListView({
         'success',
       );
       setTcgCsvText('');
+      return true;
     } catch (err) {
       showToast(
         err instanceof Error ? err.message : 'Failed to import TCGplayer orders.',
         'error',
       );
+      return false;
     } finally {
       setTcgImporting(false);
     }
@@ -463,24 +439,17 @@ export function OrdersPickListView({
     }
   };
 
-  const handleOrderSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    setOrderError(null);
+  const handleRecordOrderSubmit = async (payload: RecordOrderSubmitPayload) => {
     try {
-      await onSimulateOrder({
-        platform: orderPlatform,
-        inventoryItemId: orderItemId,
-        quantity: Math.max(1, Number.parseInt(orderQty, 10) || 1),
-        buyerName: buyerName.trim() || 'Online Buyer',
-      });
+      await onSimulateOrder(payload);
       showToast(
         'Order recorded — stock deducted and connected channels queued to update.',
         'success',
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Order could not be processed';
-      setOrderError(msg);
       showToast(msg, 'error');
+      throw err;
     }
   };
 
@@ -552,7 +521,10 @@ export function OrdersPickListView({
       header: 'Buyer',
       accessor: (o) => o.buyer_name,
       sortable: true,
-      render: (o) => <span className="text-sm text-slate-800">{o.buyer_name}</span>,
+      className: 'min-w-[170px]',
+      render: (o) => (
+        <span className="text-sm text-slate-800 whitespace-nowrap">{o.buyer_name}</span>
+      ),
     },
     {
       id: 'items',
@@ -567,7 +539,11 @@ export function OrdersPickListView({
         const count = workspace.orderItems
           .filter((oi) => oi.order_id === o.id)
           .reduce((sum, oi) => sum + oi.quantity, 0);
-        return <span className="tabular-nums text-xs font-medium text-slate-700">{count}</span>;
+        return (
+          <span className="tabular-nums text-xs font-medium text-slate-700 whitespace-nowrap">
+            {count}
+          </span>
+        );
       },
     },
     {
@@ -578,24 +554,27 @@ export function OrdersPickListView({
       render: (o) => (
         <div className="space-y-1">
           <div className="inline-flex items-center gap-1.5">
-            <select
-              value={o.status}
-              onChange={(e) => void handleStatusChange(o, e.target.value as Order['status'])}
-              aria-label={`Status for order ${o.external_order_id}`}
-              className="rounded-xl border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-800 focus:border-emerald-600 focus:outline-none"
-            >
-              <option value="imported">Imported</option>
-              <option value="picked">Picked</option>
-              <option value="packed">Packed</option>
-              <option value="tracking_exported">Tracking Exported</option>
-              <option value="confirmed_shipped">Confirmed Shipped</option>
-              <option value="needs_attention">Needs Attention</option>
-              <option value="pending">Pending</option>
-              <option value="paid">Paid</option>
-              <option value="shipped">Shipped</option>
-              <option value="canceled">Canceled</option>
-              <option value="refunded">Refunded</option>
-            </select>
+            <div className="group/status relative inline-flex items-center">
+              <select
+                value={o.status}
+                onChange={(e) => void handleStatusChange(o, e.target.value as Order['status'])}
+                aria-label={`Status for order ${o.external_order_id}`}
+                className="appearance-none rounded-lg border border-transparent bg-transparent py-1 pl-2 pr-6 text-xs font-semibold text-slate-800 hover:border-slate-200 hover:bg-white focus:border-emerald-600 focus:bg-white focus:outline-none motion-safe:transition-colors cursor-pointer"
+              >
+                <option value="imported">Imported</option>
+                <option value="picked">Picked</option>
+                <option value="packed">Packed</option>
+                <option value="tracking_exported">Tracking Exported</option>
+                <option value="confirmed_shipped">Confirmed Shipped</option>
+                <option value="needs_attention">Needs Attention</option>
+                <option value="pending">Pending</option>
+                <option value="paid">Paid</option>
+                <option value="shipped">Shipped</option>
+                <option value="canceled">Canceled</option>
+                <option value="refunded">Refunded</option>
+              </select>
+              <ChevronDown className="pointer-events-none absolute right-1.5 h-3 w-3 text-slate-400 opacity-0 group-hover/status:opacity-100 group-focus-within/status:opacity-100 motion-safe:transition-opacity" />
+            </div>
             <InlineSavedCheck visible={savedOrderId === o.id} />
           </div>
           {o.tracking_export_batch_id && (
@@ -662,7 +641,7 @@ export function OrdersPickListView({
           <input
             type="text"
             defaultValue={o.tracking_number ?? ''}
-            placeholder={o.carrier ? `Shipped (${o.carrier})` : 'Tracking #'}
+            placeholder={o.carrier ? `Shipped (${o.carrier})` : 'Add tracking #'}
             aria-label={`Tracking number for order ${o.external_order_id}`}
             onBlur={(e) => {
               const nextVal = e.target.value.trim();
@@ -670,7 +649,7 @@ export function OrdersPickListView({
                 void onUpdateOrderTracking(o, nextVal, o.carrier ?? '');
               }
             }}
-            className="w-32 rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs tabular-nums text-slate-800 focus:border-emerald-600 focus:outline-none"
+            className="w-32 rounded-lg border border-transparent bg-transparent px-2 py-1 text-xs tabular-nums text-slate-800 placeholder:text-slate-400 hover:border-slate-200 hover:bg-white focus:border-emerald-600 focus:bg-white focus:outline-none motion-safe:transition-colors"
           />
         </div>
       ),
@@ -716,6 +695,7 @@ export function OrdersPickListView({
     {
       id: 'platform',
       label: 'Channel',
+      allLabel: 'Channels',
       options: [
         {value: 'ebay', label: 'eBay'},
         {value: 'tcgplayer', label: 'TCGplayer'},
@@ -732,6 +712,7 @@ export function OrdersPickListView({
     {
       id: 'status',
       label: 'Status',
+      allLabel: 'Statuses',
       options: [
         {value: 'imported', label: 'Imported'},
         {value: 'picked', label: 'Picked'},
@@ -764,327 +745,185 @@ export function OrdersPickListView({
             Track orders across eBay, Shopify, Wix, Square, and in-store counter sales, then print slot-sorted pull sheets for fast packing.
           </p>
         </div>
-        <div
-          role="tablist"
-          aria-label="Orders view"
-          className="relative grid grid-cols-2 rounded-full bg-slate-100 p-1"
-        >
-          <span
-            aria-hidden="true"
-            className="pointer-events-none absolute top-1 bottom-1 left-1 w-[calc((100%-0.5rem)/2)] rounded-full bg-white shadow-xs motion-safe:transition-transform motion-safe:duration-200"
-            style={{transform: `translateX(${subTab === 'orders' ? 0 : 100}%)`}}
-          />
-          <button
-            type="button"
-            role="tab"
-            aria-selected={subTab === 'orders'}
-            onClick={() => setSubTab('orders')}
-            className={`relative z-10 inline-flex min-h-[38px] sm:min-h-[34px] items-center justify-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap motion-safe:transition-colors ${
-              subTab === 'orders'
-                ? 'text-slate-900'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
+        <div className="flex flex-wrap items-center gap-2.5">
+          {subTab === 'orders' && (
+            <>
+              <button
+                type="button"
+                onClick={() => handleExportTrackingCsv()}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap motion-safe:transition-colors"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>Export Tracking CSV</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setImportCsvModalOpen(true)}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap motion-safe:transition-colors"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                <span>Import Shipping CSV</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setRecordOrderOpen(true)}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 whitespace-nowrap motion-safe:transition-colors"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>Record Order</span>
+              </button>
+            </>
+          )}
+          <div
+            role="tablist"
+            aria-label="Orders view"
+            className="relative grid grid-cols-2 rounded-full bg-slate-100 p-1"
           >
-            <ShoppingBag className="h-3.5 w-3.5" />
-            <span>Orders ({workspace.orders.length})</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={subTab === 'pick_list'}
-            onClick={() => setSubTab('pick_list')}
-            className={`relative z-10 inline-flex min-h-[38px] sm:min-h-[34px] items-center justify-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap motion-safe:transition-colors ${
-              subTab === 'pick_list'
-                ? 'text-slate-900'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <ClipboardList className="h-3.5 w-3.5" />
-            <span>Pull Sheet ({pickListRows.length})</span>
-          </button>
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute top-1 bottom-1 left-1 w-[calc((100%-0.5rem)/2)] rounded-full bg-white shadow-xs motion-safe:transition-transform motion-safe:duration-200"
+              style={{transform: `translateX(${subTab === 'orders' ? 0 : 100}%)`}}
+            />
+            <button
+              type="button"
+              role="tab"
+              aria-selected={subTab === 'orders'}
+              onClick={() => setSubTab('orders')}
+              className={`relative z-10 inline-flex min-h-[38px] sm:min-h-[34px] items-center justify-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap motion-safe:transition-colors ${
+                subTab === 'orders'
+                  ? 'text-slate-900'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <ShoppingBag className="h-3.5 w-3.5" />
+              <span>Orders ({workspace.orders.length})</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={subTab === 'pick_list'}
+              onClick={() => setSubTab('pick_list')}
+              className={`relative z-10 inline-flex min-h-[38px] sm:min-h-[34px] items-center justify-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap motion-safe:transition-colors ${
+                subTab === 'pick_list'
+                  ? 'text-slate-900'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <ClipboardList className="h-3.5 w-3.5" />
+              <span>Pull Sheet ({pickListRows.length})</span>
+            </button>
+          </div>
         </div>
       </div>
 
       {subTab === 'orders' ? (
         <>
-          {/* Import TCGplayer Orders (Drag & Drop CSV) */}
-          <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h3 className="text-sm font-semibold text-slate-900">Import TCGplayer Orders</h3>
-                <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
-                  Upload TCGplayer&apos;s Export Shipping CSV to import orders, deduct inventory, flag high-value shipments, and generate slot-sorted pull sheets.
-                </p>
+          {trackingWarningConfirm && (
+            <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 space-y-2.5">
+              <div className="flex items-start gap-2 text-xs text-amber-900">
+                <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 mt-0.5" />
+                <div>
+                  <p className="font-semibold">
+                    {trackingWarningConfirm.warnings.length} order(s) over $49.99 are missing a tracking number:
+                  </p>
+                  <p className="mt-0.5 text-amber-800">
+                    {trackingWarningConfirm.warnings
+                      .map((w) => `#${w.orderNumber} ($${w.valueOfProducts.toFixed(2)})`)
+                      .join(', ')}
+                  </p>
+                </div>
               </div>
-              <button
-                type="button"
-                onClick={() => handleExportTrackingCsv()}
-                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 motion-safe:transition-colors"
-              >
-                <Download className="h-3.5 w-3.5" />
-                <span>Export TCGplayer Tracking CSV</span>
-              </button>
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setTrackingWarningConfirm(null)}
+                  className="rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+                >
+                  Go Back &amp; Add Tracking
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void finalizeTrackingExport(
+                      trackingWarningConfirm.filename,
+                      trackingWarningConfirm.csvText,
+                      trackingWarningConfirm.batchId,
+                      trackingWarningConfirm.orderIds,
+                    );
+                    setTrackingWarningConfirm(null);
+                  }}
+                  className="rounded-lg bg-amber-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-800"
+                >
+                  Export Anyway
+                </button>
+              </div>
             </div>
+          )}
 
-            <div
-              onDragOver={(e) => {
-                e.preventDefault();
-                setTcgDragActive(true);
-              }}
-              onDragLeave={() => setTcgDragActive(false)}
-              onDrop={(e) => void handleTcgDrop(e)}
-              className={`rounded-xl border-2 border-dashed px-4 py-5 text-center transition-colors ${
-                tcgDragActive
-                  ? 'border-emerald-500 bg-emerald-50/50'
-                  : 'border-slate-200 bg-slate-50/60'
-              }`}
-            >
-              <Upload className="mx-auto h-5 w-5 text-slate-400" />
-              <p className="mt-1.5 text-xs font-medium text-slate-700">
-                Drag and drop a TCGplayer Export Shipping CSV here, or{' '}
-                <label className="cursor-pointer font-semibold text-emerald-700 underline hover:text-emerald-800">
-                  choose a file
-                  <input
-                    type="file"
-                    accept=".csv,text/csv"
-                    onChange={(e) => void handleTcgFileInput(e)}
-                    className="sr-only"
-                  />
-                </label>
-              </p>
-              <p className="mt-0.5 text-[11px] text-slate-500">
-                Re-uploading the same CSV safely skips already-imported Order Numbers.
-              </p>
-            </div>
-
-            {tcgParsePreview && (
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex flex-wrap items-center gap-3 text-xs">
-                    <span className="font-semibold text-slate-900">
-                      Preview: {tcgParsePreview.totalOrders} total order(s)
-                    </span>
-                    <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 font-semibold text-emerald-800">
-                      {tcgParsePreview.newOrders} new
-                    </span>
-                    <span className="rounded-full bg-slate-200 px-2.5 py-0.5 font-semibold text-slate-700">
-                      {tcgParsePreview.duplicateOrders} already imported (skipped)
-                    </span>
-                    {tcgParsePreview.unmatchedItems.length > 0 && (
-                      <span className="rounded-full bg-amber-100 px-2.5 py-0.5 font-semibold text-amber-800">
-                        {tcgParsePreview.unmatchedItems.length} Needs SKU Match
+          {unmatchedSkus.length > 0 && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <AlertTriangle className="h-4 w-4 text-amber-600" />
+                  <h4 className="text-xs font-semibold text-slate-900">
+                    Needs SKU Match ({unmatchedSkus.length})
+                  </h4>
+                </div>
+                <span className="text-[11px] text-slate-600">
+                  Link unmatched cards to save their TCGplayer ID for future imports &amp; pricing exports.
+                </span>
+              </div>
+              <div className="divide-y divide-amber-200/70 rounded-lg border border-amber-200 bg-white">
+                {unmatchedSkus.map((u) => (
+                  <div
+                    key={u.rowKey}
+                    className="flex flex-wrap items-center justify-between gap-3 px-3 py-2.5 text-xs"
+                  >
+                    <div>
+                      <span className="font-semibold text-slate-900">{u.productName}</span>
+                      <span className="ml-2 text-slate-500">
+                        Order #{u.orderNumber} · {u.game || 'TCG'} · {u.setName || 'Unknown Set'} #{u.collectorNumber || '—'} · {u.condition} · {u.finish}
                       </span>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setTcgCsvText('')}
-                      className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100"
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="button"
-                      disabled={tcgImporting}
-                      onClick={() => void handleCommitTcgImport()}
-                      className="rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
-                    >
-                      {tcgImporting
-                        ? 'Importing...'
-                        : `Import ${tcgParsePreview.newOrders} Order(s)`}
-                    </button>
-                  </div>
-                </div>
-                {tcgParsePreview.warnings.length > 0 && (
-                  <div className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
-                    {tcgParsePreview.warnings.join(' ')}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {trackingWarningConfirm && (
-              <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 space-y-2.5">
-                <div className="flex items-start gap-2 text-xs text-amber-900">
-                  <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 mt-0.5" />
-                  <div>
-                    <p className="font-semibold">
-                      {trackingWarningConfirm.warnings.length} order(s) over $49.99 are missing a tracking number:
-                    </p>
-                    <p className="mt-0.5 text-amber-800">
-                      {trackingWarningConfirm.warnings
-                        .map((w) => `#${w.orderNumber} ($${w.valueOfProducts.toFixed(2)})`)
-                        .join(', ')}
-                    </p>
-                  </div>
-                </div>
-                <div className="flex items-center justify-end gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setTrackingWarningConfirm(null)}
-                    className="rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100"
-                  >
-                    Go Back &amp; Add Tracking
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void finalizeTrackingExport(
-                        trackingWarningConfirm.filename,
-                        trackingWarningConfirm.csvText,
-                        trackingWarningConfirm.batchId,
-                        trackingWarningConfirm.orderIds,
-                      );
-                      setTrackingWarningConfirm(null);
-                    }}
-                    className="rounded-lg bg-amber-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-800"
-                  >
-                    Export Anyway
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {unmatchedSkus.length > 0 && (
-              <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 space-y-3">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <AlertTriangle className="h-4 w-4 text-amber-600" />
-                    <h4 className="text-xs font-semibold text-slate-900">
-                      Needs SKU Match ({unmatchedSkus.length})
-                    </h4>
-                  </div>
-                  <span className="text-[11px] text-slate-600">
-                    Link unmatched cards to save their TCGplayer ID for future imports &amp; pricing exports.
-                  </span>
-                </div>
-                <div className="divide-y divide-amber-200/70 rounded-lg border border-amber-200 bg-white">
-                  {unmatchedSkus.map((u) => (
-                    <div
-                      key={u.rowKey}
-                      className="flex flex-wrap items-center justify-between gap-3 px-3 py-2.5 text-xs"
-                    >
-                      <div>
-                        <span className="font-semibold text-slate-900">{u.productName}</span>
-                        <span className="ml-2 text-slate-500">
-                          Order #{u.orderNumber} · {u.game || 'TCG'} · {u.setName || 'Unknown Set'} #{u.collectorNumber || '—'} · {u.condition} · {u.finish}
+                      {u.tcgplayerId && (
+                        <span className="ml-2 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] text-slate-700">
+                          ID: {u.tcgplayerId}
                         </span>
-                        {u.tcgplayerId && (
-                          <span className="ml-2 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] text-slate-700">
-                            ID: {u.tcgplayerId}
-                          </span>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <select
-                          value={skuLinkSelections[u.rowKey] ?? ''}
-                          onChange={(e) =>
-                            setSkuLinkSelections((prev) => ({
-                              ...prev,
-                              [u.rowKey]: e.target.value,
-                            }))
-                          }
-                          aria-label={`Link inventory card for ${u.productName}`}
-                          className="max-w-xs rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-800 focus:border-emerald-600 focus:outline-none"
-                        >
-                          <option value="">Select matching inventory card...</option>
-                          {workspace.inventoryItems.map((inv) => (
-                            <option key={inv.id} value={inv.id}>
-                              {inv.title} ({inv.set_name} #{inv.card_number} · {inv.condition} · {inv.sku})
-                            </option>
-                          ))}
-                        </select>
-                        <button
-                          type="button"
-                          disabled={!skuLinkSelections[u.rowKey] || linkingRowKey === u.rowKey}
-                          onClick={() => void handleLinkUnmatchedSku(u)}
-                          className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
-                        >
-                          <Link2 className="h-3 w-3" />
-                          <span>Link SKU</span>
-                        </button>
-                      </div>
+                      )}
                     </div>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-
-          <form
-            onSubmit={handleOrderSubmit}
-            className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4"
-          >
-            <div>
-              <h3 className="text-sm font-semibold text-slate-900">
-                Record a Sale or Test Order
-              </h3>
-              <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
-                Automatically deducts inventory counts and updates remaining quantities across all connected sales channels so you never oversell.
-              </p>
-            </div>
-
-            {orderError && (
-              <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
-                {orderError}
-              </div>
-            )}
-
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-              <select
-                value={orderItemId}
-                onChange={(e) => setOrderItemId(e.target.value)}
-                aria-label="Select card for order"
-                className="sm:col-span-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none"
-              >
-                {workspace.inventoryItems.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.title} ({item.location_slot ?? 'No Slot'} · Qty {item.quantity})
-                  </option>
+                    <div className="flex items-center gap-2">
+                      <select
+                        value={skuLinkSelections[u.rowKey] ?? ''}
+                        onChange={(e) =>
+                          setSkuLinkSelections((prev) => ({
+                            ...prev,
+                            [u.rowKey]: e.target.value,
+                          }))
+                        }
+                        aria-label={`Link inventory card for ${u.productName}`}
+                        className="max-w-xs rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-800 focus:border-emerald-600 focus:outline-none"
+                      >
+                        <option value="">Select matching inventory card...</option>
+                        {workspace.inventoryItems.map((inv) => (
+                          <option key={inv.id} value={inv.id}>
+                            {inv.title} ({inv.set_name} #{inv.card_number} · {inv.condition} · {inv.sku})
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={!skuLinkSelections[u.rowKey] || linkingRowKey === u.rowKey}
+                        onClick={() => void handleLinkUnmatchedSku(u)}
+                        className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                      >
+                        <Link2 className="h-3 w-3" />
+                        <span>Link SKU</span>
+                      </button>
+                    </div>
+                  </div>
                 ))}
-              </select>
-              <select
-                value={orderPlatform}
-                onChange={(e) => setOrderPlatform(e.target.value as OrderPlatform)}
-                aria-label="Sales channel"
-                className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none"
-              >
-                <option value="ebay">eBay</option>
-                <option value="shopify">Shopify</option>
-                <option value="wix">Wix</option>
-                <option value="square">Square</option>
-                <option value="manual">In-Store POS</option>
-              </select>
-              <input
-                type="number"
-                min={1}
-                value={orderQty}
-                onChange={(e) => setOrderQty(e.target.value)}
-                aria-label="Quantity"
-                className="rounded-xl border border-slate-200 px-3 py-2 text-sm tabular-nums focus:border-emerald-600 focus:outline-none"
-                placeholder="Qty"
-              />
+              </div>
             </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <input
-                type="text"
-                value={buyerName}
-                onChange={(e) => setBuyerName(e.target.value)}
-                placeholder="Buyer Name"
-                className="rounded-xl border border-slate-200 px-3 py-2 text-sm flex-1 max-w-xs focus:border-emerald-600 focus:outline-none"
-              />
-              <button
-                type="submit"
-                disabled={!orderItemId}
-                className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 motion-safe:transition-colors"
-              >
-                <ShoppingBag className="h-3.5 w-3.5" />
-                <span>Record Order</span>
-              </button>
-            </div>
-          </form>
+          )}
 
           {trackingExportedOrders.length > 0 && (
             <div className="rounded-2xl border border-amber-200 bg-amber-50/90 px-4 py-3.5 shadow-xs flex flex-wrap items-center justify-between gap-3">
@@ -1137,6 +976,8 @@ export function OrdersPickListView({
             columns={orderColumns}
             filters={orderFilters}
             filterLayout="sidebar"
+            defaultSideFiltersCollapsed={true}
+            itemLabel="orders"
             externalActiveFilterCount={quickStatusPreset !== 'all' ? 1 : 0}
             hasExternalFilter={quickStatusPreset !== 'all'}
             onClearExternalFilters={() => setQuickStatusPreset('all')}
@@ -1624,6 +1465,23 @@ export function OrdersPickListView({
           />
         </div>
       )}
+
+      <RecordOrderModal
+        open={recordOrderOpen}
+        workspace={workspace}
+        onClose={() => setRecordOrderOpen(false)}
+        onSubmit={handleRecordOrderSubmit}
+      />
+
+      <ImportShippingCsvModal
+        open={importCsvModalOpen}
+        csvText={tcgCsvText}
+        onChangeCsvText={setTcgCsvText}
+        parsePreview={tcgParsePreview}
+        importing={tcgImporting}
+        onCommitImport={handleCommitTcgImport}
+        onClose={() => setImportCsvModalOpen(false)}
+      />
     </div>
   );
 }

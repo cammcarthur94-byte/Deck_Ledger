@@ -1,17 +1,33 @@
 {
+  "$schema": "https://openapi.vercel.sh/vercel.json",
   "functions": {
     "api/index.js": {
-      "maxDuration": 60,
+      "maxDuration": 300,
       "includeFiles": "public/assets/*-{symbols,references}/**"
     },
+    "api/schedules/sync-tcgcsv.ts": {
+      "maxDuration": 300,
+      "experimentalTriggers": [
+        {
+          "type": "schedule/v1beta"
+        }
+      ]
+    },
     "api/**/*.ts": {
-      "maxDuration": 60,
+      "maxDuration": 300,
       "includeFiles": "public/assets/*-{symbols,references}/**"
+    }
+  },
+  "schedules": {
+    "sync-tcgcsv": {
+      "schedule": "0 5 * * *",
+      "timezone": "America/Toronto",
+      "function": "api/schedules/sync-tcgcsv"
     }
   },
   "rewrites": [
     {
-      "source": "/api/(.*)",
+      "source": "/api/((?!schedules/).*)",
       "destination": "/api/index?__path=$1"
     },
     {

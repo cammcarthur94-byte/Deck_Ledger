@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronUp,
   ExternalLink,
+  Lock,
   MoreHorizontal,
   Plus,
   RefreshCw,
@@ -32,6 +33,7 @@ import {
   CardImageLightboxModal,
   CardThumbnailCell,
   MarketplaceChannelBadge,
+  resolveInventoryThumbnailUrl,
   type LightboxImageTarget,
 } from '@/src/components/ui/CardTableCells';
 import {CommitNumberInput} from '@/src/components/ui/CommitNumberInput';
@@ -48,6 +50,7 @@ import {
   selectWinningRuleForListing,
 } from '@/src/lib/repricing/engine';
 import {ListingTemplatesTab} from '@/src/components/views/ListingTemplatesTab';
+import type {RecordOrderSubmitPayload} from '@/src/components/orders/RecordOrderModal';
 import {OrdersPickListView} from '@/src/components/views/OrdersPickListView';
 import {PriceRulesView} from '@/src/components/views/PriceRulesView';
 import {evaluatePriceGuard} from '@/src/lib/catalog/intelligence';
@@ -59,11 +62,13 @@ import {
   normalizeLanguage,
 } from '@/src/lib/scanning/language';
 import {
+  convertAmount,
   formatMoneyOrDash,
   getDisplayMarketPrice,
   getOrgCurrencyContext,
   resolveItemMarketPriceUsd,
   normalizeCurrency,
+  type SupportedCurrency,
 } from '@/src/lib/currency';
 import {calculatePlatformFees} from '@/src/lib/formatters';
 import type {
@@ -97,12 +102,7 @@ interface SellingViewsProps {
   onOpenPublicBinder?: () => void;
   onUpdateListingPrice: (listing: MarketplaceListing, newPrice: number) => Promise<void>;
   onCreateMultiChannelListings: (payload: MultiChannelCreatePayload) => Promise<void>;
-  onSimulateOrder: (params: {
-    platform: OrderPlatform;
-    inventoryItemId: string;
-    quantity: number;
-    buyerName: string;
-  }) => Promise<void>;
+  onSimulateOrder: (params: RecordOrderSubmitPayload) => Promise<void>;
   onUpdateOrderStatus: (order: Order, nextStatus: Order['status']) => Promise<void>;
   onBulkUpdateOrders?: (orders: Order[]) => Promise<void>;
   onUpdateOrderTracking?: (order: Order, trackingNumber: string, carrier: string) => Promise<void>;
@@ -335,6 +335,53 @@ export function SellingViews({
   );
 
   if (view === 'listings') {
+    const getListingCurrencyPrefix = (currency: SupportedCurrency) =>
+      currency === 'CAD' ? 'CA$' : currency === 'EUR' ? '€' : '$';
+
+    const formatListingTitle = (lst: MarketplaceListing, inv?: InventoryItem): string => {
+      if (!inv) return lst.rendered_title || 'Listing';
+      const setPart = inv.set_name ? ` — ${inv.set_name}` : '';
+      const numPart = inv.card_number ? ` #${inv.card_number}` : '';
+      const condFinish = [inv.condition, inv.finish].filter(Boolean).join(' ');
+      const metaPart = condFinish ? ` (${condFinish})` : '';
+      return `${inv.title}${setPart}${numPart}${metaPart}`;
+    };
+
+    const evaluateCurrencyMatchedPriceGuard = (
+      inv: InventoryItem,
+      priceInListingCurrency: number,
+      listingCurrency: SupportedCurrency,
+    ) => {
+      const market = getDisplayMarketPrice(inv, currencyCtx, listingCurrency);
+      const convertedSiblings =
+        currencyCtx.baseCurrency === listingCurrency
+          ? workspace.inventoryItems
+          : workspace.inventoryItems.map((item) => ({
+              ...item,
+              list_price:
+                convertAmount(
+                  item.list_price,
+                  currencyCtx.baseCurrency,
+                  listingCurrency,
+                  currencyCtx.fxRates,
+                  currencyCtx.fxBufferPct,
+                ) ?? item.list_price,
+            }));
+      return evaluatePriceGuard(
+        {
+          id: inv.id,
+          category: inv.category,
+          title: inv.title,
+          set_name: inv.set_name,
+          card_number: inv.card_number,
+          price: priceInListingCurrency,
+          market_price: market.amount,
+        },
+        convertedSiblings,
+        0.4,
+      );
+    };
+
     const handleInlinePriceChange = async (lst: MarketplaceListing, val: number) => {
       await onUpdateListingPrice(lst, val);
       setSavedListingId(lst.id);
@@ -350,22 +397,14 @@ export function SellingViews({
       );
 
       if (inv) {
-        const guard = evaluatePriceGuard(
-          {
-            id: inv.id,
-            category: inv.category,
-            title: inv.title,
-            set_name: inv.set_name,
-            card_number: inv.card_number,
-            price: val,
-            market_price: inv.market_price,
-          },
-          workspace.inventoryItems,
-          0.4,
-        );
+        const guard = evaluateCurrencyMatchedPriceGuard(inv, val, listingCurrency);
         if (guard) {
+          const targetDesc =
+            guard.siblingCount > 0
+              ? `your other ${inv.title} copies`
+              : `market value (${formatMoneyOrDash(guard.siblingMedian, listingCurrency)})`;
           showToast(
-            `Price Locked at ${formatMoneyOrDash(val, listingCurrency)}. Heads up: ${guard.variancePct}% ${guard.direction} your other ${inv.title} copies.`,
+            `Price Locked at ${formatMoneyOrDash(val, listingCurrency)}. Heads up: ${guard.variancePct}% ${guard.direction} ${targetDesc}.`,
             'warning',
           );
           return;
@@ -385,10 +424,11 @@ export function SellingViews({
         sortable: false,
         render: (lst) => {
           const inv = workspace.inventoryItems.find((i) => i.id === lst.inventory_item_id);
+          const displayTitle = formatListingTitle(lst, inv);
           return (
             <CardThumbnailCell
-              src={inv?.image_url ?? null}
-              title={lst.rendered_title || inv?.title || 'Listing'}
+              src={inv ? resolveInventoryThumbnailUrl(inv) : null}
+              title={displayTitle}
               subtitle={inv ? `${inv.set_name || 'Unknown Set'} · #${inv.card_number || '—'}` : undefined}
               density={listingDensity}
               onOpenLightbox={setLightboxTarget}
@@ -401,7 +441,7 @@ export function SellingViews({
         header: 'Listing',
         accessor: (lst) => {
           const inv = workspace.inventoryItems.find((i) => i.id === lst.inventory_item_id);
-          return lst.rendered_title || inv?.title || 'Listing';
+          return formatListingTitle(lst, inv);
         },
         sortable: true,
         hideable: false,
@@ -415,24 +455,20 @@ export function SellingViews({
           );
           const market = inv ? getDisplayMarketPrice(inv, currencyCtx, listingCurrency) : null;
           const guard = inv
-            ? evaluatePriceGuard(
-                {
-                  id: inv.id,
-                  category: inv.category,
-                  title: inv.title,
-                  set_name: inv.set_name,
-                  card_number: inv.card_number,
-                  price: lst.listed_price,
-                  market_price: inv.market_price,
-                },
-                workspace.inventoryItems,
-                0.4,
-              )
+            ? evaluateCurrencyMatchedPriceGuard(inv, lst.listed_price, listingCurrency)
             : null;
+          const displayTitle = formatListingTitle(lst, inv);
+          const sign = guard?.direction === 'above' ? '+' : '−';
+          const refTarget = guard && guard.siblingCount > 0 ? 'Copies' : 'Market';
+          const guardTooltip = guard
+            ? guard.siblingCount > 0
+              ? `Priced ${guard.variancePct}% ${guard.direction} ${guard.siblingCount} matching ${guard.siblingCount === 1 ? 'copy' : 'copies'} (median ${formatMoneyOrDash(guard.siblingMedian, listingCurrency)}).`
+              : `Priced ${guard.variancePct}% ${guard.direction} market value (${formatMoneyOrDash(guard.siblingMedian, listingCurrency)}).`
+            : undefined;
           return (
             <div className="min-w-[220px]">
               <div className="font-semibold text-slate-900">
-                {lst.rendered_title || inv?.title || 'Listing'}
+                {displayTitle}
               </div>
               <div className="text-xs text-slate-500 mt-0.5 tabular-nums flex flex-wrap items-center gap-x-2 gap-y-0.5">
                 <span>{lst.external_listing_id ?? 'Draft'}</span>
@@ -445,15 +481,18 @@ export function SellingViews({
                       : ''}
                   </span>
                 )}
-                {(lst.manual_price_override || inv?.manual_price_override) && (
-                  <span className="font-semibold text-emerald-700">· Price Locked</span>
-                )}
               </div>
               {guard && (
-                <div className="mt-1 inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
-                  <AlertTriangle className="h-3 w-3 shrink-0" />
-                  <span>
-                    {guard.variancePct}% {guard.direction} your other copies ({formatMoneyOrDash(guard.siblingMedian, listingCurrency)})
+                <div className="mt-1">
+                  <span
+                    title={guardTooltip}
+                    className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800 whitespace-nowrap cursor-help"
+                  >
+                    <AlertTriangle className="h-2.5 w-2.5 shrink-0" />
+                    <span>
+                      {sign}
+                      {guard.variancePct}% vs. {refTarget}
+                    </span>
                   </span>
                 </div>
               )}
@@ -541,6 +580,8 @@ export function SellingViews({
       {
         id: 'price',
         header: 'Listed Price',
+        headerTooltip:
+          'Editing a price here sets Price Locked so automated rules never overwrite your hand-picked price.',
         accessor: (lst) => lst.listed_price,
         sortable: true,
         align: 'right',
@@ -551,6 +592,7 @@ export function SellingViews({
             lst.currency ?? feeCfg?.currency,
             currencyCtx.baseCurrency,
           );
+          const isPriceLocked = Boolean(lst.manual_price_override || inv?.manual_price_override);
           let ruleHint: React.ReactNode = null;
           if (inv && !inv.manual_price_override && workspace.repricingRules.length > 0) {
             const usdMarket = resolveItemMarketPriceUsd(inv, currencyCtx.fxRates);
@@ -573,33 +615,46 @@ export function SellingViews({
                 ruleHint = (
                   <span
                     title={`${rule.name} (${PLATFORM_NAMES[lst.platform]})`}
-                    className={`inline-flex items-center rounded-md px-1.5 py-0.5 text-[10px] font-semibold tabular-nums whitespace-nowrap ${
-                      hasDiff
-                        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                        : 'bg-slate-100 text-slate-600 border border-slate-200'
-                    }`}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-400 tabular-nums whitespace-nowrap"
                   >
-                    {hasDiff
-                      ? `Rule: ${formatMoneyOrDash(evaluated.proposedPrice, listingCurrency)}`
-                      : `Rule: ${rule.name}`}
+                    {isPriceLocked && (
+                      <Lock className="h-2.5 w-2.5 text-slate-400" aria-label="Price Locked" />
+                    )}
+                    <span>
+                      {hasDiff
+                        ? `Rule: ${formatMoneyOrDash(evaluated.proposedPrice, listingCurrency)}`
+                        : `Rule: ${rule.name}`}
+                    </span>
                   </span>
                 );
               }
             }
           }
 
+          if (!ruleHint && isPriceLocked) {
+            ruleHint = (
+              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-400 whitespace-nowrap">
+                <Lock className="h-2.5 w-2.5 text-slate-400" aria-label="Price Locked" />
+                <span>Price Locked</span>
+              </span>
+            );
+          }
+
           return (
-            <div className="inline-flex flex-col items-end gap-1">
-              <div className="inline-flex items-center justify-end gap-1.5">
+            <div className="inline-flex flex-col items-end gap-0.5">
+              <div className="inline-flex items-center justify-end gap-1">
+                <span className="text-xs font-medium text-slate-400 tabular-nums select-none">
+                  {getListingCurrencyPrefix(listingCurrency)}
+                </span>
                 <CommitNumberInput
                   step="0.01"
                   min={0}
                   value={lst.listed_price}
-                  aria-label={`Listed price for ${lst.rendered_title ?? 'listing'}`}
+                  aria-label={`Listed price for ${formatListingTitle(lst, inv)}`}
                   onCommit={(val) => {
                     void handleInlinePriceChange(lst, val);
                   }}
-                  className="w-24 rounded-xl border border-slate-200 px-2.5 py-1.5 text-right tabular-nums text-sm font-semibold text-slate-900 focus:border-emerald-600 focus:outline-none"
+                  className="w-20 rounded-lg border border-transparent bg-transparent px-1.5 py-1 text-right tabular-nums text-sm font-semibold text-slate-900 hover:border-slate-200 hover:bg-white focus:border-emerald-600 focus:bg-white focus:outline-none motion-safe:transition-colors"
                 />
                 <InlineSavedCheck visible={savedListingId === lst.id} />
               </div>
@@ -666,6 +721,7 @@ export function SellingViews({
       {
         id: 'platform',
         label: 'Channel',
+        allLabel: 'Channels',
         options: [
           {value: 'ebay', label: 'eBay'},
           {value: 'shopify', label: 'Shopify'},
@@ -677,6 +733,7 @@ export function SellingViews({
       {
         id: 'status',
         label: 'Status',
+        allLabel: 'Statuses',
         options: [
           {value: 'active', label: 'Active'},
           {value: 'draft', label: 'Draft'},
@@ -689,6 +746,7 @@ export function SellingViews({
       {
         id: 'language',
         label: 'Languages',
+        allLabel: 'Languages',
         options: CARD_LANGUAGE_OPTIONS,
         predicate: (row, val) => {
           const inv = workspace.inventoryItems.find((i) => i.id === row.inventory_item_id);
@@ -738,9 +796,6 @@ export function SellingViews({
                 Templates ({workspace.listingTemplates.length})
               </button>
             </div>
-            <p className="text-xs text-slate-500 hidden md:block">
-              Editing a price here sets Price Locked so automated rules never overwrite your hand-picked price.
-            </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -760,6 +815,11 @@ export function SellingViews({
                   type="button"
                   onClick={() => setCreateListingOpen(true)}
                   disabled={workspace.inventoryItems.every((i) => i.quantity <= 0)}
+                  title={
+                    workspace.inventoryItems.every((i) => i.quantity <= 0)
+                      ? 'Add in-stock inventory cards first to create a listing'
+                      : undefined
+                  }
                   className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 whitespace-nowrap motion-safe:transition-colors"
                 >
                   <Plus className="h-3.5 w-3.5" />
@@ -788,6 +848,9 @@ export function SellingViews({
             storageKey="deckledger_listings_table_v1"
             onDensityChange={setListingDensity}
             filters={listingFilters}
+            filterLayout="sidebar"
+            defaultSideFiltersCollapsed={true}
+            itemLabel="listings"
             searchPlaceholder="Search listings by card name, listing ID, or channel..."
             searchAccessor={(lst) => {
               const inv = workspace.inventoryItems.find((i) => i.id === lst.inventory_item_id);
@@ -795,7 +858,11 @@ export function SellingViews({
             }}
             defaultSort={{columnId: 'price', direction: 'desc'}}
             emptyTitle="No live listings yet"
-            emptyDescription="Click Create Listing to publish in-stock singles to eBay, Shopify, Wix, or Square."
+            emptyDescription={
+              workspace.inventoryItems.every((i) => i.quantity <= 0)
+                ? 'Add in-stock cards to your inventory first, then click Create Listing to publish singles to eBay, Shopify, Wix, or Square.'
+                : 'Click Create Listing to publish in-stock singles to eBay, Shopify, Wix, or Square.'
+            }
           />
         )}
 
@@ -1094,13 +1161,16 @@ export function SellingViews({
             workspace.marketplaceConnections.find((c) => c.platform === platform) ?? null;
           const isActive = conn?.status === 'connected';
           const health = healthByPlatform[platform];
-          const needsReconnect = Boolean(
-            conn &&
-              (conn.status === 'error' ||
-                health?.badge === 'Missing Key' ||
-                String(health?.badge) === 'Auth Error' ||
-                /HTTP \d+|expired|invalid/i.test(health?.message ?? '')),
+          const healthIndicatesError = Boolean(
+            health &&
+              (health.badge === 'Missing Key' ||
+                String(health.badge) === 'Auth Error' ||
+                /HTTP \d+|expired|invalid/i.test(health.message ?? '')),
           );
+          const needsReconnect = Boolean(
+            conn && (conn.status === 'error' || healthIndicatesError),
+          );
+          const isHealthyActive = Boolean(conn && isActive && !needsReconnect);
           const isCsvChannel =
             (platform === 'tcgplayer' || platform === 'cardmarket') &&
             conn?.mode === 'live' &&
@@ -1124,12 +1194,20 @@ export function SellingViews({
             }
           }
 
-          const rightStatusLabel = !conn ? 'Available' : isActive ? 'Active' : 'Paused';
+          const rightStatusLabel = !conn
+            ? 'Available'
+            : needsReconnect
+              ? 'Action Needed'
+              : isHealthyActive
+                ? 'Active'
+                : 'Paused';
           const rightStatusClass = !conn
             ? 'text-slate-400'
-            : isActive
-              ? 'text-emerald-700'
-              : 'text-slate-500';
+            : needsReconnect
+              ? 'text-amber-700'
+              : isHealthyActive
+                ? 'text-emerald-700'
+                : 'text-slate-500';
 
           const platformDescriptions: Record<MarketplacePlatform, string> = {
             ebay: 'Sync trading card listings, quantities, and orders with eBay.',
@@ -1175,7 +1253,9 @@ export function SellingViews({
                       </div>
                       <p className="text-xs text-slate-500 mt-0.5">
                         {conn
-                          ? `${conn.account_label} · ${conn.mode === 'live' ? 'Live Sync' : 'Practice Mode'}`
+                          ? needsReconnect
+                            ? `${conn.account_label} · Reconnect Required`
+                            : `${conn.account_label} · ${conn.mode === 'live' ? 'Live Sync' : 'Practice Mode'}`
                           : 'Ready to connect'}
                       </p>
                     </div>
@@ -1183,7 +1263,7 @@ export function SellingViews({
                   <span
                     className={`inline-flex items-center gap-1 text-xs font-semibold ${rightStatusClass}`}
                   >
-                    {conn && isActive && !needsReconnect && (
+                    {isHealthyActive && (
                       <CheckCircle2 className="h-3.5 w-3.5" />
                     )}
                     {rightStatusLabel}

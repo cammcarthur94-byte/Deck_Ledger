@@ -133,7 +133,7 @@ describe('Supabase Storage Path Isolation & JWKS JWT Verification', () => {
         );
       });
 
-      const googleBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      const googleBtn = Array.from(document.body.querySelectorAll('button')).find((b) =>
         b.textContent?.includes('Continue with Google'),
       );
       expect(googleBtn).toBeDefined();

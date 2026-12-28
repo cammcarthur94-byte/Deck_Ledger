@@ -8,6 +8,7 @@ import {
   computeMonthlyScanAllowance,
   computeTodayActionQueue,
   computeTrendSeries,
+  groupGameSnapshotWithOther,
 } from '@/src/lib/dashboard/metrics';
 import type {TenantWorkspace} from '@/src/types/domain';
 
@@ -139,14 +140,48 @@ describe('Dashboard Command Center Metrics', () => {
 
     const allowance = computeMonthlyScanAllowance(demo);
     expect(allowance.planTier).toBe('pro');
-    expect(allowance.limit).toBe(10000);
+    expect(allowance.limit).toBe(6000);
     expect(allowance.remaining).toBe(allowance.limit - allowance.used);
 
     const empty = createEmptyWorkspace();
     const starterAllowance = computeMonthlyScanAllowance(empty);
     expect(starterAllowance.planTier).toBe('starter');
-    expect(starterAllowance.limit).toBe(1000);
+    expect(starterAllowance.limit).toBe(1500);
     expect(starterAllowance.used).toBe(0);
     expect(starterAllowance.status).toBe('healthy');
+  });
+
+  it('groups game snapshot slices beyond 5 into Other so percentages total 100%', () => {
+    const slices = [
+      {category: 'Pokémon TCG', shortName: 'Pokémon', value: 450, units: 45, valuePct: 45, unitsPct: 45, color: '#059669'},
+      {category: 'Magic: The Gathering', shortName: 'MTG', value: 250, units: 25, valuePct: 25, unitsPct: 25, color: '#2563EB'},
+      {category: 'Yu-Gi-Oh!', shortName: 'Yu-Gi-Oh!', value: 100, units: 10, valuePct: 10, unitsPct: 10, color: '#4F46E5'},
+      {category: 'One Piece', shortName: 'One Piece', value: 60, units: 6, valuePct: 6, unitsPct: 6, color: '#D97706'},
+      {category: 'Disney Lorcana', shortName: 'Lorcana', value: 50, units: 5, valuePct: 5, unitsPct: 5, color: '#0D9488'},
+      {category: 'Digimon', shortName: 'Digimon', value: 50, units: 5, valuePct: 5, unitsPct: 5, color: '#64748B'},
+      {category: 'Flesh and Blood', shortName: 'Flesh & Blood', value: 40, units: 4, valuePct: 4, unitsPct: 4, color: '#059669'},
+    ];
+
+    const grouped = groupGameSnapshotWithOther(slices, 5);
+    expect(grouped).toHaveLength(6);
+    expect(grouped[5].category).toBe('Other');
+    expect(grouped[5].value).toBe(90);
+    expect(grouped[5].units).toBe(9);
+    expect(grouped.reduce((sum, s) => sum + s.valuePct, 0)).toBe(100);
+    expect(grouped.reduce((sum, s) => sum + s.unitsPct, 0)).toBe(100);
+  });
+
+  it('exposes retailAdded30dValue, listedCopiesCount, and otherAlertsCount for KPI reconciliation', () => {
+    const demo = createDemoWorkspace();
+    const kpis = computeDashboardKpis(demo);
+
+    expect(kpis.retailAdded30dValue).toBeGreaterThanOrEqual(0);
+    expect(kpis.listedCopiesCount).toBeGreaterThanOrEqual(0);
+    expect(
+      kpis.needsReviewCount +
+        kpis.missingPriceCount +
+        kpis.aging90dCount +
+        kpis.otherAlertsCount,
+    ).toBe(kpis.alertsTotal);
   });
 });

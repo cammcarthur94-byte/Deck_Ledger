@@ -4,6 +4,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Columns3,
+  HelpCircle,
   LayoutGrid,
   PanelLeftClose,
   Search,
@@ -32,6 +33,7 @@ export type MobileTableMode = 'cards' | 'table';
 export interface DataTableColumn<T> {
   id: string;
   header: string;
+  headerTooltip?: string;
   accessor?: (row: T) => string | number | boolean | null | undefined;
   sortValue?: (row: T) => string | number | null | undefined;
   sortType?: 'text' | 'number' | 'date' | 'slot';
@@ -52,6 +54,7 @@ export interface DataTableFilterOption {
 export interface DataTableFilterDef<T> {
   id: string;
   label: string;
+  allLabel?: string;
   options: DataTableFilterOption[];
   predicate: (row: T, value: string) => boolean;
   defaultValue?: string;
@@ -111,6 +114,8 @@ export interface DataTableProps<T> {
   filterLayout?: 'top' | 'sidebar';
   /** Default the left filter sidebar to collapsed when no saved preference exists. */
   defaultSideFiltersCollapsed?: boolean;
+  /** Merge title, Filters button, count, density, Customize, and toolbarRight into one compact row. */
+  compactSidebarHeader?: boolean;
   /** Optional quick-status pills rendered inside the left filter sidebar. */
   sidebarQuickFilters?: ReactNode;
   /** Count of active external filters (e.g. quickFilter) for sidebar/button badges. */
@@ -126,6 +131,8 @@ export interface DataTableProps<T> {
   onDensityChange?: (density: TableDensity) => void;
   /** Optional callback when "Reset to Default" is clicked in the Customize menu. */
   onResetColumns?: () => void;
+  /** Noun used in the toolbar count ("Showing X of Y <itemLabel>", default "cards"). */
+  itemLabel?: string;
 }
 
 /**
@@ -228,12 +235,14 @@ export function DataTable<T>({
   quickFilterBar,
   filterLayout = 'top',
   defaultSideFiltersCollapsed = false,
+  compactSidebarHeader = false,
   sidebarQuickFilters,
   externalActiveFilterCount = 0,
   renderBulkBar,
   selection,
   onDensityChange,
   onResetColumns,
+  itemLabel = 'cards',
 }: DataTableProps<T>) {
   const rows = rowsProp ?? dataProp ?? [];
   const resolveRowId = getRowId ?? rowKey ?? ((_row: T, idx: number) => String(idx));
@@ -593,9 +602,9 @@ export function DataTable<T>({
     return (
       <div className="space-y-3">
         <div className="flex items-start justify-between gap-3">
-          <div className="flex items-start gap-2.5 min-w-0 flex-1">
+          <div className="flex items-start gap-2.5 min-w-0 flex-1 overflow-hidden">
             {selectCol && <div className="pt-0.5 shrink-0">{selectCol.render(row)}</div>}
-            <div className="min-w-0 flex-1">{primaryCol?.render(row)}</div>
+            <div className="min-w-0 flex-1 overflow-hidden">{primaryCol?.render(row)}</div>
           </div>
           {actionsCol && <div className="shrink-0">{actionsCol.render(row)}</div>}
         </div>
@@ -603,9 +612,9 @@ export function DataTable<T>({
         {detailCols.length > 0 && (
           <div className="grid grid-cols-2 gap-x-3 gap-y-2.5 border-t border-slate-100 pt-2.5">
             {detailCols.map((col) => (
-              <div key={col.id} className="min-w-0">
+              <div key={col.id} className="min-w-0 overflow-hidden">
                 <div className="text-[11px] font-medium text-slate-400">{col.header}</div>
-                <div className="mt-0.5 text-sm text-slate-800">{col.render(row)}</div>
+                <div className="mt-0.5 text-sm text-slate-800 [&_*]:!text-left">{col.render(row)}</div>
               </div>
             ))}
           </div>
@@ -730,7 +739,7 @@ export function DataTable<T>({
                   }}
                   className="w-full min-h-[38px] rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-emerald-600 focus:outline-none"
                 >
-                  <option value="all">All {filter.label}</option>
+                  <option value="all">All {filter.allLabel ?? filter.label}</option>
                   {filter.options.map((opt) => (
                     <option key={opt.value} value={opt.value}>
                       {opt.label}
@@ -751,7 +760,7 @@ export function DataTable<T>({
 
   const tableCardContent = (
     <div className="rounded-2xl border border-slate-200/80 bg-white shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] overflow-hidden">
-      {(title || subtitle || toolbarLeft || toolbarRight) && (
+      {!compactSidebarHeader && (title || subtitle || toolbarLeft || toolbarRight) && (
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 sm:px-5 py-4">
           <div className="min-w-0">
             {title && <h2 className="text-base font-semibold text-slate-900">{title}</h2>}
@@ -769,6 +778,9 @@ export function DataTable<T>({
       {showControlsBar && isSidebarLayout && (
         <div className="border-b border-slate-200 bg-slate-50/50 px-4 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex flex-wrap items-center gap-2.5">
+            {compactSidebarHeader && title && (
+              <h2 className="text-sm font-bold text-slate-900 mr-1">{title}</h2>
+            )}
             <button
               type="button"
               onClick={() => toggleSidebar()}
@@ -796,7 +808,7 @@ export function DataTable<T>({
               </span>
             </button>
             <span className="text-xs font-medium text-slate-600 tabular-nums">
-              Showing {totalCount} of {rows.length} cards
+              Showing {totalCount} of {rows.length} {itemLabel}
               {activeSortColumn && (
                 <span className="text-slate-400">
                   {' '}
@@ -897,6 +909,7 @@ export function DataTable<T>({
                 )}
               </div>
             )}
+            {compactSidebarHeader && toolbarRight}
           </div>
         </div>
       )}
@@ -961,9 +974,9 @@ export function DataTable<T>({
                     setFilterValues((prev) => ({...prev, [filter.id]: e.target.value}));
                     setPage(1);
                   }}
-                  className="min-h-[44px] md:min-h-[38px] rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800 focus:border-emerald-600 focus:outline-none whitespace-nowrap"
+                  className="min-h-[44px] md:min-h-[38px] max-w-[148px] truncate rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-sm text-slate-800 focus:border-emerald-600 focus:outline-none whitespace-nowrap"
                 >
-                  <option value="all">All {filter.label}</option>
+                  <option value="all">All {filter.allLabel ?? filter.label}</option>
                   {filter.options.map((opt) => (
                     <option key={opt.value} value={opt.value}>
                       {opt.label}
@@ -1325,28 +1338,43 @@ export function DataTable<T>({
                             : ''
                         } ${col.headerClassName ?? ''}`}
                       >
-                        {isSortable ? (
-                          <button
-                            type="button"
-                            onClick={() => toggleSort(col.id)}
-                            className={`inline-flex min-h-[36px] items-center gap-1.5 font-semibold motion-safe:transition-colors whitespace-nowrap ${
-                              isSorted ? 'text-emerald-700' : 'text-slate-600 hover:text-slate-900'
-                            } ${col.align === 'right' ? 'flex-row-reverse' : ''}`}
-                          >
+                        <div
+                          className={`inline-flex items-center gap-1 ${
+                            col.align === 'right' ? 'justify-end w-full' : ''
+                          }`}
+                        >
+                          {isSortable ? (
+                            <button
+                              type="button"
+                              onClick={() => toggleSort(col.id)}
+                              className={`inline-flex min-h-[36px] items-center gap-1.5 font-semibold motion-safe:transition-colors whitespace-nowrap ${
+                                isSorted ? 'text-emerald-700' : 'text-slate-600 hover:text-slate-900'
+                              } ${col.align === 'right' ? 'flex-row-reverse' : ''}`}
+                            >
+                              <span>{col.header}</span>
+                              {isSorted ? (
+                                <ArrowUp
+                                  className={`h-3.5 w-3.5 text-emerald-600 shrink-0 motion-safe:transition-transform motion-safe:duration-200 ${
+                                    sortState.direction === 'desc' ? 'rotate-180' : 'rotate-0'
+                                  }`}
+                                />
+                              ) : (
+                                <ArrowUpDown className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                              )}
+                            </button>
+                          ) : (
                             <span>{col.header}</span>
-                            {isSorted ? (
-                              <ArrowUp
-                                className={`h-3.5 w-3.5 text-emerald-600 shrink-0 motion-safe:transition-transform motion-safe:duration-200 ${
-                                  sortState.direction === 'desc' ? 'rotate-180' : 'rotate-0'
-                                }`}
-                              />
-                            ) : (
-                              <ArrowUpDown className="h-3.5 w-3.5 text-slate-400 shrink-0" />
-                            )}
-                          </button>
-                        ) : (
-                          <span>{col.header}</span>
-                        )}
+                          )}
+                          {col.headerTooltip && (
+                            <span
+                              title={col.headerTooltip}
+                              aria-label={col.headerTooltip}
+                              className="inline-flex items-center text-slate-400 hover:text-slate-600 cursor-help"
+                            >
+                              <HelpCircle className="h-3.5 w-3.5" />
+                            </span>
+                          )}
+                        </div>
                       </th>
                     );
                   })}

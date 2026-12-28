@@ -6,6 +6,7 @@ import {
 import {
   buildCardKey,
   normalizeFinishSlug,
+  normalizeGameSlug,
   normalizeLangSlug,
   PRICING_TTL_MS,
   type MarketPriceQuote,
@@ -462,4 +463,61 @@ export async function lookupTcgcsvCacheQuote(
     expires_at: expiresAt,
     is_stale: Date.parse(expiresAt) <= ts,
   };
+}
+
+/**
+ * 7. JustTCG (Optional commercial condition-specific provider, e.g. Union Arena 8k+ cards)
+ * Gated by JUSTTCG_API_KEY; returns null when unconfigured so TCGCSV/catalog cache stays primary.
+ */
+export async function fetchJustTcgQuote(
+  input: PriceLookupInput,
+  fetchImpl: PricingFetchFn = fetch,
+  nowMs?: number,
+  apiKeyOverride?: string | null,
+): Promise<MarketPriceQuote | null> {
+  const apiKey =
+    apiKeyOverride ??
+    (typeof process !== 'undefined' ? process.env?.JUSTTCG_API_KEY : undefined);
+  if (!apiKey?.trim()) {
+    return null;
+  }
+
+  const queryTerm = (input.cardNumber || input.cardName || '').trim();
+  if (!queryTerm) return null;
+
+  try {
+    const gameSlug = normalizeGameSlug(input.game);
+    const url = new URL('https://api.justtcg.com/v1/cards');
+    url.searchParams.set('game', gameSlug === 'union_arena' ? 'union-arena' : gameSlug);
+    url.searchParams.set('q', queryTerm);
+    const res = await fetchImpl(url.toString(), {
+      headers: {'x-api-key': apiKey.trim()},
+    });
+    if (!res.ok) return null;
+
+    const json = (await res.json()) as {
+      data?: Array<{
+        variants?: Array<{condition?: string; printing?: string; price?: number}>;
+      }>;
+    };
+    const variants = json.data?.[0]?.variants ?? [];
+    const nmVariant =
+      variants.find((v) => (v.condition ?? '').toUpperCase() === 'NM') ?? variants[0];
+    const amount = parsePositiveAmount(nmVariant?.price);
+    if (!amount) return null;
+
+    return buildQuote({
+      input,
+      source: 'justtcg',
+      price_type: 'market',
+      amount_raw: amount,
+      currency_raw: 'USD',
+      condition_basis:
+        (nmVariant?.condition ?? '').toUpperCase() === 'NM' ? 'NM' : 'UNSPECIFIED',
+      confidence: 'high',
+      nowMs,
+    });
+  } catch {
+    return null;
+  }
 }

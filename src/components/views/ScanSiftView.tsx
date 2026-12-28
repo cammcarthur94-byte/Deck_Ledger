@@ -68,6 +68,24 @@ interface ScanSiftViewProps {
   ) => Promise<void>;
 }
 
+const KNOWN_SET_CODE_NAMES: Record<string, string> = {
+  RAD: 'Riftbound: Origins (RAD)',
+  BASE5: 'Team Rocket (BASE5)',
+  GYM2: 'Gym Challenge (GYM2)',
+};
+
+function resolveScanSiftSetName(item: {set_name?: string | null; set_code?: string | null}): string {
+  const name = (item.set_name ?? '').trim();
+  if (name && !/^unknown set$/i.test(name)) {
+    return name;
+  }
+  const code = (item.set_code ?? '').trim().toUpperCase();
+  if (code && KNOWN_SET_CODE_NAMES[code]) {
+    return KNOWN_SET_CODE_NAMES[code];
+  }
+  return code || 'Unknown Set';
+}
+
 const CONDITION_FIELD_LABELS: Record<SiftConditionField, string> = {
   market_price: 'Market Price ($)',
   category: 'Category / Game',
@@ -162,8 +180,9 @@ export function ScanSiftView({
   const [navigatorIndex, setNavigatorIndex] = useState(0);
   const [actionBusyId, setActionBusyId] = useState<string | null>(null);
   const [listChannels, setListChannels] = useState<MarketplacePlatform[]>(() => {
+    const supportedListChannels = new Set<MarketplacePlatform>(['ebay', 'shopify', 'wix', 'square']);
     const connected = workspace.marketplaceConnections
-      .filter((c) => c.status === 'connected')
+      .filter((c) => c.status === 'connected' && supportedListChannels.has(c.platform))
       .map((c) => c.platform);
     return connected.length > 0 ? connected : ['ebay'];
   });
@@ -625,6 +644,9 @@ export function ScanSiftView({
           <div className="mt-1.5 text-2xl font-bold tabular-nums text-amber-700">
             {workspace.scanItems.filter((i) => i.status === 'manual_review').length}
           </div>
+          <div className="mt-0.5 text-[11px] text-slate-500">
+            {pendingScanItems.length} pending in bin navigator
+          </div>
         </div>
       </div>
 
@@ -931,7 +953,7 @@ export function ScanSiftView({
                         <span className="text-xs font-medium text-emerald-700">{binName}</span>
                       </div>
                       <div className="text-xs text-slate-500 mt-0.5">
-                        {item.category} · {item.set_name || 'Unknown Set'} · {item.condition} ·{' '}
+                        {item.category} · {resolveScanSiftSetName(item)} · {item.condition} ·{' '}
                         <span className="tabular-nums">
                           {Math.round(item.confidence * 100)}%
                         </span>
@@ -989,7 +1011,7 @@ export function ScanSiftView({
                       <div className="text-xs text-slate-500 mt-1">
                         <span>{activeNavigatorItem.category}</span>
                         <span className="mx-1.5" aria-hidden="true">·</span>
-                        <span>{activeNavigatorItem.set_name || 'Unknown Set'}</span>
+                        <span>{resolveScanSiftSetName(activeNavigatorItem)}</span>
                         <span className="mx-1.5" aria-hidden="true">·</span>
                         <span className="tabular-nums">#{activeNavigatorItem.card_number || 'N/A'}</span>
                         <span className="mx-1.5" aria-hidden="true">·</span>

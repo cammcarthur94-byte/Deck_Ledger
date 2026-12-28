@@ -217,7 +217,6 @@ export function LocationsView({
       },
       sortValue: (loc) => loc.last_sequence_num / Math.max(1, loc.max_capacity),
       sortType: 'number',
-      align: 'right',
       render: (loc) => {
         const st = getLocationStatus(loc);
         return (
@@ -235,7 +234,7 @@ export function LocationsView({
               >
                 {st.label}
               </span>
-              <span className="font-mono-tabular text-xs font-semibold text-slate-900 group-hover:text-blue-700 transition-colors">
+              <span className="tabular-nums text-xs font-semibold text-slate-900 group-hover:text-emerald-700 transition-colors">
                 {st.used.toLocaleString('en-US')} / {st.capacity.toLocaleString('en-US')} ({st.percent}%)
               </span>
             </div>
@@ -418,7 +417,7 @@ export function LocationsView({
           onClick={() => setSummaryFilter('all')}
           className={`text-left rounded-2xl border bg-white px-5 py-4 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] hover:shadow-md motion-safe:transition-all min-h-[84px] ${
             summaryFilter === 'all'
-              ? 'border-emerald-300 ring-2 ring-emerald-500/15'
+              ? 'border-slate-200 bg-emerald-50/25 ring-1 ring-emerald-500/20'
               : 'border-slate-200/80 hover:border-slate-300'
           }`}
         >
@@ -468,7 +467,13 @@ export function LocationsView({
             >
               {summary.fullCount.toLocaleString('en-US')}
             </span>
-            <span className="text-xs font-medium text-amber-800">
+            <span
+              className={`text-xs font-medium ${
+                summary.fullCount > 0 || summaryFilter === 'full'
+                  ? 'text-amber-800'
+                  : 'text-emerald-700'
+              }`}
+            >
               {summaryFilter === 'full'
                 ? 'Filtered · Click to show all'
                 : summary.fullCount > 0

@@ -18,7 +18,13 @@ import type {LightboxImageTarget} from '@/src/components/ui/CardTableCells';
 import {CommitNumberInput} from '@/src/components/ui/CommitNumberInput';
 import {PortalSelect, type PortalSelectOption} from '@/src/components/ui/PortalSelect';
 import type {ScanQueueItem} from '@/src/components/views/ScanningView';
-import {formatMoney, type SupportedCurrency} from '@/src/lib/currency';
+import {
+  convertAmount,
+  formatMoney,
+  getOrgCurrencyContext,
+  type OrgCurrencyContext,
+  type SupportedCurrency,
+} from '@/src/lib/currency';
 import {
   FINISH_LABELS,
   NORMALIZED_FINISH_OPTIONS,
@@ -46,6 +52,7 @@ interface SingleCardReviewViewProps {
   storageLocations: StorageLocation[];
   defaultLocationId: string;
   currency: SupportedCurrency;
+  currencyCtx?: OrgCurrencyContext;
   referenceImageUrl?: string | null;
   onSelectIndex: (index: number) => void;
   onUpdateRow: (id: string, updater: (row: ScanQueueItem) => ScanQueueItem) => void;
@@ -67,6 +74,7 @@ export function SingleCardReviewView({
   storageLocations,
   defaultLocationId,
   currency,
+  currencyCtx,
   referenceImageUrl,
   onSelectIndex,
   onUpdateRow,
@@ -94,11 +102,20 @@ export function SingleCardReviewView({
     row.cropPreviews[0]?.dataUrl ??
     null;
   const confPct = Math.round(row.result.confidence * 100);
+  const effectiveCtx = currencyCtx ?? getOrgCurrencyContext({currency});
   const hasMarketPrice =
     typeof row.result.marketPrice === 'number' && row.result.marketPrice > 0;
-  const marketText = hasMarketPrice
-    ? formatMoney(row.result.marketPrice, currency)
+  const convertedMarketPrice = hasMarketPrice
+    ? (convertAmount(
+        row.result.marketPrice,
+        'USD',
+        currency,
+        effectiveCtx.fxRates,
+        effectiveCtx.fxBufferPct,
+      ) ?? row.result.marketPrice)
     : null;
+  const marketText =
+    convertedMarketPrice !== null ? formatMoney(convertedMarketPrice, currency) : null;
 
   const warningReasons: string[] = [];
   if (row.result.imageQuality && row.result.imageQuality !== 'good') {

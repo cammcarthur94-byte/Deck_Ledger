@@ -446,6 +446,41 @@ async function handler2(req, res) {
 // src/lib/billing/serverQuota.ts
 var inMemoryBillingStore = /* @__PURE__ */ new Map();
 var inMemoryWebhookEventIds = /* @__PURE__ */ new Set();
+async function syncNonStripeTrialFromOrgPlan(supabase, orgId) {
+  try {
+    const [{ data: orgRow }, { data: billingRow }] = await Promise.all([
+      supabase.from("organizations").select("plan_tier, billing_status").eq("id", orgId).maybeSingle(),
+      supabase.from("org_billing").select("plan_id, status, stripe_subscription_id").eq("org_id", orgId).maybeSingle()
+    ]);
+    const orgPlanTier = orgRow?.plan_tier;
+    const orgBillingStatus = orgRow?.billing_status;
+    if (orgPlanTier !== "starter" && orgPlanTier !== "pro" && orgPlanTier !== "business") {
+      return false;
+    }
+    const expectedPlanId = toBillingPlanId(orgPlanTier);
+    const existing = billingRow;
+    if (existing?.stripe_subscription_id) {
+      return false;
+    }
+    if (existing && existing.plan_id !== "trial") {
+      return false;
+    }
+    const nextStatus = orgBillingStatus === "past_due" || orgBillingStatus === "canceled" || orgBillingStatus === "expired" ? orgBillingStatus : "active";
+    const { error } = await supabase.from("org_billing").upsert(
+      {
+        org_id: orgId,
+        plan_id: expectedPlanId,
+        status: nextStatus,
+        trial_ends_at: null,
+        updated_at: (/* @__PURE__ */ new Date()).toISOString()
+      },
+      { onConflict: "org_id" }
+    );
+    return !error;
+  } catch {
+    return false;
+  }
+}
 async function consumeOrgScanQuota(params) {
   const planId = toBillingPlanId(params.planTier);
   const defaultCap = getBillingPlanConfig(planId).monthlyScanCap;
@@ -455,7 +490,19 @@ async function consumeOrgScanQuota(params) {
       p_monthly_cap: null
     });
     if (!error && data && typeof data === "object") {
-      const row = data;
+      let row = data;
+      if (!row.allowed) {
+        const synced = await syncNonStripeTrialFromOrgPlan(params.supabase, params.orgId);
+        if (synced) {
+          const retry = await params.supabase.rpc("consume_scan_quota", {
+            p_org_id: params.orgId,
+            p_monthly_cap: null
+          });
+          if (!retry.error && retry.data && typeof retry.data === "object") {
+            row = retry.data;
+          }
+        }
+      }
       return {
         allowed: Boolean(row.allowed),
         source: row.source === "monthly" || row.source === "bonus" ? row.source : "none",
@@ -814,6 +861,104 @@ import { timingSafeEqual } from "crypto";
 // src/lib/catalog/tcgcsvSync.ts
 import { createClient as createClient2 } from "@supabase/supabase-js";
 
+// src/lib/scanning/unionarenaReferences.ts
+function detectUnionArenaLanguageFromPrefix(raw) {
+  const upper = (raw ?? "").trim().toUpperCase();
+  if (!upper) return null;
+  if (/^(UEX|UE|UP)\d*/.test(upper)) {
+    return "EN";
+  }
+  if (/^(UA|EX|PC)\d*/.test(upper)) {
+    return "JP";
+  }
+  return null;
+}
+function parseUnionArenaCardCode(raw) {
+  const cleaned = (raw ?? "").trim().toUpperCase().replace(/\s+/g, "");
+  if (!cleaned) return null;
+  const fullMatch = cleaned.match(
+    /^([A-Z]{2,3}\d{2}(?:BT|ST)?)\/([A-Z0-9]{2,6})-(\d+)-([A-Z0-9]+)$/
+  );
+  if (fullMatch) {
+    const [, setCode, seriesCode, volume, cardNumber] = fullMatch;
+    const baseSetCode = setCode.replace(/(BT|ST)$/, "");
+    return {
+      canonicalCode: `${setCode}/${seriesCode}-${volume}-${cardNumber}`,
+      setCode,
+      baseSetCode,
+      seriesCode,
+      volume,
+      cardNumber,
+      language: detectUnionArenaLanguageFromPrefix(setCode)
+    };
+  }
+  const partialMatch = cleaned.match(/^([A-Z0-9]{2,8})-(\d+)-([A-Z0-9]+)$/);
+  if (partialMatch) {
+    const [, head, volume, cardNumber] = partialMatch;
+    const lang = detectUnionArenaLanguageFromPrefix(head);
+    const isSetPrefix = lang !== null;
+    return {
+      canonicalCode: `${head}-${volume}-${cardNumber}`,
+      setCode: isSetPrefix ? head : "",
+      baseSetCode: isSetPrefix ? head.replace(/(BT|ST)$/, "") : "",
+      seriesCode: isSetPrefix ? null : head,
+      volume,
+      cardNumber,
+      language: lang
+    };
+  }
+  return null;
+}
+var RARITY_WORD_MAP = [
+  [/\bPCSR\b/i, "PcSR"],
+  [/\bPCR\b/i, "PcR"],
+  [/\bPCC\b/i, "PcC"],
+  [/\bACTION\s*POINT\b|\bAP\b/i, "AP"],
+  [/\bUNION\s*RARE\b|\bUR\b/i, "UR"],
+  [/\bSUPER\s*RARE\b|\bSR\b/i, "SR"],
+  [/\bSPECIAL\b|\bSP\b/i, "SP"],
+  [/\bUNCOMMON\b|\bU\b/i, "U"],
+  [/\bCOMMON\b|\bC\b/i, "C"],
+  [/\bRARE\b|\bR\b/i, "R"]
+];
+function normalizeUnionArenaRarity(rawRarity, productName) {
+  const combined = `${rawRarity ?? ""} ${productName ?? ""}`.trim();
+  if (!combined) {
+    return { baseRarity: null, parallelStars: 0, canonicalRarity: null };
+  }
+  let parallelStars = 0;
+  const starRun = combined.match(/([*★]{1,3})/);
+  if (starRun) {
+    const count = Math.min(3, starRun[1].length);
+    parallelStars = count;
+  } else if (/\bparallel\b|\balt(?:ernate)?\s*art\b/i.test(combined)) {
+    parallelStars = 1;
+  }
+  let baseRarity = null;
+  const raritySource = (rawRarity ?? "").trim();
+  for (const [pattern, canonical] of RARITY_WORD_MAP) {
+    if (raritySource && pattern.test(raritySource.replace(/[*★]+/g, " "))) {
+      baseRarity = canonical;
+      break;
+    }
+  }
+  if (!baseRarity) {
+    for (const [pattern, canonical] of RARITY_WORD_MAP) {
+      if (pattern.test(combined.replace(/[*★]+/g, " "))) {
+        baseRarity = canonical;
+        break;
+      }
+    }
+  }
+  const starsSuffix = parallelStars > 0 ? "*".repeat(parallelStars) : "";
+  const canonicalRarity = baseRarity ? `${baseRarity}${starsSuffix}` : null;
+  return {
+    baseRarity,
+    parallelStars,
+    canonicalRarity
+  };
+}
+
 // src/lib/catalog/tcgcsvMapper.ts
 var TCGCSV_CATEGORY_CONFIGS = [
   {
@@ -846,6 +991,12 @@ var TCGCSV_CATEGORY_CONFIGS = [
     matchNames: ["one piece", "one piece card game"],
     enabledByDefault: true
   },
+  {
+    categoryId: 81,
+    game: "Union Arena",
+    matchNames: ["union arena", "union arena tcg"],
+    enabledByDefault: true
+  },
   // Additional games ready to toggle on or sync via --categories=
   {
     categoryId: 79,
@@ -863,6 +1014,36 @@ var TCGCSV_CATEGORY_CONFIGS = [
     categoryId: 63,
     game: "Digimon Card Game",
     matchNames: ["digimon", "digimon card game"],
+    enabledByDefault: false
+  },
+  {
+    categoryId: 80,
+    game: "Dragon Ball Super",
+    matchNames: ["dragon ball super", "dragon ball super: fusion world", "fusion world"],
+    enabledByDefault: false
+  },
+  {
+    categoryId: 85,
+    game: "Pok\xE9mon Japan",
+    matchNames: ["pokemon japan", "pok\xE9mon japan"],
+    enabledByDefault: false
+  },
+  {
+    categoryId: 86,
+    game: "Gundam",
+    matchNames: ["gundam", "gundam card game"],
+    enabledByDefault: false
+  },
+  {
+    categoryId: 89,
+    game: "Riftbound",
+    matchNames: ["riftbound"],
+    enabledByDefault: false
+  },
+  {
+    categoryId: 93,
+    game: "Naruto",
+    matchNames: ["naruto"],
     enabledByDefault: false
   }
 ];
@@ -1066,6 +1247,8 @@ function buildCatalogRows(game, group, products, prices, options) {
       continue;
     }
     cardsProcessed += 1;
+    const isUnionArena = game.toLowerCase().includes("union arena") || categoryId === 81;
+    const normalizedRarity = isUnionArena ? normalizeUnionArenaRarity(ext.rarity, product.name).canonicalRarity ?? ext.rarity : ext.rarity;
     const productPrices = pricesByProductId.get(product.productId) ?? [];
     const finishPriceMap = /* @__PURE__ */ new Map();
     for (const p of productPrices) {
@@ -1088,7 +1271,7 @@ function buildCatalogRows(game, group, products, prices, options) {
         set_name: group.name.trim(),
         set_code: setCode,
         collector_number: ext.collectorNumber,
-        rarity: ext.rarity,
+        rarity: normalizedRarity,
         release_year: releaseYear,
         finish: "unknown",
         allowed_finishes: [],
@@ -1118,7 +1301,7 @@ function buildCatalogRows(game, group, products, prices, options) {
         set_name: group.name.trim(),
         set_code: setCode,
         collector_number: ext.collectorNumber,
-        rarity: ext.rarity,
+        rarity: normalizedRarity,
         release_year: releaseYear,
         finish,
         allowed_finishes: allowedFinishes,
@@ -1406,6 +1589,22 @@ async function runTcgcsvSync(options = {}) {
 }
 
 // server-api/cron/sync-tcgcsv.ts
+var ACTIVE_CRON_TCGCSV_CATEGORY_IDS = [
+  1,
+  2,
+  3,
+  62,
+  63,
+  68,
+  71,
+  79,
+  80,
+  81,
+  85,
+  86,
+  89,
+  93
+];
 function verifyCronAuthorization(authorizationHeader, cronSecret) {
   const expectedSecret = (cronSecret ?? "").trim();
   if (!expectedSecret) {
@@ -1457,7 +1656,7 @@ async function handler4(req, res) {
     res.status(400).json({ error: "categoryId must be a positive integer (e.g., ?categoryId=3)." });
     return;
   }
-  const categoryId = parsedCategoryId ?? 3;
+  const categoryIds = parsedCategoryId !== null ? [parsedCategoryId] : [...ACTIVE_CRON_TCGCSV_CATEGORY_IDS];
   const rawLimitGroups = query.limitGroups ?? body.limitGroups;
   const parsedLimitGroups = parseOptionalPositiveInt(rawLimitGroups);
   if (parsedLimitGroups === "invalid") {
@@ -1466,29 +1665,67 @@ async function handler4(req, res) {
   }
   const rawDryRun = query.dryRun ?? body.dryRun;
   const dryRun = rawDryRun === true || rawDryRun === "true" || rawDryRun === "1";
+  const startedAt = Date.now();
   try {
-    const summary = await runTcgcsvSync({
-      categoryIds: [categoryId],
-      limitGroups: parsedLimitGroups ?? void 0,
+    const batchSize = 3;
+    const summary = {
       dryRun,
-      concurrency: 3
-    });
+      categoriesSynced: 0,
+      groupsFetched: 0,
+      emptyGroupsSkipped: 0,
+      sealedProductsSkipped: 0,
+      productsProcessed: 0,
+      rowsPrepared: 0,
+      rowsUpserted: 0,
+      errors: [],
+      elapsedMs: 0,
+      categoryReports: []
+    };
+    for (let i = 0; i < categoryIds.length; i += batchSize) {
+      const batch = categoryIds.slice(i, i + batchSize);
+      const batchSummary = await runTcgcsvSync({
+        categoryIds: batch,
+        limitGroups: parsedLimitGroups ?? void 0,
+        dryRun,
+        concurrency: 3
+      });
+      summary.categoriesSynced += batchSummary.categoriesSynced;
+      summary.groupsFetched += batchSummary.groupsFetched;
+      summary.emptyGroupsSkipped += batchSummary.emptyGroupsSkipped;
+      summary.sealedProductsSkipped += batchSummary.sealedProductsSkipped;
+      summary.productsProcessed += batchSummary.productsProcessed;
+      summary.rowsPrepared += batchSummary.rowsPrepared;
+      summary.rowsUpserted += batchSummary.rowsUpserted;
+      summary.errors.push(...batchSummary.errors);
+      summary.categoryReports.push(...batchSummary.categoryReports);
+    }
+    const durationMs = Date.now() - startedAt;
+    summary.elapsedMs = durationMs;
+    const syncedAt = (/* @__PURE__ */ new Date()).toISOString();
     console.info("[DeckLedger:TcgcsvSync]", {
-      timestamp: (/* @__PURE__ */ new Date()).toISOString(),
-      categoryId,
+      timestamp: syncedAt,
+      categoryIds,
       groupsFetched: summary.groupsFetched,
+      cardsProcessed: summary.productsProcessed,
       rowsUpserted: summary.rowsUpserted,
+      durationMs,
       errorCount: summary.errors.length
     });
     res.status(200).json({
       ok: summary.errors.length === 0 || summary.groupsFetched > 0,
-      categoryId,
+      syncedAt,
+      categoriesUpdated: summary.categoriesSynced,
+      categoriesAttempted: categoryIds.length,
+      cardsProcessed: summary.productsProcessed,
+      rowsUpserted: summary.rowsUpserted,
+      durationMs,
       summary
     });
   } catch (err) {
-    reportError(err, "api/cron/sync-tcgcsv", { categoryId });
+    reportError(err, "api/cron/sync-tcgcsv", { categoryIds });
     res.status(500).json({
-      error: err instanceof Error ? err.message : "TCGCSV catalog sync failed."
+      error: err instanceof Error ? err.message : "TCGCSV catalog sync failed.",
+      durationMs: Date.now() - startedAt
     });
   }
 }
@@ -4826,6 +5063,327 @@ var CARD_LANGUAGE_OPTIONS = CANONICAL_CARD_LANGUAGES.map((code) => ({
   label: code === "UNKNOWN" ? "Unknown" : `${code} \xB7 ${CARD_LANGUAGE_LABELS[code]}`
 }));
 
+// src/lib/scanning/resolvePrintingCandidates.ts
+var DIGITAL_POKEMON_POCKET_CODES = /* @__PURE__ */ new Set([
+  "A1",
+  "A1A",
+  "A2",
+  "A2A",
+  "A2B",
+  "A3",
+  "A3A",
+  "A4",
+  "A4A",
+  "P-A",
+  "PA"
+]);
+var DIGITAL_MTG_ARENA_CODES = /* @__PURE__ */ new Set([
+  "ANB",
+  "ANA",
+  "OANA",
+  "Y22",
+  "Y23",
+  "Y24",
+  "Y25",
+  "YMID",
+  "YVOW",
+  "YNEO",
+  "YSNC",
+  "YDMU",
+  "YBRO",
+  "YONE",
+  "YMOM",
+  "YWOE",
+  "YLCI",
+  "YMKM",
+  "YOTJ",
+  "YBLB",
+  "YDSK",
+  "YDFT",
+  "YTDM",
+  "J21",
+  "HBG",
+  "SIR",
+  "PIO"
+]);
+function isDigitalSetForGame(game, setCode) {
+  const code = (setCode ?? "").trim().toUpperCase();
+  if (!code) return false;
+  const key = resolveCanonicalPrintingGameKey(game);
+  return GAME_PRINTING_CONFIGS[key].isDigitalSetCode(code);
+}
+var GAME_PRINTING_CONFIGS = {
+  pokemon: {
+    key: "pokemon",
+    usesFullPrefixedCode: false,
+    usesSetTotalDenominator: true,
+    stripTrailingEnOnSetCode: true,
+    isDigitalSetCode: (code) => DIGITAL_POKEMON_POCKET_CODES.has(code) || /^A\d+[A-Z]?$/.test(code)
+  },
+  mtg: {
+    key: "mtg",
+    usesFullPrefixedCode: false,
+    usesSetTotalDenominator: true,
+    stripTrailingEnOnSetCode: false,
+    isDigitalSetCode: (code) => DIGITAL_MTG_ARENA_CODES.has(code) || /^Y\d{2}$/.test(code) || /^Y[A-Z]{3}$/.test(code)
+  },
+  yugioh: {
+    key: "yugioh",
+    usesFullPrefixedCode: true,
+    usesSetTotalDenominator: false,
+    stripTrailingEnOnSetCode: false,
+    isDigitalSetCode: () => false
+  },
+  lorcana: {
+    key: "lorcana",
+    usesFullPrefixedCode: false,
+    usesSetTotalDenominator: true,
+    stripTrailingEnOnSetCode: false,
+    isDigitalSetCode: () => false
+  },
+  onepiece: {
+    key: "onepiece",
+    usesFullPrefixedCode: true,
+    usesSetTotalDenominator: false,
+    stripTrailingEnOnSetCode: false,
+    isDigitalSetCode: () => false
+  },
+  fab: {
+    key: "fab",
+    usesFullPrefixedCode: true,
+    usesSetTotalDenominator: false,
+    stripTrailingEnOnSetCode: false,
+    isDigitalSetCode: () => false
+  },
+  swu: {
+    key: "swu",
+    usesFullPrefixedCode: false,
+    usesSetTotalDenominator: true,
+    stripTrailingEnOnSetCode: false,
+    isDigitalSetCode: () => false
+  },
+  digimon: {
+    key: "digimon",
+    usesFullPrefixedCode: true,
+    usesSetTotalDenominator: false,
+    stripTrailingEnOnSetCode: false,
+    isDigitalSetCode: () => false
+  },
+  dbs: {
+    key: "dbs",
+    usesFullPrefixedCode: true,
+    usesSetTotalDenominator: false,
+    stripTrailingEnOnSetCode: false,
+    isDigitalSetCode: () => false
+  },
+  naruto: {
+    key: "naruto",
+    usesFullPrefixedCode: true,
+    usesSetTotalDenominator: false,
+    stripTrailingEnOnSetCode: false,
+    isDigitalSetCode: () => false
+  },
+  riftbound: {
+    key: "riftbound",
+    usesFullPrefixedCode: true,
+    usesSetTotalDenominator: true,
+    stripTrailingEnOnSetCode: false,
+    isDigitalSetCode: () => false
+  },
+  unionarena: {
+    key: "unionarena",
+    usesFullPrefixedCode: true,
+    usesSetTotalDenominator: false,
+    stripTrailingEnOnSetCode: false,
+    isDigitalSetCode: () => false
+  },
+  sports: {
+    key: "sports",
+    usesFullPrefixedCode: false,
+    usesSetTotalDenominator: false,
+    stripTrailingEnOnSetCode: false,
+    isDigitalSetCode: () => false
+  },
+  generic: {
+    key: "generic",
+    usesFullPrefixedCode: false,
+    usesSetTotalDenominator: true,
+    stripTrailingEnOnSetCode: false,
+    isDigitalSetCode: () => false
+  }
+};
+function resolveCanonicalPrintingGameKey(game) {
+  const g2 = (game ?? "").trim().toLowerCase();
+  if (!g2) return "generic";
+  if (g2.includes("pok")) return "pokemon";
+  if (g2.includes("magic") || g2 === "mtg") return "mtg";
+  if (g2.includes("yugioh") || g2.includes("yu-gi-oh")) return "yugioh";
+  if (g2.includes("lorcana")) return "lorcana";
+  if (g2.includes("one piece") || g2 === "onepiece") return "onepiece";
+  if (g2.includes("flesh") || g2 === "fab") return "fab";
+  if (g2.includes("star wars") || g2 === "swu") return "swu";
+  if (g2.includes("digimon")) return "digimon";
+  if (g2.includes("dragon ball") || g2 === "dbs") return "dbs";
+  if (g2.includes("naruto")) return "naruto";
+  if (g2.includes("riftbound")) return "riftbound";
+  if (g2.includes("union arena") || g2 === "unionarena" || g2 === "ua") return "unionarena";
+  if (g2.includes("sport")) return "sports";
+  return "generic";
+}
+function normalizeOcrSkeleton(raw) {
+  return raw.trim().replace(/l/g, "I").toUpperCase().replace(/0/g, "O").replace(/1/g, "I").replace(/5/g, "S").replace(/8/g, "B");
+}
+function stripLeadingZerosToken(raw) {
+  const s = (raw ?? "").trim().replace(/^#/, "").toUpperCase();
+  if (!s) return "";
+  return /^\d+$/.test(s) ? s.replace(/^0+(?=\d)/, "") : s;
+}
+function parsePrintedIdentifier(collectorNumber, setCode, stripTrailingEn = false) {
+  const cleanedCol = (collectorNumber ?? "").trim().replace(/^#/, "").toUpperCase();
+  const uaParsed = parseUnionArenaCardCode(cleanedCol);
+  if (uaParsed) {
+    const normCode2 = (setCode ?? "").trim().toUpperCase();
+    return {
+      num: uaParsed.canonicalCode,
+      total: "",
+      fullCode: uaParsed.canonicalCode,
+      normalizedSetCode: normCode2 || uaParsed.setCode,
+      prefixFromNum: uaParsed.setCode || uaParsed.seriesCode || "",
+      seriesCode: uaParsed.seriesCode
+    };
+  }
+  const parts = cleanedCol.split("/");
+  const left = parts[0]?.trim() ?? "";
+  const right = parts[1]?.trim() ?? "";
+  const prefixFromNum = left.includes("-") ? left.split("-")[0]?.trim() ?? "" : /^[A-Z]{2,5}\d{2,4}$/.test(left) ? left.replace(/\d+$/, "") : "";
+  let normCode = (setCode ?? "").trim().toUpperCase();
+  if (stripTrailingEn) {
+    normCode = normCode.replace(/^([A-Z0-9]{2,5})EN$/, "$1");
+  }
+  return {
+    num: stripLeadingZerosToken(left),
+    total: stripLeadingZerosToken(right),
+    fullCode: left,
+    normalizedSetCode: normCode || prefixFromNum,
+    prefixFromNum
+  };
+}
+function resolvePrintingCandidates(params) {
+  const limit = Math.max(1, params.limit ?? 5);
+  const gameKey = resolveCanonicalPrintingGameKey(params.game);
+  const config = GAME_PRINTING_CONFIGS[gameKey];
+  const all = params.candidates ?? [];
+  if (all.length === 0) {
+    return {
+      tier: 0,
+      candidates: [],
+      autoConfirmed: null,
+      recommendedIndex: null,
+      diagnosticReason: "catalog_miss"
+    };
+  }
+  const physical = params.includeDigitalSets ? all : all.filter((c) => !config.isDigitalSetCode((c.setCode ?? "").trim().toUpperCase()));
+  const pool = physical.length > 0 ? physical : all;
+  const target = parsePrintedIdentifier(
+    params.collectorNumber,
+    params.setCode,
+    config.stripTrailingEnOnSetCode
+  );
+  const targetCodeSkel = target.normalizedSetCode ? normalizeOcrSkeleton(target.normalizedSetCode) : "";
+  const targetSetName = (params.setName ?? "").trim().toLowerCase();
+  const matchesSet = (c) => {
+    const cRawCode = (c.setCode ?? "").trim().toUpperCase();
+    const cCode = config.stripTrailingEnOnSetCode ? cRawCode.replace(/^([A-Z0-9]{2,5})EN$/, "$1") : cRawCode;
+    const cName = (c.setName ?? "").trim().toLowerCase();
+    if (target.normalizedSetCode && cCode) {
+      if (cCode === target.normalizedSetCode) return true;
+      if (normalizeOcrSkeleton(cCode) === targetCodeSkel) return true;
+    }
+    if (targetSetName && cName && (cName === targetSetName || cName.includes(targetSetName) || targetSetName.includes(cName))) {
+      return true;
+    }
+    return false;
+  };
+  const matchesNameIfPresent = (c) => {
+    const tName = (params.cardName ?? "").trim().toLowerCase();
+    const cName = (c.cardName ?? "").trim().toLowerCase();
+    if (!tName || !cName) return true;
+    return cName === tName || cName.includes(tName) || tName.includes(cName);
+  };
+  const tier1 = [];
+  const tier2 = [];
+  const tier3 = [];
+  for (const c of pool) {
+    const cand = parsePrintedIdentifier(
+      c.collectorNumber,
+      c.setCode,
+      config.stripTrailingEnOnSetCode
+    );
+    const setMatches = matchesSet(c);
+    const fullCodeMatches = Boolean(
+      config.usesFullPrefixedCode && target.fullCode && cand.fullCode && (cand.fullCode === target.fullCode || normalizeOcrSkeleton(cand.fullCode) === normalizeOcrSkeleton(target.fullCode))
+    );
+    const numMatches = Boolean(target.num && cand.num && cand.num === target.num);
+    const totalMatches = Boolean(
+      !target.total || !cand.total || cand.total === target.total
+    );
+    const strictTotalMatches = Boolean(target.total && cand.total && cand.total === target.total);
+    if (fullCodeMatches || setMatches && numMatches && totalMatches) {
+      tier1.push(c);
+    } else if (gameKey === "unionarena" && target.seriesCode && cand.seriesCode && target.seriesCode === cand.seriesCode && parseUnionArenaCardCode(cand.fullCode)?.cardNumber === parseUnionArenaCardCode(target.fullCode)?.cardNumber) {
+      tier2.push(c);
+    } else if (numMatches && strictTotalMatches) {
+      tier2.push(c);
+    } else if (numMatches || setMatches && !target.num) {
+      tier3.push(c);
+    }
+  }
+  const refineByYear = (list) => {
+    if (list.length <= 1 || !params.year) return list;
+    const byYear = list.filter((c) => c.year === params.year);
+    return byYear.length > 0 ? byYear : list;
+  };
+  let winningTier = 0;
+  let ranked = pool;
+  if (tier1.length > 0) {
+    winningTier = 1;
+    ranked = refineByYear(tier1);
+  } else if (tier2.length > 0) {
+    winningTier = 2;
+    ranked = refineByYear(tier2);
+  } else if (tier3.length > 0) {
+    winningTier = 3;
+    ranked = refineByYear(tier3);
+  }
+  let uncertainParallelStars = false;
+  if (gameKey === "unionarena" && ranked.length > 0) {
+    const getCandStars = (c) => c.parallel_stars ?? normalizeUnionArenaRarity(c.rarity, c.cardName).parallelStars;
+    const explicitStars = params.parallelStars !== void 0 && params.parallelStars !== null ? params.parallelStars : params.rarity && /[*★]|parallel|alt/i.test(params.rarity) ? normalizeUnionArenaRarity(params.rarity).parallelStars : null;
+    if (explicitStars !== null) {
+      const starMatched = ranked.filter((c) => getCandStars(c) === explicitStars);
+      if (starMatched.length > 0) {
+        ranked = starMatched;
+      }
+    } else {
+      const distinctStars = new Set(ranked.map(getCandStars));
+      if (distinctStars.size > 1) {
+        uncertainParallelStars = true;
+      }
+    }
+  }
+  const sliced = ranked.slice(0, limit);
+  const autoConfirmed = !uncertainParallelStars && (winningTier === 1 || winningTier === 2 || winningTier === 3 && target.num !== "") && ranked.length === 1 && matchesNameIfPresent(ranked[0]) ? ranked[0] : null;
+  const recommendedIndex = !autoConfirmed && (winningTier === 1 || winningTier === 2 || winningTier === 3 && target.num !== "") ? 0 : null;
+  const diagnosticReason = autoConfirmed ? null : uncertainParallelStars ? "uncertain_parallel_stars" : ranked.length > 1 && target.num && target.total ? "multiple_sets_same_number_total" : target.num && !target.total && config.usesSetTotalDenominator ? "missing_set_total" : "catalog_miss";
+  return {
+    tier: winningTier,
+    candidates: sliced,
+    autoConfirmed,
+    recommendedIndex,
+    diagnosticReason
+  };
+}
+
 // src/lib/scanning/catalogVerifier.ts
 var CATALOG_METADATA_TTL_MS = 7 * 24 * 60 * 60 * 1e3;
 var CATALOG_PRICE_TTL_MS = 24 * 60 * 60 * 1e3;
@@ -4930,6 +5488,28 @@ var LOCAL_REFERENCE_CATALOG = [
     allowedFinishes: ["holo"]
   },
   {
+    game: "Pok\xE9mon",
+    setCode: "PRE",
+    setName: "Prismatic Evolutions",
+    collectorNumber: "161/131",
+    cardName: "Umbreon ex SIR",
+    rarity: "Special Illustration Rare",
+    year: 2025,
+    marketPrice: 825,
+    allowedFinishes: ["holo"]
+  },
+  {
+    game: "Magic: The Gathering",
+    setCode: "MH3",
+    setName: "Modern Horizons 3",
+    collectorNumber: "224",
+    cardName: "Ulamog, the Defiler",
+    rarity: "Mythic Rare",
+    year: 2024,
+    marketPrice: 42.5,
+    allowedFinishes: ["normal", "holo"]
+  },
+  {
     game: "Magic: The Gathering",
     setCode: "LTR",
     setName: "The Lord of the Rings: Tales of Middle-earth",
@@ -4991,6 +5571,14 @@ function parseCollectorNumber(raw) {
     return {
       collector_number: null,
       card_number_numerator: null,
+      card_number_denominator: null
+    };
+  }
+  const uaParsed = parseUnionArenaCardCode(trimmed);
+  if (uaParsed) {
+    return {
+      collector_number: uaParsed.canonicalCode,
+      card_number_numerator: uaParsed.canonicalCode,
       card_number_denominator: null
     };
   }
@@ -5807,6 +6395,19 @@ async function lookupLiveFreeCatalog(query, nowMs) {
   }
   return null;
 }
+var CATALOG_VERIFY_LRU_TTL_MS = 1e3 * 60 * 10;
+var CATALOG_VERIFY_LRU_MAX = 500;
+var CATALOG_VERIFY_LRU = /* @__PURE__ */ new Map();
+function buildCatalogVerifyCacheKey(query) {
+  return [
+    (query.game ?? "").trim().toLowerCase(),
+    (query.setCode ?? "").trim().toUpperCase(),
+    (query.collectorNumber ?? "").trim().toUpperCase(),
+    (query.cardName ?? "").trim().toLowerCase(),
+    (query.rarity ?? "").trim().toLowerCase(),
+    (query.language ?? "").trim().toUpperCase()
+  ].join("|");
+}
 async function verifyCardAgainstCatalog(query, options) {
   const nowMs = options?.nowMs ?? Date.now();
   if (!query.setCode?.trim() || !query.collectorNumber?.trim()) {
@@ -5818,6 +6419,28 @@ async function verifyCardAgainstCatalog(query, options) {
       priceStale: false
     };
   }
+  const cacheKey = !options?.customLookup ? buildCatalogVerifyCacheKey(query) : "";
+  if (cacheKey) {
+    const lruHit = CATALOG_VERIFY_LRU.get(cacheKey);
+    if (lruHit && lruHit.expiresAt > nowMs) {
+      CATALOG_VERIFY_LRU.delete(cacheKey);
+      CATALOG_VERIFY_LRU.set(cacheKey, lruHit);
+      return lruHit.result;
+    }
+  }
+  const cacheAndReturn = (res) => {
+    if (cacheKey) {
+      if (CATALOG_VERIFY_LRU.size >= CATALOG_VERIFY_LRU_MAX) {
+        const oldestKey = CATALOG_VERIFY_LRU.keys().next().value;
+        if (oldestKey !== void 0) CATALOG_VERIFY_LRU.delete(oldestKey);
+      }
+      CATALOG_VERIFY_LRU.set(cacheKey, {
+        expiresAt: nowMs + CATALOG_VERIFY_LRU_TTL_MS,
+        result: res
+      });
+    }
+    return res;
+  };
   let record = null;
   let source = "none";
   let priceStale = false;
@@ -5855,22 +6478,22 @@ async function verifyCardAgainstCatalog(query, options) {
     }
   }
   if (!record) {
-    return {
+    return cacheAndReturn({
       matched: false,
       source: "none",
       record: null,
       mismatchReason: "not_found",
       priceStale
-    };
+    });
   }
   if (source !== "live_catalog" && !isSetNameCompatible(query.setName, record.setName)) {
-    return {
+    return cacheAndReturn({
       matched: false,
       source,
       record,
       mismatchReason: "set_mismatch",
       priceStale
-    };
+    });
   }
   if (!cardNamesFuzzyMatch(query.cardName, record.cardName)) {
     return {
@@ -5882,21 +6505,36 @@ async function verifyCardAgainstCatalog(query, options) {
     };
   }
   if (!isRarityCompatible(query.rarity, record.rarity)) {
-    return {
+    return cacheAndReturn({
       matched: false,
       source,
       record,
       mismatchReason: "rarity_mismatch",
       priceStale
-    };
+    });
   }
-  return {
+  return cacheAndReturn({
     matched: true,
     source,
     record,
     mismatchReason: null,
     priceStale
-  };
+  });
+}
+function isDigitalPokemonPocketSet(setCode) {
+  return isDigitalSetForGame("Pok\xE9mon", setCode);
+}
+function filterAndRankCandidatePrintings(candidates, params) {
+  return resolvePrintingCandidates({
+    game: params.game ?? "Pok\xE9mon",
+    candidates,
+    collectorNumber: params.collectorNumber,
+    setCode: params.setCode,
+    setName: params.setName,
+    year: params.year,
+    includeDigitalSets: params.includeDigitalSets,
+    limit: params.limit ?? 6
+  }).candidates;
 }
 async function findCandidatePrintingsByName(params) {
   const limit = params.limit ?? 6;
@@ -5913,7 +6551,7 @@ async function findCandidatePrintingsByName(params) {
   };
   if (params.supabase) {
     try {
-      let query = params.supabase.from("card_catalog_cache").select("game, set_code, set_name, collector_number, card_name, rarity, finish, market_price_usd, source").ilike("card_name", `%${targetName}%`).limit(limit * 2);
+      let query = params.supabase.from("card_catalog_cache").select("game, set_code, set_name, collector_number, card_name, rarity, finish, market_price_usd, source").ilike("card_name", `%${targetName}%`).limit(50);
       if (params.game?.trim()) {
         query = query.eq("game", params.game.trim());
       }
@@ -5931,14 +6569,12 @@ async function findCandidatePrintingsByName(params) {
             marketPrice: row.market_price_usd !== null && row.market_price_usd !== void 0 ? Number(row.market_price_usd) : null,
             source: row.source ?? "card_catalog_cache"
           });
-          if (candidates.length >= limit) break;
         }
       }
     } catch {
     }
   }
   for (const entry of LOCAL_REFERENCE_CATALOG) {
-    if (candidates.length >= limit) break;
     if (targetGame && normalizeGameToken(entry.game) !== targetGame) continue;
     if (!cardNamesFuzzyMatch(targetName, entry.cardName)) continue;
     pushUnique({
@@ -5957,7 +6593,7 @@ async function findCandidatePrintingsByName(params) {
       source: "local_catalog"
     });
   }
-  if (candidates.length < limit && typeof fetch === "function") {
+  if (typeof fetch === "function") {
     try {
       if (targetGame.includes("pokemon")) {
         const controller = new AbortController();
@@ -5970,12 +6606,14 @@ async function findCandidatePrintingsByName(params) {
           if (res.ok) {
             const list = await res.json();
             if (Array.isArray(list)) {
-              for (const item of list.slice(0, limit * 2)) {
-                if (candidates.length >= limit) break;
+              for (const item of list) {
                 const idStr = typeof item.id === "string" ? item.id : "";
                 const nameStr = typeof item.name === "string" ? item.name : targetName;
                 const localId = typeof item.localId === "string" ? item.localId : "";
                 const setPart = idStr.includes("-") ? idStr.split("-")[0].toUpperCase() : "";
+                if (!params.includeDigitalSets && isDigitalPokemonPocketSet(setPart)) {
+                  continue;
+                }
                 const imgBase = typeof item.image === "string" ? item.image : null;
                 pushUnique({
                   catalogId: idStr || null,
@@ -6006,8 +6644,11 @@ async function findCandidatePrintingsByName(params) {
           );
           if (res.ok) {
             const json = await res.json();
-            for (const item of (json.data ?? []).slice(0, limit)) {
-              if (candidates.length >= limit) break;
+            for (const item of json.data ?? []) {
+              const setStr = typeof item.set === "string" ? item.set.toUpperCase() : "";
+              if (!params.includeDigitalSets && isDigitalSetForGame("Magic: The Gathering", setStr)) {
+                continue;
+              }
               const imageUris = item.image_uris ?? {};
               const prices = item.prices ?? {};
               const usd = typeof prices.usd === "string" ? Number(prices.usd) : null;
@@ -6036,7 +6677,14 @@ async function findCandidatePrintingsByName(params) {
     } catch {
     }
   }
-  return candidates.slice(0, limit);
+  return filterAndRankCandidatePrintings(candidates, {
+    game: params.game,
+    collectorNumber: params.collectorNumber,
+    setCode: params.setCode,
+    setName: params.setName,
+    includeDigitalSets: params.includeDigitalSets,
+    limit
+  });
 }
 function evaluateCatalogCrossCheck(params) {
   const {
@@ -6226,6 +6874,45 @@ function isDbsGame(game) {
   const g2 = (game ?? "").trim().toLowerCase();
   return g2.includes("dragon ball") || g2 === "dbs" || g2.startsWith("dbs ");
 }
+var DBS_SETS_MAP = {
+  BT1: { set_code: "BT1", set_name: "Galactic Battle", era: "Masters" },
+  BT2: { set_code: "BT2", set_name: "Union Force", era: "Masters" },
+  BT3: { set_code: "BT3", set_name: "Cross Worlds", era: "Masters" },
+  BT4: { set_code: "BT4", set_name: "Colossal Warfare", era: "Masters" },
+  BT5: { set_code: "BT5", set_name: "Miraculous Revival", era: "Masters" },
+  BT6: { set_code: "BT6", set_name: "Destroyer Kings", era: "Masters" },
+  BT7: { set_code: "BT7", set_name: "Assault of the Saiyans", era: "Masters" },
+  BT8: { set_code: "BT8", set_name: "Malicious Machinations", era: "Masters" },
+  BT9: { set_code: "BT9", set_name: "Universal Onslaught", era: "Masters" },
+  BT10: { set_code: "BT10", set_name: "Rise of the Unison Warrior", era: "Masters" },
+  BT11: { set_code: "BT11", set_name: "Vermilion Bloodline", era: "Masters" },
+  BT12: { set_code: "BT12", set_name: "Vicious Rejuvenation", era: "Masters" },
+  BT13: { set_code: "BT13", set_name: "Supreme Rivalry", era: "Masters" },
+  BT14: { set_code: "BT14", set_name: "Cross Spirits", era: "Masters" },
+  BT15: { set_code: "BT15", set_name: "Saiyan Showdown", era: "Masters" },
+  BT16: { set_code: "BT16", set_name: "Realm of the Gods", era: "Masters" },
+  BT17: { set_code: "BT17", set_name: "Ultimate Squad", era: "Masters" },
+  BT18: { set_code: "BT18", set_name: "Dawn of the Z-Legends", era: "Masters" },
+  BT19: { set_code: "BT19", set_name: "Fighter's Ambition", era: "Masters" },
+  BT20: { set_code: "BT20", set_name: "Power Absorbed", era: "Masters" },
+  BT21: { set_code: "BT21", set_name: "Wild Resurgence", era: "Masters" },
+  BT22: { set_code: "BT22", set_name: "Critical Blow", era: "Masters" },
+  BT23: { set_code: "BT23", set_name: "Perfect Combination", era: "Masters" },
+  BT24: { set_code: "BT24", set_name: "Beyond Generations", era: "Masters" },
+  BT25: { set_code: "BT25", set_name: "Legend of the Dragon Balls", era: "Masters" },
+  FB01: { set_code: "FB01", set_name: "Awakened Pulse", era: "Fusion World" },
+  FB02: { set_code: "FB02", set_name: "Blazing Aura", era: "Fusion World" },
+  FB03: { set_code: "FB03", set_name: "Raging Roar", era: "Fusion World" },
+  FB04: { set_code: "FB04", set_name: "Ultra Limit", era: "Fusion World" },
+  FB05: { set_code: "FB05", set_name: "New Adventure", era: "Fusion World" },
+  SD: { set_code: "SD", set_name: "Masters Starter Deck Series", era: "Masters" },
+  FS: { set_code: "FS", set_name: "Fusion World Starter Deck Series", era: "Fusion World" },
+  FS01: { set_code: "FS01", set_name: "Starter Deck: Son Goku", era: "Fusion World" },
+  FS02: { set_code: "FS02", set_name: "Starter Deck: Vegeta", era: "Fusion World" },
+  FS03: { set_code: "FS03", set_name: "Starter Deck: Broly", era: "Fusion World" },
+  FS04: { set_code: "FS04", set_name: "Starter Deck: Frieza", era: "Fusion World" },
+  FS05: { set_code: "FS05", set_name: "Starter Deck: Bardock", era: "Fusion World" }
+};
 var DEFAULT_DBS_REFERENCE_ROWS = [
   {
     filename: "standard.png",
@@ -6258,6 +6945,71 @@ var DEFAULT_DBS_REFERENCE_ROWS = [
     visualCue: "Parallel holo foil pattern or Box Topper stamp distinguishing parallel/foil printings from non-foil standard cards"
   }
 ];
+function normalizeDigitRun(raw) {
+  return raw.replace(/l/g, "1").toUpperCase().replace(/O/g, "0").replace(/[I1]/g, "1").replace(/S/g, "5").replace(/B/g, "8");
+}
+function normalizeDbsPrefix(rawPrefix) {
+  const upper = rawPrefix.replace(/l/g, "1").trim().toUpperCase();
+  if (!upper) return "";
+  const btMatch = upper.match(/^[B8]T([A-Z0-9]*)$/);
+  if (btMatch) {
+    const digits = normalizeDigitRun(btMatch[1]);
+    const num = digits.replace(/^0+(\d)/, "$1");
+    return `BT${num}`;
+  }
+  const fbMatch = upper.match(/^F[B8]([A-Z0-9]*)$/);
+  if (fbMatch) {
+    const digits = normalizeDigitRun(fbMatch[1]);
+    if (digits.length === 1) return `FB0${digits}`;
+    return `FB${digits}`;
+  }
+  const fsMatch = upper.match(/^F[S5]([A-Z0-9]*)$/);
+  if (fsMatch) {
+    const digits = normalizeDigitRun(fsMatch[1]);
+    if (!digits) return "FS";
+    if (digits.length === 1) return `FS0${digits}`;
+    return `FS${digits}`;
+  }
+  const sdMatch = upper.match(/^[S5]D([A-Z0-9]*)$/);
+  if (sdMatch) {
+    const digits = normalizeDigitRun(sdMatch[1]);
+    return digits ? `SD${digits}` : "SD";
+  }
+  return upper;
+}
+function normalizeDbsCardCode(rawCode) {
+  const cleaned = (rawCode ?? "").replace(/l/g, "1").trim().toUpperCase().replace(/[—–_]/g, "-").replace(/\s+/g, "");
+  if (!cleaned) return "";
+  const dashIdx = cleaned.indexOf("-");
+  if (dashIdx === -1) {
+    return normalizeDbsPrefix(cleaned);
+  }
+  const rawPrefix = cleaned.slice(0, dashIdx);
+  const rawSuffix = cleaned.slice(dashIdx + 1);
+  const normPrefix = normalizeDbsPrefix(rawPrefix);
+  const suffixMatch = rawSuffix.match(/^([A-Z0-9]+)(.*)$/);
+  const normSuffix = suffixMatch ? `${normalizeDigitRun(suffixMatch[1])}${suffixMatch[2]}` : normalizeDigitRun(rawSuffix);
+  return `${normPrefix}-${normSuffix}`;
+}
+function findDbsSetByCode(cardCode) {
+  const normalized = normalizeDbsCardCode(cardCode);
+  if (!normalized) return null;
+  const dashIdx = normalized.indexOf("-");
+  const prefix = dashIdx === -1 ? normalized : normalized.slice(0, dashIdx);
+  const cardNumber = dashIdx === -1 ? null : normalized.slice(dashIdx + 1) || null;
+  let entry = DBS_SETS_MAP[prefix];
+  if (!entry && prefix.startsWith("SD")) {
+    entry = DBS_SETS_MAP.SD;
+  } else if (!entry && prefix.startsWith("FS")) {
+    entry = DBS_SETS_MAP.FS;
+  }
+  if (!entry) return null;
+  return {
+    ...entry,
+    normalizedCardCode: normalized,
+    cardNumber
+  };
+}
 function parseCsvLine(line) {
   const out = [];
   let cur = "";
@@ -6809,6 +7561,61 @@ var RAW_SYMBOL_WORDS = /* @__PURE__ */ new Set([
   "none",
   "n/a"
 ]);
+var UPPERCASE_RARITY_ACRONYMS = /* @__PURE__ */ new Set([
+  "GX",
+  "EX",
+  "V",
+  "VMAX",
+  "VSTAR",
+  "LV",
+  "SR",
+  "SSR",
+  "UR",
+  "HR",
+  "IR",
+  "SIR",
+  "SAR",
+  "AR",
+  "CHR",
+  "CSR",
+  "CSR",
+  "SEC",
+  "SP",
+  "L",
+  "PR",
+  "QCR",
+  "SPR",
+  "SCR",
+  "UC",
+  "C",
+  "R",
+  "M",
+  "P",
+  "AA"
+]);
+function formatRarityDisplayLabel(raw) {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed) return null;
+  const lower = trimmed.toLowerCase();
+  if (lower === "rarity" || lower === "unknown" || lower === "n/a" || lower === "none" || lower === "\u2014") {
+    return null;
+  }
+  if (trimmed.includes("_") || /^[a-z0-9]+(?:_[a-z0-9]+)+$/.test(trimmed)) {
+    return trimmed.split("_").filter(Boolean).map((part) => {
+      const upper = part.toUpperCase();
+      if (UPPERCASE_RARITY_ACRONYMS.has(upper)) return upper;
+      return part.charAt(0).toUpperCase() + part.slice(1).toLowerCase();
+    }).join(" ");
+  }
+  if (trimmed === lower) {
+    return trimmed.split(/\s+/).filter(Boolean).map((part) => {
+      const upper = part.toUpperCase();
+      if (UPPERCASE_RARITY_ACRONYMS.has(upper)) return upper;
+      return part.charAt(0).toUpperCase() + part.slice(1).toLowerCase();
+    }).join(" ");
+  }
+  return trimmed;
+}
 function sanitizeRarityValue(raw) {
   const trimmed = (raw ?? "").trim();
   if (!trimmed) return null;
@@ -6817,7 +7624,7 @@ function sanitizeRarityValue(raw) {
   if (/^\d*\s*(black|white|silver|gold|orange|purple)\s*(circle|diamond|star|stars|pentagon|gem)s?$/i.test(lower)) {
     return null;
   }
-  return trimmed;
+  return formatRarityDisplayLabel(trimmed);
 }
 function normalizeDecoderToken(raw) {
   return (raw ?? "").trim().toLowerCase().replace(/\s+/g, " ");
@@ -19327,9 +20134,14 @@ function shouldAttachMtgSymbolInPass2(params) {
   }
   return false;
 }
+var MTG_SYMBOL_DATA_CACHE = /* @__PURE__ */ new Map();
 async function loadMtgSymbolData(filename) {
   if (!filename || typeof process === "undefined" || !process.versions?.node) {
     return null;
+  }
+  const safeKey = filename.trim();
+  if (MTG_SYMBOL_DATA_CACHE.has(safeKey)) {
+    return MTG_SYMBOL_DATA_CACHE.get(safeKey) ?? null;
   }
   let resolvedPath = filename;
   try {
@@ -19345,13 +20157,18 @@ async function loadMtgSymbolData(filename) {
       safeName
     );
     const svgBuf = await fsMod.readFile(resolvedPath);
-    if (!svgBuf || svgBuf.byteLength === 0) return null;
+    if (!svgBuf || svgBuf.byteLength === 0) {
+      MTG_SYMBOL_DATA_CACHE.set(safeKey, null);
+      return null;
+    }
     const svgText = svgBuf.toString("utf8");
-    return {
+    const result = {
       mimeType: "image/svg+xml",
       base64Data: svgBuf.toString("base64"),
       svgText
     };
+    MTG_SYMBOL_DATA_CACHE.set(safeKey, result);
+    return result;
   } catch (err) {
     const code = err?.code ?? "UNKNOWN";
     console.warn("[DeckLedger:MtgSymbol] Failed to read symbol from disk; continuing without symbol", {
@@ -24816,6 +25633,36 @@ var OCR_SKELETON_INDEX2 = (() => {
   }
   return index;
 })();
+function charDistance2(a, b) {
+  const len = Math.max(a.length, b.length);
+  let diff = 0;
+  for (let i = 0; i < len; i += 1) {
+    if (a[i] !== b[i]) diff += 1;
+  }
+  return diff;
+}
+function findDigimonSetByCode(cardNumber) {
+  const raw = (cardNumber ?? "").trim();
+  if (!raw) return null;
+  const prefixRaw = raw.split("-")[0]?.trim() ?? "";
+  if (!prefixRaw) return null;
+  const upperPrefix = prefixRaw.toUpperCase();
+  const exact = DIGIMON_SETS_MAP[upperPrefix];
+  if (exact) return exact;
+  const skel = normalizeDigimonOcrSkeleton(prefixRaw);
+  const candidates = OCR_SKELETON_INDEX2.get(skel);
+  if (candidates && candidates.length > 0) {
+    if (candidates.length === 1) return candidates[0];
+    return [...candidates].sort(
+      (a, b) => charDistance2(a.set_code, upperPrefix) - charDistance2(b.set_code, upperPrefix)
+    )[0];
+  }
+  const withoutLeadingZero = upperPrefix.replace(/^([A-Z]+)0+(\d+)$/, "$1$2");
+  if (withoutLeadingZero !== upperPrefix && DIGIMON_SETS_MAP[withoutLeadingZero]) {
+    return DIGIMON_SETS_MAP[withoutLeadingZero];
+  }
+  return null;
+}
 function parseCsvRow2(line) {
   const cells = [];
   let current = "";
@@ -25667,7 +26514,7 @@ var OCR_SKELETON_INDEX3 = (() => {
   }
   return index;
 })();
-function charDistance2(a, b) {
+function charDistance3(a, b) {
   const len = Math.max(a.length, b.length);
   let diff = 0;
   for (let i = 0; i < len; i += 1) {
@@ -25701,7 +26548,7 @@ function findFabSetByCode(fullCardCode) {
   if (!candidates || candidates.length === 0) return null;
   if (candidates.length === 1) return candidates[0];
   return [...candidates].sort(
-    (a, b) => charDistance2(a.set_code, prefixUpper) - charDistance2(b.set_code, prefixUpper)
+    (a, b) => charDistance3(a.set_code, prefixUpper) - charDistance3(b.set_code, prefixUpper)
   )[0];
 }
 function parseCsvRow3(line) {
@@ -25878,6 +26725,210 @@ function shouldBypassFabPass2(params) {
   const finish = (params.finish ?? "").trim().toLowerCase();
   const hasClearFinish = Boolean(finish) && finish !== "unknown";
   return hasSet && hasNumber && hasPitch && hasClearFinish;
+}
+function isFabGame(game) {
+  const g2 = (game ?? "").trim().toLowerCase();
+  return g2 === "fab" || g2.includes("flesh");
+}
+
+// src/lib/scanning/narutoReferences.ts
+var NARUTO_SETS = [
+  { set_code: "ANB", set_name: "A New Beginning (Series 1)", era: "Bandai Classic" },
+  { set_code: "COS", set_name: "Coils of the Snake (Series 2)", era: "Bandai Classic" },
+  { set_code: "COTS", set_name: "Curse of the Sand (Series 3)", era: "Bandai Classic" },
+  { set_code: "ER", set_name: "Eternal Rivalry (Series 4)", era: "Bandai Classic" },
+  { set_code: "PTH", set_name: "Path to Hokage (Series 5)", era: "Bandai Classic" },
+  { set_code: "LOTL", set_name: "Lineage of the Legends (Series 6)", era: "Bandai Classic" },
+  { set_code: "TOTGS", set_name: "Tales of the Gallant Sage (Series 7)", era: "Bandai Classic" },
+  { set_code: "FOTF", set_name: "Fangs of the Four (Series 8)", era: "Bandai Classic" },
+  { set_code: "WOF", set_name: "Will of Fire (Series 9)", era: "Bandai Shippuden" },
+  { set_code: "SA", set_name: "Shadow Assassins (Series 10)", era: "Bandai Shippuden" },
+  { set_code: "BOS", set_name: "Breaking of the Seal (Series 11)", era: "Bandai Shippuden" },
+  { set_code: "AOTN", set_name: "Advent of the Nine-Tails (Series 12)", era: "Bandai Shippuden" },
+  { set_code: "KOP", set_name: "Kage of the Past (Series 13)", era: "Bandai Shippuden" },
+  { set_code: "TP", set_name: "Tournament Pack", era: "Promo / Organized Play" },
+  { set_code: "PR", set_name: "Promotional Cards", era: "Promo / Organized Play" },
+  { set_code: "ST", set_name: "Starter Deck", era: "Starter" },
+  { set_code: "S01", set_name: "Series 1: A New Beginning", era: "Bandai Classic" },
+  { set_code: "S02", set_name: "Series 2: Coils of the Snake", era: "Bandai Classic" },
+  { set_code: "S03", set_name: "Series 3: Curse of the Sand", era: "Bandai Classic" },
+  { set_code: "S04", set_name: "Series 4: Eternal Rivalry", era: "Bandai Classic" },
+  { set_code: "S05", set_name: "Series 5: Path to Hokage", era: "Bandai Classic" },
+  { set_code: "S06", set_name: "Series 6: Lineage of the Legends", era: "Bandai Classic" },
+  { set_code: "S07", set_name: "Series 7: Tales of the Gallant Sage", era: "Bandai Classic" },
+  { set_code: "S08", set_name: "Series 8: Fangs of the Four", era: "Bandai Classic" },
+  { set_code: "S09", set_name: "Series 9: Will of Fire", era: "Bandai Shippuden" },
+  { set_code: "S10", set_name: "Series 10: Shadow Assassins", era: "Bandai Shippuden" },
+  { set_code: "S11", set_name: "Series 11: Breaking of the Seal", era: "Bandai Shippuden" },
+  { set_code: "S12", set_name: "Series 12: Advent of the Nine-Tails", era: "Bandai Shippuden" },
+  { set_code: "S13", set_name: "Series 13: Kage of the Past", era: "Bandai Shippuden" }
+];
+function isNarutoGame(game) {
+  return (game ?? "").toLowerCase().includes("naruto");
+}
+function toNarutoOcrSkeleton(raw) {
+  return raw.trim().replace(/l/g, "I").toUpperCase().replace(/0/g, "O").replace(/1/g, "I").replace(/5/g, "S").replace(/8/g, "B");
+}
+var NARUTO_SETS_BY_CODE = new Map(
+  NARUTO_SETS.map((entry) => [entry.set_code.toUpperCase(), entry])
+);
+var NARUTO_OCR_SKELETON_INDEX = (() => {
+  const index = /* @__PURE__ */ new Map();
+  for (const entry of NARUTO_SETS) {
+    const skel = toNarutoOcrSkeleton(entry.set_code);
+    const list = index.get(skel);
+    if (list) {
+      list.push(entry);
+    } else {
+      index.set(skel, [entry]);
+    }
+  }
+  return index;
+})();
+function extractCandidatePrefixes(rawCode) {
+  const cleaned = rawCode.trim().replace(/[—–_]/g, "-").replace(/\s+/g, " ");
+  if (!cleaned) return [];
+  const candidates = [cleaned];
+  const firstSegment = cleaned.split(/[\s-]+/)[0]?.trim() ?? "";
+  if (firstSegment && !candidates.includes(firstSegment)) {
+    candidates.push(firstSegment);
+  }
+  const typePrefixedMatch = cleaned.match(/^[NJMCnjmc]-([A-Za-z0-9]{2,5}?)(?:-?\d+.*)?$/);
+  if (typePrefixedMatch?.[1] && !candidates.includes(typePrefixedMatch[1])) {
+    candidates.push(typePrefixedMatch[1]);
+  }
+  const alphaNumPrefix = cleaned.match(/^([A-Za-z0-9]{2,5})[- ]?\d{2,}/);
+  if (alphaNumPrefix?.[1] && !candidates.includes(alphaNumPrefix[1])) {
+    candidates.push(alphaNumPrefix[1]);
+  }
+  return candidates;
+}
+function findNarutoSetByCode(cardCode) {
+  const raw = (cardCode ?? "").trim();
+  if (!raw) return null;
+  const prefixes = extractCandidatePrefixes(raw);
+  for (const prefix of prefixes) {
+    const exact = NARUTO_SETS_BY_CODE.get(prefix.toUpperCase());
+    if (exact) {
+      return {
+        ...exact,
+        normalizedCardCode: raw.toUpperCase()
+      };
+    }
+  }
+  for (const prefix of prefixes) {
+    const skel = toNarutoOcrSkeleton(prefix);
+    const matches = NARUTO_OCR_SKELETON_INDEX.get(skel);
+    if (matches && matches.length > 0) {
+      const matched = matches[0];
+      return {
+        ...matched,
+        normalizedCardCode: raw.toUpperCase()
+      };
+    }
+  }
+  const lower = raw.toLowerCase();
+  const byName = NARUTO_SETS.find(
+    (entry) => entry.set_name.toLowerCase() === lower || lower.length >= 4 && entry.set_name.toLowerCase().includes(lower)
+  );
+  if (byName) {
+    return {
+      ...byName,
+      normalizedCardCode: raw.toUpperCase()
+    };
+  }
+  return null;
+}
+function shouldAttachNarutoPass2References(params) {
+  const rarityClean = (params.rarity ?? "").trim().toLowerCase();
+  const finishClean = (params.finish ?? "").trim().toLowerCase();
+  const rarityUncertain = !rarityClean || rarityClean === "unknown";
+  const finishUncertain = Boolean(params.needsFinishReview) || !finishClean || finishClean === "unknown";
+  const lowConfidence = typeof params.confidence === "number" && params.confidence < 0.85;
+  const reasonMentionsTreatment = Boolean(
+    params.sanityCheckReason && /(rarity|foil|holo|gold|stamp|edition|promo|super\s*rare)/i.test(params.sanityCheckReason)
+  );
+  return rarityUncertain || finishUncertain || lowConfidence || reasonMentionsTreatment;
+}
+function normalizeHintTokens(hints) {
+  if (!hints) return [];
+  if (typeof hints === "string") {
+    return hints.toLowerCase().split(/[\s,/|]+/).filter((t) => t.length >= 2);
+  }
+  if (Array.isArray(hints)) {
+    return hints.join(" ").toLowerCase().split(/[\s,/|]+/).filter((t) => t.length >= 2);
+  }
+  return [hints.rarity ?? "", hints.finish ?? "", hints.edition ?? ""].join(" ").toLowerCase().split(/[\s,/|]+/).filter((t) => t.length >= 2);
+}
+async function getNarutoReferenceCandidates(hints, limit = 5, referencesDir) {
+  if (typeof process === "undefined" || !process.versions?.node) {
+    return [];
+  }
+  const cap = Math.max(1, Math.min(5, limit));
+  try {
+    const fsMod = await import("node:fs/promises");
+    const pathMod = await import("node:path");
+    const baseDir = referencesDir ?? pathMod.join(process.cwd(), "public", "assets", "naruto-references");
+    const indexPath = pathMod.join(baseDir, "references_index.csv");
+    const csvRaw = await fsMod.readFile(indexPath, "utf8");
+    const lines = csvRaw.split(/\r?\n/).slice(1).filter((l) => l.trim().length > 0);
+    const existing = [];
+    for (const line of lines) {
+      const [filename = "", rarityLabel = "", variantCue = "", visualCue = ""] = line.split(",").map((s) => s.trim());
+      if (!filename || !filename.toLowerCase().endsWith(".png")) continue;
+      const imgPath = pathMod.join(baseDir, "references", pathMod.basename(filename));
+      try {
+        const stat = await fsMod.stat(imgPath);
+        if (!stat.isFile() || stat.size === 0) continue;
+      } catch {
+        continue;
+      }
+      existing.push({ filename, rarityLabel, variantCue, visualCue });
+    }
+    const hintTokens = normalizeHintTokens(hints);
+    if (hintTokens.length > 0 && existing.length > 1) {
+      existing.sort((a, b) => {
+        const aHay = `${a.rarityLabel} ${a.variantCue} ${a.visualCue}`.toLowerCase();
+        const bHay = `${b.rarityLabel} ${b.variantCue} ${b.visualCue}`.toLowerCase();
+        const aScore = hintTokens.reduce((acc, tok) => acc + (aHay.includes(tok) ? 1 : 0), 0);
+        const bScore = hintTokens.reduce((acc, tok) => acc + (bHay.includes(tok) ? 1 : 0), 0);
+        return bScore - aScore;
+      });
+    }
+    return existing.slice(0, cap);
+  } catch {
+    return [];
+  }
+}
+async function loadNarutoReferenceBase64(filename, referencesDir) {
+  if (!filename || typeof process === "undefined" || !process.versions?.node) {
+    return null;
+  }
+  let resolvedPath = filename;
+  try {
+    const fsMod = await import("node:fs/promises");
+    const pathMod = await import("node:path");
+    const safeName = pathMod.basename(filename);
+    const baseDir = referencesDir ?? pathMod.join(process.cwd(), "public", "assets", "naruto-references");
+    resolvedPath = pathMod.join(baseDir, "references", safeName);
+    const buf = await fsMod.readFile(resolvedPath);
+    if (!buf || buf.byteLength === 0) return null;
+    return {
+      mimeType: "image/png",
+      base64Data: buf.toString("base64")
+    };
+  } catch (err) {
+    const code = err?.code ?? "UNKNOWN";
+    console.warn(
+      "[DeckLedger:NarutoReference] Failed to read reference PNG from disk; continuing without reference",
+      {
+        filename,
+        filePath: resolvedPath,
+        code
+      }
+    );
+    return null;
+  }
 }
 
 // src/data/onepiece-sets-map.json
@@ -26301,7 +27352,7 @@ var ONEPIECE_REFERENCE_ENTRIES = [
     referenceUrl: "/assets/onepiece-references/references/star_icon_rarity_cue.png"
   }
 ];
-function normalizeDigitRun(raw) {
+function normalizeDigitRun2(raw) {
   return raw.replace(/[OQ]/g, "0").replace(/[ILl]/g, "1").replace(/S/g, "5").replace(/B/g, "8");
 }
 function normalizeOnePieceCardCode(rawCode) {
@@ -26311,14 +27362,14 @@ function normalizeOnePieceCardCode(rawCode) {
   if (dashIdx === -1) {
     const prefixMatch2 = cleaned.match(/^(OP|ST|EB|PRB|P)([A-Z0-9]*)$/);
     if (!prefixMatch2) return cleaned;
-    return `${prefixMatch2[1]}${normalizeDigitRun(prefixMatch2[2])}`;
+    return `${prefixMatch2[1]}${normalizeDigitRun2(prefixMatch2[2])}`;
   }
   const rawPrefix = cleaned.slice(0, dashIdx);
   const rawSuffix = cleaned.slice(dashIdx + 1);
   const prefixMatch = rawPrefix.match(/^(OP|ST|EB|PRB|P)([A-Z0-9]*)$/);
-  const normPrefix = prefixMatch ? `${prefixMatch[1]}${normalizeDigitRun(prefixMatch[2])}` : rawPrefix;
+  const normPrefix = prefixMatch ? `${prefixMatch[1]}${normalizeDigitRun2(prefixMatch[2])}` : rawPrefix;
   const suffixMatch = rawSuffix.match(/^([A-Z0-9]+)(.*)$/);
-  const normSuffix = suffixMatch ? `${normalizeDigitRun(suffixMatch[1])}${suffixMatch[2]}` : normalizeDigitRun(rawSuffix);
+  const normSuffix = suffixMatch ? `${normalizeDigitRun2(suffixMatch[1])}${suffixMatch[2]}` : normalizeDigitRun2(rawSuffix);
   return `${normPrefix}-${normSuffix}`;
 }
 function findOnePieceSetByCode(fullCardCode) {
@@ -26441,150 +27492,660 @@ function isOnePieceGame(game) {
   return lower.includes("one piece") || lower === "optcg";
 }
 
-// src/lib/scanning/narutoReferences.ts
-var NARUTO_SETS = [
-  { set_code: "ANB", set_name: "A New Beginning (Series 1)", era: "Bandai Classic" },
-  { set_code: "COS", set_name: "Coils of the Snake (Series 2)", era: "Bandai Classic" },
-  { set_code: "COTS", set_name: "Curse of the Sand (Series 3)", era: "Bandai Classic" },
-  { set_code: "ER", set_name: "Eternal Rivalry (Series 4)", era: "Bandai Classic" },
-  { set_code: "PTH", set_name: "Path to Hokage (Series 5)", era: "Bandai Classic" },
-  { set_code: "LOTL", set_name: "Lineage of the Legends (Series 6)", era: "Bandai Classic" },
-  { set_code: "TOTGS", set_name: "Tales of the Gallant Sage (Series 7)", era: "Bandai Classic" },
-  { set_code: "FOTF", set_name: "Fangs of the Four (Series 8)", era: "Bandai Classic" },
-  { set_code: "WOF", set_name: "Will of Fire (Series 9)", era: "Bandai Shippuden" },
-  { set_code: "SA", set_name: "Shadow Assassins (Series 10)", era: "Bandai Shippuden" },
-  { set_code: "BOS", set_name: "Breaking of the Seal (Series 11)", era: "Bandai Shippuden" },
-  { set_code: "AOTN", set_name: "Advent of the Nine-Tails (Series 12)", era: "Bandai Shippuden" },
-  { set_code: "KOP", set_name: "Kage of the Past (Series 13)", era: "Bandai Shippuden" },
-  { set_code: "TP", set_name: "Tournament Pack", era: "Promo / Organized Play" },
-  { set_code: "PR", set_name: "Promotional Cards", era: "Promo / Organized Play" },
-  { set_code: "ST", set_name: "Starter Deck", era: "Starter" },
-  { set_code: "S01", set_name: "Series 1: A New Beginning", era: "Bandai Classic" },
-  { set_code: "S02", set_name: "Series 2: Coils of the Snake", era: "Bandai Classic" },
-  { set_code: "S03", set_name: "Series 3: Curse of the Sand", era: "Bandai Classic" },
-  { set_code: "S04", set_name: "Series 4: Eternal Rivalry", era: "Bandai Classic" },
-  { set_code: "S05", set_name: "Series 5: Path to Hokage", era: "Bandai Classic" },
-  { set_code: "S06", set_name: "Series 6: Lineage of the Legends", era: "Bandai Classic" },
-  { set_code: "S07", set_name: "Series 7: Tales of the Gallant Sage", era: "Bandai Classic" },
-  { set_code: "S08", set_name: "Series 8: Fangs of the Four", era: "Bandai Classic" },
-  { set_code: "S09", set_name: "Series 9: Will of Fire", era: "Bandai Shippuden" },
-  { set_code: "S10", set_name: "Series 10: Shadow Assassins", era: "Bandai Shippuden" },
-  { set_code: "S11", set_name: "Series 11: Breaking of the Seal", era: "Bandai Shippuden" },
-  { set_code: "S12", set_name: "Series 12: Advent of the Nine-Tails", era: "Bandai Shippuden" },
-  { set_code: "S13", set_name: "Series 13: Kage of the Past", era: "Bandai Shippuden" }
-];
-function isNarutoGame(game) {
-  return (game ?? "").toLowerCase().includes("naruto");
+// src/lib/scanning/printingDisplay.ts
+var POKEMON_RAW_SET_CODE_NAMES = {
+  BASE1: "Base Set",
+  BS: "Base Set",
+  BASE2: "Jungle",
+  JU: "Jungle",
+  BASE3: "Fossil",
+  FO: "Fossil",
+  BASE4: "Base Set 2",
+  B2: "Base Set 2",
+  BASE5: "Team Rocket",
+  TR: "Team Rocket",
+  BASE6: "Legendary Collection",
+  LC: "Legendary Collection",
+  GYM1: "Gym Heroes",
+  G1: "Gym Heroes",
+  GYM2: "Gym Challenge",
+  G2: "Gym Challenge",
+  NEO1: "Neo Genesis",
+  N1: "Neo Genesis",
+  NEO2: "Neo Discovery",
+  N2: "Neo Discovery",
+  NEO3: "Neo Revelation",
+  N3: "Neo Revelation",
+  NEO4: "Neo Destiny",
+  N4: "Neo Destiny",
+  SI1: "Southern Islands",
+  ECARD1: "Expedition Base Set",
+  ECARD2: "Aquapolis",
+  ECARD3: "Skyridge",
+  EX1: "Ruby & Sapphire",
+  EX2: "Sandstorm",
+  EX3: "Dragon",
+  EX4: "Team Magma vs Team Aqua",
+  EX5: "Hidden Legends",
+  EX6: "FireRed & LeafGreen",
+  EX7: "Team Rocket Returns",
+  EX8: "Deoxys",
+  EX9: "Emerald",
+  EX10: "Unseen Forces",
+  EX11: "Delta Species",
+  EX12: "Legend Maker",
+  EX13: "Holon Phantoms",
+  EX14: "Crystal Guardians",
+  EX15: "Dragon Frontiers",
+  EX16: "Power Keepers",
+  DP1: "Diamond & Pearl",
+  DP2: "Mysterious Treasures",
+  DP3: "Secret Wonders",
+  DP4: "Great Encounters",
+  DP5: "Majestic Dawn",
+  DP6: "Legends Awakened",
+  DP7: "Stormfront",
+  PL1: "Platinum",
+  PL2: "Rising Rivals",
+  PL3: "Supreme Victors",
+  PL4: "Arceus",
+  HGSS1: "HeartGold & SoulSilver",
+  HGSS2: "Unleashed",
+  HGSS3: "Undaunted",
+  HGSS4: "Triumphant",
+  COL1: "Call of Legends",
+  BW1: "Black & White",
+  BW2: "Emerging Powers",
+  BW3: "Noble Victories",
+  BW4: "Next Destinies",
+  BW5: "Dark Explorers",
+  BW6: "Dragons Exalted",
+  BW7: "Boundaries Crossed",
+  BW8: "Plasma Storm",
+  BW9: "Plasma Freeze",
+  BW10: "Plasma Blast",
+  BW11: "Legendary Treasures",
+  XY1: "XY",
+  XY2: "Flashfire",
+  XY3: "Furious Fists",
+  XY4: "Phantom Forces",
+  XY5: "Primal Clash",
+  XY6: "Roaring Skies",
+  XY7: "Ancient Origins",
+  XY8: "BREAKthrough",
+  XY9: "BREAKpoint",
+  XY10: "Fates Collide",
+  XY11: "Steam Siege",
+  XY12: "Evolutions",
+  SM1: "Sun & Moon",
+  SM2: "Guardians Rising",
+  SM3: "Burning Shadows",
+  SM4: "Crimson Invasion",
+  SM5: "Ultra Prism",
+  SM6: "Forbidden Light",
+  SM7: "Celestial Storm",
+  SM8: "Lost Thunder",
+  SM9: "Team Up",
+  SM10: "Unbroken Bonds",
+  SM11: "Unified Minds",
+  SM12: "Cosmic Eclipse",
+  SWSH1: "Sword & Shield",
+  SWSH2: "Rebel Clash",
+  SWSH3: "Darkness Ablaze",
+  SWSH4: "Vivid Voltage",
+  SWSH5: "Battle Styles",
+  SWSH6: "Chilling Reign",
+  SWSH7: "Evolving Skies",
+  SWSH8: "Fusion Strike",
+  SWSH9: "Brilliant Stars",
+  SWSH10: "Astral Radiance",
+  SWSH11: "Lost Origin",
+  SWSH12: "Silver Tempest",
+  "SWSH12.5": "Crown Zenith",
+  CRZ: "Crown Zenith",
+  SIT: "Silver Tempest",
+  LOR: "Lost Origin",
+  ASR: "Astral Radiance",
+  BRS: "Brilliant Stars",
+  FST: "Fusion Strike",
+  EVS: "Evolving Skies",
+  CRE: "Chilling Reign",
+  BST: "Battle Styles",
+  VIV: "Vivid Voltage",
+  DAA: "Darkness Ablaze",
+  RCL: "Rebel Clash",
+  SSH: "Sword & Shield",
+  CEL25: "Celebrations",
+  PGO: "Pok\xE9mon GO",
+  SV01: "Scarlet & Violet",
+  SV1: "Scarlet & Violet",
+  SVI: "Scarlet & Violet",
+  SV02: "Paldea Evolved",
+  SV2: "Paldea Evolved",
+  PAL: "Paldea Evolved",
+  SV03: "Obsidian Flames",
+  SV3: "Obsidian Flames",
+  OBF: "Obsidian Flames",
+  "SV03.5": "151",
+  "SV3.5": "151",
+  MEW: "151",
+  MEWEN: "151",
+  SV04: "Paradox Rift",
+  SV4: "Paradox Rift",
+  PAR: "Paradox Rift",
+  "SV04.5": "Paldean Fates",
+  "SV4.5": "Paldean Fates",
+  PAF: "Paldean Fates",
+  SV05: "Temporal Forces",
+  SV5: "Temporal Forces",
+  TEF: "Temporal Forces",
+  SV06: "Twilight Masquerade",
+  SV6: "Twilight Masquerade",
+  TWM: "Twilight Masquerade",
+  "SV06.5": "Shrouded Fable",
+  "SV6.5": "Shrouded Fable",
+  SFA: "Shrouded Fable",
+  SV07: "Stellar Crown",
+  SV7: "Stellar Crown",
+  SCR: "Stellar Crown",
+  SV08: "Surging Sparks",
+  SV8: "Surging Sparks",
+  SSP: "Surging Sparks",
+  "SV08.5": "Prismatic Evolutions",
+  "SV8.5": "Prismatic Evolutions",
+  PRE: "Prismatic Evolutions",
+  SV09: "Journey Together",
+  SV9: "Journey Together",
+  JTG: "Journey Together",
+  SV10: "Destined Rivals",
+  DRI: "Destined Rivals",
+  MEG: "Mega Evolution",
+  ME01: "Mega Evolution",
+  PFL: "Phantasmal Flames",
+  ME02: "Phantasmal Flames",
+  ASC: "Ascended Heroes",
+  ME03: "Ascended Heroes"
+};
+function autoResolveUniqueCandidateByCollectorNumber(params) {
+  const res = resolvePrintingCandidates({
+    game: params.game ?? "Pok\xE9mon",
+    candidates: params.candidates,
+    cardName: params.cardName,
+    setCode: params.setCode,
+    setName: params.setName,
+    collectorNumber: params.collectorNumber,
+    year: params.year,
+    limit: 5
+  });
+  return {
+    resolved: res.autoConfirmed,
+    filteredCandidates: res.candidates,
+    recommendedIndex: res.recommendedIndex
+  };
 }
-function toNarutoOcrSkeleton(raw) {
-  return raw.trim().replace(/l/g, "I").toUpperCase().replace(/0/g, "O").replace(/1/g, "I").replace(/5/g, "S").replace(/8/g, "B");
+function isBlankOrUnknownSet(val) {
+  const s = (val ?? "").trim();
+  if (!s) return true;
+  const lower = s.toLowerCase();
+  return lower === "unknown set" || lower === "unknown" || s === "\u2014";
 }
-var NARUTO_SETS_BY_CODE = new Map(
-  NARUTO_SETS.map((entry) => [entry.set_code.toUpperCase(), entry])
-);
-var NARUTO_OCR_SKELETON_INDEX = (() => {
-  const index = /* @__PURE__ */ new Map();
-  for (const entry of NARUTO_SETS) {
-    const skel = toNarutoOcrSkeleton(entry.set_code);
-    const list = index.get(skel);
-    if (list) {
-      list.push(entry);
-    } else {
-      index.set(skel, [entry]);
+function looksLikeRawSetCode(val, setCode) {
+  const s = (val ?? "").trim();
+  if (!s) return true;
+  if (setCode && s.toUpperCase() === setCode.trim().toUpperCase()) return true;
+  return /^[A-Z0-9.-]{2,8}$/.test(s) && s === s.toUpperCase();
+}
+function resolveReadableSetInfo(params) {
+  const gameLower = (params.game ?? "").trim().toLowerCase();
+  const rawCode = (params.setCode ?? "").trim().toUpperCase() || null;
+  const rawName = (params.setName ?? "").trim();
+  const colNum = (params.collectorNumber ?? "").trim();
+  if (gameLower.includes("pok")) {
+    const cleanedCode = rawCode ? rawCode.replace(/^([A-Z0-9]{2,5})EN$/, "$1") : null;
+    const denom = colNum.includes("/") ? colNum.split("/")[1]?.trim().replace(/^0+(?=\d)/, "") ?? "" : "";
+    const POKEMON_DENOM_TO_SET = {
+      "91": { name: "Paldean Fates", code: "PAF" },
+      "165": { name: "151", code: "MEW" },
+      "168": { name: "Celestial Storm", code: "CES" },
+      "214": { name: "Unbroken Bonds", code: "UNB" },
+      "181": { name: "Team Up", code: "TEU" },
+      "185": { name: "Vivid Voltage", code: "VIV" },
+      "132": { name: "Gym Heroes", code: "GYM1" },
+      "82": { name: "Team Rocket", code: "BASE5" },
+      "102": { name: "Base Set", code: "BASE1" },
+      "64": { name: "Jungle", code: "BASE2" },
+      "62": { name: "Fossil", code: "BASE3" }
+    };
+    const denomInfo = denom ? POKEMON_DENOM_TO_SET[denom] : void 0;
+    const numOnly = !colNum.includes("/") ? Number.parseInt(colNum.replace(/^#/, ""), 10) : NaN;
+    const isWotcPromo = !rawCode && isBlankOrUnknownSet(rawName) && Number.isInteger(numOnly) && numOnly >= 1 && numOnly <= 53;
+    const mappedName = cleanedCode ? POKEMON_RAW_SET_CODE_NAMES[cleanedCode] ?? (rawCode ? POKEMON_RAW_SET_CODE_NAMES[rawCode] : void 0) : isBlankOrUnknownSet(rawName) ? denomInfo?.name ?? (isWotcPromo ? "Wizards Black Star Promos" : void 0) : void 0;
+    const lookupQuery = mappedName || (!isBlankOrUnknownSet(rawName) && !looksLikeRawSetCode(rawName, cleanedCode ?? rawCode) ? rawName : POKEMON_RAW_SET_CODE_NAMES[rawName.toUpperCase()] || rawName || cleanedCode || rawCode || "");
+    const sym = lookupQuery ? findPokemonSetSymbol(lookupQuery, params.year) : null;
+    const finalName = mappedName || sym?.setName || (!isBlankOrUnknownSet(rawName) ? POKEMON_RAW_SET_CODE_NAMES[rawName.toUpperCase()] ?? rawName : cleanedCode || rawCode || "Unknown Set");
+    return {
+      setName: finalName,
+      setCode: cleanedCode || denomInfo?.code || null,
+      iconUrl: sym?.symbolUrl ?? null,
+      isResolved: !isBlankOrUnknownSet(finalName) && !looksLikeRawSetCode(finalName, cleanedCode ?? rawCode)
+    };
+  }
+  if (gameLower.includes("lorcana")) {
+    const LORCANA_ABBR_TO_CODE = {
+      TFC: "1",
+      ROF: "2",
+      ITI: "3",
+      URS: "4",
+      SSK: "5",
+      AZU: "6",
+      ARI: "7",
+      ROJ: "8"
+    };
+    const mappedCode = rawCode ? LORCANA_ABBR_TO_CODE[rawCode] ?? rawCode : null;
+    const lorSet = findLorcanaSet(mappedCode || rawName) ?? (colNum.includes("/") ? findLorcanaSet(rawName) : null);
+    const finalName = lorSet?.name || (!isBlankOrUnknownSet(rawName) ? rawName : rawCode || "Unknown Set");
+    return {
+      setName: finalName,
+      setCode: lorSet?.code ?? rawCode,
+      iconUrl: null,
+      isResolved: !isBlankOrUnknownSet(finalName)
+    };
+  }
+  if (gameLower.includes("magic") || gameLower === "mtg") {
+    const mtgSym = findMtgSetSymbol(rawCode || rawName, params.year);
+    const finalName = mtgSym?.name || (!isBlankOrUnknownSet(rawName) ? rawName : rawCode || "Unknown Set");
+    return {
+      setName: finalName,
+      setCode: mtgSym?.code ?? rawCode,
+      iconUrl: mtgSym?.symbolUrl ?? null,
+      isResolved: !isBlankOrUnknownSet(finalName)
+    };
+  }
+  if (isYugiohGame(params.game)) {
+    const ygoSet = findYugiohSetByCode(rawCode || colNum || rawName);
+    const finalName = (!isBlankOrUnknownSet(rawName) ? rawName : null) || ygoSet?.set_name || rawCode || "Unknown Set";
+    return {
+      setName: finalName,
+      setCode: ygoSet?.set_code ?? rawCode,
+      iconUrl: null,
+      isResolved: !isBlankOrUnknownSet(finalName)
+    };
+  }
+  if (isOnePieceGame(params.game)) {
+    const opSet = findOnePieceSetByCode(colNum || rawCode || rawName);
+    const finalName = (!isBlankOrUnknownSet(rawName) ? rawName : null) || opSet?.set_name || rawCode || "Unknown Set";
+    return {
+      setName: finalName,
+      setCode: opSet?.set_prefix ?? rawCode,
+      iconUrl: null,
+      isResolved: !isBlankOrUnknownSet(finalName)
+    };
+  }
+  if (isFabGame(params.game)) {
+    const fabSet = findFabSetByCode(rawCode || colNum || rawName);
+    const finalName = (!isBlankOrUnknownSet(rawName) ? rawName : null) || fabSet?.name || rawCode || "Unknown Set";
+    return {
+      setName: finalName,
+      setCode: fabSet?.set_code ?? rawCode,
+      iconUrl: null,
+      isResolved: !isBlankOrUnknownSet(finalName)
+    };
+  }
+  if (isDigimonGame(params.game)) {
+    const digiSet = findDigimonSetByCode(colNum || rawCode || rawName);
+    const finalName = (!isBlankOrUnknownSet(rawName) ? rawName : null) || digiSet?.set_name || rawCode || "Unknown Set";
+    return {
+      setName: finalName,
+      setCode: digiSet?.set_code ?? rawCode,
+      iconUrl: null,
+      isResolved: !isBlankOrUnknownSet(finalName)
+    };
+  }
+  if (isNarutoGame(params.game)) {
+    const narutoSet = findNarutoSetByCode(colNum || rawCode || rawName);
+    const finalName = (!isBlankOrUnknownSet(rawName) ? rawName : null) || narutoSet?.set_name || rawCode || "Unknown Set";
+    return {
+      setName: finalName,
+      setCode: narutoSet?.set_code ?? rawCode,
+      iconUrl: null,
+      isResolved: !isBlankOrUnknownSet(finalName)
+    };
+  }
+  if (isDbsGame(params.game)) {
+    const dbsSet = findDbsSetByCode(colNum || rawCode || rawName);
+    const finalName = (!isBlankOrUnknownSet(rawName) ? rawName : null) || dbsSet?.set_name || rawCode || "Unknown Set";
+    return {
+      setName: finalName,
+      setCode: dbsSet?.set_code ?? rawCode,
+      iconUrl: null,
+      isResolved: !isBlankOrUnknownSet(finalName)
+    };
+  }
+  if (gameLower.includes("riftbound")) {
+    const denom = colNum.includes("/") ? colNum.split("/")[1]?.trim() ?? "" : "";
+    const isOrigins = rawCode === "RAD" || rawCode === "OGN" || denom === "167";
+    const finalName = !isBlankOrUnknownSet(rawName) && !looksLikeRawSetCode(rawName, rawCode) ? rawName : isOrigins ? "Riftbound: Origins" : rawCode || "Unknown Set";
+    return {
+      setName: finalName,
+      setCode: rawCode || (isOrigins ? "OGN" : null),
+      iconUrl: null,
+      isResolved: !isBlankOrUnknownSet(finalName) && !looksLikeRawSetCode(finalName, rawCode)
+    };
+  }
+  return {
+    setName: !isBlankOrUnknownSet(rawName) ? rawName : rawCode || "Unknown Set",
+    setCode: rawCode,
+    iconUrl: null,
+    isResolved: !isBlankOrUnknownSet(rawName)
+  };
+}
+function buildOcrCodeVariants(rawCode) {
+  const cleaned = (rawCode ?? "").trim().toUpperCase();
+  if (!cleaned) return [];
+  const variants = /* @__PURE__ */ new Set([cleaned]);
+  const swaps = [
+    [/0/g, "O"],
+    [/O/g, "0"],
+    [/1/g, "I"],
+    [/I/g, "1"],
+    [/5/g, "S"],
+    [/S/g, "5"],
+    [/8/g, "B"],
+    [/B/g, "8"]
+  ];
+  for (const [pattern, replacement] of swaps) {
+    variants.add(cleaned.replace(pattern, replacement));
+  }
+  return Array.from(variants);
+}
+function resolveSetFromRawExtraction(params) {
+  const yearMatch = (params.rawCopyrightYear ?? "").match(/(19\d{2}|20\d{2})/);
+  const parsedYear = params.year ?? (yearMatch ? Number.parseInt(yearMatch[1], 10) : null);
+  const combinedCollector = params.collectorNumber || (params.rawCollectorNumber && params.rawSetTotal && !params.rawCollectorNumber.includes("/") ? `${params.rawCollectorNumber}/${params.rawSetTotal}` : params.rawCollectorNumber) || null;
+  const codeCandidates = [
+    ...buildOcrCodeVariants(params.setCode),
+    ...buildOcrCodeVariants(params.rawSetCode)
+  ];
+  for (const codeCandidate of codeCandidates) {
+    const attempt = resolveReadableSetInfo({
+      game: params.game,
+      setCode: codeCandidate,
+      setName: params.setName,
+      collectorNumber: combinedCollector,
+      year: parsedYear
+    });
+    if (attempt.isResolved) {
+      return attempt;
     }
   }
-  return index;
-})();
-function shouldAttachNarutoPass2References(params) {
-  const rarityClean = (params.rarity ?? "").trim().toLowerCase();
-  const finishClean = (params.finish ?? "").trim().toLowerCase();
-  const rarityUncertain = !rarityClean || rarityClean === "unknown";
-  const finishUncertain = Boolean(params.needsFinishReview) || !finishClean || finishClean === "unknown";
-  const lowConfidence = typeof params.confidence === "number" && params.confidence < 0.85;
-  const reasonMentionsTreatment = Boolean(
-    params.sanityCheckReason && /(rarity|foil|holo|gold|stamp|edition|promo|super\s*rare)/i.test(params.sanityCheckReason)
-  );
-  return rarityUncertain || finishUncertain || lowConfidence || reasonMentionsTreatment;
+  if (params.rawSetSymbolDescription) {
+    const symAttempt = resolveReadableSetInfo({
+      game: params.game,
+      setCode: params.setCode || params.rawSetCode,
+      setName: params.rawSetSymbolDescription,
+      collectorNumber: combinedCollector,
+      year: parsedYear
+    });
+    if (symAttempt.isResolved) {
+      return symAttempt;
+    }
+  }
+  return resolveReadableSetInfo({
+    game: params.game,
+    setCode: params.setCode || params.rawSetCode,
+    setName: params.setName,
+    collectorNumber: combinedCollector,
+    year: parsedYear
+  });
 }
-function normalizeHintTokens(hints) {
-  if (!hints) return [];
-  if (typeof hints === "string") {
-    return hints.toLowerCase().split(/[\s,/|]+/).filter((t) => t.length >= 2);
+async function loadPass2LocalSymbolCandidates(params) {
+  const cap = Math.max(1, Math.min(5, params.limit ?? 5));
+  const g2 = (params.game ?? "").trim().toLowerCase();
+  const desc = (params.setSymbolDescription ?? "").trim().toLowerCase();
+  const codeUpper = (params.rawSetCode ?? "").trim().toUpperCase();
+  const results = [];
+  if (g2.includes("pok")) {
+    const scored = POKEMON_SET_SYMBOLS.map((entry, idx) => {
+      let score = 0;
+      const nameLower = entry.setName.toLowerCase();
+      if (desc && (nameLower.includes(desc) || desc.includes(nameLower))) score += 5;
+      if (codeUpper && nameLower.includes(codeUpper.toLowerCase())) score += 3;
+      if (params.year && entry.setName.toLowerCase().includes(String(params.year))) score += 2;
+      if (params.year && params.year <= 2003 && entry.index >= 165) score += 3;
+      if (params.year && params.year >= 2020 && entry.index <= 45) score += 3;
+      return { entry, score, idx };
+    });
+    scored.sort((a, b) => b.score - a.score || a.idx - b.idx);
+    const top = scored.slice(0, cap);
+    const loaded = await Promise.all(top.map((t) => loadPokemonSymbolBase64(t.entry.filename)));
+    top.forEach((t, i) => {
+      const data = loaded[i];
+      if (!data) return;
+      results.push({
+        filename: t.entry.filename,
+        label: t.entry.setName,
+        setCode: null,
+        mimeType: data.mimeType,
+        base64Data: data.base64Data
+      });
+    });
+    return results.slice(0, cap);
   }
-  if (Array.isArray(hints)) {
-    return hints.join(" ").toLowerCase().split(/[\s,/|]+/).filter((t) => t.length >= 2);
+  if (g2.includes("magic") || g2 === "mtg") {
+    const scored = MTG_SET_SYMBOLS.map((entry, idx) => {
+      let score = 0;
+      if (codeUpper && entry.code.toUpperCase() === codeUpper) score += 6;
+      if (desc && entry.name.toLowerCase().includes(desc)) score += 4;
+      if (params.year && entry.releasedAt?.startsWith(String(params.year))) score += 4;
+      return { entry, score, idx };
+    });
+    scored.sort((a, b) => b.score - a.score || a.idx - b.idx);
+    const top = scored.slice(0, cap);
+    const loaded = await Promise.all(top.map((t) => loadMtgSymbolData(t.entry.filename)));
+    top.forEach((t, i) => {
+      const data = loaded[i];
+      if (!data || data.mimeType !== "image/png") return;
+      results.push({
+        filename: t.entry.filename,
+        label: t.entry.name,
+        setCode: t.entry.code,
+        mimeType: data.mimeType,
+        base64Data: data.base64Data
+      });
+    });
+    return results.slice(0, cap);
   }
-  return [hints.rarity ?? "", hints.finish ?? "", hints.edition ?? ""].join(" ").toLowerCase().split(/[\s,/|]+/).filter((t) => t.length >= 2);
+  return results;
 }
-async function getNarutoReferenceCandidates(hints, limit = 5, referencesDir) {
-  if (typeof process === "undefined" || !process.versions?.node) {
-    return [];
+function buildConfirmPrintingDiagnostic(params) {
+  const rawConf = typeof params.confidence === "number" && Number.isFinite(params.confidence) ? params.confidence : 0.75;
+  const setMissing = isBlankOrUnknownSet(params.setName);
+  const candCount = params.candidateCount ?? 0;
+  const existing = (params.existingDiagnosticReason ?? "").trim() || null;
+  if (setMissing) {
+    const col = (params.collectorNumber ?? "").trim();
+    const reason = existing || (params.setCode?.trim() ? "raw_code_unmapped" : candCount > 1 ? "multiple_sets_same_number_total" : col && !col.includes("/") ? "missing_set_total" : "missing_set_name");
+    return {
+      needsReview: true,
+      diagnosticReason: reason,
+      safeConfidence: Math.min(rawConf, 0.79),
+      status: "manual_review"
+    };
   }
-  const cap = Math.max(1, Math.min(5, limit));
-  try {
-    const fsMod = await import("node:fs/promises");
-    const pathMod = await import("node:path");
-    const baseDir = referencesDir ?? pathMod.join(process.cwd(), "public", "assets", "naruto-references");
-    const indexPath = pathMod.join(baseDir, "references_index.csv");
-    const csvRaw = await fsMod.readFile(indexPath, "utf8");
-    const lines = csvRaw.split(/\r?\n/).slice(1).filter((l) => l.trim().length > 0);
-    const existing = [];
-    for (const line of lines) {
-      const [filename = "", rarityLabel = "", variantCue = "", visualCue = ""] = line.split(",").map((s) => s.trim());
-      if (!filename || !filename.toLowerCase().endsWith(".png")) continue;
-      const imgPath = pathMod.join(baseDir, "references", pathMod.basename(filename));
-      try {
-        const stat = await fsMod.stat(imgPath);
-        if (!stat.isFile() || stat.size === 0) continue;
-      } catch {
-        continue;
+  if (candCount > 1 || params.verificationMethod === "needs_review" && candCount > 0) {
+    return {
+      needsReview: true,
+      diagnosticReason: existing || "multiple_sets_same_number_total",
+      safeConfidence: Math.min(rawConf, 0.84),
+      status: "manual_review"
+    };
+  }
+  if (params.needsFinishReview || params.finish === "unknown") {
+    return {
+      needsReview: true,
+      diagnosticReason: existing || "needs_finish_review",
+      safeConfidence: rawConf,
+      status: "manual_review"
+    };
+  }
+  return {
+    needsReview: false,
+    diagnosticReason: existing,
+    safeConfidence: rawConf,
+    status: "confirmed"
+  };
+}
+
+// src/lib/scanning/cropRegions.ts
+var DEFAULT_CROP_MODE = "full_corners";
+function selectCropsForSetIdentifierZone(crops, setIdentifierZone, game) {
+  if (crops.length <= 1) return crops;
+  const zone = (setIdentifierZone ?? "").trim().toLowerCase();
+  const g2 = (game ?? "").trim().toLowerCase();
+  const preferredRegions = /* @__PURE__ */ new Set(["full"]);
+  if (zone.includes("bottom_left") || zone.includes("bottom-left") || zone === "bl") {
+    preferredRegions.add("bottomLeft");
+    preferredRegions.add("bottomStrip");
+  } else if (zone.includes("bottom_right") || zone.includes("bottom-right") || zone === "br") {
+    preferredRegions.add("bottomRight");
+    preferredRegions.add("bottomStrip");
+  } else if (zone.includes("under_art") || zone.includes("beside_art") || zone.includes("mid")) {
+    preferredRegions.add("midRight");
+  } else if (zone.includes("top_left") || zone.includes("top-left") || zone === "tl") {
+    preferredRegions.add("topLeft");
+  } else if (zone.includes("top_right") || zone.includes("top-right") || zone === "tr") {
+    preferredRegions.add("topRight");
+  } else if (zone.includes("bottom_center") || zone.includes("bottom-center") || zone === "bottom") {
+    preferredRegions.add("bottomStrip");
+  } else if (g2.includes("magic") || g2 === "mtg" || g2.includes("yugioh") || g2.includes("yu-gi-oh")) {
+    preferredRegions.add("midRight");
+    preferredRegions.add("bottomLeft");
+  } else if (g2.includes("pok")) {
+    preferredRegions.add("bottomLeft");
+    preferredRegions.add("bottomRight");
+    preferredRegions.add("midRight");
+  } else {
+    preferredRegions.add("bottomLeft");
+    preferredRegions.add("bottomRight");
+    preferredRegions.add("bottomStrip");
+  }
+  const selected = crops.filter((c) => preferredRegions.has(c.region));
+  return selected.length > 0 ? selected : crops;
+}
+function parseScanImageInput(body) {
+  if (!body || typeof body !== "object") {
+    return { ok: false, status: 400, error: "Request body must be a JSON object." };
+  }
+  const record = body;
+  const mode = record.mode === "standard" ? "standard" : record.mode === "composite" ? "composite" : DEFAULT_CROP_MODE;
+  const catalogFinishes = Array.isArray(record.catalogFinishes) ? record.catalogFinishes.filter((v) => typeof v === "string") : void 0;
+  if (record.composite && typeof record.composite === "object") {
+    const comp = record.composite;
+    const rawData = typeof comp.base64Data === "string" ? comp.base64Data : typeof comp.dataUrl === "string" ? comp.dataUrl : "";
+    const parsed = extractBase64AndMime(
+      rawData,
+      typeof comp.mimeType === "string" ? comp.mimeType : void 0
+    );
+    if (!parsed) {
+      return { ok: false, status: 400, error: "Invalid composite image payload." };
+    }
+    const includedRegions = Array.isArray(comp.includedRegions) ? comp.includedRegions.filter((r) => typeof r === "string") : void 0;
+    return {
+      ok: true,
+      data: {
+        mode: "composite",
+        crops: [
+          {
+            region: "composite",
+            mimeType: parsed.mimeType,
+            base64Data: parsed.base64Data
+          }
+        ],
+        includedRegions,
+        catalogFinishes
       }
-      existing.push({ filename, rarityLabel, variantCue, visualCue });
-    }
-    const hintTokens = normalizeHintTokens(hints);
-    if (hintTokens.length > 0 && existing.length > 1) {
-      existing.sort((a, b) => {
-        const aHay = `${a.rarityLabel} ${a.variantCue} ${a.visualCue}`.toLowerCase();
-        const bHay = `${b.rarityLabel} ${b.variantCue} ${b.visualCue}`.toLowerCase();
-        const aScore = hintTokens.reduce((acc, tok) => acc + (aHay.includes(tok) ? 1 : 0), 0);
-        const bScore = hintTokens.reduce((acc, tok) => acc + (bHay.includes(tok) ? 1 : 0), 0);
-        return bScore - aScore;
+    };
+  }
+  if (Array.isArray(record.crops) && record.crops.length > 0) {
+    const crops = [];
+    for (const raw of record.crops) {
+      if (!raw || typeof raw !== "object") {
+        return { ok: false, status: 400, error: "Each crop entry must be an object." };
+      }
+      const c = raw;
+      const rawData = typeof c.base64Data === "string" ? c.base64Data : typeof c.dataUrl === "string" ? c.dataUrl : "";
+      const parsed = extractBase64AndMime(
+        rawData,
+        typeof c.mimeType === "string" ? c.mimeType : void 0
+      );
+      if (!parsed) {
+        return {
+          ok: false,
+          status: 400,
+          error: `Invalid image payload for crop ${String(c.region ?? "unknown")}.`
+        };
+      }
+      crops.push({
+        region: typeof c.region === "string" ? c.region : "full",
+        mimeType: parsed.mimeType,
+        base64Data: parsed.base64Data
       });
     }
-    return existing.slice(0, cap);
-  } catch {
-    return [];
+    return { ok: true, data: { mode, crops, catalogFinishes } };
   }
-}
-async function loadNarutoReferenceBase64(filename, referencesDir) {
-  if (!filename || typeof process === "undefined" || !process.versions?.node) {
-    return null;
-  }
-  let resolvedPath = filename;
-  try {
-    const fsMod = await import("node:fs/promises");
-    const pathMod = await import("node:path");
-    const safeName = pathMod.basename(filename);
-    const baseDir = referencesDir ?? pathMod.join(process.cwd(), "public", "assets", "naruto-references");
-    resolvedPath = pathMod.join(baseDir, "references", safeName);
-    const buf = await fsMod.readFile(resolvedPath);
-    if (!buf || buf.byteLength === 0) return null;
-    return {
-      mimeType: "image/png",
-      base64Data: buf.toString("base64")
-    };
-  } catch (err) {
-    const code = err?.code ?? "UNKNOWN";
-    console.warn(
-      "[DeckLedger:NarutoReference] Failed to read reference PNG from disk; continuing without reference",
-      {
-        filename,
-        filePath: resolvedPath,
-        code
-      }
+  if (typeof record.image === "string" && record.image.trim().length > 0) {
+    const parsed = extractBase64AndMime(
+      record.image,
+      typeof record.mimeType === "string" ? record.mimeType : void 0
     );
+    if (!parsed) {
+      return { ok: false, status: 400, error: "image must be a valid base64 string or image data URL." };
+    }
+    return {
+      ok: true,
+      data: {
+        mode: "standard",
+        crops: [
+          {
+            region: "full",
+            mimeType: parsed.mimeType,
+            base64Data: parsed.base64Data
+          }
+        ],
+        catalogFinishes
+      }
+    };
+  }
+  return {
+    ok: false,
+    status: 400,
+    error: "Either composite, image (base64/data URL), or crops array is required."
+  };
+}
+function extractBase64AndMime(raw, explicitMime) {
+  const trimmed = raw.trim();
+  if (trimmed.length < 16) {
     return null;
   }
+  let mimeType = explicitMime === "image/webp" || explicitMime === "image/png" || explicitMime === "image/jpeg" ? explicitMime : "image/jpeg";
+  let base64Data = trimmed;
+  if (trimmed.startsWith("data:")) {
+    const match = trimmed.match(/^data:(image\/(?:webp|jpeg|jpg|png));base64,(.+)$/i);
+    if (!match) {
+      return null;
+    }
+    const foundMime = match[1].toLowerCase() === "image/jpg" ? "image/jpeg" : match[1].toLowerCase();
+    if (foundMime !== "image/webp" && foundMime !== "image/jpeg" && foundMime !== "image/png") {
+      return null;
+    }
+    mimeType = foundMime;
+    base64Data = match[2].trim();
+  }
+  const cleaned = base64Data.replace(/\s+/g, "");
+  if (cleaned.length < 16 || !/^[A-Za-z0-9+/=]+$/.test(cleaned)) {
+    return null;
+  }
+  return { mimeType, base64Data: cleaned };
 }
 
 // src/lib/scanning/roiProfiles.ts
@@ -26777,6 +28338,17 @@ var GAME_ROI_PROFILES = {
         xMax: 0.98,
         yMin: 0.82,
         yMax: 0.99,
+        mode: "both",
+        note: "Primary bottom strip; fall back to bottomLeft/bottomRight/topLeft if glared or blank"
+      },
+      {
+        id: "riftbound_bottom_corners",
+        regionKey: "bottomRight",
+        label: "Riftbound Corner Fallback",
+        xMin: 0.5,
+        xMax: 0.98,
+        yMin: 0.8,
+        yMax: 0.99,
         mode: "both"
       }
     ]
@@ -26883,7 +28455,7 @@ function isSportsFrontOnlyGame(game) {
 // src/lib/gemini/server.ts
 var DEFAULT_GEMINI_MODEL_PASS1 = "gemini-3.1-flash-lite";
 var DEFAULT_GEMINI_MODEL_PASS2 = "gemini-3-flash-preview";
-var PASS1_TIMEOUT_MS = 12e3;
+var PASS1_TIMEOUT_MS = 25e3;
 var EXTERNAL_FETCH_TIMEOUT_MS = 4e3;
 var PASS2_TIMEOUT_MS = 1e4;
 var PASS2_IMAGE_DOWNLOAD_TIMEOUT_MS = 4e3;
@@ -26905,11 +28477,19 @@ var CARD_SCAN_PASS1_INSTRUCTION = [
   "Read the single stitched contact sheet (badges: FULL, TL, TR, BL, BR, MID-R, BOTTOM) or labeled crops.",
   "When a zoomed bottomStrip / BOTTOM ROI image is attached, use that zoomed bottom strip strictly to read the exact set symbol/code, collector number (XXX/YYY), regulation mark, and copyright/language text.",
   "Anchor strictly on the printed metadata block (bottom-left/bottom-right collector number XXX/YYY, set code/symbol, regulation mark, copyright line) rather than guessing from artwork alone.",
+  'FULL-ZONE SET-IDENTIFIER SCAN (DO NOT STOP AT THE FIRST CORNER): Methodically inspect ALL 6 candidate zones before outputting null or "Unknown Set":',
+  "  1) bottom_left: modern Pok\xE9mon 3-letter code + regulation mark, MTG 3-letter code + collector #, Lorcana number/total \u2022 lang \u2022 set, vintage WOTC cues.",
+  "  2) bottom_right: One Piece card code (OP05-042), modern/mid-era Pok\xE9mon set symbol & collector #, Digimon/DBS/SWU IDs.",
+  "  3) top_left_top_right: early/edge-case set stamps, promo numbers, sports card brand/year/card #.",
+  "  4) under_artwork: Yu-Gi-Oh! right-side set code (LOB-EN005), left-side edition text, promo stamps.",
+  "  5) beside_artwork_edges: MTG middle-right expansion symbol, vintage Pok\xE9mon right-edge set symbol, vertical card codes.",
+  "  6) bottom_center: Flesh and Blood set+collector code, Lorcana rarity ink icon, copyright year & trademark line.",
+  "If the primary zone for the detected game is blurry, glared, or blank, explicitly inspect the remaining zones before returning null.",
   'Classify game from frame layout & copyright before title (MTG Universes Beyond = "Magic: The Gathering").',
   "Supported games: Pok\xE9mon, Magic: The Gathering, Yu-Gi-Oh!, Disney Lorcana, One Piece, Riftbound, Dragon Ball Super, Star Wars: Unlimited, Union Arena, Gundam, Naruto, Flesh and Blood, Digimon, Sports Cards.",
-  'Extract: game (or null if uncertain), cardName, printed_set_code, printed_card_number (preserve exact slash e.g. "232/091"), printed_copyright_year, setCode, collectorNumber, rarity, year, finish (normal|holo|reverse_holo|etched|unknown), language (EN|JP|KR|ZH-CN|ZH-TW|FR|DE|ES|IT|PT|OTHER|UNKNOWN), languageConfidence (0-100), conditionEstimate, imageQuality (good|glare|blur|tilt), confidence (0-100 or 0-1).',
+  'Extract: game (or null if uncertain), cardName, printed_set_code, printed_card_number (preserve exact slash e.g. "232/091"), printed_copyright_year, raw_set_code, raw_collector_number, raw_set_total, raw_copyright_year, raw_set_symbol_description, set_identifier_zone, setCode, collectorNumber, rarity, year, finish (normal|holo|reverse_holo|etched|unknown), language (EN|JP|KR|ZH-CN|ZH-TW|FR|DE|ES|IT|PT|OTHER|UNKNOWN), languageConfidence (0-100), conditionEstimate, imageQuality (good|glare|blur|tilt), confidence (0-100 or 0-1).',
   'For language: default to "EN" unless non-Latin script (Japanese kanji/hiragana/katakana, Korean hangul, Chinese hanzi) or explicit non-English rules/title text is clearly printed on the card. Never infer "JP" just because a set name or art style is recognized. Return "UNKNOWN" only if text is unreadable.',
-  "Return raw visual facts for symbols (shape, color, count, edition stamp, star next to rarity) instead of guessing marketing rarity names. Ignore copyright years (save as printed_copyright_year) and gameplay stats (HP, ATK, DEF, Power, Cost, Mana, CP, DP, Level, jersey numbers).",
+  "Return raw_set_symbol_description: null whenever raw_set_code is clearly read (saves output tokens). Return raw visual facts for symbols only when raw_set_code is blank or illegible. Ignore copyright years (save as printed_copyright_year) and gameplay stats (HP, ATK, DEF, Power, Cost, Mana, CP, DP, Level, jersey numbers).",
   "Transcribe only characters you can clearly read. If any character in the set code or collector number is obscured by blur or glare, return null rather than guessing.",
   'Keep JSON lean: omit verbose diagnosticReason (use "") whenever confidence >= 85 and imageQuality is "good".'
 ].join("\n");
@@ -26937,6 +28517,12 @@ var SPORTS_FRONT_BACK_JSON_SCHEMA = {
     printed_set_code: { type: ["string", "null"] },
     printed_card_number: { type: ["string", "null"] },
     printed_copyright_year: { type: ["string", "null"] },
+    raw_set_code: { type: ["string", "null"] },
+    raw_collector_number: { type: ["string", "null"] },
+    raw_set_total: { type: ["string", "null"] },
+    raw_copyright_year: { type: ["string", "null"] },
+    raw_set_symbol_description: { type: ["string", "null"] },
+    set_identifier_zone: { type: ["string", "null"] },
     setCode: { type: ["string", "null"] },
     collectorNumber: { type: ["string", "null"] },
     rarity: { type: ["string", "null"] },
@@ -27022,6 +28608,12 @@ var CARD_SCAN_PASS1_JSON_SCHEMA = {
     printed_set_code: { type: ["string", "null"] },
     printed_card_number: { type: ["string", "null"] },
     printed_copyright_year: { type: ["string", "null"] },
+    raw_set_code: { type: ["string", "null"] },
+    raw_collector_number: { type: ["string", "null"] },
+    raw_set_total: { type: ["string", "null"] },
+    raw_copyright_year: { type: ["string", "null"] },
+    raw_set_symbol_description: { type: ["string", "null"] },
+    set_identifier_zone: { type: ["string", "null"] },
     setCode: { type: ["string", "null"] },
     collectorNumber: { type: ["string", "null"] },
     rarity: { type: ["string", "null"] },
@@ -27067,6 +28659,12 @@ var CARD_SCAN_JSON_SCHEMA = {
     printed_set_code: { type: ["string", "null"] },
     printed_card_number: { type: ["string", "null"] },
     printed_copyright_year: { type: ["string", "null"] },
+    raw_set_code: { type: ["string", "null"] },
+    raw_collector_number: { type: ["string", "null"] },
+    raw_set_total: { type: ["string", "null"] },
+    raw_copyright_year: { type: ["string", "null"] },
+    raw_set_symbol_description: { type: ["string", "null"] },
+    set_identifier_zone: { type: ["string", "null"] },
     setCode: { type: ["string", "null"] },
     collectorNumber: { type: ["string", "null"] },
     rarity: { type: ["string", "null"] },
@@ -27266,10 +28864,10 @@ function extractTokenUsage(usage) {
 }
 function postProcessGeminiScanResult(raw, catalogFinishes, catalogMatch) {
   const identifiers = {
-    setSymbolDescription: raw.identifiersRead?.setSymbolDescription ?? null,
-    setCodeLocation: raw.identifiersRead?.setCodeLocation ?? null,
+    setSymbolDescription: raw.identifiersRead?.setSymbolDescription ?? raw.raw_set_symbol_description ?? null,
+    setCodeLocation: raw.identifiersRead?.setCodeLocation ?? raw.set_identifier_zone ?? null,
     rarityIndicatorDescription: raw.identifiersRead?.rarityIndicatorDescription ?? null,
-    copyrightLine: raw.identifiersRead?.copyrightLine ?? null,
+    copyrightLine: raw.identifiersRead?.copyrightLine ?? raw.raw_copyright_year ?? null,
     foilCueDescription: raw.identifiersRead?.foilCueDescription ?? null
   };
   const matchedRecord = catalogMatch?.matched ? catalogMatch.record : null;
@@ -27280,14 +28878,30 @@ function postProcessGeminiScanResult(raw, catalogFinishes, catalogMatch) {
     copyrightLine: identifiers.copyrightLine,
     setSymbolDescription: identifiers.setSymbolDescription
   });
-  const resolvedSetName = matchedRecord?.setName ?? (raw.setName ? raw.setName.trim() : null);
+  const rawCombinedCollector = raw.collectorNumber?.trim() || raw.printed_card_number?.trim() || (raw.raw_collector_number?.trim() && raw.raw_set_total?.trim() ? `${raw.raw_collector_number.trim()}/${raw.raw_set_total.trim()}` : raw.raw_collector_number?.trim()) || null;
+  const localResolvedSet = !matchedRecord ? resolveSetFromRawExtraction({
+    game,
+    rawSetCode: raw.raw_set_code ?? raw.printed_set_code,
+    rawCollectorNumber: raw.raw_collector_number ?? raw.printed_card_number,
+    rawSetTotal: raw.raw_set_total,
+    rawCopyrightYear: raw.raw_copyright_year ?? raw.printed_copyright_year,
+    rawSetSymbolDescription: identifiers.setSymbolDescription,
+    setCode: raw.setCode ?? raw.raw_set_code ?? raw.printed_set_code,
+    setName: raw.setName,
+    collectorNumber: rawCombinedCollector,
+    year: typeof raw.year === "number" && Number.isFinite(raw.year) ? raw.year : null
+  }) : null;
+  const resolvedSetName = matchedRecord?.setName ?? (localResolvedSet?.isResolved ? localResolvedSet.setName : raw.setName ? raw.setName.trim() : null);
   const resolvedRarity = matchedRecord?.rarity ?? (raw.rarity ? raw.rarity.trim() : null);
-  const resolvedYear = matchedRecord?.year ?? (typeof raw.year === "number" && Number.isFinite(raw.year) ? raw.year : null);
+  const rawYearMatch = (raw.raw_copyright_year ?? raw.printed_copyright_year ?? "").match(
+    /(19\d{2}|20\d{2})/
+  );
+  const resolvedYear = matchedRecord?.year ?? (typeof raw.year === "number" && Number.isFinite(raw.year) ? raw.year : rawYearMatch ? Number.parseInt(rawYearMatch[1], 10) : null);
   const mergedCatalogFinishes = catalogFinishes && catalogFinishes.length > 0 ? catalogFinishes : matchedRecord?.allowedFinishes && matchedRecord.allowedFinishes.length > 0 ? matchedRecord.allowedFinishes : null;
-  const literalSetCodeNull = raw.printed_set_code === null;
-  const literalCardNumberNull = raw.printed_card_number === null;
-  const resolvedSetCode = matchedRecord?.setCode ?? (literalSetCodeNull ? null : raw.setCode?.trim() || raw.printed_set_code?.trim() || null);
-  const resolvedCollectorNumber = matchedRecord?.collectorNumber ?? (literalCardNumberNull ? null : raw.collectorNumber?.trim() || raw.printed_card_number?.trim() || null);
+  const literalSetCodeNull = raw.printed_set_code === null && !raw.raw_set_code;
+  const literalCardNumberNull = raw.printed_card_number === null && !raw.raw_collector_number;
+  const resolvedSetCode = matchedRecord?.setCode ?? (literalSetCodeNull ? null : localResolvedSet?.setCode ?? (raw.setCode?.trim() || raw.raw_set_code?.trim() || raw.printed_set_code?.trim() || null));
+  const resolvedCollectorNumber = matchedRecord?.collectorNumber ?? (literalCardNumberNull ? null : rawCombinedCollector);
   const decoded = decodeCardIdentifiers({
     game,
     rawRarity: resolvedRarity,
@@ -27587,11 +29201,45 @@ async function runSideBySideVisualChoicePass2(params) {
     });
   }
   const parts = [];
-  for (const crop of params.scanCrops) {
+  const targetedCrops = selectCropsForSetIdentifierZone(
+    params.scanCrops,
+    params.setIdentifierZone,
+    params.game
+  );
+  for (const crop of targetedCrops) {
     parts.push({
       mimeType: crop.mimeType,
       base64Data: crop.base64Data,
       label: `SCANNED_CARD (${crop.region})`
+    });
+  }
+  const hasExistingSymbolParts = vintageSymbolParts.some(Boolean);
+  const localSymbolCandidates = !hasExistingSymbolParts ? await loadPass2LocalSymbolCandidates({
+    game: params.game,
+    year: params.year,
+    setTotal: params.rawSetTotal,
+    rawSetCode: params.rawSetCode,
+    setSymbolDescription: params.setSymbolDescription,
+    limit: 5
+  }) : [];
+  const localSymbolLines = [];
+  localSymbolCandidates.slice(0, 5).forEach((sym, idx2) => {
+    const num = idx2 + 1;
+    parts.push({
+      mimeType: sym.mimeType,
+      base64Data: sym.base64Data,
+      label: `LOCAL_SYMBOL_REF_${num} (${sym.label})`
+    });
+    localSymbolLines.push(
+      `- LOCAL_SYMBOL_REF_${num}: ${sym.label}${sym.setCode ? ` (${sym.setCode})` : ""} [${sym.filename}]`
+    );
+  });
+  if (localSymbolCandidates.length > 0 || params.setIdentifierZone) {
+    console.info("[DeckLedger:Pass2SymbolCompare]", {
+      game: params.game,
+      setIdentifierZone: params.setIdentifierZone ?? "default",
+      cropsSent: targetedCrops.map((c) => c.region),
+      localAssetsCompared: localSymbolCandidates.map((s) => s.filename)
     });
   }
   for (const refPart of yugiohReferenceParts) {
@@ -27846,6 +29494,10 @@ async function runSideBySideVisualChoicePass2(params) {
     "Digimon Alt-Art / Finish Reference Crops Attached:",
     ...digimonReferenceParts.map((r) => `- ${r.label}: ${r.description}`)
   ] : [];
+  const localSymbolRefLines = localSymbolLines.length > 0 ? [
+    "Local Reference Set Symbols Attached (compare side-by-side against cropped card symbol):",
+    ...localSymbolLines
+  ] : [];
   const userPrompt = [
     `Game: ${params.game ?? "Unknown"} | Pass 1 Name: ${params.cardName}`,
     gameGuidance,
@@ -27857,6 +29509,7 @@ async function runSideBySideVisualChoicePass2(params) {
     ...narutoRefLines,
     ...dbsRefLines,
     ...digimonRefLines,
+    ...localSymbolRefLines,
     "Numbered Official Candidates:",
     ...candidateLines,
     "Return selectedCandidateIndex (1..N, or null if none clearly match), confidence (0-1), and reason."
@@ -28155,6 +29808,9 @@ async function resolveCatalogAndVisualVerification(params) {
     findCandidatePrintingsByName({
       game: current.game,
       cardName: current.cardName,
+      collectorNumber: current.collectorNumber,
+      setCode: current.setCode,
+      setName: current.setName,
       supabase: params.supabase,
       limit: 5
     }),
@@ -28169,22 +29825,42 @@ async function resolveCatalogAndVisualVerification(params) {
     count: candidates.length,
     sanityReason: sanityCheck.reason
   });
-  const targetNumLeft = parseCollectorNumber(current.collectorNumber).card_number_numerator?.toUpperCase() ?? "";
-  const exactCandidateMatches = targetNumLeft ? candidates.filter((c) => {
-    const candLeft = parseCollectorNumber(c.collectorNumber).card_number_numerator?.toUpperCase() ?? "";
-    if (candLeft !== targetNumLeft) return false;
-    if (current.setCode) {
-      return c.setCode.toUpperCase() === current.setCode.toUpperCase();
-    }
-    return true;
-  }) : [];
-  const autoResolvedCandidate = candidates.length === 1 && (!targetNumLeft || exactCandidateMatches.length === 1) ? candidates[0] : exactCandidateMatches.length === 1 ? exactCandidateMatches[0] : null;
-  const canAutoResolveUnique = sanityCheck.passed && (current.confidence >= 0.8 || Boolean(
+  const { resolved: collectorResolved, filteredCandidates: numberFilteredCandidates } = autoResolveUniqueCandidateByCollectorNumber({
+    game: current.game,
+    candidates,
+    collectorNumber: current.collectorNumber,
+    setCode: current.setCode,
+    setName: current.setName,
+    cardName: current.cardName,
+    year: current.year
+  });
+  const effectiveCandidates = numberFilteredCandidates.map((c) => {
+    const resolved = resolveReadableSetInfo({
+      game: current.game,
+      setCode: c.setCode,
+      setName: c.setName,
+      collectorNumber: c.collectorNumber,
+      year: c.year
+    });
+    return resolved.isResolved && resolved.setName !== c.setName ? { ...c, setName: resolved.setName, setCode: resolved.setCode ?? c.setCode } : c;
+  });
+  const autoResolvedCandidate = collectorResolved ?? (effectiveCandidates.length === 1 ? effectiveCandidates[0] : null);
+  const canAutoResolveUnique = sanityCheck.passed && (Boolean(collectorResolved) || current.confidence >= 0.8 || Boolean(
     autoResolvedCandidate && current.setCode && current.setCode.toUpperCase() === autoResolvedCandidate.setCode.toUpperCase()
   ));
   if (autoResolvedCandidate && canAutoResolveUnique) {
-    const parsedNum = parseCollectorNumber(autoResolvedCandidate.collectorNumber || current.collectorNumber);
+    const rawCandCol = (autoResolvedCandidate.collectorNumber ?? "").trim();
+    const rawCurCol = (current.collectorNumber ?? "").trim();
+    const preferredCollectorStr = !rawCandCol.includes("/") && rawCurCol.includes("/") ? rawCurCol : rawCandCol || rawCurCol;
+    const parsedNum = parseCollectorNumber(preferredCollectorStr);
     const sanitizedCandRarity = sanitizeRarityValue(autoResolvedCandidate.rarity) ?? current.rarity;
+    const resolvedSet = resolveReadableSetInfo({
+      game: current.game,
+      setCode: autoResolvedCandidate.setCode || current.setCode,
+      setName: autoResolvedCandidate.setName || current.setName,
+      collectorNumber: parsedNum.collector_number,
+      year: autoResolvedCandidate.year ?? current.year
+    });
     const finishLock = resolveFinishLock({
       game: current.game,
       rarity: sanitizedCandRarity,
@@ -28196,8 +29872,8 @@ async function resolveCatalogAndVisualVerification(params) {
     current = {
       ...current,
       cardName: autoResolvedCandidate.cardName || current.cardName,
-      setCode: autoResolvedCandidate.setCode || current.setCode,
-      setName: autoResolvedCandidate.setName || current.setName,
+      setCode: resolvedSet.setCode || autoResolvedCandidate.setCode || current.setCode,
+      setName: resolvedSet.setName || autoResolvedCandidate.setName || current.setName,
       collectorNumber: parsedNum.collector_number,
       cardNumberNumerator: parsedNum.card_number_numerator,
       cardNumberDenominator: parsedNum.card_number_denominator,
@@ -28392,7 +30068,7 @@ async function resolveCatalogAndVisualVerification(params) {
       timings: { catalogAndSanityMs, pass2VisualChoiceMs }
     };
   }
-  const canRunVisualChoice = candidates.length >= 1 && params.crops.length > 0 && (Boolean(params.visualChoiceInvoker) || Boolean(process.env.GEMINI_API_KEY?.trim()));
+  const canRunVisualChoice = effectiveCandidates.length >= 1 && params.crops.length > 0 && (Boolean(params.visualChoiceInvoker) || Boolean(process.env.GEMINI_API_KEY?.trim()));
   if (canRunVisualChoice && (!sanityCheck.passed || !catalogVerification.matched || current.confidence < 0.8)) {
     const pass2StartMs = Date.now();
     try {
@@ -28409,14 +30085,20 @@ async function resolveCatalogAndVisualVerification(params) {
       const visualChoiceOutcome = await withSoftTimeout(
         runSideBySideVisualChoicePass2({
           scanCrops: params.crops,
-          candidates,
+          candidates: effectiveCandidates,
           game: current.game,
           cardName: current.cardName,
           sanityCheckReason: sanityCheck.reason,
           pass1Confidence: current.confidence,
           pass1Rarity: current.rarity,
           pass1Finish: current.finish,
+          pass1CardNumber: current.collectorNumber,
           needsFinishReview: current.needsFinishReview,
+          setIdentifierZone: current.identifiersRead?.setCodeLocation ?? null,
+          rawSetCode: current.setCode,
+          rawSetTotal: current.cardNumberDenominator,
+          setSymbolDescription: current.identifiersRead?.setSymbolDescription ?? null,
+          year: current.year,
           correctionHints,
           invoker: params.visualChoiceInvoker,
           pass2TimeoutMs,
@@ -28433,13 +30115,13 @@ async function resolveCatalogAndVisualVerification(params) {
           catalogVerified: false,
           verificationMethod: "needs_review",
           diagnosticReason: "Needs Review \u2014 Slow response",
-          suggestedMatches: candidates,
-          candidatePrintings: candidates
+          suggestedMatches: effectiveCandidates,
+          candidatePrintings: effectiveCandidates
         };
         return {
           result: current,
           catalogVerification,
-          candidatePrintings: candidates,
+          candidatePrintings: effectiveCandidates,
           timings: { catalogAndSanityMs, pass2VisualChoiceMs }
         };
       }
@@ -28455,6 +30137,13 @@ async function resolveCatalogAndVisualVerification(params) {
       if (visualChoice.selectedCandidate) {
         const chosen = visualChoice.selectedCandidate;
         const parsedNum = parseCollectorNumber(chosen.collectorNumber || current.collectorNumber);
+        const resolvedSet = resolveReadableSetInfo({
+          game: current.game,
+          setCode: chosen.setCode || current.setCode,
+          setName: chosen.setName || current.setName,
+          collectorNumber: parsedNum.collector_number,
+          year: chosen.year ?? current.year
+        });
         const finishLock = resolveFinishLock({
           game: current.game,
           rarity: chosen.rarity ?? current.rarity,
@@ -28466,8 +30155,8 @@ async function resolveCatalogAndVisualVerification(params) {
         current = {
           ...current,
           cardName: chosen.cardName || current.cardName,
-          setCode: chosen.setCode || current.setCode,
-          setName: chosen.setName || current.setName,
+          setCode: resolvedSet.setCode || chosen.setCode || current.setCode,
+          setName: resolvedSet.setName || chosen.setName || current.setName,
           collectorNumber: parsedNum.collector_number,
           cardNumberNumerator: parsedNum.card_number_numerator,
           cardNumberDenominator: parsedNum.card_number_denominator,
@@ -28520,17 +30209,45 @@ async function resolveCatalogAndVisualVerification(params) {
       });
     }
   }
+  const fallbackSet = resolveSetFromRawExtraction({
+    game: current.game,
+    rawSetCode: current.setCode,
+    rawCollectorNumber: current.collectorNumber,
+    rawSetTotal: current.cardNumberDenominator,
+    rawCopyrightYear: current.year ? String(current.year) : current.identifiersRead?.copyrightLine,
+    rawSetSymbolDescription: current.identifiersRead?.setSymbolDescription,
+    setCode: current.setCode,
+    setName: current.setName,
+    collectorNumber: current.collectorNumber,
+    year: current.year
+  });
+  const finalFallbackSetName = fallbackSet.isResolved ? fallbackSet.setName : current.setName;
+  const diag = buildConfirmPrintingDiagnostic({
+    setName: finalFallbackSetName,
+    setCode: fallbackSet.setCode ?? current.setCode,
+    collectorNumber: current.collectorNumber,
+    candidateCount: effectiveCandidates.length,
+    verificationMethod: "needs_review",
+    needsFinishReview: current.needsFinishReview,
+    finish: current.finish,
+    existingDiagnosticReason: current.imageQuality === "glare" ? "symbol_glare" : current.imageQuality === "blur" || !current.collectorNumber ? "code_unreadable" : current.diagnosticReason,
+    confidence: current.confidence
+  });
   current = {
     ...current,
+    setCode: fallbackSet.setCode ?? current.setCode,
+    setName: finalFallbackSetName,
+    confidence: diag.safeConfidence,
+    diagnosticReason: diag.diagnosticReason || current.diagnosticReason,
     catalogVerified: false,
     verificationMethod: "needs_review",
-    suggestedMatches: candidates,
-    candidatePrintings: candidates
+    suggestedMatches: effectiveCandidates,
+    candidatePrintings: effectiveCandidates
   };
   return {
     result: current,
     catalogVerification,
-    candidatePrintings: candidates,
+    candidatePrintings: effectiveCandidates,
     timings: { catalogAndSanityMs, pass2VisualChoiceMs }
   };
 }
@@ -28978,124 +30695,6 @@ async function analyzeCardCropsWithGemini(params) {
   };
 }
 var runCardScan = analyzeCardCropsWithGemini;
-
-// src/lib/scanning/cropRegions.ts
-var DEFAULT_CROP_MODE = "full_corners";
-function parseScanImageInput(body) {
-  if (!body || typeof body !== "object") {
-    return { ok: false, status: 400, error: "Request body must be a JSON object." };
-  }
-  const record = body;
-  const mode = record.mode === "standard" ? "standard" : record.mode === "composite" ? "composite" : DEFAULT_CROP_MODE;
-  const catalogFinishes = Array.isArray(record.catalogFinishes) ? record.catalogFinishes.filter((v) => typeof v === "string") : void 0;
-  if (record.composite && typeof record.composite === "object") {
-    const comp = record.composite;
-    const rawData = typeof comp.base64Data === "string" ? comp.base64Data : typeof comp.dataUrl === "string" ? comp.dataUrl : "";
-    const parsed = extractBase64AndMime(
-      rawData,
-      typeof comp.mimeType === "string" ? comp.mimeType : void 0
-    );
-    if (!parsed) {
-      return { ok: false, status: 400, error: "Invalid composite image payload." };
-    }
-    const includedRegions = Array.isArray(comp.includedRegions) ? comp.includedRegions.filter((r) => typeof r === "string") : void 0;
-    return {
-      ok: true,
-      data: {
-        mode: "composite",
-        crops: [
-          {
-            region: "composite",
-            mimeType: parsed.mimeType,
-            base64Data: parsed.base64Data
-          }
-        ],
-        includedRegions,
-        catalogFinishes
-      }
-    };
-  }
-  if (Array.isArray(record.crops) && record.crops.length > 0) {
-    const crops = [];
-    for (const raw of record.crops) {
-      if (!raw || typeof raw !== "object") {
-        return { ok: false, status: 400, error: "Each crop entry must be an object." };
-      }
-      const c = raw;
-      const rawData = typeof c.base64Data === "string" ? c.base64Data : typeof c.dataUrl === "string" ? c.dataUrl : "";
-      const parsed = extractBase64AndMime(
-        rawData,
-        typeof c.mimeType === "string" ? c.mimeType : void 0
-      );
-      if (!parsed) {
-        return {
-          ok: false,
-          status: 400,
-          error: `Invalid image payload for crop ${String(c.region ?? "unknown")}.`
-        };
-      }
-      crops.push({
-        region: typeof c.region === "string" ? c.region : "full",
-        mimeType: parsed.mimeType,
-        base64Data: parsed.base64Data
-      });
-    }
-    return { ok: true, data: { mode, crops, catalogFinishes } };
-  }
-  if (typeof record.image === "string" && record.image.trim().length > 0) {
-    const parsed = extractBase64AndMime(
-      record.image,
-      typeof record.mimeType === "string" ? record.mimeType : void 0
-    );
-    if (!parsed) {
-      return { ok: false, status: 400, error: "image must be a valid base64 string or image data URL." };
-    }
-    return {
-      ok: true,
-      data: {
-        mode: "standard",
-        crops: [
-          {
-            region: "full",
-            mimeType: parsed.mimeType,
-            base64Data: parsed.base64Data
-          }
-        ],
-        catalogFinishes
-      }
-    };
-  }
-  return {
-    ok: false,
-    status: 400,
-    error: "Either composite, image (base64/data URL), or crops array is required."
-  };
-}
-function extractBase64AndMime(raw, explicitMime) {
-  const trimmed = raw.trim();
-  if (trimmed.length < 16) {
-    return null;
-  }
-  let mimeType = explicitMime === "image/webp" || explicitMime === "image/png" || explicitMime === "image/jpeg" ? explicitMime : "image/jpeg";
-  let base64Data = trimmed;
-  if (trimmed.startsWith("data:")) {
-    const match = trimmed.match(/^data:(image\/(?:webp|jpeg|jpg|png));base64,(.+)$/i);
-    if (!match) {
-      return null;
-    }
-    const foundMime = match[1].toLowerCase() === "image/jpg" ? "image/jpeg" : match[1].toLowerCase();
-    if (foundMime !== "image/webp" && foundMime !== "image/jpeg" && foundMime !== "image/png") {
-      return null;
-    }
-    mimeType = foundMime;
-    base64Data = match[2].trim();
-  }
-  const cleaned = base64Data.replace(/\s+/g, "");
-  if (cleaned.length < 16 || !/^[A-Za-z0-9+/=]+$/.test(cleaned)) {
-    return null;
-  }
-  return { mimeType, base64Data: cleaned };
-}
 
 // src/lib/scanning/requestValidation.ts
 var VALID_REGIONS = /* @__PURE__ */ new Set([
@@ -29623,6 +31222,7 @@ function normalizeGameSlug(game) {
   if (g2 === "one piece" || g2 === "one piece card game") return "one_piece";
   if (g2 === "flesh and blood" || g2 === "fab") return "fab";
   if (g2 === "dragon ball super" || g2 === "dbs") return "dbs";
+  if (g2.includes("union arena") || g2 === "unionarena" || g2 === "ua") return "union_arena";
   return g2.replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "") || "tcg";
 }
 function normalizeFinishSlug(finish) {
@@ -29965,6 +31565,41 @@ async function lookupTcgcsvCacheQuote(input, supabase, nowMs) {
     is_stale: Date.parse(expiresAt) <= ts
   };
 }
+async function fetchJustTcgQuote(input, fetchImpl = fetch, nowMs, apiKeyOverride) {
+  const apiKey = apiKeyOverride ?? (typeof process !== "undefined" ? process.env?.JUSTTCG_API_KEY : void 0);
+  if (!apiKey?.trim()) {
+    return null;
+  }
+  const queryTerm = (input.cardNumber || input.cardName || "").trim();
+  if (!queryTerm) return null;
+  try {
+    const gameSlug = normalizeGameSlug(input.game);
+    const url = new URL("https://api.justtcg.com/v1/cards");
+    url.searchParams.set("game", gameSlug === "union_arena" ? "union-arena" : gameSlug);
+    url.searchParams.set("q", queryTerm);
+    const res = await fetchImpl(url.toString(), {
+      headers: { "x-api-key": apiKey.trim() }
+    });
+    if (!res.ok) return null;
+    const json = await res.json();
+    const variants = json.data?.[0]?.variants ?? [];
+    const nmVariant = variants.find((v) => (v.condition ?? "").toUpperCase() === "NM") ?? variants[0];
+    const amount = parsePositiveAmount(nmVariant?.price);
+    if (!amount) return null;
+    return buildQuote({
+      input,
+      source: "justtcg",
+      price_type: "market",
+      amount_raw: amount,
+      currency_raw: "USD",
+      condition_basis: (nmVariant?.condition ?? "").toUpperCase() === "NM" ? "NM" : "UNSPECIFIED",
+      confidence: "high",
+      nowMs
+    });
+  } catch {
+    return null;
+  }
+}
 
 // src/lib/pricing/router.ts
 var inMemoryQuoteCache = /* @__PURE__ */ new Map();
@@ -30077,6 +31712,8 @@ async function resolveMarketPriceQuote(input, deps = {}) {
     fresh = await fetchLorcastQuote(input, fetchImpl, nowMs);
   } else if (gameSlug === "swu") {
     fresh = await fetchSwuDbQuote(input, fetchImpl, nowMs);
+  } else if (gameSlug === "union_arena") {
+    fresh = await fetchJustTcgQuote(input, fetchImpl, nowMs);
   }
   if (!fresh) {
     fresh = await lookupTcgcsvCacheQuote(input, supabase, nowMs);
@@ -30367,6 +32004,10 @@ async function handler16(req, res) {
     };
     const totalServerMs = Date.now() - serverStartMs;
     const timings = {
+      upload_prep_ms: cropMs,
+      pass1_ms: pass1Ms,
+      catalog_ms: verification.timings.catalogAndSanityMs,
+      pass2_ms: verification.timings.pass2VisualChoiceMs,
       cropMs,
       pass1Ms,
       catalogAndSanityMs: verification.timings.catalogAndSanityMs,
@@ -30375,7 +32016,7 @@ async function handler16(req, res) {
       totalServerMs
     };
     console.info(
-      `[scan-timing] crop=${cropMs}ms pass1=${pass1Ms}ms catalog=${verification.timings.catalogAndSanityMs}ms price=${pricingMs}ms pass2=${verification.timings.pass2VisualChoiceMs}ms total=${totalServerMs}ms`
+      `[scan-timing] upload_prep_ms=${cropMs} pass1_ms=${pass1Ms} catalog_ms=${verification.timings.catalogAndSanityMs} pass2_ms=${verification.timings.pass2VisualChoiceMs} price_ms=${pricingMs} total_ms=${totalServerMs}`
     );
     const payload = {
       mode: validation.data.mode,
@@ -31015,7 +32656,7 @@ async function handler20(req, res) {
         batchHints: validation.data.batchHints
       }),
       GEMINI_TIMEOUT_MS,
-      "Gemini Vision request timed out after 12 seconds."
+      `Gemini Vision request timed out after ${Math.round(PASS1_TIMEOUT_MS / 1e3)} seconds.`
     );
     const pass1Ms = Date.now() - pass1StartMs;
     const stageBParsed = parseCollectorNumber(aiResult.collectorNumber);
@@ -31180,17 +32821,41 @@ async function handler20(req, res) {
       candidatePrintings,
       aiDiagnosticReason: aiResult.diagnosticReason
     });
-    const finalStatus = crossCheck.status;
+    const resolvedUploadSet = resolveSetFromRawExtraction({
+      game: aiResult.game,
+      rawSetCode: aiResult.printedSetCode ?? aiResult.setCode,
+      rawCollectorNumber: aiResult.printedCardNumber ?? aiResult.collectorNumber,
+      rawCopyrightYear: aiResult.printedCopyrightYear ?? (aiResult.year ? String(aiResult.year) : null),
+      rawSetSymbolDescription: aiResult.identifiersRead?.setSymbolDescription,
+      setCode: aiResult.setCode,
+      setName: aiResult.setName,
+      collectorNumber: aiResult.collectorNumber,
+      year: aiResult.year
+    });
+    const effectiveSetName = resolvedUploadSet.isResolved ? resolvedUploadSet.setName : aiResult.setName;
+    const effectiveSetCode = resolvedUploadSet.setCode ?? aiResult.setCode;
+    const confirmDiag = buildConfirmPrintingDiagnostic({
+      setName: effectiveSetName,
+      setCode: effectiveSetCode,
+      collectorNumber: aiResult.collectorNumber,
+      candidateCount: crossCheck.candidatePrintings.length,
+      verificationMethod: aiResult.verificationMethod,
+      needsFinishReview: aiResult.needsFinishReview,
+      finish: aiResult.finish,
+      existingDiagnosticReason: crossCheck.diagnosticReason || aiResult.diagnosticReason,
+      confidence: aiResult.confidence
+    });
+    const finalStatus = confirmDiag.needsReview && crossCheck.status === "matched" ? "needs_review" : crossCheck.status;
     const sportsFrontNote = !validation.data.backImage && isSportsFrontOnlyGame(aiResult.game) && !aiResult.collectorNumber ? "No front card number present on sports card front." : null;
-    const diagnosticReason = [crossCheck.diagnosticReason, sportsFrontNote].filter(Boolean).join(" ") || null;
+    const diagnosticReason = [confirmDiag.diagnosticReason, sportsFrontNote].filter(Boolean).join(" ") || null;
     const updatedPayload = {
       ...processingRow,
       category: aiResult.game,
       title: aiResult.cardName || "Unidentified Card",
-      set_name: aiResult.setName ?? aiResult.setCode ?? "",
-      card_number: aiResult.collectorNumber ?? "",
+      set_name: effectiveSetName ?? effectiveSetCode ?? "",
+      card_number: aiResult.collectorNumber ?? aiResult.printedCardNumber ?? "",
       condition: aiResult.conditionEstimate || "NM",
-      confidence: aiResult.confidence,
+      confidence: confirmDiag.safeConfidence,
       estimated_price: resolvedUsdPrice,
       status: finalStatus,
       diagnostic_reason: diagnosticReason,

@@ -189,6 +189,12 @@ export const POKEMON_RAW_SET_CODE_NAMES: Record<string, string> = {
   JTG: 'Journey Together',
   SV10: 'Destined Rivals',
   DRI: 'Destined Rivals',
+  MEG: 'Mega Evolution',
+  ME01: 'Mega Evolution',
+  PFL: 'Phantasmal Flames',
+  ME02: 'Phantasmal Flames',
+  ASC: 'Ascended Heroes',
+  ME03: 'Ascended Heroes',
 };
 
 /**

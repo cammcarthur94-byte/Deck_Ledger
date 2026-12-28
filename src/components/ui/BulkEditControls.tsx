@@ -1,5 +1,5 @@
 import {useState} from 'react';
-import {Check, Layers, Trash2, X} from 'lucide-react';
+import {Check, HelpCircle, Layers, Trash2, X} from 'lucide-react';
 import {FINISH_LABELS, NORMALIZED_FINISH_OPTIONS} from '@/src/lib/scanning/foil-detection';
 import {CARD_LANGUAGE_OPTIONS} from '@/src/lib/scanning/language';
 import type {StorageLocation} from '@/src/types/domain';
@@ -208,6 +208,7 @@ export function BulkEditBar({
   const [field, setField] = useState<BulkEditFieldId>('list_price');
   const [pricingMode, setPricingMode] = useState<BulkPricingMode>('flat');
   const [value, setValue] = useState<string>('');
+  const [tipOpen, setTipOpen] = useState(false);
   const [confirmState, setConfirmState] = useState<{
     targetScope: 'selected' | 'all_filtered';
     rowCount: number;
@@ -259,9 +260,23 @@ export function BulkEditBar({
           <Layers className="h-3.5 w-3.5 text-emerald-600" />
           <span>Bulk Edit</span>
         </button>
-        <span className="text-[11px] text-slate-400">
-          Tip: Check rows or click any cost, price, condition, finish, or location cell to bulk apply.
-        </span>
+        <div className="relative">
+          <button
+            type="button"
+            onClick={() => setTipOpen((prev) => !prev)}
+            aria-label="Bulk edit tip"
+            aria-expanded={tipOpen}
+            className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-400 hover:border-slate-300 hover:text-slate-600 transition-colors"
+            title="Bulk edit tips"
+          >
+            <HelpCircle className="h-3.5 w-3.5" />
+          </button>
+          {tipOpen && (
+            <div className="absolute right-0 top-full z-30 mt-1.5 w-64 rounded-xl border border-slate-200 bg-white p-3 text-xs text-slate-600 shadow-lg">
+              Tip: Check rows or click any cost, price, condition, finish, or location cell to bulk apply.
+            </div>
+          )}
+        </div>
       </div>
     );
   }

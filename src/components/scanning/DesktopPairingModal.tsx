@@ -1,5 +1,6 @@
 import {Check, Copy, QrCode, RefreshCw, X} from 'lucide-react';
-import {useMemo, useState} from 'react';
+import {useEffect, useMemo, useState} from 'react';
+import {createPortal} from 'react-dom';
 import {buildQrCodeMatrix} from '@/src/lib/catalog/qrSvg';
 import {
   buildPairingUrl,
@@ -22,6 +23,18 @@ export function DesktopPairingModal({
   onRegenerate,
 }: DesktopPairingModalProps) {
   const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
 
   const pairingUrl = useMemo(() => {
     if (!session) return '';
@@ -50,7 +63,7 @@ export function DesktopPairingModal({
     }
   };
 
-  return (
+  const modalContent = (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-[1px]"
       role="dialog"
@@ -159,4 +172,6 @@ export function DesktopPairingModal({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : modalContent;
 }

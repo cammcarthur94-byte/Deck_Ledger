@@ -6,6 +6,7 @@ import {
   isDigitalSetForGame,
   resolvePrintingCandidates,
 } from '@/src/lib/scanning/resolvePrintingCandidates';
+import {parseUnionArenaCardCode} from '@/src/lib/scanning/unionarenaReferences';
 
 export const CATALOG_METADATA_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 export const CATALOG_PRICE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
@@ -158,6 +159,28 @@ export const LOCAL_REFERENCE_CATALOG: CatalogCardRecord[] = [
     allowedFinishes: ['holo'],
   },
   {
+    game: 'Pokémon',
+    setCode: 'PRE',
+    setName: 'Prismatic Evolutions',
+    collectorNumber: '161/131',
+    cardName: 'Umbreon ex SIR',
+    rarity: 'Special Illustration Rare',
+    year: 2025,
+    marketPrice: 825.0,
+    allowedFinishes: ['holo'],
+  },
+  {
+    game: 'Magic: The Gathering',
+    setCode: 'MH3',
+    setName: 'Modern Horizons 3',
+    collectorNumber: '224',
+    cardName: 'Ulamog, the Defiler',
+    rarity: 'Mythic Rare',
+    year: 2024,
+    marketPrice: 42.5,
+    allowedFinishes: ['normal', 'holo'],
+  },
+  {
     game: 'Magic: The Gathering',
     setCode: 'LTR',
     setName: 'The Lord of the Rings: Tales of Middle-earth',
@@ -232,6 +255,14 @@ export function parseCollectorNumber(
     return {
       collector_number: null,
       card_number_numerator: null,
+      card_number_denominator: null,
+    };
+  }
+  const uaParsed = parseUnionArenaCardCode(trimmed);
+  if (uaParsed) {
+    return {
+      collector_number: uaParsed.canonicalCode,
+      card_number_numerator: uaParsed.canonicalCode,
       card_number_denominator: null,
     };
   }

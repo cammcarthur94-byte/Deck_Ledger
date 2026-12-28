@@ -12,6 +12,7 @@ import {
   Loader2,
   Lock,
   MonitorUp,
+  Pencil,
   Plus,
   QrCode,
   RotateCcw,
@@ -67,9 +68,8 @@ import {
   useRowFlash,
 } from '@/src/hooks/useHotkeys';
 import {
-  createDefaultOrgBilling,
   getBillingUsageSummary,
-  toBillingPlanId,
+  resolveWorkspaceBillingRecord,
 } from '@/src/lib/billing/plans';
 import {type MobilePairingSessionRecord} from '@/src/lib/scanning/pairing';
 import {convertAmount, formatMoney, getOrgCurrencyContext} from '@/src/lib/currency';
@@ -106,7 +106,10 @@ import {
   runConcurrentQueue,
   type ScanRowPhase,
 } from '@/src/lib/scanning/progressiveQueue';
-import {sanitizeRarityValue} from '@/src/lib/scanning/decode-card-identifiers';
+import {
+  formatRarityDisplayLabel,
+  sanitizeRarityValue,
+} from '@/src/lib/scanning/decode-card-identifiers';
 import {getCardSetIcon} from '@/src/lib/scanning/setIcons';
 import {
   autoResolveUniqueCandidateByCollectorNumber,
@@ -151,7 +154,12 @@ import {
   type SorterScanHardwareResponse,
 } from '@/src/lib/sorter/bridge';
 import {getRuntimeMode, getSupabaseAuthHeaders, getSupabaseClient} from '@/src/lib/supabaseClient';
-import {getOpenSessions} from '@/src/lib/scanning/sessions';
+import {
+  formatDefaultSessionName,
+  formatSessionDisplayName,
+  partitionOpenSessions,
+  type PartitionedSessionEntry,
+} from '@/src/lib/scanning/sessions';
 import type {
   ScanItem,
   ScanSession,
@@ -206,6 +214,28 @@ const EDITABLE_COLS = [
 ] as const;
 type EditableColId = (typeof EDITABLE_COLS)[number];
 
+const KNOWN_RAW_SET_NAMES: Record<string, string> = {
+  BASE5: 'Team Rocket',
+  GYM2: 'Gym Challenge',
+};
+
+function normalizeSetDisplayName(
+  setName: string | null | undefined,
+  setCode: string | null | undefined,
+): string {
+  const cleanCode = (setCode ?? '').trim().toUpperCase();
+  const cleanName = (setName ?? '').trim();
+  if (cleanCode && KNOWN_RAW_SET_NAMES[cleanCode]) {
+    if (!cleanName || cleanName.toUpperCase() === cleanCode || /^unknown set$/i.test(cleanName)) {
+      return KNOWN_RAW_SET_NAMES[cleanCode];
+    }
+  }
+  if (cleanName && !/^unknown set$/i.test(cleanName)) {
+    return KNOWN_RAW_SET_NAMES[cleanName.toUpperCase()] ?? cleanName;
+  }
+  return cleanCode || 'Set Pending';
+}
+
 const DEFAULT_RARITIES = [
   'Common',
   'Uncommon',
@@ -227,6 +257,7 @@ interface FinishPickerProps {
   needsFinishReview: boolean;
   onSelect: (finish: NormalizedFinish) => void;
   usePortal?: boolean;
+  borderless?: boolean;
   openSignal?: number;
 }
 
@@ -237,6 +268,7 @@ export function FinishPicker({
   needsFinishReview,
   onSelect,
   usePortal = false,
+  borderless = false,
   openSignal,
 }: FinishPickerProps) {
   const [open, setOpen] = useState(false);
@@ -366,10 +398,12 @@ export function FinishPicker({
           e.stopPropagation();
           setOpen((prev) => !prev);
         }}
-        className={`w-full flex items-center justify-between gap-2 rounded-xl border px-2.5 py-1.5 text-xs font-medium text-left motion-safe:transition-colors ${
+        className={`group/finish w-full flex items-center justify-between gap-2 rounded-xl px-2 py-1 text-xs font-medium text-left motion-safe:transition-colors ${
           needsFinishReview || value === 'unknown'
-            ? 'border-amber-300 bg-amber-50 text-amber-900'
-            : 'border-slate-200 bg-white text-slate-900 hover:border-slate-300'
+            ? 'border border-amber-300 bg-amber-50 text-amber-900'
+            : borderless
+              ? 'border border-transparent bg-transparent text-slate-800 hover:border-slate-200 hover:bg-slate-100/70 focus:border-emerald-600 focus:bg-white'
+              : 'border border-slate-200 bg-white px-2.5 py-1.5 text-slate-900 hover:border-slate-300'
         }`}
         aria-haspopup="listbox"
         aria-expanded={open}
@@ -383,9 +417,11 @@ export function FinishPicker({
         <span className="flex items-center gap-1 shrink-0">
           {autoLocked && <Lock className="h-3 w-3 text-slate-400" />}
           <ChevronDown
-            className={`h-3.5 w-3.5 text-slate-400 motion-safe:transition-transform motion-safe:duration-150 ${
-              open ? 'rotate-180' : ''
-            }`}
+            className={`h-3.5 w-3.5 motion-safe:transition-all motion-safe:duration-150 ${
+              borderless && !needsFinishReview && value !== 'unknown'
+                ? 'text-slate-300 opacity-0 group-hover/finish:opacity-100'
+                : 'text-slate-400'
+            } ${open ? 'rotate-180 !opacity-100' : ''}`}
           />
         </span>
       </button>
@@ -644,6 +680,9 @@ export function ScanningView({
   );
   const [newSessionExpanded, setNewSessionExpanded] = useState(true);
   const [resumeExpanded, setResumeExpanded] = useState(true);
+  const [showEmptyDrafts, setShowEmptyDrafts] = useState(false);
+  const [renamingHubSessionId, setRenamingHubSessionId] = useState<string | null>(null);
+  const [renamingHubSessionValue, setRenamingHubSessionValue] = useState('');
   const [showSorterPanel, setShowSorterPanel] = useState(false);
   const [sessionMethodById, setSessionMethodById] = useState<
     Record<string, 'computer' | 'mobile'>
@@ -1073,12 +1112,7 @@ export function ScanningView({
 
   const handleStartNewSession = async (method: 'computer' | 'mobile') => {
     if (startingSessionMethod) return;
-    const datePrefix = new Date().toLocaleDateString('en-US', {
-      month: 'short',
-      day: 'numeric',
-    });
-    const defaultName =
-      method === 'mobile' ? `${datePrefix} Mobile Stack` : `${datePrefix} Counter Stack`;
+    const defaultName = formatDefaultSessionName(method);
 
     if (onCreateSession) {
       setStartingSessionMethod(method);
@@ -2195,7 +2229,7 @@ export function ScanningView({
               : null;
           const marketDisp =
             rawUsd !== null
-              ? (convertAmount(rawUsd, 'USD', currency, currencyCtx.fxRates, 0) ?? rawUsd)
+              ? (convertAmount(rawUsd, 'USD', currency, currencyCtx.fxRates, currencyCtx.fxBufferPct) ?? rawUsd)
               : null;
           if (marketDisp === null || marketDisp <= 0) {
             skippedMissingMarket += 1;
@@ -2351,7 +2385,12 @@ export function ScanningView({
     return map;
   }, [queue]);
   const readyToCommitCount = queue.filter(
-    (q) => !isRowPhasePending(q.rowPhase) && q.rowPhase !== 'failed' && !isRowNeedsReview(q),
+    (q) =>
+      !isRowPhasePending(q.rowPhase) &&
+      q.rowPhase !== 'failed' &&
+      !isRowNeedsReview(q) &&
+      typeof q.result.marketPrice === 'number' &&
+      q.result.marketPrice > 0,
   ).length;
   const commitTargetCount = selectedCount > 0 ? selectedCount : readyToCommitCount;
 
@@ -2359,7 +2398,12 @@ export function ScanningView({
     const inQueue = queue.length;
     const needsReview = queue.filter(isRowNeedsReview).length;
     const readyCount = queue.filter(
-      (q) => !isRowPhasePending(q.rowPhase) && q.rowPhase !== 'failed' && !isRowNeedsReview(q),
+      (q) =>
+        !isRowPhasePending(q.rowPhase) &&
+        q.rowPhase !== 'failed' &&
+        !isRowNeedsReview(q) &&
+        typeof q.result.marketPrice === 'number' &&
+        q.result.marketPrice > 0,
     ).length;
     const estMarketValue = queue.reduce((sum, row) => {
       const rawUsd =
@@ -2367,7 +2411,8 @@ export function ScanningView({
           ? row.result.marketPrice
           : 0;
       if (rawUsd <= 0) return sum;
-      const converted = convertAmount(rawUsd, 'USD', currency, currencyCtx.fxRates, 0) ?? rawUsd;
+      const converted =
+        convertAmount(rawUsd, 'USD', currency, currencyCtx.fxRates, currencyCtx.fxBufferPct) ?? rawUsd;
       return sum + (Number.isFinite(converted) && converted > 0 ? converted : 0);
     }, 0);
     return {inQueue, needsReview, readyCount, estMarketValue};
@@ -2412,7 +2457,9 @@ export function ScanningView({
     return Array.from(
       new Set([
         ...DEFAULT_RARITIES,
-        ...queue.map((r) => r.result.rarity).filter((s): s is string => Boolean(s)),
+        ...queue
+          .map((r) => formatRarityDisplayLabel(r.result.rarity))
+          .filter((s): s is string => Boolean(s)),
       ]),
     );
   }, [queue]);
@@ -2435,7 +2482,7 @@ export function ScanningView({
         id: 'rarity',
         label: 'Rarities',
         options: rarityList.map((r) => ({value: r, label: r})),
-        predicate: (row, val) => row.result.rarity === val,
+        predicate: (row, val) => formatRarityDisplayLabel(row.result.rarity) === val,
       },
       {
         id: 'finish',
@@ -2480,158 +2527,21 @@ export function ScanningView({
       id: 'image',
       header: 'Image',
       sortable: false,
-      render: (row) => {
-        const expanded = Boolean(expandedIds[row.id]);
-        return (
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setExpandedIds((prev) => ({...prev, [row.id]: !prev[row.id]}));
-              }}
-              className="p-0.5 text-slate-400 hover:text-slate-800 shrink-0"
-              aria-label={`Show scan details for ${row.result.cardName}`}
-              title="Show scan details"
-            >
-              {expanded ? (
-                <ChevronDown className="h-3.5 w-3.5" />
-              ) : (
-                <ChevronRight className="h-3.5 w-3.5" />
-              )}
-            </button>
-            <CardThumbnailCell
-              src={
-                (
-                  row.cropPreviews.find((c) => c.region === 'full') ??
-                  row.cropPreviews.find((c) => c.region !== 'composite') ??
-                  row.cropPreviews[0]
-                )?.dataUrl ?? null
-              }
-              title={row.result.cardName}
-              subtitle={`${row.result.setName ?? 'Unknown Set'} · #${row.result.collectorNumber || '—'}`}
-              density={tableDensity}
-              onOpenLightbox={setLightboxTarget}
-            />
-          </div>
-        );
-      },
-    },
-    {
-      id: 'name',
-      header: 'Name',
-      accessor: (r) => `${r.result.cardName} ${r.result.collectorNumber ?? ''}`,
-      sortValue: (r) => r.result.cardName,
-      hideable: false,
-      render: (row) => {
-        const isEditing = editingCell?.rowId === row.id && editingCell.col === 'name';
-        return (
-          <div
-            onClick={() => {
-              setActiveRowId(row.id);
-              setActiveCol('name');
-              setEditingCell({rowId: row.id, col: 'name'});
-            }}
-            className={`min-w-[210px] p-1 cursor-text ${cellFocusRing(row.id, 'name')}`}
-          >
-            {isEditing ? (
-              <input
-                type="text"
-                autoFocus
-                value={row.result.cardName}
-                onChange={(e) =>
-                  updateRow(row.id, (cur) => ({
-                    ...cur,
-                    result: {...cur.result, cardName: e.target.value},
-                  }))
-                }
-                onBlur={() => setEditingCell(null)}
-                className="w-full rounded-lg border border-emerald-500 bg-white px-2.5 py-1 text-sm font-semibold text-slate-900 focus:outline-none"
-              />
-            ) : isRowPhasePending(row.rowPhase) &&
-              (row.rowPhase === 'queued' || row.rowPhase === 'scanning') ? (
-              <div className="space-y-1.5">
-                <div className="h-4 w-36 rounded bg-slate-200/80 animate-pulse" />
-                <div className="text-xs text-slate-500 truncate max-w-[200px]">
-                  {row.fileName}
-                </div>
-              </div>
-            ) : (
-              <div className="text-sm font-semibold text-slate-900 leading-snug">
-                {row.result.cardName}
-              </div>
-            )}
-            {isRowPhasePending(row.rowPhase) && (
-              <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
-                  {row.rowPhase === 'queued'
-                    ? 'Queued'
-                    : row.rowPhase === 'verifying'
-                      ? 'Verifying…'
-                      : row.rowPhase === 'retrying'
-                        ? 'Retrying…'
-                        : 'Scanning…'}
-                </span>
-              </div>
-            )}
-            {row.qualityWarning && (
-              <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800">
-                  {row.qualityWarning}
-                </span>
-              </div>
-            )}
-            {row.rowPhase === 'failed' && (
-              <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                <span className="inline-flex items-center gap-1 rounded-full border border-red-200 bg-red-50 px-2 py-0.5 text-[11px] font-semibold text-red-700">
-                  {row.rowError || 'Scan failed'}
-                </span>
-              </div>
-            )}
-            {row.sorterBinCode && (
-              <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500 tabular-nums mt-0.5">
-                <span
-                  className={`font-semibold ${
-                    row.sorterBinCode === MANUAL_REVIEW_CHUTE_CODE
-                      ? 'text-amber-700'
-                      : 'text-emerald-700'
-                  }`}
-                >
-                  Chute {row.sorterBinCode}
-                </span>
-              </div>
-            )}
-            {(row.result.needsFinishReview ||
-              (row.result.verificationMethod !== 'exact_match' &&
-                row.result.candidatePrintings &&
-                (row.result.candidatePrintings.length > 1 ||
-                  !row.result.setCode ||
-                  !row.result.setName))) && (
-              <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                {row.result.needsFinishReview && (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 border border-amber-200 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
-                    Needs finish check
-                  </span>
-                )}
-                {row.result.verificationMethod !== 'exact_match' &&
-                  row.result.candidatePrintings &&
-                  row.result.candidatePrintings.length > 0 &&
-                  (row.result.candidatePrintings.length > 1 ||
-                    !row.result.setCode ||
-                    !row.result.setName) && (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 border border-amber-200 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
-                    {row.result.diagnosticReason === 'set_number_name_mismatch'
-                      ? 'Set/Name mismatch'
-                      : row.result.diagnosticReason === 'ambiguous_reprint'
-                        ? 'Select reprint'
-                        : 'Confirm printing'}
-                  </span>
-                )}
-              </div>
-            )}
-          </div>
-        );
-      },
+      render: (row) => (
+        <CardThumbnailCell
+          src={
+            (
+              row.cropPreviews.find((c) => c.region === 'full') ??
+              row.cropPreviews.find((c) => c.region !== 'composite') ??
+              row.cropPreviews[0]
+            )?.dataUrl ?? null
+          }
+          title={row.result.cardName}
+          subtitle={`${normalizeSetDisplayName(row.result.setName, row.result.setCode)} · #${row.result.collectorNumber || '—'}`}
+          density={tableDensity}
+          onOpenLightbox={setLightboxTarget}
+        />
+      ),
     },
     {
       id: 'game',
@@ -2640,11 +2550,12 @@ export function ScanningView({
       sortValue: (r) => r.result.game,
       render: (row) => (
         <div
-          onClick={() => {
+          onClick={(e) => {
+            e.stopPropagation();
             setActiveRowId(row.id);
             setActiveCol('game');
           }}
-          className={`min-w-[145px] p-0.5 ${cellFocusRing(row.id, 'game')}`}
+          className={`min-w-[130px] p-0.5 ${cellFocusRing(row.id, 'game')}`}
         >
           <PortalSelect
             borderless
@@ -2665,70 +2576,194 @@ export function ScanningView({
       ),
     },
     {
+      id: 'name',
+      header: 'Card',
+      accessor: (r) => `${r.result.cardName} ${r.result.collectorNumber ?? ''}`,
+      sortValue: (r) => r.result.cardName,
+      hideable: false,
+      render: (row) => {
+        const isEditing = editingCell?.rowId === row.id && editingCell.col === 'name';
+        return (
+          <div className="min-w-[180px] space-y-1 p-0.5">
+            <div
+              onClick={(e) => {
+                e.stopPropagation();
+                setActiveRowId(row.id);
+                setActiveCol('name');
+                setEditingCell({rowId: row.id, col: 'name'});
+              }}
+              className={`cursor-text rounded-lg px-1 py-0.5 ${cellFocusRing(row.id, 'name')}`}
+            >
+              {isEditing ? (
+                <input
+                  type="text"
+                  autoFocus
+                  value={row.result.cardName}
+                  onChange={(e) =>
+                    updateRow(row.id, (cur) => ({
+                      ...cur,
+                      result: {...cur.result, cardName: e.target.value},
+                    }))
+                  }
+                  onBlur={() => setEditingCell(null)}
+                  className="w-full rounded-lg border border-emerald-500 bg-white px-2 py-0.5 text-sm font-semibold text-slate-900 focus:outline-none"
+                />
+              ) : isRowPhasePending(row.rowPhase) &&
+                (row.rowPhase === 'queued' || row.rowPhase === 'scanning') ? (
+                <div className="space-y-1">
+                  <div className="h-4 w-36 rounded bg-slate-200/80 animate-pulse" />
+                  <div className="text-xs text-slate-500 truncate max-w-[180px]">
+                    {row.fileName}
+                  </div>
+                </div>
+              ) : (
+                <div className="text-sm font-semibold text-slate-900 leading-snug">
+                  {row.result.cardName}
+                </div>
+              )}
+            </div>
+
+            {isRowPhasePending(row.rowPhase) && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-0.5 px-1">
+                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
+                  {row.rowPhase === 'queued'
+                    ? 'Queued'
+                    : row.rowPhase === 'verifying'
+                      ? 'Verifying…'
+                      : row.rowPhase === 'retrying'
+                        ? 'Retrying…'
+                        : 'Scanning…'}
+                </span>
+              </div>
+            )}
+            {row.qualityWarning && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-0.5 px-1">
+                <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800">
+                  {row.qualityWarning}
+                </span>
+              </div>
+            )}
+            {row.rowPhase === 'failed' && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-0.5 px-1">
+                <span className="inline-flex items-center gap-1 rounded-full border border-red-200 bg-red-50 px-2 py-0.5 text-[11px] font-semibold text-red-700">
+                  {row.rowError || 'Scan failed'}
+                </span>
+              </div>
+            )}
+            {row.sorterBinCode && (
+              <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500 tabular-nums px-1">
+                <span
+                  className={`font-semibold ${
+                    row.sorterBinCode === MANUAL_REVIEW_CHUTE_CODE
+                      ? 'text-amber-700'
+                      : 'text-emerald-700'
+                  }`}
+                >
+                  Chute {row.sorterBinCode}
+                </span>
+              </div>
+            )}
+            {(row.result.needsFinishReview ||
+              (row.result.verificationMethod !== 'exact_match' &&
+                row.result.candidatePrintings &&
+                row.result.candidatePrintings.length > 0 &&
+                (row.result.candidatePrintings.length > 1 ||
+                  !row.result.setCode ||
+                  !row.result.setName))) && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-0.5 px-1">
+                {row.result.needsFinishReview && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 border border-amber-200 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+                    Needs finish check
+                  </span>
+                )}
+                {row.result.verificationMethod !== 'exact_match' &&
+                  row.result.candidatePrintings &&
+                  row.result.candidatePrintings.length > 0 &&
+                  (row.result.candidatePrintings.length > 1 ||
+                    !row.result.setCode ||
+                    !row.result.setName) && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 border border-amber-200 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+                      {row.result.diagnosticReason === 'set_number_name_mismatch'
+                        ? 'Set/Name mismatch'
+                        : row.result.diagnosticReason === 'ambiguous_reprint'
+                          ? 'Select reprint'
+                          : 'Confirm printing'}
+                    </span>
+                  )}
+              </div>
+            )}
+          </div>
+        );
+      },
+    },
+    {
       id: 'set',
       header: 'Set',
       accessor: (r) => `${r.result.setName ?? ''} ${r.result.setCode ?? ''}`,
       sortValue: (r) => r.result.setName ?? '',
       render: (row) => {
-        const isEditing = editingCell?.rowId === row.id && editingCell.col === 'set';
+        const isEditingSet = editingCell?.rowId === row.id && editingCell.col === 'set';
         const candidates = row.result.candidatePrintings ?? [];
+        const {filteredCandidates} =
+          candidates.length > 0
+            ? autoResolveUniqueCandidateByCollectorNumber({
+                game: row.result.game,
+                candidates,
+                collectorNumber: row.result.collectorNumber,
+                setCode: row.result.setCode,
+                setName: row.result.setName,
+                cardName: row.result.cardName,
+                year: row.result.year,
+              })
+            : {filteredCandidates: []};
+        const resolvedSet = resolveReadableSetInfo({
+          game: row.result.game,
+          setCode: row.result.setCode,
+          setName: row.result.setName,
+          collectorNumber: row.result.collectorNumber,
+          year: row.result.year,
+        });
+        const sym =
+          resolvedSet.iconUrl
+            ? {iconUrl: resolvedSet.iconUrl}
+            : getCardSetIcon(
+                row.result.game,
+                resolvedSet.setName || row.result.setCode,
+                row.result.year,
+              );
+
         if (candidates.length > 0) {
-          const {filteredCandidates} = autoResolveUniqueCandidateByCollectorNumber({
-            game: row.result.game,
-            candidates,
-            collectorNumber: row.result.collectorNumber,
-            setCode: row.result.setCode,
-            setName: row.result.setName,
-            cardName: row.result.cardName,
-            year: row.result.year,
-          });
-          const headerSet = resolveReadableSetInfo({
-            game: row.result.game,
-            setCode: row.result.setCode,
-            setName: row.result.setName,
-            collectorNumber: row.result.collectorNumber,
-            year: row.result.year,
-          });
-          const candidateOptions: PortalSelectOption[] = filteredCandidates.map((c, idx) =>
-            formatConfirmPrintingOption({
-              candidate: c,
-              index: idx,
-              allCandidates: filteredCandidates,
-              game: row.result.game,
-              ocrCollectorNumber: row.result.collectorNumber,
-              ocrFinish: row.result.finish,
-            }),
-          );
           return (
             <div
               onClick={(e) => e.stopPropagation()}
-              className={`min-w-[220px] p-1 space-y-1 ${cellFocusRing(row.id, 'set')}`}
+              className={`min-w-[180px] space-y-1 p-0.5 ${cellFocusRing(row.id, 'set')}`}
             >
-              <div className="flex items-center gap-1.5 text-xs font-medium text-slate-900">
-                {headerSet.iconUrl && (
+              <div className="flex items-center gap-1.5 px-1 text-xs font-medium text-slate-700">
+                {sym && (
                   <img
-                    src={headerSet.iconUrl}
+                    src={sym.iconUrl}
                     alt=""
-                    className="h-4 w-4 shrink-0 object-contain"
+                    className="h-[18px] w-[18px] shrink-0 object-contain"
                     onError={(e) => {
                       e.currentTarget.style.display = 'none';
                     }}
                   />
                 )}
-                <span>
-                  {headerSet.setName}
-                  {headerSet.setCode &&
-                  headerSet.setName.toUpperCase() !== headerSet.setCode.toUpperCase() ? (
-                    <span className="ml-1 text-[11px] font-normal text-slate-500">
-                      ({headerSet.setCode})
-                    </span>
-                  ) : null}
-                </span>
+                <span className="truncate">{resolvedSet.setName}</span>
               </div>
               <PortalSelect
                 borderless
                 value=""
-                options={candidateOptions}
+                options={filteredCandidates.map((c, idx) =>
+                  formatConfirmPrintingOption({
+                    candidate: c,
+                    index: idx,
+                    allCandidates: filteredCandidates,
+                    game: row.result.game,
+                    ocrCollectorNumber: row.result.collectorNumber,
+                    ocrFinish: row.result.finish,
+                  }),
+                )}
                 menuMinWidth={300}
                 ariaLabel={`Select printing for ${row.result.cardName}`}
                 placeholder="Confirm printing..."
@@ -2773,16 +2808,18 @@ export function ScanningView({
             </div>
           );
         }
+
         return (
           <div
-            onClick={() => {
+            onClick={(e) => {
+              e.stopPropagation();
               setActiveRowId(row.id);
               setActiveCol('set');
               setEditingCell({rowId: row.id, col: 'set'});
             }}
-            className={`min-w-[150px] p-1 cursor-text ${cellFocusRing(row.id, 'set')}`}
+            className={`min-w-[160px] cursor-text rounded-lg px-1.5 py-1 hover:bg-slate-100/70 ${cellFocusRing(row.id, 'set')}`}
           >
-            {isEditing ? (
+            {isEditingSet ? (
               <input
                 type="text"
                 autoFocus
@@ -2795,196 +2832,30 @@ export function ScanningView({
                 }
                 onBlur={() => setEditingCell(null)}
                 placeholder="Set name"
-                className="w-full rounded-lg border border-emerald-500 bg-white px-2 py-1 text-xs font-medium text-slate-900 focus:outline-none"
+                className="w-full rounded-lg border border-emerald-500 bg-white px-2 py-0.5 text-xs font-medium text-slate-900 focus:outline-none"
               />
-            ) : isRowPhasePending(row.rowPhase) && !row.result.setName ? (
-              <div className="space-y-1 py-0.5">
-                <div className="h-3.5 w-24 rounded bg-slate-200/80 animate-pulse" />
-                <div className="h-3 w-12 rounded bg-slate-200/60 animate-pulse" />
-              </div>
             ) : (
-              <div className="flex items-center gap-1.5 text-xs font-medium text-slate-900">
-                {(() => {
-                  const isYugioh = isYugiohGame(row.result.game);
-                  if (isYugioh) {
-                    const ygoSet = findYugiohSetByCode(
-                      row.result.setCode || row.result.setName,
-                    );
-                    const ygoCode =
-                      ygoSet?.set_code ??
-                      (row.result.setCode
-                        ? row.result.setCode.split('-')[0]?.trim().toUpperCase() || null
-                        : null);
-                    return (
-                      <>
-                        {ygoCode && (
-                          <span className="inline-flex h-4 items-center rounded border border-orange-200 bg-orange-50 px-1 text-[10px] font-bold tracking-wide text-orange-800 shrink-0 tabular-nums">
-                            {ygoCode}
-                          </span>
-                        )}
-                        <span>{row.result.setName || ygoSet?.set_name || 'Unknown Set'}</span>
-                      </>
-                    );
-                  }
-                  if (isDigimonGame(row.result.game)) {
-                    const colWithDash =
-                      row.result.collectorNumber && row.result.collectorNumber.includes('-')
-                        ? row.result.collectorNumber
-                        : null;
-                    const digimonSet = findDigimonSetByCode(
-                      colWithDash || row.result.setCode || row.result.setName,
-                    );
-                    const digimonCode =
-                      digimonSet?.set_code ??
-                      (row.result.setCode
-                        ? row.result.setCode.split('-')[0]?.trim().toUpperCase() || null
-                        : null) ??
-                      (colWithDash
-                        ? colWithDash.split('-')[0]?.trim().toUpperCase() || null
-                        : null);
-                    return (
-                      <>
-                        {digimonCode && (
-                          <span className="inline-flex h-4 items-center rounded border border-cyan-200 bg-cyan-50 px-1 text-[10px] font-bold tracking-wide text-cyan-800 shrink-0 tabular-nums">
-                            {digimonCode}
-                          </span>
-                        )}
-                        <span>{row.result.setName || digimonSet?.set_name || 'Unknown Set'}</span>
-                      </>
-                    );
-                  }
-                  if (isFabGame(row.result.game)) {
-                    const fabSet = findFabSetByCode(
-                      row.result.setCode || row.result.collectorNumber || row.result.setName,
-                    );
-                    const fabCode =
-                      fabSet?.set_code ??
-                      (row.result.setCode
-                        ? row.result.setCode.slice(0, 3).toUpperCase() || null
-                        : null);
-                    return (
-                      <>
-                        {fabCode && (
-                          <span className="inline-flex h-4 items-center rounded border border-amber-200 bg-amber-50 px-1 text-[10px] font-bold tracking-wide text-amber-800 shrink-0 tabular-nums">
-                            {fabCode}
-                          </span>
-                        )}
-                        <span>{row.result.setName || fabSet?.name || 'Unknown Set'}</span>
-                      </>
-                    );
-                  }
-                  if (isDbsGame(row.result.game)) {
-                    const dbsSet = findDbsSetByCode(
-                      row.result.collectorNumber || row.result.setCode || row.result.setName,
-                    );
-                    const dbsCode =
-                      dbsSet?.set_code ??
-                      (row.result.setCode
-                        ? row.result.setCode.split('-')[0]?.trim().toUpperCase() || null
-                        : null);
-                    return (
-                      <>
-                        {dbsCode && (
-                          <span className="inline-flex h-4 items-center rounded border border-sky-200 bg-sky-50 px-1 text-[10px] font-bold tracking-wide text-sky-800 shrink-0 tabular-nums">
-                            {dbsCode}
-                          </span>
-                        )}
-                        <span>{row.result.setName || dbsSet?.set_name || 'Unknown Set'}</span>
-                      </>
-                    );
-                  }
-                  if (isOnePieceGame(row.result.game)) {
-                    const opSet = findOnePieceSetByCode(
-                      row.result.collectorNumber || row.result.setCode || row.result.setName,
-                    );
-                    const opPrefix =
-                      opSet?.set_prefix ??
-                      (row.result.setCode
-                        ? row.result.setCode.split('-')[0]?.trim().toUpperCase() || null
-                        : null);
-                    return (
-                      <>
-                        {opPrefix && (
-                          <span className="inline-flex h-4 items-center rounded border border-rose-200 bg-rose-50 px-1 text-[10px] font-bold tracking-wide text-rose-800 shrink-0 tabular-nums">
-                            {opPrefix}
-                          </span>
-                        )}
-                        <span>{row.result.setName || opSet?.set_name || 'Unknown Set'}</span>
-                      </>
-                    );
-                  }
-                  if (isNarutoGame(row.result.game)) {
-                    const narutoSet = findNarutoSetByCode(
-                      row.result.collectorNumber || row.result.setCode || row.result.setName,
-                    );
-                    const narutoCode =
-                      narutoSet?.set_code ??
-                      (row.result.setCode
-                        ? row.result.setCode.split('-')[0]?.trim().toUpperCase() || null
-                        : null) ??
-                      (row.result.collectorNumber
-                        ? row.result.collectorNumber.split('-')[0]?.trim().toUpperCase() || null
-                        : null);
-                    return (
-                      <>
-                        {narutoCode && (
-                          <span className="inline-flex h-4 items-center rounded border border-amber-300 bg-amber-50 px-1 text-[10px] font-bold tracking-wide text-amber-900 shrink-0 tabular-nums">
-                            {narutoCode}
-                          </span>
-                        )}
-                        <span>{row.result.setName || narutoSet?.set_name || 'Unknown Set'}</span>
-                      </>
-                    );
-                  }
-                  const resolvedSet = resolveReadableSetInfo({
-                    game: row.result.game,
-                    setCode: row.result.setCode,
-                    setName: row.result.setName,
-                    collectorNumber: row.result.collectorNumber,
-                    year: row.result.year,
-                  });
-                  const sym =
-                    resolvedSet.iconUrl
-                      ? {iconUrl: resolvedSet.iconUrl}
-                      : getCardSetIcon(
-                          row.result.game,
-                          resolvedSet.setName || row.result.setCode,
-                          row.result.year,
-                        );
-                  return (
-                    <>
-                      {sym ? (
-                        <img
-                          src={sym.iconUrl}
-                          alt=""
-                          className="h-4 w-4 shrink-0 object-contain"
-                          onError={(e) => {
-                            e.currentTarget.style.display = 'none';
-                          }}
-                        />
-                      ) : null}
-                      {row.result.game.toLowerCase().includes('lorcana') &&
-                        (() => {
-                          const lorSet = findLorcanaSet(row.result.setCode || row.result.setName);
-                          return lorSet?.code ? (
-                            <span className="inline-flex items-center rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-indigo-700">
-                              Set {lorSet.code}
-                            </span>
-                          ) : null;
-                        })()}
-                      <span>
-                        {resolvedSet.setName}
-                        {resolvedSet.setCode &&
-                        resolvedSet.isResolved &&
-                        resolvedSet.setName.toUpperCase() !== resolvedSet.setCode.toUpperCase() ? (
-                          <span className="ml-1 text-[11px] font-normal text-slate-500">
-                            ({resolvedSet.setCode})
-                          </span>
-                        ) : null}
-                      </span>
-                    </>
-                  );
-                })()}
+              <div className="flex items-center gap-1.5 text-xs font-medium text-slate-800">
+                {sym && (
+                  <img
+                    src={sym.iconUrl}
+                    alt=""
+                    className="h-[18px] w-[18px] shrink-0 object-contain"
+                    onError={(e) => {
+                      e.currentTarget.style.display = 'none';
+                    }}
+                  />
+                )}
+                <span className="truncate">
+                  {resolvedSet.setName}
+                  {resolvedSet.setCode &&
+                  resolvedSet.isResolved &&
+                  resolvedSet.setName.toUpperCase() !== resolvedSet.setCode.toUpperCase() ? (
+                    <span className="ml-1 text-[11px] font-normal text-slate-400">
+                      ({resolvedSet.setCode})
+                    </span>
+                  ) : null}
+                </span>
               </div>
             )}
           </div>
@@ -3051,7 +2922,7 @@ export function ScanningView({
           >
             <PortalSelect
               borderless
-              value={row.result.rarity ?? ''}
+              value={formatRarityDisplayLabel(row.result.rarity) ?? ''}
               options={raritySelectOptions}
               ariaLabel={`Rarity for ${row.result.cardName}`}
               placeholder="Rarity"
@@ -3175,10 +3046,11 @@ export function ScanningView({
               setActiveRowId(row.id);
               setActiveCol('finish');
             }}
-            className={`min-w-[170px] space-y-1 p-0.5 ${cellFocusRing(row.id, 'finish')}`}
+            className={`min-w-[130px] space-y-1 p-0.5 ${cellFocusRing(row.id, 'finish')}`}
           >
           <FinishPicker
             usePortal
+            borderless
             value={row.result.finish}
             allowedFinishes={row.result.allowedFinishes}
             autoLocked={row.result.autoLocked}
@@ -3219,8 +3091,53 @@ export function ScanningView({
         ),
     },
     {
+      id: 'year',
+      header: 'Year',
+      defaultVisible: false,
+      sortValue: (r) => r.result.year ?? 0,
+      sortType: 'number',
+      align: 'right',
+      render: (row) => {
+        const isEditing = editingCell?.rowId === row.id && editingCell.col === 'year';
+        return (
+          <div
+            onClick={(e) => {
+              e.stopPropagation();
+              setActiveRowId(row.id);
+              setActiveCol('year');
+              setEditingCell({rowId: row.id, col: 'year'});
+            }}
+            className={`min-w-[70px] p-1 text-right cursor-text ${cellFocusRing(row.id, 'year')}`}
+          >
+            {isEditing ? (
+              <CommitNumberInput
+                integer
+                min={1990}
+                autoFocus
+                value={row.result.year ?? new Date().getFullYear()}
+                onCommit={(nextYear) => {
+                  updateRow(row.id, (cur) => ({
+                    ...cur,
+                    result: {...cur.result, year: nextYear},
+                  }));
+                  setEditingCell(null);
+                }}
+                onBlur={() => setEditingCell(null)}
+                className="w-16 rounded-lg border border-emerald-500 bg-white px-2 py-1 text-right text-xs tabular-nums font-medium text-slate-900 focus:outline-none"
+              />
+            ) : (
+              <span className="text-xs font-medium tabular-nums text-slate-700 whitespace-nowrap">
+                {row.result.year ?? '—'}
+              </span>
+            )}
+          </div>
+        );
+      },
+    },
+    {
       id: 'language',
       header: 'Language',
+      defaultVisible: false,
       accessor: (r) => normalizeLanguage(r.result.language),
       sortValue: (r) => normalizeLanguage(r.result.language),
       render: (row) => {
@@ -3228,13 +3145,15 @@ export function ScanningView({
         const uncertain = isLanguageUncertain(lang, row.result.languageConfidence);
         return (
           <div
-            onClick={() => {
+            onClick={(e) => {
+              e.stopPropagation();
               setActiveRowId(row.id);
               setActiveCol('language');
             }}
-            className={`min-w-[115px] p-0.5 flex items-center gap-1.5 ${cellFocusRing(row.id, 'language')}`}
+            className={`min-w-[96px] p-0.5 flex items-center gap-1.5 ${cellFocusRing(row.id, 'language')}`}
           >
             <PortalSelect
+              borderless
               value={lang}
               options={CARD_LANGUAGE_OPTIONS}
               ariaLabel={`Language for ${row.result.cardName}`}
@@ -3265,48 +3184,6 @@ export function ScanningView({
       },
     },
     {
-      id: 'year',
-      header: 'Year',
-      sortValue: (r) => r.result.year ?? 0,
-      sortType: 'number',
-      align: 'right',
-      render: (row) => {
-        const isEditing = editingCell?.rowId === row.id && editingCell.col === 'year';
-        return (
-          <div
-            onClick={() => {
-              setActiveRowId(row.id);
-              setActiveCol('year');
-              setEditingCell({rowId: row.id, col: 'year'});
-            }}
-            className={`min-w-[78px] p-1 text-right cursor-text ${cellFocusRing(row.id, 'year')}`}
-          >
-            {isEditing ? (
-              <CommitNumberInput
-                integer
-                min={1990}
-                autoFocus
-                value={row.result.year ?? new Date().getFullYear()}
-                onCommit={(nextYear) => {
-                  updateRow(row.id, (cur) => ({
-                    ...cur,
-                    result: {...cur.result, year: nextYear},
-                  }));
-                  setEditingCell(null);
-                }}
-                onBlur={() => setEditingCell(null)}
-                className="w-16 rounded-lg border border-emerald-500 bg-white px-2 py-1 text-right text-xs tabular-nums font-medium text-slate-900 focus:outline-none"
-              />
-            ) : (
-              <span className="text-xs font-medium tabular-nums text-slate-700 whitespace-nowrap">
-                {row.result.year ?? '—'}
-              </span>
-            )}
-          </div>
-        );
-      },
-    },
-    {
       id: 'est_market_price',
       header: 'Est. Market Price',
       sortValue: (r) => r.result.marketPrice ?? -1,
@@ -3319,7 +3196,7 @@ export function ScanningView({
             : null;
         const displayAmount =
           rawUsd !== null
-            ? (convertAmount(rawUsd, 'USD', currency, currencyCtx.fxRates, 0) ?? rawUsd)
+            ? (convertAmount(rawUsd, 'USD', currency, currencyCtx.fxRates, currencyCtx.fxBufferPct) ?? rawUsd)
             : null;
         const isEnRef = Boolean(
           row.result.isEnRefPrice ||
@@ -3328,7 +3205,7 @@ export function ScanningView({
         );
         if (isRowPhasePending(row.rowPhase) && rawUsd === null) {
           return (
-            <div className="min-w-[130px] flex flex-col items-end justify-center gap-1 py-1">
+            <div className="min-w-[115px] flex flex-col items-end justify-center gap-1 py-1">
               <div className="h-4 w-16 rounded bg-slate-200/80 animate-pulse" />
               {row.rowPhase === 'verifying' && (
                 <span className="text-[10px] font-medium text-slate-500">Fetching price…</span>
@@ -3337,7 +3214,7 @@ export function ScanningView({
           );
         }
         return (
-          <div className="min-w-[130px]">
+          <div className="min-w-[115px]">
             <MarketPriceCell
               amount={displayAmount}
               currency={currency}
@@ -3489,15 +3366,197 @@ export function ScanningView({
       );
     }
 
-    const openSessions = getOpenSessions(workspace.scanSessions);
-    const billingRecord =
-      workspace.billing ??
-      createDefaultOrgBilling(
-        workspace.organization.id,
-        toBillingPlanId(workspace.organization.plan_tier),
-        workspace.scanItems.length,
-        0,
+    const {activeSessions, emptyDraftSessions} = partitionOpenSessions(
+      workspace.scanSessions,
+      workspace.scanItems,
+    );
+    const activeSorterCount = workspace.sorterDevices.filter((d) => d.is_active).length;
+    const billingRecord = resolveWorkspaceBillingRecord(workspace);
+
+    const commitHubRename = (sess: ScanSession) => {
+      const trimmed = renamingHubSessionValue.trim();
+      setRenamingHubSessionId(null);
+      if (trimmed && trimmed !== sess.name && onUpdateSession) {
+        void onUpdateSession({
+          ...sess,
+          name: trimmed,
+          updated_at: new Date().toISOString(),
+        });
+      }
+    };
+
+    const renderSessionRow = (entry: PartitionedSessionEntry, isPrimaryTop: boolean) => {
+      const {session: sess, summary} = entry;
+      const isMobile = Boolean(sess.mobile_token_hash);
+      const displayName = formatSessionDisplayName(sess);
+      const isRenaming = renamingHubSessionId === sess.id;
+      const updatedDate = new Date(sess.updated_at);
+      const updatedTimeLabel = Number.isNaN(updatedDate.getTime())
+        ? ''
+        : `${updatedDate.toLocaleDateString('en-US', {
+            month: 'short',
+            day: 'numeric',
+          })} · ${updatedDate.toLocaleTimeString('en-US', {
+            hour: 'numeric',
+            minute: '2-digit',
+          })}`;
+      const formattedBatchValue =
+        summary.totalEstimatedUsd > 0
+          ? formatMoney(
+              convertAmount(
+                summary.totalEstimatedUsd,
+                'USD',
+                currency,
+                currencyCtx.fxRates,
+                currencyCtx.fxBufferPct,
+              ),
+              currency,
+            )
+          : null;
+
+      return (
+        <div
+          key={sess.id}
+          className="flex flex-wrap items-center justify-between gap-4 px-5 py-4 hover:bg-slate-50/70 motion-safe:transition-colors"
+        >
+          <div className="flex min-w-0 flex-1 items-start gap-3.5">
+            {summary.thumbnails.length > 0 && (
+              <div
+                className="hidden sm:flex shrink-0 items-center -space-x-2 pt-0.5"
+                aria-label="Batch card previews"
+              >
+                {summary.thumbnails.map((thumb) => (
+                  <img
+                    key={thumb.id}
+                    src={thumb.imageUrl}
+                    alt={thumb.title}
+                    title={thumb.title}
+                    className="h-10 w-7 rounded-md border border-slate-200 bg-slate-100 object-cover shadow-2xs ring-2 ring-white"
+                  />
+                ))}
+              </div>
+            )}
+
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                {isRenaming ? (
+                  <input
+                    type="text"
+                    autoFocus
+                    value={renamingHubSessionValue}
+                    onChange={(e) => setRenamingHubSessionValue(e.target.value)}
+                    onBlur={() => commitHubRename(sess)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        commitHubRename(sess);
+                      } else if (e.key === 'Escape') {
+                        e.preventDefault();
+                        setRenamingHubSessionId(null);
+                      }
+                    }}
+                    aria-label="Rename scan session"
+                    className="min-w-[200px] rounded-lg border border-emerald-500 bg-white px-2.5 py-1 text-sm font-bold text-slate-900 focus:outline-none"
+                  />
+                ) : (
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="truncate text-sm font-bold text-slate-900">
+                      {displayName}
+                    </span>
+                    {onUpdateSession && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRenamingHubSessionId(sess.id);
+                          setRenamingHubSessionValue(displayName);
+                        }}
+                        title="Rename session"
+                        aria-label={`Rename ${displayName}`}
+                        className="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 motion-safe:transition-colors"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
+                    isMobile
+                      ? 'border-indigo-200 bg-indigo-50 text-indigo-700'
+                      : 'border-slate-200 bg-slate-100 text-slate-700'
+                  }`}
+                >
+                  {isMobile ? (
+                    <Smartphone className="h-3 w-3" />
+                  ) : (
+                    <MonitorUp className="h-3 w-3" />
+                  )}
+                  <span>{isMobile ? 'Mobile QR' : 'Computer Upload'}</span>
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 tabular-nums">
+                <span>{summary.scannedTotal} scanned</span>
+                <span aria-hidden="true">·</span>
+                <span
+                  className={
+                    summary.needReviewCount > 0 ? 'font-semibold text-amber-700' : undefined
+                  }
+                >
+                  {summary.needReviewCount} need review
+                </span>
+                {summary.gameBreakdown.length > 0 && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="text-slate-600">
+                      {summary.gameBreakdown
+                        .map((g) => `${g.game} (${g.count})`)
+                        .join(', ')}
+                    </span>
+                  </>
+                )}
+                {formattedBatchValue && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-semibold text-emerald-700">
+                      ~{formattedBatchValue} est.
+                    </span>
+                  </>
+                )}
+                {updatedTimeLabel && !displayName.includes(updatedTimeLabel) && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>Updated {updatedTimeLabel}</span>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => openSession(sess.id, isMobile ? 'mobile' : 'computer')}
+              className={
+                isPrimaryTop
+                  ? 'inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 whitespace-nowrap motion-safe:transition-colors'
+                  : 'inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:border-emerald-400 hover:bg-emerald-50/40 hover:text-emerald-700 whitespace-nowrap motion-safe:transition-colors'
+              }
+            >
+              <span>Resume Session</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => requestCloseSession(sess)}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap motion-safe:transition-colors"
+            >
+              <span>End</span>
+            </button>
+          </div>
+        </div>
       );
+    };
 
     return (
       <div className="space-y-6 animate-page-enter">
@@ -3521,7 +3580,7 @@ export function ScanningView({
               <div>
                 <h3 className="text-base font-bold text-slate-900">Start New Scan Session</h3>
                 <p className="text-xs text-slate-600 mt-0.5">
-                  Create a fresh scanning batch using your computer files or your phone&apos;s camera.
+                  Create a fresh scanning batch using your computer files, phone camera, or connected sorter.
                 </p>
               </div>
             </div>
@@ -3533,8 +3592,8 @@ export function ScanningView({
           </button>
 
           {newSessionExpanded && (
-            <div className="animate-page-enter space-y-4 pt-1">
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="animate-page-enter pt-1">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <button
                   type="button"
                   disabled={startingSessionMethod !== null}
@@ -3584,19 +3643,34 @@ export function ScanningView({
                     </p>
                   </div>
                 </button>
-              </div>
 
-              <div className="flex items-center justify-between pt-1">
                 <button
                   type="button"
                   onClick={() => setShowSorterPanel(true)}
-                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-emerald-700 motion-safe:transition-colors"
+                  className="group flex min-h-[112px] items-start gap-4 rounded-2xl border border-slate-200 bg-white p-5 text-left hover:border-emerald-400 hover:bg-emerald-50/30 hover:shadow-md motion-safe:hover:-translate-y-0.5 motion-safe:transition-all motion-safe:duration-200"
                 >
-                  <Camera className="h-3.5 w-3.5" />
-                  <span>
-                    Physical Sorter &amp; USB Camera (
-                    {workspace.sorterDevices.filter((d) => d.is_active).length} active)
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-700 group-hover:bg-emerald-600 group-hover:text-white motion-safe:transition-colors">
+                    <Camera className="h-5 w-5" />
                   </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-bold text-slate-900">
+                        Physical Sorter &amp; USB Camera
+                      </span>
+                      <span
+                        className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums ${
+                          activeSorterCount > 0
+                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                            : 'bg-slate-100 text-slate-600 border border-slate-200'
+                        }`}
+                      >
+                        {activeSorterCount} active
+                      </span>
+                    </div>
+                    <p className="mt-1 text-xs text-slate-500 leading-relaxed">
+                      Stream live captures from a connected tabletop sorter or USB camera bridge.
+                    </p>
+                  </div>
                 </button>
               </div>
             </div>
@@ -3619,7 +3693,11 @@ export function ScanningView({
                   Continue Previous Scan Session
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Pick up where you left off on open or unfinished batches ({openSessions.length}).
+                  Pick up where you left off on open or unfinished batches ({activeSessions.length}
+                  {emptyDraftSessions.length > 0
+                    ? ` active · ${emptyDraftSessions.length} empty`
+                    : ''}
+                  ).
                 </p>
               </div>
             </div>
@@ -3631,85 +3709,42 @@ export function ScanningView({
           </button>
 
           {resumeExpanded && (
-            <div className="animate-page-enter pt-1">
-              {openSessions.length === 0 ? (
+            <div className="animate-page-enter space-y-3 pt-1">
+              {activeSessions.length === 0 ? (
                 <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50/70 px-5 py-8 text-center text-sm text-slate-500">
-                  No open sessions yet — start a new scan session above.
+                  {emptyDraftSessions.length > 0
+                    ? 'No active batches with scanned cards — start a new scan session above or open an empty draft below.'
+                    : 'No open sessions yet — start a new scan session above.'}
                 </div>
               ) : (
                 <div className="divide-y divide-slate-100 rounded-2xl border border-slate-200 overflow-hidden">
-                  {openSessions.map((sess) => {
-                    const sessItems = workspace.scanItems.filter(
-                      (i) =>
-                        i.session_id === sess.id &&
-                        i.status !== 'committed' &&
-                        i.status !== 'dismissed',
-                    );
-                    const needReviewCount = sessItems.filter(
-                      (i) => i.status === 'manual_review',
-                    ).length;
-                    const scannedTotal = Math.max(sess.total_scanned, sessItems.length);
-                    const isMobile = Boolean(sess.mobile_token_hash);
+                  {activeSessions.map((entry, idx) => renderSessionRow(entry, idx === 0))}
+                </div>
+              )}
 
-                    return (
-                      <div
-                        key={sess.id}
-                        className="flex flex-wrap items-center justify-between gap-4 px-5 py-4 hover:bg-slate-50/70 motion-safe:transition-colors"
-                      >
-                        <div className="min-w-0 space-y-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-sm font-bold text-slate-900">{sess.name}</span>
-                            <span
-                              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
-                                isMobile
-                                  ? 'border-indigo-200 bg-indigo-50 text-indigo-700'
-                                  : 'border-slate-200 bg-slate-100 text-slate-700'
-                              }`}
-                            >
-                              {isMobile ? (
-                                <Smartphone className="h-3 w-3" />
-                              ) : (
-                                <MonitorUp className="h-3 w-3" />
-                              )}
-                              <span>{isMobile ? 'Mobile QR' : 'Computer Upload'}</span>
-                            </span>
-                          </div>
-                          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 tabular-nums">
-                            <span>{scannedTotal} scanned</span>
-                            <span aria-hidden="true">·</span>
-                            <span
-                              className={
-                                needReviewCount > 0 ? 'font-semibold text-amber-700' : undefined
-                              }
-                            >
-                              {needReviewCount} need review
-                            </span>
-                            <span aria-hidden="true">·</span>
-                            <span>
-                              Updated {new Date(sess.updated_at).toLocaleDateString()}
-                            </span>
-                          </div>
-                        </div>
+              {emptyDraftSessions.length > 0 && (
+                <div className="space-y-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setShowEmptyDrafts((v) => !v)}
+                    className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-semibold text-slate-500 hover:bg-slate-100 hover:text-slate-800 motion-safe:transition-colors"
+                  >
+                    <ChevronRight
+                      className={`h-3.5 w-3.5 motion-safe:transition-transform motion-safe:duration-150 ${
+                        showEmptyDrafts ? 'rotate-90' : ''
+                      }`}
+                    />
+                    <span>
+                      {showEmptyDrafts ? 'Hide' : 'Show'} {emptyDraftSessions.length} empty{' '}
+                      {emptyDraftSessions.length === 1 ? 'draft' : 'drafts'}
+                    </span>
+                  </button>
 
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => openSession(sess.id, isMobile ? 'mobile' : 'computer')}
-                            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 whitespace-nowrap motion-safe:transition-colors"
-                          >
-                            <span>Resume Session</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => requestCloseSession(sess)}
-                            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap motion-safe:transition-colors"
-                          >
-                            <span>End</span>
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
+                  {showEmptyDrafts && (
+                    <div className="divide-y divide-slate-100 rounded-2xl border border-dashed border-slate-200 bg-slate-50/40 overflow-hidden">
+                      {emptyDraftSessions.map((entry) => renderSessionRow(entry, false))}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -3721,14 +3756,7 @@ export function ScanningView({
 
   // --- 2. Active Session Workspace ---
   const confirmedCount = queue.filter((r) => !isRowNeedsReview(r)).length;
-  const activeBillingRecord =
-    workspace.billing ??
-    createDefaultOrgBilling(
-      workspace.organization.id,
-      toBillingPlanId(workspace.organization.plan_tier),
-      workspace.scanItems.length,
-      0,
-    );
+  const activeBillingRecord = resolveWorkspaceBillingRecord(workspace);
 
   return (
     <div className="space-y-5 animate-page-enter">
@@ -3765,9 +3793,8 @@ export function ScanningView({
                   });
                 }
               }}
-              size={Math.max(22, editingSessionName.length + 2)}
               aria-label="Session title"
-              className="min-w-[220px] sm:min-w-[260px] rounded-xl border border-transparent bg-slate-50/70 px-3 py-1.5 text-sm font-bold text-slate-900 hover:border-slate-200 focus:border-emerald-600 focus:bg-white focus:outline-none"
+              className="min-w-0 w-full sm:w-auto sm:min-w-[240px] rounded-xl border border-transparent bg-slate-50/70 px-3 py-1.5 text-sm font-bold text-slate-900 hover:border-slate-200 focus:border-emerald-600 focus:bg-white focus:outline-none"
             />
 
             <span
@@ -4091,6 +4118,7 @@ export function ScanningView({
           storageLocations={workspace.storageLocations}
           defaultLocationId={defaultDestinationId}
           currency={currency}
+          currencyCtx={currencyCtx}
           onSelectIndex={setCardReviewIndex}
           onUpdateRow={(id, updater) => updateRow(id, updater)}
           onSelectFinish={handleSelectFinish}
@@ -4106,18 +4134,33 @@ export function ScanningView({
           title={`Session Queue (${queue.length})`}
           rows={filteredQueue}
           columns={queueColumns}
-          storageKey="deckledger_scanning_table_v3"
+          storageKey="deckledger_scanning_table_v6"
           onDensityChange={setTableDensity}
           getRowId={(row) => row.id}
           activeRowId={activeRowId}
           flashedRowId={flashedRowId}
-          onRowClick={(row) => setActiveRowId(row.id)}
+          onRowClick={(row) => {
+            setActiveRowId(row.id);
+            setExpandedIds((prev) => ({...prev, [row.id]: !prev[row.id]}));
+          }}
           searchInputRef={searchInputRef}
           onVisibleRowIdsChange={handleVisibleRowIdsChange}
           searchPlaceholder="Search name, set, or #..."
           filters={queueFilters}
           filterLayout="sidebar"
           defaultSideFiltersCollapsed
+          compactSidebarHeader
+          toolbarRight={
+            <button
+              type="button"
+              disabled={readyToCommitCount === 0}
+              onClick={openCommitModal}
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-40 whitespace-nowrap motion-safe:transition-colors"
+            >
+              <Check className="h-3.5 w-3.5" />
+              <span>Confirm Ready ({readyToCommitCount})</span>
+            </button>
+          }
           selection={{
             selectedIds: selectedQueueIds,
             onChangeSelectedIds: (next) =>

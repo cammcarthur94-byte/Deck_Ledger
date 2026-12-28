@@ -17,8 +17,8 @@ import {DataTable, type DataTableColumn, type DataTableFilterDef} from '@/src/co
 import {useToast} from '@/src/components/ui/ToastProvider';
 import {useHotkeysEnabled} from '@/src/hooks/useHotkeys';
 import {
-  createDefaultOrgBilling,
   PAID_SUBSCRIPTION_PLANS,
+  resolveWorkspaceBillingRecord,
   SCAN_PACK_ADDON,
   toBillingPlanId,
 } from '@/src/lib/billing/plans';
@@ -633,14 +633,7 @@ export function ScanAndWorkspaceViews({
         ) : settingsTab === 'billing' ? (
           <div className="animate-page-enter space-y-6">
             {(() => {
-              const billingRecord =
-                workspace.billing ??
-                createDefaultOrgBilling(
-                  workspace.organization.id,
-                  toBillingPlanId(workspace.organization.plan_tier),
-                  workspace.scanItems.length,
-                  0,
-                );
+              const billingRecord = resolveWorkspaceBillingRecord(workspace);
               return (
                 <ScanQuotaBanner
                   billing={billingRecord}
@@ -847,7 +840,8 @@ export function ScanAndWorkspaceViews({
               </div>
             </form>
 
-        {/* Cloud Database Connection Check (Supabase Deck_Ledger) */}
+        {/* Cloud Database Connection Check (Supabase Deck_Ledger) - dev only */}
+        {import.meta.env.DEV && (
         <section className="rounded-xl border border-slate-200 bg-white p-5 space-y-4">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
@@ -928,6 +922,7 @@ export function ScanAndWorkspaceViews({
             </div>
           )}
         </section>
+        )}
 
         {/* Currency & FX Buffer Configuration */}
         <form

@@ -1,5 +1,6 @@
 import {Check, Copy, ExternalLink, QrCode, Search, Send, Share2, X} from 'lucide-react';
-import {useMemo, useState, type FormEvent} from 'react';
+import {useEffect, useMemo, useState, type FormEvent} from 'react';
+import {createPortal} from 'react-dom';
 import {
   buildPublicBinderUrl,
   buildStorefrontEmbedCode,
@@ -353,6 +354,18 @@ export function PublicBinderModal({
     [shareUrl, config.shopName],
   );
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
   if (!open) {
     return null;
   }
@@ -367,7 +380,7 @@ export function PublicBinderModal({
     }
   };
 
-  return (
+  const modalContent = (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 overflow-y-auto"
       role="dialog"
@@ -444,8 +457,8 @@ export function PublicBinderModal({
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
                     Pickup &amp; Contact Instructions
                   </label>
-                  <input
-                    type="text"
+                  <textarea
+                    rows={3}
                     value={contactNote}
                     onChange={(e) => setContactNote(e.target.value)}
                     className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
@@ -591,4 +604,6 @@ export function PublicBinderModal({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : modalContent;
 }
