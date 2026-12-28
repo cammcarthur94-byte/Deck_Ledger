@@ -25,6 +25,12 @@ import {resolveFinishLock} from '@/src/lib/scanning/foil-detection';
 import {isLanguageUncertain, normalizeLanguage} from '@/src/lib/scanning/language';
 import type {ValidatedCropInput} from '@/src/lib/scanning/requestValidation';
 import {
+  buildGameCheatSheetPromptSection,
+} from '@/src/lib/scanning/card-identifiers-cheat-sheet';
+import {
+  decodeCardIdentifiers,
+} from '@/src/lib/scanning/decode-card-identifiers';
+import {
   fetchRecentCorrectionHints,
 } from '@/src/lib/scanning/scanCorrections';
 import {
@@ -130,6 +136,7 @@ export const CARD_SCAN_PASS1_INSTRUCTION = [
   'Supported games: Pokémon, Magic: The Gathering, Yu-Gi-Oh!, Disney Lorcana, One Piece, Riftbound, Dragon Ball Super, Star Wars: Unlimited, Union Arena, Gundam, Naruto, Flesh and Blood, Digimon, Sports Cards.',
   'Extract: game (or null if uncertain), cardName, printed_set_code, printed_card_number (preserve exact slash e.g. "232/091"), printed_copyright_year, setCode, collectorNumber, rarity, year, finish (normal|holo|reverse_holo|etched|unknown), language (EN|JP|KR|ZH-CN|ZH-TW|FR|DE|ES|IT|PT|OTHER|UNKNOWN), languageConfidence (0-100), conditionEstimate, imageQuality (good|glare|blur|tilt), confidence (0-100 or 0-1).',
   'For language: default to "EN" unless non-Latin script (Japanese kanji/hiragana/katakana, Korean hangul, Chinese hanzi) or explicit non-English rules/title text is clearly printed on the card. Never infer "JP" just because a set name or art style is recognized. Return "UNKNOWN" only if text is unreadable.',
+  'Return raw visual facts for symbols (shape, color, count, edition stamp, star next to rarity) instead of guessing marketing rarity names. Ignore copyright years (save as printed_copyright_year) and gameplay stats (HP, ATK, DEF, Power, Cost, Mana, CP, DP, Level, jersey numbers).',
   'Transcribe only characters you can clearly read. If any character in the set code or collector number is obscured by blur or glare, return null rather than guessing.',
   'Keep JSON lean: omit verbose diagnosticReason (use "") whenever confidence >= 85 and imageQuality is "good".',
 ].join('\n');
@@ -506,14 +513,30 @@ export function postProcessGeminiScanResult(
         ? matchedRecord.allowedFinishes
         : null;
 
-  const finishResolution = resolveFinishLock({
+  const literalSetCodeNull = raw.printed_set_code === null;
+  const literalCardNumberNull = raw.printed_card_number === null;
+  const resolvedSetCode =
+    matchedRecord?.setCode ??
+    (literalSetCodeNull ? null : raw.setCode?.trim() || raw.printed_set_code?.trim() || null);
+  const resolvedCollectorNumber =
+    matchedRecord?.collectorNumber ??
+    (literalCardNumberNull
+      ? null
+      : raw.collectorNumber?.trim() || raw.printed_card_number?.trim() || null);
+
+  const decoded = decodeCardIdentifiers({
     game,
-    rarity: resolvedRarity,
-    cardName: matchedRecord?.cardName || raw.cardName || raw.player || null,
+    rawRarity: resolvedRarity,
+    rarityIndicatorDescription: identifiers.rarityIndicatorDescription,
+    rawCollectorNumber: resolvedCollectorNumber,
     rawFinish: raw.finish,
     imageQuality: raw.imageQuality,
+    cardName: matchedRecord?.cardName || raw.cardName || raw.player || null,
     catalogFinishes: mergedCatalogFinishes,
   });
+
+  const finalRarity = matchedRecord?.rarity ?? decoded.canonicalRarity ?? resolvedRarity;
+  const finishResolution = decoded.finishResolution;
 
   const confidence = normalizeConfidenceValue(raw.confidence);
   const normalizedLang = matchedRecord?.language
@@ -537,17 +560,6 @@ export function postProcessGeminiScanResult(
     ? []
     : [raw.diagnosticReason?.trim(), finishResolution.reason].filter(Boolean);
 
-  const literalSetCodeNull = raw.printed_set_code === null;
-  const literalCardNumberNull = raw.printed_card_number === null;
-  const resolvedSetCode =
-    matchedRecord?.setCode ??
-    (literalSetCodeNull ? null : raw.setCode?.trim() || raw.printed_set_code?.trim() || null);
-  const resolvedCollectorNumber =
-    matchedRecord?.collectorNumber ??
-    (literalCardNumberNull
-      ? null
-      : raw.collectorNumber?.trim() || raw.printed_card_number?.trim() || null);
-
   const hasSportsDetails =
     raw.player !== undefined ||
     raw.team !== undefined ||
@@ -562,20 +574,18 @@ export function postProcessGeminiScanResult(
       ? Number(raw.printed_copyright_year.trim())
       : null;
 
-  const parsedCollector = parseCollectorNumber(resolvedCollectorNumber);
-
   return {
     game,
     cardName: (matchedRecord?.cardName || raw.cardName || raw.player || 'Unidentified Card').trim(),
     setName: resolvedSetName,
     setCode: resolvedSetCode,
-    collectorNumber: parsedCollector.collector_number,
-    cardNumberNumerator: parsedCollector.card_number_numerator,
-    cardNumberDenominator: parsedCollector.card_number_denominator,
+    collectorNumber: decoded.collectorNumber,
+    cardNumberNumerator: decoded.cardNumberNumerator,
+    cardNumberDenominator: decoded.cardNumberDenominator,
     printedSetCode: raw.printed_set_code ?? null,
     printedCardNumber: raw.printed_card_number ?? null,
     printedCopyrightYear: raw.printed_copyright_year ?? null,
-    rarity: resolvedRarity,
+    rarity: finalRarity,
     finish: finishResolution.finish,
     allowedFinishes: finishResolution.allowedFinishes,
     autoLocked: finishResolution.autoLocked,
@@ -1436,12 +1446,15 @@ export async function analyzeCardCropsWithGemini(
     : pass2Crops.map((c) => c.region).join(', ');
   const roiHint = roiRegions.map((r) => `${r.label} [${r.regionKey}]`).join('; ');
 
+  const gameCheatSheet = buildGameCheatSheetPromptSection(processedPass1.game);
+
   const pass2Prompt = [
     isComposite
       ? `Re-inspect this stitched WebP card contact sheet (${pass2RegionSummary}) carefully using all per-game visual indicator rules.`
       : `Re-inspect these ${pass2Crops.length} cropped regions (${pass2RegionSummary}) carefully using all per-game visual indicator rules.`,
     `Escalation trigger: ${escalation.reason}.`,
     roiHint ? `Priority ROI zones for ${processedPass1.game}: ${roiHint}.` : '',
+    gameCheatSheet,
     `Initial read was: game=${pass1Response.rawJson.game ?? 'null'}, cardName=${pass1Response.rawJson.cardName}, setCode=${pass1Response.rawJson.setCode ?? 'null'}, collectorNumber=${pass1Response.rawJson.collectorNumber ?? 'null'}, rarity=${pass1Response.rawJson.rarity ?? 'null'}, finish=${pass1Response.rawJson.finish}.`,
     'Verify every corner/strip indicator explicitly and return strict JSON. If finish cannot be verified with certainty on a multi-finish card, output "unknown".',
   ]

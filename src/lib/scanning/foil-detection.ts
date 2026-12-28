@@ -186,6 +186,18 @@ export function getAllowedFinishes(params: {
     return ['normal', 'holo', 'etched'];
   }
 
+  if (game === 'Riftbound') {
+    if (
+      rarity.includes('epic') ||
+      rarity.includes('showcase') ||
+      rarity.includes('overnumbered') ||
+      rarity.includes('alternate art')
+    ) {
+      return ['holo', 'etched'];
+    }
+    return ['normal', 'holo'];
+  }
+
   return ['normal', 'holo', 'etched'];
 }
 
