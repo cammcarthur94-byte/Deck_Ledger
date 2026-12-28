@@ -240,17 +240,18 @@ export function generateSku(params: {
 }
 
 /**
- * Generates common OCR character-swap variants (O->0, I/l->1, S->5) for numeric positions
+ * Generates common OCR character-swap variants (O->0, I/l->1, S->5, B->8) for numeric positions
  * inside collector numbers/codes when matching against catalog records.
  */
 export function generateNumericOcrVariants(raw: string | null | undefined): string[] {
   const cleaned = (raw ?? '').trim();
   if (!cleaned) return [];
   const variants = new Set<string>([cleaned]);
-  const fullNumericSwap = cleaned.replace(/[OoIlS]/g, (ch) => {
+  const fullNumericSwap = cleaned.replace(/[OoIlSB]/g, (ch) => {
     if (ch === 'O' || ch === 'o') return '0';
     if (ch === 'I' || ch === 'l') return '1';
     if (ch === 'S') return '5';
+    if (ch === 'B') return '8';
     return ch;
   });
   variants.add(fullNumericSwap);
@@ -410,6 +411,168 @@ export function validateCatalogSanityCheck(params: {
     sanitizedSetCode: rawSet,
     sanitizedLanguage,
   };
+}
+
+const SWSH_REGULATION_MARKS = new Set(['D', 'E', 'F']);
+const SVI_PLUS_REGULATION_MARKS = new Set(['G', 'H', 'I']);
+const SVI_PLUS_SET_CODES = new Set([
+  'SVI', 'SV1', 'PAL', 'SV2', 'OBF', 'SV3', 'MEW', 'SV3PT5', 'PAR', 'SV4',
+  'PAF', 'SV4PT5', 'TEF', 'SV5', 'TWM', 'SV6', 'SFA', 'SV6PT5', 'SCR', 'SV7',
+  'SSP', 'SV8', 'PRE', 'SV8PT5', 'JTG', 'SV9', 'DRI', 'SV10', 'MEG', 'ME01',
+  'PFL', 'ME02', 'ASC', 'ME03',
+]);
+
+export interface EraCrossCheckResult {
+  passed: boolean;
+  reason: 'ok' | 'regulation_mark_era_mismatch' | 'vintage_year_denominator_mismatch';
+  suggestedSetCode?: string | null;
+  details?: string;
+}
+
+/**
+ * Deterministic cross-check for:
+ * 1. Modern Pokémon regulation marks (D/E/F = SWSH vs G/H/I = SVI+).
+ * 2. Vintage copyright year + collector denominator (e.g. Base 1999 /102 vs Base 2 2000 /130 vs XY Evolutions 2016 /108).
+ */
+export function validateEraAndReprintCrossCheck(params: {
+  game: string | null;
+  setCode: string | null;
+  collectorNumber: string | null;
+  releaseYear?: number | null;
+  regulationMark?: string | null;
+}): EraCrossCheckResult {
+  const game = normalizeGameToken(params.game);
+  if (!game.includes('pokemon')) {
+    return {passed: true, reason: 'ok'};
+  }
+
+  const setCode = normalizeCodeToken(params.setCode);
+  const reg = (params.regulationMark ?? '').trim().toUpperCase();
+  if (reg && setCode) {
+    if (SWSH_REGULATION_MARKS.has(reg) && SVI_PLUS_SET_CODES.has(setCode)) {
+      return {
+        passed: false,
+        reason: 'regulation_mark_era_mismatch',
+        suggestedSetCode: null,
+        details: `Regulation mark "${reg}" (Sword & Shield era) conflicts with Scarlet & Violet+ set code "${setCode}".`,
+      };
+    }
+    if (SVI_PLUS_REGULATION_MARKS.has(reg) && /^(SSH|RCL|DAA|CPA|VIV|BST|CRE|EVS|FST|BRS|ASR|LOR|SIT|CRZ)$/.test(setCode)) {
+      return {
+        passed: false,
+        reason: 'regulation_mark_era_mismatch',
+        suggestedSetCode: null,
+        details: `Regulation mark "${reg}" (Scarlet & Violet+ era) conflicts with Sword & Shield set code "${setCode}".`,
+      };
+    }
+  }
+
+  const parsed = parseCollectorNumber(params.collectorNumber);
+  const denom = parsed.card_number_denominator?.replace(/^0+(?=\d)/, '') ?? null;
+  const year = params.releaseYear ?? null;
+
+  if (setCode === 'BS' || setCode === 'BASE' || setCode === 'BS2' || setCode === 'EVO') {
+    if ((denom === '130' || year === 2000) && setCode !== 'BS2') {
+      return {
+        passed: false,
+        reason: 'vintage_year_denominator_mismatch',
+        suggestedSetCode: 'BS2',
+        details: `Copyright/denominator (${year ?? '?'}/${denom ?? '?'}) indicates Base Set 2 (BS2), not ${setCode}.`,
+      };
+    }
+    if ((denom === '108' || year === 2016) && setCode !== 'EVO') {
+      return {
+        passed: false,
+        reason: 'vintage_year_denominator_mismatch',
+        suggestedSetCode: 'EVO',
+        details: `Copyright/denominator (${year ?? '?'}/${denom ?? '?'}) indicates XY Evolutions (EVO), not ${setCode}.`,
+      };
+    }
+    if (denom === '102' && year === 1999 && setCode !== 'BS' && setCode !== 'BASE') {
+      return {
+        passed: false,
+        reason: 'vintage_year_denominator_mismatch',
+        suggestedSetCode: 'BS',
+        details: `Copyright/denominator (1999/102) indicates Base Set, not ${setCode}.`,
+      };
+    }
+  }
+
+  return {passed: true, reason: 'ok'};
+}
+
+/**
+ * Short-circuits Pass 2 when `cardName + collectorNumber` uniquely identifies
+ * exactly 1 official catalog printing (even if `setCode` was misread or blank).
+ */
+export async function findUniqueCatalogMatchByNameAndNumber(params: {
+  game: string | null;
+  cardName: string | null;
+  collectorNumber: string | null;
+  supabase?: SupabaseClient | null;
+}): Promise<CatalogCardRecord | null> {
+  const targetName = (params.cardName ?? '').trim();
+  const targetNum = normalizeCollectorNumber(params.collectorNumber);
+  if (!targetName || !targetNum) return null;
+  const targetGame = normalizeGameToken(params.game);
+
+  const matches: CatalogCardRecord[] = [];
+  const seen = new Set<string>();
+  const addMatch = (rec: CatalogCardRecord) => {
+    const key = `${normalizeCodeToken(rec.setCode)}:${normalizeCollectorNumber(rec.collectorNumber)}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    matches.push(rec);
+  };
+
+  for (const entry of LOCAL_REFERENCE_CATALOG) {
+    if (targetGame && normalizeGameToken(entry.game) !== targetGame) continue;
+    if (!cardNamesFuzzyMatch(targetName, entry.cardName)) continue;
+    if (!collectorNumbersMatch(targetNum, entry.collectorNumber)) continue;
+    addMatch(entry);
+  }
+
+  if (params.supabase && matches.length <= 1) {
+    try {
+      let query = params.supabase
+        .from('card_catalog_cache')
+        .select(
+          'game, set_code, set_name, collector_number, card_name, rarity, release_year, finish, language, market_price_usd, allowed_finishes, metadata_updated_at, price_updated_at',
+        )
+        .eq('collector_number', targetNum)
+        .limit(5);
+      if (params.game?.trim()) {
+        query = query.eq('game', params.game.trim());
+      }
+      const {data} = await query;
+      if (Array.isArray(data)) {
+        for (const row of data as Array<Record<string, unknown>>) {
+          const rowName = typeof row.card_name === 'string' ? row.card_name : '';
+          if (!cardNamesFuzzyMatch(targetName, rowName)) continue;
+          addMatch({
+            game: typeof row.game === 'string' ? row.game : params.game || 'Trading Cards',
+            setCode: typeof row.set_code === 'string' ? row.set_code : '',
+            setName: typeof row.set_name === 'string' ? row.set_name : '',
+            collectorNumber:
+              typeof row.collector_number === 'string' ? row.collector_number : targetNum,
+            cardName: rowName,
+            rarity: typeof row.rarity === 'string' ? row.rarity : 'Unknown',
+            year: typeof row.release_year === 'number' ? row.release_year : null,
+            language: typeof row.language === 'string' ? row.language : 'EN',
+            marketPrice:
+              typeof row.market_price_usd === 'number' ? row.market_price_usd : null,
+            allowedFinishes: Array.isArray(row.allowed_finishes)
+              ? (row.allowed_finishes as NormalizedFinish[])
+              : ['normal'],
+          });
+        }
+      }
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  return matches.length === 1 ? matches[0] : null;
 }
 
 const POKEMON_PRINTED_TO_TCGDEX_SET: Record<string, string> = {

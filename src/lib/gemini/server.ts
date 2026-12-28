@@ -5,9 +5,11 @@ import {
 } from '@/src/lib/gemini/telemetry';
 import {
   findCandidatePrintingsByName,
+  findUniqueCatalogMatchByNameAndNumber,
   parseCollectorNumber,
   resolvePokemonSetDisplayName,
   validateCatalogSanityCheck,
+  validateEraAndReprintCrossCheck,
   verifyCardAgainstCatalog,
   type CatalogLookupFn,
   type CatalogVerificationResult,
@@ -879,9 +881,51 @@ export async function resolveCatalogAndVisualVerification(params: {
     language: current.language,
   });
 
-  const sanityCheck = validateCatalogSanityCheck({
+  // 1b. Era & vintage copyright/denominator cross-check
+  const eraCheck = validateEraAndReprintCrossCheck({
     game: current.game,
     setCode: current.setCode,
+    collectorNumber: current.collectorNumber,
+    releaseYear: current.year,
+    regulationMark: current.identifiersRead?.setSymbolDescription,
+  });
+  if (!eraCheck.passed && eraCheck.suggestedSetCode) {
+    const correctedAttempt = await verifyCardAgainstCatalog({
+      game: current.game,
+      setCode: eraCheck.suggestedSetCode,
+      collectorNumber: current.collectorNumber,
+      cardName: current.cardName,
+      setName: current.setName,
+      rarity: current.rarity,
+      language: current.language,
+    });
+    if (correctedAttempt.matched) {
+      catalogVerification = correctedAttempt;
+    }
+  }
+
+  // 1c. Short-circuit when cardName + collectorNumber uniquely identifies 1 printing
+  if (!catalogVerification.matched && eraCheck.passed) {
+    const uniqueMatch = await findUniqueCatalogMatchByNameAndNumber({
+      game: current.game,
+      cardName: current.cardName,
+      collectorNumber: current.collectorNumber,
+      supabase: params.supabase,
+    });
+    if (uniqueMatch) {
+      catalogVerification = {
+        matched: true,
+        source: 'local_catalog',
+        record: uniqueMatch,
+        mismatchReason: null,
+        priceStale: false,
+      };
+    }
+  }
+
+  const sanityCheck = validateCatalogSanityCheck({
+    game: current.game,
+    setCode: !eraCheck.passed && !eraCheck.suggestedSetCode ? null : current.setCode,
     collectorNumber: current.collectorNumber,
     language: current.language,
     languageConfidence: current.languageConfidence,
@@ -899,8 +943,8 @@ export async function resolveCatalogAndVisualVerification(params: {
   console.info('[DeckLedger:SanityCheck]', {
     route: params.route,
     scanItemId: params.scanItemId ?? null,
-    passed: sanityCheck.passed,
-    reason: sanityCheck.reason,
+    passed: sanityCheck.passed && eraCheck.passed,
+    reason: !eraCheck.passed ? eraCheck.reason : sanityCheck.reason,
     sanitizedSetCode: sanityCheck.sanitizedSetCode,
     sanitizedLanguage: sanityCheck.sanitizedLanguage,
   });

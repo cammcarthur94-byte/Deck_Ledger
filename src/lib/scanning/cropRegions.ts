@@ -788,6 +788,106 @@ function extractBase64AndMime(
 
 export const PRE_QUEUE_CROP_TIMEOUT_MS = 8000;
 
+export interface TrimRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * Conservatively detects uniform outer table/mat borders and returns a trimmed rect
+ * with a 3% safety margin so card edges and bottom collector numbers are never clipped.
+ * Returns null when no clear uniform border is detected.
+ */
+export function computeUniformBorderTrimRect(
+  rgba: Uint8ClampedArray,
+  width: number,
+  height: number,
+  safetyMarginPct = 0.03,
+): TrimRect | null {
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width < 60 || height < 80) {
+    return null;
+  }
+  if (rgba.length < width * height * 4) {
+    return null;
+  }
+
+  // Reference background color from top-left corner pixel
+  const bgR = rgba[0] ?? 0;
+  const bgG = rgba[1] ?? 0;
+  const bgB = rgba[2] ?? 0;
+
+  const isUniformRow = (y: number): boolean => {
+    const step = Math.max(1, Math.floor(width / 24));
+    let mismatch = 0;
+    let total = 0;
+    for (let x = 0; x < width; x += step) {
+      const idx = (y * width + x) * 4;
+      const dist =
+        Math.abs((rgba[idx] ?? 0) - bgR) +
+        Math.abs((rgba[idx + 1] ?? 0) - bgG) +
+        Math.abs((rgba[idx + 2] ?? 0) - bgB);
+      if (dist > 45) mismatch += 1;
+      total += 1;
+    }
+    return total > 0 && mismatch / total <= 0.08;
+  };
+
+  const isUniformCol = (x: number): boolean => {
+    const step = Math.max(1, Math.floor(height / 24));
+    let mismatch = 0;
+    let total = 0;
+    for (let y = 0; y < height; y += step) {
+      const idx = (y * width + x) * 4;
+      const dist =
+        Math.abs((rgba[idx] ?? 0) - bgR) +
+        Math.abs((rgba[idx + 1] ?? 0) - bgG) +
+        Math.abs((rgba[idx + 2] ?? 0) - bgB);
+      if (dist > 45) mismatch += 1;
+      total += 1;
+    }
+    return total > 0 && mismatch / total <= 0.08;
+  };
+
+  const maxTrimY = Math.floor(height * 0.22);
+  const maxTrimX = Math.floor(width * 0.22);
+
+  let top = 0;
+  while (top < maxTrimY && isUniformRow(top)) top += 1;
+  let bottom = height - 1;
+  while (height - 1 - bottom < maxTrimY && bottom > top && isUniformRow(bottom)) bottom -= 1;
+  let left = 0;
+  while (left < maxTrimX && isUniformCol(left)) left += 1;
+  let right = width - 1;
+  while (width - 1 - right < maxTrimX && right > left && isUniformCol(right)) right -= 1;
+
+  const minTrimPxY = Math.round(height * 0.04);
+  const minTrimPxX = Math.round(width * 0.04);
+  if (
+    top < minTrimPxY &&
+    height - 1 - bottom < minTrimPxY &&
+    left < minTrimPxX &&
+    width - 1 - right < minTrimPxX
+  ) {
+    return null;
+  }
+
+  const padX = Math.round(width * safetyMarginPct);
+  const padY = Math.round(height * safetyMarginPct);
+  const x = Math.max(0, left - padX);
+  const y = Math.max(0, top - padY);
+  const x2 = Math.min(width, right + 1 + padX);
+  const y2 = Math.min(height, bottom + 1 + padY);
+  const trimW = x2 - x;
+  const trimH = y2 - y;
+
+  if (trimW < width * 0.55 || trimH < height * 0.55) {
+    return null;
+  }
+  return {x, y, width: trimW, height: trimH};
+}
+
 export interface BottomStripRect {
   x: number;
   y: number;
