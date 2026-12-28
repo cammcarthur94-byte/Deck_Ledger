@@ -9,6 +9,7 @@ import {
   History,
   Keyboard,
   LayoutGrid,
+  Loader2,
   Lock,
   MonitorUp,
   Plus,
@@ -598,6 +599,9 @@ export function ScanningView({
 
   // Session Hub vs Active Session state
   const [activeSessionId, setActiveSessionId] = useState<string | null>(initialSessionId);
+  const [startingSessionMethod, setStartingSessionMethod] = useState<'computer' | 'mobile' | null>(
+    null,
+  );
   const [newSessionExpanded, setNewSessionExpanded] = useState(true);
   const [resumeExpanded, setResumeExpanded] = useState(true);
   const [showSorterPanel, setShowSorterPanel] = useState(false);
@@ -998,6 +1002,7 @@ export function ScanningView({
   }, [activeSessionId]);
 
   const handleStartNewSession = async (method: 'computer' | 'mobile') => {
+    if (startingSessionMethod) return;
     const datePrefix = new Date().toLocaleDateString('en-US', {
       month: 'short',
       day: 'numeric',
@@ -1006,14 +1011,30 @@ export function ScanningView({
       method === 'mobile' ? `${datePrefix} Mobile Stack` : `${datePrefix} Counter Stack`;
 
     if (onCreateSession) {
-      const created = await onCreateSession({name: defaultName, method});
-      openSession(created.id, method);
-      if (method === 'computer') {
+      setStartingSessionMethod(method);
+      try {
+        const created = await onCreateSession({name: defaultName, method});
+        openSession(created.id, method);
+        if (method === 'computer') {
+          pushToast({
+            tone: 'success',
+            title: 'Scan session started',
+            description: 'Drop card photos or click Upload Photos to begin.',
+          });
+        }
+      } catch (err) {
+        console.error('[DeckLedger:ScanningView] Failed to start scan session:', err);
+        const message =
+          err instanceof Error && err.message
+            ? err.message
+            : 'Unable to create scan session. Please check your connection and try again.';
         pushToast({
-          tone: 'success',
-          title: 'Scan session started',
-          description: 'Drop card photos or click Upload Photos to begin.',
+          tone: 'error',
+          title: 'Could not start scan session',
+          description: message,
         });
+      } finally {
+        setStartingSessionMethod(null);
       }
       return;
     }
@@ -3352,15 +3373,22 @@ export function ScanningView({
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <button
                   type="button"
+                  disabled={startingSessionMethod !== null}
                   onClick={() => void handleStartNewSession('computer')}
-                  className="group flex min-h-[112px] items-start gap-4 rounded-2xl border border-slate-200 bg-white p-5 text-left hover:border-emerald-400 hover:bg-emerald-50/30 hover:shadow-md motion-safe:hover:-translate-y-0.5 motion-safe:transition-all motion-safe:duration-200"
+                  className="group flex min-h-[112px] items-start gap-4 rounded-2xl border border-slate-200 bg-white p-5 text-left hover:border-emerald-400 hover:bg-emerald-50/30 hover:shadow-md disabled:opacity-60 disabled:cursor-wait motion-safe:hover:-translate-y-0.5 motion-safe:transition-all motion-safe:duration-200"
                 >
                   <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700 group-hover:bg-emerald-600 group-hover:text-white motion-safe:transition-colors">
-                    <MonitorUp className="h-5 w-5" />
+                    {startingSessionMethod === 'computer' ? (
+                      <Loader2 className="h-5 w-5 animate-spin" />
+                    ) : (
+                      <MonitorUp className="h-5 w-5" />
+                    )}
                   </span>
                   <div>
                     <div className="text-sm font-bold text-slate-900">
-                      Upload Images via Computer
+                      {startingSessionMethod === 'computer'
+                        ? 'Starting Scan Session…'
+                        : 'Upload Images via Computer'}
                     </div>
                     <p className="mt-1 text-xs text-slate-500 leading-relaxed">
                       Drag and drop card photos or select a batch from your desktop or scanner folder.
@@ -3370,15 +3398,22 @@ export function ScanningView({
 
                 <button
                   type="button"
+                  disabled={startingSessionMethod !== null}
                   onClick={() => void handleStartNewSession('mobile')}
-                  className="group flex min-h-[112px] items-start gap-4 rounded-2xl border border-slate-200 bg-white p-5 text-left hover:border-emerald-400 hover:bg-emerald-50/30 hover:shadow-md motion-safe:hover:-translate-y-0.5 motion-safe:transition-all motion-safe:duration-200"
+                  className="group flex min-h-[112px] items-start gap-4 rounded-2xl border border-slate-200 bg-white p-5 text-left hover:border-emerald-400 hover:bg-emerald-50/30 hover:shadow-md disabled:opacity-60 disabled:cursor-wait motion-safe:hover:-translate-y-0.5 motion-safe:transition-all motion-safe:duration-200"
                 >
                   <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700 group-hover:bg-emerald-600 group-hover:text-white motion-safe:transition-colors">
-                    <Smartphone className="h-5 w-5" />
+                    {startingSessionMethod === 'mobile' ? (
+                      <Loader2 className="h-5 w-5 animate-spin" />
+                    ) : (
+                      <Smartphone className="h-5 w-5" />
+                    )}
                   </span>
                   <div>
                     <div className="text-sm font-bold text-slate-900">
-                      Scan and Upload with Mobile
+                      {startingSessionMethod === 'mobile'
+                        ? 'Starting Mobile Session…'
+                        : 'Scan and Upload with Mobile'}
                     </div>
                     <p className="mt-1 text-xs text-slate-500 leading-relaxed">
                       Pair your phone via QR code and watch cards stream live into this session.
