@@ -1,5 +1,7 @@
 import type {SupabaseClient} from '@supabase/supabase-js';
+import {extractCardMetadata} from '@/src/components/ui/CardTableCells';
 import {createDemoWorkspace} from '@/src/lib/demoData';
+import {resolveFinishLock} from '@/src/lib/scanning/foil-detection';
 import {calculatePlatformFees, computeNextLocationSlot} from '@/src/lib/formatters';
 import {
   readLocalMarketplaceSettings,
@@ -328,7 +330,24 @@ export async function loadTenantWorkspace(
     storageLocations: (locationsRes.data ?? []) as TenantWorkspace['storageLocations'],
     inventoryItems: ((inventoryRes.data ?? []) as TenantWorkspace['inventoryItems']).map((item) => {
       const match = item.notes?.match(/TCGPLAYER[:#\s-]*(\d+)/i);
-      return match?.[1] ? {...item, tcgplayer_id: match[1]} : item;
+      const meta = extractCardMetadata(item);
+      const lock = resolveFinishLock({
+        game: item.category,
+        rarity: meta.rarity,
+        cardName: item.title,
+        rawFinish: item.finish,
+      });
+      const safeFinish =
+        item.finish && lock.allowedFinishes.includes(item.finish as typeof lock.finish)
+          ? item.finish
+          : lock.finish !== 'unknown'
+            ? lock.finish
+            : item.finish;
+      return {
+        ...item,
+        finish: safeFinish,
+        ...(match?.[1] ? {tcgplayer_id: match[1]} : {}),
+      };
     }),
     marketplaceConnections: ((connectionsRes.data ?? []) as MarketplaceConnectionSafe[]).map((c) => ({
       ...c,

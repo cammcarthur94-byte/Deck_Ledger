@@ -45,6 +45,8 @@ import {
 } from '@/src/lib/scanning/language';
 import {
   FINISH_LABELS,
+  getAllowedFinishes,
+  normalizeFinish,
   NORMALIZED_FINISH_OPTIONS,
 } from '@/src/lib/scanning/foil-detection';
 import {
@@ -669,7 +671,19 @@ export function InventoryViews({
         } else if (payload.field === 'condition') {
           nextItem = {...item, condition: payload.value || 'NM'};
         } else if (payload.field === 'finish') {
-          nextItem = {...item, finish: payload.value || 'normal'};
+          const meta = extractCardMetadata(item);
+          const allowed = getAllowedFinishes({
+            game: item.category,
+            rarity: meta.rarity,
+            cardName: item.title,
+          });
+          const requested = normalizeFinish(payload.value || 'normal');
+          const safeFinish = allowed.includes(requested)
+            ? requested
+            : allowed.includes('holo')
+              ? 'holo'
+              : allowed[0];
+          nextItem = {...item, finish: safeFinish};
         } else if (payload.field === 'language') {
           nextItem = {...item, language: normalizeLanguage(payload.value || 'EN')};
         } else if (payload.field === 'location_id') {
@@ -1020,30 +1034,45 @@ export function InventoryViews({
         id: 'finish',
         header: 'Finish',
         accessor: (item) => item.finish,
-        render: (item) => (
-          <select
-            aria-label={`Finish for ${item.title}`}
-            value={item.finish || 'normal'}
-            onClick={(e) => e.stopPropagation()}
-            onChange={(e) => {
-              const nextFinish = e.target.value;
-              void onUpdateInventoryItem({...item, finish: nextFinish}).then(() =>
-                flashSaved(
-                  `${item.id}:finish`,
-                  'Finish updated',
-                  `${item.title} → ${FINISH_LABELS[nextFinish as keyof typeof FINISH_LABELS] ?? nextFinish}`,
-                ),
-              );
-            }}
-            className="rounded-full border border-emerald-200 bg-emerald-50/70 px-2.5 py-1 text-xs font-semibold text-emerald-800 focus:border-emerald-600 focus:outline-none cursor-pointer"
-          >
-            {NORMALIZED_FINISH_OPTIONS.map((f) => (
-              <option key={f} value={f}>
-                {FINISH_LABELS[f]}
-              </option>
-            ))}
-          </select>
-        ),
+        render: (item) => {
+          const meta = extractCardMetadata(item);
+          const allowed = getAllowedFinishes({
+            game: item.category,
+            rarity: meta.rarity,
+            cardName: item.title,
+          });
+          const normalized = normalizeFinish(item.finish || 'normal');
+          const effectiveFinish = allowed.includes(normalized)
+            ? normalized
+            : allowed.includes('holo')
+              ? 'holo'
+              : allowed[0];
+          const options = allowed.length > 0 ? allowed : NORMALIZED_FINISH_OPTIONS;
+          return (
+            <select
+              aria-label={`Finish for ${item.title}`}
+              value={effectiveFinish}
+              onClick={(e) => e.stopPropagation()}
+              onChange={(e) => {
+                const nextFinish = e.target.value;
+                void onUpdateInventoryItem({...item, finish: nextFinish}).then(() =>
+                  flashSaved(
+                    `${item.id}:finish`,
+                    'Finish updated',
+                    `${item.title} → ${FINISH_LABELS[nextFinish as keyof typeof FINISH_LABELS] ?? nextFinish}`,
+                  ),
+                );
+              }}
+              className="rounded-full border border-emerald-200 bg-emerald-50/70 px-2.5 py-1 text-xs font-semibold text-emerald-800 focus:border-emerald-600 focus:outline-none cursor-pointer"
+            >
+              {options.map((f) => (
+                <option key={f} value={f}>
+                  {FINISH_LABELS[f]}
+                </option>
+              ))}
+            </select>
+          );
+        },
       },
       {
         id: 'language',
