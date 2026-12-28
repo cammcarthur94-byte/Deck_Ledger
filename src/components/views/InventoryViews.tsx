@@ -1093,16 +1093,17 @@ export function InventoryViews({
               (item.card_number ? item.card_number.split('-')[0]?.trim().toUpperCase() || null : null)
             : null;
           const isDigimon = isDigimonGame(item.category);
+          const digimonColWithDash =
+            item.card_number && item.card_number.includes('-') ? item.card_number : null;
           const digimonSet = isDigimon
-            ? findDigimonSetByCode(item.card_number || meta.setCode || item.set_name)
+            ? findDigimonSetByCode(digimonColWithDash || meta.setCode || item.set_name)
             : null;
           const digimonCode = isDigimon
             ? digimonSet?.set_code ??
-              ((item.card_number || meta.setCode || '')
-                .split('-')[0]
-                ?.trim()
-                .toUpperCase() ||
-                null)
+              (meta.setCode ? meta.setCode.split('-')[0]?.trim().toUpperCase() || null : null) ??
+              (digimonColWithDash
+                ? digimonColWithDash.split('-')[0]?.trim().toUpperCase() || null
+                : null)
             : null;
           const isDbs = isDbsGame(item.category);
           const dbsSet = isDbs

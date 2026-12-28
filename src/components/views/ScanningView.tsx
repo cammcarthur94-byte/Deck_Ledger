@@ -2529,6 +2529,7 @@ export function ScanningView({
                 )}
                 {row.result.verificationMethod !== 'exact_match' &&
                   row.result.candidatePrintings &&
+                  row.result.candidatePrintings.length > 0 &&
                   (row.result.candidatePrintings.length > 1 ||
                     !row.result.setCode ||
                     !row.result.setName) && (
@@ -2735,16 +2736,21 @@ export function ScanningView({
                     );
                   }
                   if (isDigimonGame(row.result.game)) {
+                    const colWithDash =
+                      row.result.collectorNumber && row.result.collectorNumber.includes('-')
+                        ? row.result.collectorNumber
+                        : null;
                     const digimonSet = findDigimonSetByCode(
-                      row.result.collectorNumber || row.result.setCode || row.result.setName,
+                      colWithDash || row.result.setCode || row.result.setName,
                     );
                     const digimonCode =
                       digimonSet?.set_code ??
-                      ((row.result.collectorNumber || row.result.setCode || '')
-                        .split('-')[0]
-                        ?.trim()
-                        .toUpperCase() ||
-                        null);
+                      (row.result.setCode
+                        ? row.result.setCode.split('-')[0]?.trim().toUpperCase() || null
+                        : null) ??
+                      (colWithDash
+                        ? colWithDash.split('-')[0]?.trim().toUpperCase() || null
+                        : null);
                     return (
                       <>
                         {digimonCode && (
