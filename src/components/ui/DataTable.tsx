@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Columns3,
   LayoutGrid,
+  PanelLeftClose,
   Search,
   SlidersHorizontal,
   Table2,
@@ -277,7 +278,32 @@ export function DataTable<T>({
   const [pageSize, setPageSize] = useState(defaultPageSize);
   const [page, setPage] = useState(1);
   const [columnMenuOpen, setColumnMenuOpen] = useState(false);
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => {
+    if (storageKey && typeof window !== 'undefined' && window.localStorage) {
+      try {
+        const saved = window.localStorage.getItem(`${storageKey}_sidebar_open`);
+        if (saved === 'false') return false;
+        if (saved === 'true') return true;
+      } catch {
+        // Ignore storage errors
+      }
+    }
+    return true;
+  });
+  const toggleSidebar = (next?: boolean) => {
+    setSidebarOpen((prev) => {
+      const resolved = typeof next === 'boolean' ? next : !prev;
+      if (storageKey && typeof window !== 'undefined' && window.localStorage) {
+        try {
+          window.localStorage.setItem(`${storageKey}_sidebar_open`, String(resolved));
+        } catch {
+          // Ignore storage errors
+        }
+      }
+      return resolved;
+    });
+  };
+  const [collapsedFilterGroups, setCollapsedFilterGroups] = useState<Record<string, boolean>>({});
   const [mobileFilterDrawerOpen, setMobileFilterDrawerOpen] = useState(false);
   const [lastSelectedRowId, setLastSelectedRowId] = useState<string | null>(null);
   const lastShiftKeyRef = useRef(false);
@@ -576,15 +602,26 @@ export function DataTable<T>({
             </span>
           )}
         </div>
-        {totalActiveFilterCount > 0 && (
+        <div className="flex items-center gap-1.5">
+          {totalActiveFilterCount > 0 && (
+            <button
+              type="button"
+              onClick={clearAllFilters}
+              className="text-xs font-semibold text-emerald-700 hover:text-emerald-800 hover:underline whitespace-nowrap"
+            >
+              Clear all
+            </button>
+          )}
           <button
             type="button"
-            onClick={clearAllFilters}
-            className="text-xs font-semibold text-emerald-700 hover:text-emerald-800 hover:underline whitespace-nowrap"
+            onClick={() => toggleSidebar(false)}
+            aria-label="Collapse filters"
+            title="Collapse filter panel"
+            className="hidden lg:inline-flex h-7 w-7 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 motion-safe:transition-colors"
           >
-            Clear all filters
+            <PanelLeftClose className="h-4 w-4" />
           </button>
-        )}
+        </div>
       </div>
 
       <div className="relative">
@@ -621,42 +658,58 @@ export function DataTable<T>({
         </div>
       )}
 
-      <div className="space-y-3 border-t border-slate-100 pt-3">
+      <div className="space-y-2.5 border-t border-slate-100 pt-3">
         {filters.map((filter) => {
           const val = filterValues[filter.id] ?? 'all';
           const isActive = val !== 'all' && val !== '';
+          const isCollapsed = Boolean(collapsedFilterGroups[filter.id]);
           return (
             <div key={filter.id} className="space-y-1">
-              <div className="flex items-center justify-between">
-                <label
-                  htmlFor={`sidebar-filter-${filter.id}`}
-                  className="text-xs font-semibold text-slate-700"
-                >
-                  {filter.label}
-                </label>
-                {isActive && (
-                  <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-emerald-100 px-1 text-[10px] font-bold tabular-nums text-emerald-800">
-                    1
-                  </span>
-                )}
-              </div>
-              <select
-                id={`sidebar-filter-${filter.id}`}
-                aria-label={filter.label}
-                value={val}
-                onChange={(e) => {
-                  setFilterValues((prev) => ({...prev, [filter.id]: e.target.value}));
-                  setPage(1);
-                }}
-                className="w-full min-h-[38px] rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-emerald-600 focus:outline-none"
+              <button
+                type="button"
+                onClick={() =>
+                  setCollapsedFilterGroups((prev) => ({
+                    ...prev,
+                    [filter.id]: !prev[filter.id],
+                  }))
+                }
+                className="flex w-full items-center justify-between py-0.5 text-left"
               >
-                <option value="all">All {filter.label}</option>
-                {filter.options.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
+                <span className="text-xs font-semibold text-slate-700">
+                  {filter.label}
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  {isActive && (
+                    <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-emerald-100 px-1 text-[10px] font-bold tabular-nums text-emerald-800">
+                      1
+                    </span>
+                  )}
+                  <ChevronRight
+                    className={`h-3.5 w-3.5 text-slate-400 motion-safe:transition-transform motion-safe:duration-150 ${
+                      isCollapsed ? '' : 'rotate-90'
+                    }`}
+                  />
+                </span>
+              </button>
+              {!isCollapsed && (
+                <select
+                  id={`sidebar-filter-${filter.id}`}
+                  aria-label={filter.label}
+                  value={val}
+                  onChange={(e) => {
+                    setFilterValues((prev) => ({...prev, [filter.id]: e.target.value}));
+                    setPage(1);
+                  }}
+                  className="w-full min-h-[38px] rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-emerald-600 focus:outline-none"
+                >
+                  <option value="all">All {filter.label}</option>
+                  {filter.options.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              )}
             </div>
           );
         })}
@@ -690,7 +743,7 @@ export function DataTable<T>({
           <div className="flex flex-wrap items-center gap-2.5">
             <button
               type="button"
-              onClick={() => setSidebarOpen((prev) => !prev)}
+              onClick={() => toggleSidebar()}
               className="hidden lg:inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/40 whitespace-nowrap motion-safe:transition-colors"
             >
               <SlidersHorizontal className="h-3.5 w-3.5 text-slate-500" />

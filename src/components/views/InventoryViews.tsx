@@ -44,6 +44,10 @@ import {
   normalizeLanguage,
 } from '@/src/lib/scanning/language';
 import {
+  FINISH_LABELS,
+  NORMALIZED_FINISH_OPTIONS,
+} from '@/src/lib/scanning/foil-detection';
+import {
   DataTable,
   type DataTableColumn,
   type DataTableFilterDef,
@@ -209,6 +213,12 @@ export function InventoryViews({
   const [bulkEditOpen, setBulkEditOpen] = useState(false);
   const [bulkBusy, setBulkBusy] = useState(false);
   const [focusedPriceItemId, setFocusedPriceItemId] = useState<string | null>(null);
+  const [editingInvCell, setEditingInvCell] = useState<{
+    id: string;
+    field: 'name' | 'set' | 'card_number';
+  } | null>(null);
+  const [invDraftText, setInvDraftText] = useState('');
+  const [invDraftCardNum, setInvDraftCardNum] = useState('');
   const [inlineConfirmState, setInlineConfirmState] = useState<{
     payload: BulkEditApplyPayload;
     targetRows: InventoryItem[];
@@ -780,20 +790,121 @@ export function InventoryViews({
         hideable: false,
         render: (item) => {
           const warn = priceOutliers[item.id];
+          const isEditingName =
+            editingInvCell?.id === item.id && editingInvCell.field === 'name';
           return (
             <div className="min-w-[210px]">
-              <div className="flex items-center gap-2">
-                <span className="font-semibold text-slate-900 leading-snug">{item.title}</span>
-              </div>
-              <div className="text-xs text-slate-500 mt-0.5 tabular-nums">
-                <span>{item.sku}</span>
-                {item.card_number && (
-                  <>
-                    <span className="mx-1.5" aria-hidden="true">·</span>
-                    <span>#{item.card_number}</span>
-                  </>
-                )}
-              </div>
+              {isEditingName ? (
+                <div
+                  className="space-y-1.5"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <input
+                    type="text"
+                    autoFocus
+                    aria-label={`Edit name for ${item.title}`}
+                    value={invDraftText}
+                    onChange={(e) => setInvDraftText(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        const nextTitle = invDraftText.trim() || item.title;
+                        const nextNum = invDraftCardNum.trim();
+                        setEditingInvCell(null);
+                        if (nextTitle !== item.title || nextNum !== item.card_number) {
+                          void onUpdateInventoryItem({
+                            ...item,
+                            title: nextTitle,
+                            card_number: nextNum,
+                          }).then(() =>
+                            flashSaved(`${item.id}:name`, 'Card updated', nextTitle),
+                          );
+                        }
+                      } else if (e.key === 'Escape') {
+                        setEditingInvCell(null);
+                      }
+                    }}
+                    className="w-full rounded-lg border border-emerald-500 bg-white px-2 py-1 text-xs font-semibold text-slate-900 focus:outline-none"
+                  />
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      placeholder="Card #"
+                      aria-label={`Edit card number for ${item.title}`}
+                      value={invDraftCardNum}
+                      onChange={(e) => setInvDraftCardNum(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          const nextTitle = invDraftText.trim() || item.title;
+                          const nextNum = invDraftCardNum.trim();
+                          setEditingInvCell(null);
+                          void onUpdateInventoryItem({
+                            ...item,
+                            title: nextTitle,
+                            card_number: nextNum,
+                          }).then(() =>
+                            flashSaved(`${item.id}:name`, 'Card updated', nextTitle),
+                          );
+                        } else if (e.key === 'Escape') {
+                          setEditingInvCell(null);
+                        }
+                      }}
+                      className="w-24 rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-[11px] tabular-nums text-slate-700 focus:border-emerald-500 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nextTitle = invDraftText.trim() || item.title;
+                        const nextNum = invDraftCardNum.trim();
+                        setEditingInvCell(null);
+                        void onUpdateInventoryItem({
+                          ...item,
+                          title: nextTitle,
+                          card_number: nextNum,
+                        }).then(() =>
+                          flashSaved(`${item.id}:name`, 'Card updated', nextTitle),
+                        );
+                      }}
+                      className="rounded-lg bg-emerald-600 px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-emerald-700"
+                    >
+                      Save
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditingInvCell(null)}
+                      className="rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-600 hover:bg-slate-50"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setInvDraftText(item.title);
+                    setInvDraftCardNum(item.card_number ?? '');
+                    setEditingInvCell({id: item.id, field: 'name'});
+                  }}
+                  title="Click to edit card name & number"
+                  className="text-left group"
+                >
+                  <div className="flex items-center gap-2">
+                    <span className="font-semibold text-slate-900 leading-snug group-hover:text-emerald-700 group-hover:underline">
+                      {item.title}
+                    </span>
+                  </div>
+                  <div className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                    <span>{item.sku}</span>
+                    {item.card_number && (
+                      <>
+                        <span className="mx-1.5" aria-hidden="true">·</span>
+                        <span>#{item.card_number}</span>
+                      </>
+                    )}
+                  </div>
+                </button>
+              )}
               {warn && (
                 <div className="mt-1 inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
                   <AlertTriangle className="h-3 w-3 shrink-0" />
@@ -808,7 +919,26 @@ export function InventoryViews({
         id: 'game',
         header: 'Game',
         accessor: (item) => item.category,
-        render: (item) => <GamePill category={item.category} />,
+        render: (item) => (
+          <select
+            aria-label={`Game for ${item.title}`}
+            value={item.category}
+            onClick={(e) => e.stopPropagation()}
+            onChange={(e) => {
+              const nextGame = e.target.value;
+              void onUpdateInventoryItem({...item, category: nextGame}).then(() =>
+                flashSaved(`${item.id}:game`, 'Game updated', `${item.title} → ${nextGame}`),
+              );
+            }}
+            className="rounded-full border border-amber-200/80 bg-amber-50/70 px-2.5 py-1 text-xs font-semibold text-amber-900 focus:border-emerald-600 focus:outline-none cursor-pointer"
+          >
+            {Array.from(new Set([...categories, item.category])).map((cat) => (
+              <option key={cat} value={cat}>
+                {cat}
+              </option>
+            ))}
+          </select>
+        ),
       },
       {
         id: 'set',
@@ -817,13 +947,65 @@ export function InventoryViews({
         sortValue: (item) => item.set_name,
         render: (item) => {
           const meta = extractCardMetadata(item);
+          const isEditingSet =
+            editingInvCell?.id === item.id && editingInvCell.field === 'set';
+          if (isEditingSet) {
+            return (
+              <div
+                className="min-w-[140px] flex items-center gap-1"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <input
+                  type="text"
+                  autoFocus
+                  aria-label={`Edit set for ${item.title}`}
+                  value={invDraftText}
+                  onChange={(e) => setInvDraftText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      const nextSet = invDraftText.trim();
+                      setEditingInvCell(null);
+                      if (nextSet !== item.set_name) {
+                        void onUpdateInventoryItem({...item, set_name: nextSet}).then(() =>
+                          flashSaved(`${item.id}:set`, 'Set updated', nextSet),
+                        );
+                      }
+                    } else if (e.key === 'Escape') {
+                      setEditingInvCell(null);
+                    }
+                  }}
+                  onBlur={() => {
+                    const nextSet = invDraftText.trim();
+                    setEditingInvCell(null);
+                    if (nextSet && nextSet !== item.set_name) {
+                      void onUpdateInventoryItem({...item, set_name: nextSet}).then(() =>
+                        flashSaved(`${item.id}:set`, 'Set updated', nextSet),
+                      );
+                    }
+                  }}
+                  className="w-32 rounded-lg border border-emerald-500 bg-white px-2 py-1 text-xs font-medium text-slate-900 focus:outline-none"
+                />
+              </div>
+            );
+          }
           return (
-            <div className="min-w-[130px]">
-              <div className="text-xs font-medium text-slate-900">{item.set_name || 'Standard'}</div>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setInvDraftText(item.set_name || '');
+                setEditingInvCell({id: item.id, field: 'set'});
+              }}
+              title="Click to edit set name"
+              className="min-w-[130px] text-left group"
+            >
+              <div className="text-xs font-medium text-slate-900 group-hover:text-emerald-700 group-hover:underline">
+                {item.set_name || 'Standard'}
+              </div>
               <div className="text-[11px] text-slate-500 tabular-nums mt-0.5">
                 {meta.setCode ?? '—'}
               </div>
-            </div>
+            </button>
           );
         },
       },
@@ -838,7 +1020,30 @@ export function InventoryViews({
         id: 'finish',
         header: 'Finish',
         accessor: (item) => item.finish,
-        render: (item) => <FinishBadge finish={item.finish} />,
+        render: (item) => (
+          <select
+            aria-label={`Finish for ${item.title}`}
+            value={item.finish || 'normal'}
+            onClick={(e) => e.stopPropagation()}
+            onChange={(e) => {
+              const nextFinish = e.target.value;
+              void onUpdateInventoryItem({...item, finish: nextFinish}).then(() =>
+                flashSaved(
+                  `${item.id}:finish`,
+                  'Finish updated',
+                  `${item.title} → ${FINISH_LABELS[nextFinish as keyof typeof FINISH_LABELS] ?? nextFinish}`,
+                ),
+              );
+            }}
+            className="rounded-full border border-emerald-200 bg-emerald-50/70 px-2.5 py-1 text-xs font-semibold text-emerald-800 focus:border-emerald-600 focus:outline-none cursor-pointer"
+          >
+            {NORMALIZED_FINISH_OPTIONS.map((f) => (
+              <option key={f} value={f}>
+                {FINISH_LABELS[f]}
+              </option>
+            ))}
+          </select>
+        ),
       },
       {
         id: 'language',
@@ -849,16 +1054,28 @@ export function InventoryViews({
           const lang = normalizeLanguage(item.language ?? 'EN');
           const uncertain = lang === 'UNKNOWN';
           return (
-            <span
-              title={getLanguageLabel(lang)}
-              className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold whitespace-nowrap ${
+            <select
+              aria-label={`Language for ${item.title}`}
+              value={lang}
+              onClick={(e) => e.stopPropagation()}
+              onChange={(e) => {
+                const nextLang = normalizeLanguage(e.target.value);
+                void onUpdateInventoryItem({...item, language: nextLang}).then(() =>
+                  flashSaved(`${item.id}:lang`, 'Language updated', `${item.title} → ${nextLang}`),
+                );
+              }}
+              className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold focus:border-emerald-600 focus:outline-none cursor-pointer ${
                 uncertain
                   ? 'border-amber-200 bg-amber-50 text-amber-800'
                   : 'border-slate-200 bg-slate-50 text-slate-700'
               }`}
             >
-              {getLanguageShortBadge(lang)}
-            </span>
+              {CARD_LANGUAGE_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.value}
+                </option>
+              ))}
+            </select>
           );
         },
       },
@@ -1140,9 +1357,24 @@ export function InventoryViews({
               sortType: 'number' as const,
               align: 'right' as const,
               render: (item: InventoryItem) => (
-                <span className="text-xs font-medium tabular-nums text-slate-600 whitespace-nowrap">
-                  {formatMoney(item.cost_basis, currency) ?? '—'}
-                </span>
+                <CommitNumberInput
+                  step="0.01"
+                  min={0}
+                  blankWhenZero
+                  placeholder="—"
+                  value={item.cost_basis}
+                  onCommit={(nextCost) => {
+                    void onUpdateInventoryItem({...item, cost_basis: nextCost}).then(() =>
+                      flashSaved(
+                        `${item.id}:cost`,
+                        'Cost saved',
+                        `${item.title} cost set to ${formatMoney(nextCost, currency)}.`,
+                      ),
+                    );
+                  }}
+                  className="w-24 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-right text-xs tabular-nums font-medium text-slate-700 focus:border-emerald-600 focus:outline-none"
+                  aria-label={`Purchase cost for ${item.title}`}
+                />
               ),
             },
           ]

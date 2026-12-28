@@ -119,8 +119,9 @@ describe('Side Filter Panel & Bulk Edit Controls', () => {
     });
 
     expect(container.textContent).toContain('Showing 1 of 12 cards');
-    expect(container.textContent).toContain('Clear all filters');
+    expect(container.textContent).toContain('Clear all');
     expect(container.textContent).toContain('Apply to All (1)');
+    expect(container.querySelector('[aria-label="Collapse filters"]')).toBeTruthy();
 
     const hideBtn = Array.from(container.querySelectorAll('button')).find((b) =>
       b.textContent?.includes('Hide Filters'),
