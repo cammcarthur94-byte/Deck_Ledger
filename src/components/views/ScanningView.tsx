@@ -146,6 +146,7 @@ const EDITABLE_COLS = [
   'name',
   'game',
   'set',
+  'card_number',
   'rarity',
   'finish',
   'language',
@@ -2120,23 +2121,19 @@ export function ScanningView({
                 {row.result.cardName}
               </div>
             )}
-            <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500 tabular-nums mt-0.5">
-              <span>#{row.result.collectorNumber || '—'}</span>
-              {row.sorterBinCode && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span
-                    className={`font-semibold ${
-                      row.sorterBinCode === MANUAL_REVIEW_CHUTE_CODE
-                        ? 'text-amber-700'
-                        : 'text-emerald-700'
-                    }`}
-                  >
-                    Chute {row.sorterBinCode}
-                  </span>
-                </>
-              )}
-            </div>
+            {row.sorterBinCode && (
+              <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500 tabular-nums mt-0.5">
+                <span
+                  className={`font-semibold ${
+                    row.sorterBinCode === MANUAL_REVIEW_CHUTE_CODE
+                      ? 'text-amber-700'
+                      : 'text-emerald-700'
+                  }`}
+                >
+                  Chute {row.sorterBinCode}
+                </span>
+              </div>
+            )}
             {(row.result.needsFinishReview ||
               (row.result.candidatePrintings && row.result.candidatePrintings.length > 0)) && (
               <div className="flex flex-wrap items-center gap-1.5 pt-1">
@@ -2282,6 +2279,46 @@ export function ScanningView({
             <div className="mt-0.5 text-[11px] font-medium text-slate-500 tabular-nums">
               {row.result.setCode || '—'}
             </div>
+          </div>
+        );
+      },
+    },
+    {
+      id: 'card_number',
+      header: 'Card #',
+      accessor: (r) => r.result.collectorNumber ?? '',
+      sortValue: (r) => r.result.collectorNumber ?? '',
+      render: (row) => {
+        const isEditing = editingCell?.rowId === row.id && editingCell.col === 'card_number';
+        return (
+          <div
+            onClick={() => {
+              setActiveRowId(row.id);
+              setActiveCol('card_number');
+              setEditingCell({rowId: row.id, col: 'card_number'});
+            }}
+            className={`min-w-[84px] p-1 cursor-text ${cellFocusRing(row.id, 'card_number')}`}
+          >
+            {isEditing ? (
+              <input
+                type="text"
+                autoFocus
+                aria-label={`Card number for ${row.result.cardName}`}
+                value={row.result.collectorNumber ?? ''}
+                onChange={(e) =>
+                  updateRow(row.id, (cur) => ({
+                    ...cur,
+                    result: {...cur.result, collectorNumber: e.target.value || null},
+                  }))
+                }
+                onBlur={() => setEditingCell(null)}
+                className="w-24 rounded-lg border border-emerald-500 bg-white px-2 py-1 text-xs tabular-nums font-medium text-slate-900 focus:outline-none"
+              />
+            ) : (
+              <span className="text-xs font-medium tabular-nums text-slate-700 whitespace-nowrap">
+                {row.result.collectorNumber ? `#${row.result.collectorNumber}` : '—'}
+              </span>
+            )}
           </div>
         );
       },

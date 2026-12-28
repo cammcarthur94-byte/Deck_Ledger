@@ -910,12 +910,6 @@ export function InventoryViews({
                   </div>
                   <div className="text-xs text-slate-500 mt-0.5 tabular-nums">
                     <span>{item.sku}</span>
-                    {item.card_number && (
-                      <>
-                        <span className="mx-1.5" aria-hidden="true">·</span>
-                        <span>#{item.card_number}</span>
-                      </>
-                    )}
                   </div>
                 </button>
               )}
@@ -1019,6 +1013,66 @@ export function InventoryViews({
               <div className="text-[11px] text-slate-500 tabular-nums mt-0.5">
                 {meta.setCode ?? '—'}
               </div>
+            </button>
+          );
+        },
+      },
+      {
+        id: 'card_number',
+        header: 'Card #',
+        accessor: (item) => item.card_number ?? '',
+        sortValue: (item) => item.card_number ?? '',
+        render: (item) => {
+          const isEditingNum =
+            editingInvCell?.id === item.id && editingInvCell.field === 'card_number';
+          if (isEditingNum) {
+            return (
+              <div className="min-w-[90px]" onClick={(e) => e.stopPropagation()}>
+                <input
+                  type="text"
+                  autoFocus
+                  aria-label={`Edit card number for ${item.title}`}
+                  value={invDraftCardNum}
+                  onChange={(e) => setInvDraftCardNum(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      const nextNum = invDraftCardNum.trim();
+                      setEditingInvCell(null);
+                      if (nextNum !== (item.card_number ?? '')) {
+                        void onUpdateInventoryItem({...item, card_number: nextNum}).then(() =>
+                          flashSaved(`${item.id}:num`, 'Card # updated', `#${nextNum || '—'}`),
+                        );
+                      }
+                    } else if (e.key === 'Escape') {
+                      setEditingInvCell(null);
+                    }
+                  }}
+                  onBlur={() => {
+                    const nextNum = invDraftCardNum.trim();
+                    setEditingInvCell(null);
+                    if (nextNum !== (item.card_number ?? '')) {
+                      void onUpdateInventoryItem({...item, card_number: nextNum}).then(() =>
+                        flashSaved(`${item.id}:num`, 'Card # updated', `#${nextNum || '—'}`),
+                      );
+                    }
+                  }}
+                  className="w-24 rounded-lg border border-emerald-500 bg-white px-2 py-1 text-xs tabular-nums font-medium text-slate-900 focus:outline-none"
+                />
+              </div>
+            );
+          }
+          return (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setInvDraftCardNum(item.card_number ?? '');
+                setEditingInvCell({id: item.id, field: 'card_number'});
+              }}
+              title="Click to edit card #"
+              className="min-w-[72px] text-left text-xs font-medium tabular-nums text-slate-700 hover:text-emerald-700 hover:underline whitespace-nowrap"
+            >
+              {item.card_number ? `#${item.card_number}` : '—'}
             </button>
           );
         },

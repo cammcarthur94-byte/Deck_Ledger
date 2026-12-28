@@ -70,9 +70,19 @@ export function extractCardMetadata(item: InventoryItem): {
   year: number | null;
   marketAgeTooltip: string;
 } {
-  // Parse setCode from SKU like PKM-PRE-161 -> PRE
+  // Parse setCode from SKU like PKM-PRE-161 -> PRE or MEW-054-0069 -> MEW
   const skuParts = item.sku.split('-').filter(Boolean);
-  const setCode = skuParts.length >= 2 && skuParts[1].length <= 6 ? skuParts[1].toUpperCase() : null;
+  const genericGamePrefixes = new Set(['PKM', 'MTG', 'YGO', 'LOR', 'OP', 'SWU', 'FAB', 'DBS']);
+  let setCode: string | null = null;
+  if (skuParts.length >= 2) {
+    const p0 = skuParts[0].toUpperCase();
+    const p1 = skuParts[1].toUpperCase();
+    if (/^\d+$/.test(p1)) {
+      setCode = !genericGamePrefixes.has(p0) && p0.length <= 6 ? p0 : null;
+    } else if (p1.length <= 6) {
+      setCode = p1;
+    }
+  }
 
   // Parse rarity & year if present in notes (e.g. "Chute BIN_1 · Rare · 2024")
   let rarity: string | null = null;
