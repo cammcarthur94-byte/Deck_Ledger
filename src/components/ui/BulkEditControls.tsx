@@ -1,5 +1,5 @@
 import {useState} from 'react';
-import {Check, Layers, X} from 'lucide-react';
+import {Check, Layers, Trash2, X} from 'lucide-react';
 import {FINISH_LABELS, NORMALIZED_FINISH_OPTIONS} from '@/src/lib/scanning/foil-detection';
 import {CARD_LANGUAGE_OPTIONS} from '@/src/lib/scanning/language';
 import type {StorageLocation} from '@/src/types/domain';
@@ -186,6 +186,7 @@ interface BulkEditBarProps {
   open: boolean;
   onToggleOpen: () => void;
   onClearSelection?: () => void;
+  onDeleteSelected?: () => void;
   busy?: boolean;
   onApply: (payload: BulkEditApplyPayload) => Promise<void>;
 }
@@ -198,6 +199,7 @@ export function BulkEditBar({
   open,
   onToggleOpen,
   onClearSelection,
+  onDeleteSelected,
   busy = false,
   onApply,
 }: BulkEditBarProps) {
@@ -405,6 +407,17 @@ export function BulkEditBar({
           >
             Apply to All ({filteredCount})
           </button>
+          {onDeleteSelected && selectedCount > 0 && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={onDeleteSelected}
+              className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-red-200 bg-white px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-45 whitespace-nowrap"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>Remove from inventory ({selectedCount})</span>
+            </button>
+          )}
           {selectedCount === 0 && (
             <button
               type="button"

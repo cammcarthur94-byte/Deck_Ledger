@@ -121,6 +121,7 @@ interface InventoryViewsProps {
   onUpdateInventoryItem: (item: InventoryItem) => Promise<void>;
   onBulkUpdateInventoryItems?: (items: InventoryItem[]) => Promise<void>;
   onDeleteInventoryItem: (itemId: string) => Promise<void>;
+  onBulkDeleteInventoryItems?: (itemIds: string[]) => Promise<void>;
   onAllocateNextSlot: (locationId: string) => Promise<string>;
   onCreateLocation: (payload: {
     name: string;
@@ -178,6 +179,7 @@ export function InventoryViews({
   onUpdateInventoryItem,
   onBulkUpdateInventoryItems,
   onDeleteInventoryItem,
+  onBulkDeleteInventoryItems,
   onAllocateNextSlot,
   onCreateLocation,
   onUpdateLocation,
@@ -226,6 +228,11 @@ export function InventoryViews({
     payload: BulkEditApplyPayload;
     targetRows: InventoryItem[];
   } | null>(null);
+  const [deleteConfirmTarget, setDeleteConfirmTarget] = useState<{
+    ids: string[];
+    title: string;
+  } | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
   const latestFilteredInvRef = useRef<InventoryItem[]>([]);
 
   const toggleSplitPriceCost = (next: boolean) => {
@@ -1668,17 +1675,16 @@ export function InventoryViews({
             )}
             <button
               type="button"
-              onClick={() => {
-                void onDeleteInventoryItem(item.id).then(() =>
-                  pushToast({
-                    tone: 'info',
-                    title: 'Card removed',
-                    description: `${item.title} was removed from inventory.`,
-                  }),
-                );
+              onClick={(e) => {
+                e.stopPropagation();
+                setDeleteConfirmTarget({
+                  ids: [item.id],
+                  title: item.title,
+                });
               }}
               className="rounded-lg p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600 transition-colors"
               aria-label={`Remove ${item.title}`}
+              title="Remove from inventory"
             >
               <Trash2 className="h-4 w-4" />
             </button>
@@ -1841,6 +1847,19 @@ export function InventoryViews({
                 open={bulkEditOpen}
                 onToggleOpen={() => setBulkEditOpen((prev) => !prev)}
                 onClearSelection={() => setSelectedInvIds({})}
+                onDeleteSelected={() => {
+                  const ids = filteredRows
+                    .filter((i) => selectedInvIds[i.id])
+                    .map((i) => i.id);
+                  if (ids.length === 0) return;
+                  setDeleteConfirmTarget({
+                    ids,
+                    title:
+                      ids.length === 1
+                        ? filteredRows.find((i) => i.id === ids[0])?.title ?? '1 card'
+                        : `${ids.length} selected cards`,
+                  });
+                }}
                 busy={bulkBusy}
                 onApply={(payload) => handleBulkApplyInventory(payload, filteredRows)}
               />
@@ -1944,6 +1963,103 @@ export function InventoryViews({
           target={lightboxTarget}
           onClose={() => setLightboxTarget(null)}
         />
+
+        {/* Delete Inventory Confirmation Modal */}
+        {deleteConfirmTarget && (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-[2px]"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="delete-inventory-title"
+            onClick={() => !deleteBusy && setDeleteConfirmTarget(null)}
+          >
+            <div
+              className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl space-y-4"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-start gap-3">
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-red-50 text-red-600 border border-red-200">
+                    <Trash2 className="h-5 w-5" />
+                  </span>
+                  <div>
+                    <h3
+                      id="delete-inventory-title"
+                      className="text-base font-bold text-slate-900"
+                    >
+                      Remove from inventory?
+                    </h3>
+                    <p className="mt-1 text-xs text-slate-600 leading-relaxed">
+                      This cannot be undone. Do you still wish to delete{' '}
+                      <strong>{deleteConfirmTarget.title}</strong> from inventory?
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={deleteBusy}
+                  onClick={() => setDeleteConfirmTarget(null)}
+                  aria-label="Close confirmation"
+                  className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={deleteBusy}
+                  onClick={() => setDeleteConfirmTarget(null)}
+                  className="min-h-[44px] rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={deleteBusy}
+                  onClick={async () => {
+                    const ids = deleteConfirmTarget.ids;
+                    const label = deleteConfirmTarget.title;
+                    setDeleteBusy(true);
+                    try {
+                      if (ids.length === 1) {
+                        await onDeleteInventoryItem(ids[0]);
+                      } else if (onBulkDeleteInventoryItems) {
+                        await onBulkDeleteInventoryItems(ids);
+                      } else {
+                        await Promise.all(ids.map((id) => onDeleteInventoryItem(id)));
+                      }
+                      setSelectedInvIds((prev) => {
+                        const next = {...prev};
+                        for (const id of ids) delete next[id];
+                        return next;
+                      });
+                      setDeleteConfirmTarget(null);
+                      pushToast({
+                        tone: 'info',
+                        title: `Deleted ${label} from inventory`,
+                      });
+                    } catch (err) {
+                      pushToast({
+                        tone: 'error',
+                        title: 'Could not delete from inventory',
+                        description:
+                          err instanceof Error ? err.message : 'Unexpected error',
+                      });
+                    } finally {
+                      setDeleteBusy(false);
+                    }
+                  }}
+                  className="min-h-[44px] rounded-xl bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+                >
+                  {deleteBusy
+                    ? 'Deleting...'
+                    : `Delete from Inventory (${deleteConfirmTarget.ids.length})`}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Marketplace CSV Export Modal */}
         {exportModalOpen && (

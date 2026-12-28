@@ -248,4 +248,29 @@ describe('Side Filter Panel & Bulk Edit Controls', () => {
     expect(container.textContent).toContain('Apply to 0 selected');
     unmount();
   });
+
+  it('6. BulkEditBar renders Remove from inventory (N) when rows are selected and triggers onDeleteSelected', () => {
+    const onDeleteSelected = vi.fn();
+    const {container, unmount} = mount(
+      <BulkEditBar
+        selectedCount={4}
+        filteredCount={12}
+        locations={[]}
+        currencySymbol="CA$"
+        open={true}
+        onToggleOpen={() => {}}
+        onDeleteSelected={onDeleteSelected}
+        onApply={async () => {}}
+      />,
+    );
+    const deleteBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Remove from inventory (4)'),
+    )!;
+    expect(deleteBtn).toBeTruthy();
+    act(() => {
+      deleteBtn.click();
+    });
+    expect(onDeleteSelected).toHaveBeenCalledTimes(1);
+    unmount();
+  });
 });

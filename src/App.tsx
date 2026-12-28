@@ -767,6 +767,16 @@ export default function App() {
     await reloadCurrentOrg();
   };
 
+  const handleBulkDeleteInventoryItems = async (itemIds: string[]) => {
+    if (!workspace || itemIds.length === 0) {
+      return;
+    }
+    await persistWorkspaceDiff(workspace.organization.id, {
+      inventoryItems: {deleteIds: itemIds},
+    });
+    await reloadCurrentOrg();
+  };
+
   const handleAllocateNextSlot = async (locationId: string) => {
     if (!workspace) {
       return '';
@@ -3110,6 +3120,7 @@ export default function App() {
                   onUpdateInventoryItem={handleUpdateInventoryItem}
                   onBulkUpdateInventoryItems={handleBulkUpdateInventoryItems}
                   onDeleteInventoryItem={handleDeleteInventoryItem}
+                  onBulkDeleteInventoryItems={handleBulkDeleteInventoryItems}
                   onAllocateNextSlot={handleAllocateNextSlot}
                   onCreateLocation={handleCreateLocation}
                   onUpdateLocation={handleUpdateLocation}
