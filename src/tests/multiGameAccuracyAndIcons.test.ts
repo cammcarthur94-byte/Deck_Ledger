@@ -113,13 +113,21 @@ describe('multi-game accuracy, OCR normalization, Pass 2 & set icons', () => {
     expect(pokeIcon?.source).toBe('local_pokemon_png');
     expect(pokeIcon?.iconUrl).toContain('/assets/pokemon-symbols/symbols/');
 
-    const mtgWithFallback = getCardSetIcon(
+    const mtgLocal = getCardSetIcon(
       'Magic: The Gathering',
       'MH3',
       2024,
       'https://svgs.scryfall.io/sets/mh3.svg',
     );
-    expect(mtgWithFallback?.source).toBe('catalog_url');
+    expect(mtgLocal?.source).toBe('local_mtg_svg');
+
+    const onePieceFallback = getCardSetIcon(
+      'One Piece',
+      'OP05',
+      2023,
+      'https://example.com/op05.png',
+    );
+    expect(onePieceFallback?.source).toBe('catalog_url');
 
     const lorcanaNoIcon = getCardSetIcon('Disney Lorcana', 'The First Chapter', 2023, null);
     expect(lorcanaNoIcon).toBeNull();

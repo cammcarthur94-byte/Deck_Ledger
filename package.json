@@ -13,6 +13,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "sync:tcgcsv": "tsx scripts/sync-tcgcsv.ts",
+    "sync:mtg-symbols": "node scripts/download-mtg-symbols.mjs",
     "benchmark:scans": "tsx scripts/benchmark-scans.ts"
   },
   "dependencies": {

@@ -48,6 +48,11 @@ import {
   loadPokemonSymbolBase64,
 } from '@/src/lib/scanning/pokemonSetSymbols';
 import {
+  findMtgSetSymbol,
+  loadMtgSymbolData,
+  shouldAttachMtgSymbolInPass2,
+} from '@/src/lib/scanning/mtgSetSymbols';
+import {
   getRoiCropRegions,
   isSportsFrontOnlyGame,
   type RoiRegionSpec,
@@ -893,6 +898,9 @@ export async function runSideBySideVisualChoicePass2(params: {
     };
   }
   const validThumbs = thumbs.map((t) => (t && !t.timedOut && t.base64Data ? t : null));
+  const isMtg =
+    (params.game ?? '').toLowerCase().includes('magic') ||
+    (params.game ?? '').toLowerCase() === 'mtg';
   const vintageSymbolParts = isPokemon
     ? await Promise.all(
         candidates.map(async (c) => {
@@ -905,7 +913,30 @@ export async function runSideBySideVisualChoicePass2(params: {
           return sym ? loadPokemonSymbolBase64(sym.filename) : null;
         }),
       )
-    : candidates.map(() => null);
+    : isMtg
+      ? await Promise.all(
+          candidates.map(async (c) => {
+            if (
+              !shouldAttachMtgSymbolInPass2({
+                setCode: c.setCode,
+                year: c.year,
+                collectorNumber: c.collectorNumber,
+              })
+            ) {
+              return null;
+            }
+            const sym = findMtgSetSymbol(c.setCode || c.setName, c.year);
+            if (!sym) return null;
+            const loaded = await loadMtgSymbolData(sym.filename);
+            if (!loaded) return null;
+            // Only attach rasterized PNG/JPEG/WebP to Gemini Vision (never raw image/svg+xml)
+            if (loaded.mimeType === 'image/png') {
+              return {mimeType: loaded.mimeType, base64Data: loaded.base64Data};
+            }
+            return null;
+          }),
+        )
+      : candidates.map(() => null);
 
   const parts: Array<{mimeType: string; base64Data: string; label?: string}> = [];
   for (const crop of params.scanCrops) {
