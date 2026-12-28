@@ -97,6 +97,7 @@ import {
   recordScanCorrection,
   type ScanPredictionSnapshot,
 } from '@/src/lib/scanning/scanCorrections';
+import {findPokemonSetSymbol} from '@/src/lib/scanning/pokemonSetSymbols';
 import {
   MANUAL_REVIEW_CHUTE_CODE,
   resolveBinChuteCode,
@@ -2272,8 +2273,22 @@ export function ScanningView({
                 className="w-full rounded-lg border border-emerald-500 bg-white px-2 py-1 text-xs font-medium text-slate-900 focus:outline-none"
               />
             ) : (
-              <div className="text-xs font-medium text-slate-900">
-                {row.result.setName || 'Unknown Set'}
+              <div className="flex items-center gap-1.5 text-xs font-medium text-slate-900">
+                {row.result.game.toLowerCase().includes('pok') &&
+                  (() => {
+                    const sym = findPokemonSetSymbol(row.result.setName, row.result.year);
+                    return sym ? (
+                      <img
+                        src={sym.symbolUrl}
+                        alt=""
+                        className="h-4 w-4 shrink-0 object-contain"
+                        onError={(e) => {
+                          e.currentTarget.style.display = 'none';
+                        }}
+                      />
+                    ) : null;
+                  })()}
+                <span>{row.result.setName || 'Unknown Set'}</span>
               </div>
             )}
             <div className="mt-0.5 text-[11px] font-medium text-slate-500 tabular-nums">

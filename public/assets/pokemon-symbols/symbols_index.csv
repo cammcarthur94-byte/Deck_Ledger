@@ -1,0 +1,199 @@
+index,filename,set_name,release_date,page,source_image_id,width,height
+1,001_Delta_Reign.png,Delta Reign,November 2026,1,I1,484,484
+2,002_30th_Celebration.png,30th Celebration,September 2026,1,I2,484,484
+3,003_30th_Celebration_Classic_Collection.png,30th Celebration: Classic Collection,September 2026,1,I2,484,484
+4,004_Pitch_Black.png,Pitch Black,July 2026,1,I3,484,484
+5,005_Chaos_Rising.png,Chaos Rising,May 2026,1,I4,484,484
+6,006_Perfect_Order.png,Perfect Order,March 2026,1,I5,484,484
+7,007_Ascended_Heroes.png,Ascended Heroes,January 2026,1,I6,484,484
+8,008_Phantasmal_Flames.png,Phantasmal Flames,November 2025,1,I7,484,484
+9,009_Mega_Evolution.png,Mega Evolution,September 2025,1,I8,484,484
+10,010_White_Flare.png,White Flare,July 2025,1,I9,484,484
+11,011_Black_Bolt.png,Black Bolt,July 2025,1,I10,484,484
+12,012_Destined_Rivals.png,Destined Rivals,May 2025,1,I11,484,484
+13,013_Journey_Together.png,Journey Together,March 2025,1,I12,484,484
+14,014_Prismatic_Evolutions.png,Prismatic Evolutions,January 2025,1,I13,484,484
+15,015_McDonald_s_Collection_2024.png,McDonald's Collection 2024,December 2024,1,I14,484,484
+16,016_Surging_Sparks.png,Surging Sparks,November 2024,1,I15,484,484
+17,017_Stellar_Crown.png,Stellar Crown,September 2024,1,I16,484,484
+18,018_Shrouded_Fable.png,Shrouded Fable,August 2024,1,I17,484,484
+19,019_Twilight_Masquerade.png,Twilight Masquerade,May 2024,1,I18,484,484
+20,020_Temporal_Forces.png,Temporal Forces,March 2024,1,I19,484,484
+21,021_Paldean_Fates.png,Paldean Fates,January 2024,1,I20,484,484
+22,022_Pokemon_Trading_Card_Game_Classic_Blastoise.png,Pokémon Trading Card Game Classic (Blastoise),November 2023,1,I21,484,484
+23,023_Pokemon_Trading_Card_Game_Classic_Charizard.png,Pokémon Trading Card Game Classic (Charizard),November 2023,1,I22,484,484
+24,024_Pokemon_Trading_Card_Game_Classic_Venusaur.png,Pokémon Trading Card Game Classic (Venusaur),November 2023,1,I23,484,484
+25,025_Paradox_Rift.png,Paradox Rift,November 2023,1,I24,484,484
+26,026_151.png,151,September 2023,1,I25,484,484
+27,027_Obsidian_Flames.png,Obsidian Flames,August 2023,1,I26,484,484
+28,028_McDonald_s_Collection_2023.png,McDonald's Collection 2023,July 2023,1,I27,484,484
+29,029_Paldea_Evolved.png,Paldea Evolved,June 2023,1,I28,484,484
+30,030_Scarlet_Violet.png,Scarlet & Violet,March 2023,1,I29,484,484
+31,031_Scarlet_Violet_Energies.png,Scarlet & Violet Energies,March 2023,1,I30,484,484
+32,032_Crown_Zenith.png,Crown Zenith,January 2023,1,I31,484,484
+33,033_Crown_Zenith_Galarian_Gallery.png,Crown Zenith Galarian Gallery,January 2023,1,I31,484,484
+34,034_Scarlet_Violet_Black_Star_Promos.png,Scarlet & Violet Black Star Promos,January 2023,1,I32,484,484
+35,035_Silver_Tempest.png,Silver Tempest,November 2022,1,I33,484,484
+36,036_Silver_Tempest_Trainer_Gallery.png,Silver Tempest Trainer Gallery,November 2022,1,I33,484,484
+37,037_Lost_Origin.png,Lost Origin,September 2022,1,I34,484,484
+38,038_Lost_Origin_Trainer_Gallery.png,Lost Origin Trainer Gallery,September 2022,1,I34,484,484
+39,039_McDonald_s_Collection_2022.png,McDonald's Collection 2022,August 2022,1,I35,484,484
+40,040_Pokemon_GO.png,Pokémon GO,July 2022,1,I36,484,484
+41,041_Astral_Radiance.png,Astral Radiance,May 2022,1,I37,484,484
+42,042_Astral_Radiance_Trainer_Gallery.png,Astral Radiance Trainer Gallery,May 2022,1,I37,484,484
+43,043_Brilliant_Stars.png,Brilliant Stars,February 2022,1,I38,484,484
+44,044_Brilliant_Stars_Trainer_Gallery.png,Brilliant Stars Trainer Gallery,February 2022,1,I38,484,484
+45,045_Fusion_Strike.png,Fusion Strike,November 2021,1,I39,484,484
+46,046_Celebrations.png,Celebrations,October 2021,1,I40,484,484
+47,047_Celebrations_Classic_Collection.png,Celebrations: Classic Collection,October 2021,1,I40,484,484
+48,048_Evolving_Skies.png,Evolving Skies,August 2021,1,I41,484,484
+49,049_Chilling_Reign.png,Chilling Reign,June 2021,2,I43,484,484
+50,050_Battle_Styles.png,Battle Styles,March 2021,2,I44,484,484
+51,051_Shining_Fates.png,Shining Fates,February 2021,2,I45,484,484
+52,052_Shining_Fates_Shiny_Vault.png,Shining Fates Shiny Vault,February 2021,2,I45,484,484
+53,053_McDonald_s_Collection_2021.png,McDonald's Collection 2021,February 2021,2,I46,484,484
+54,054_Vivid_Voltage.png,Vivid Voltage,November 2020,2,I47,484,484
+55,055_Champion_s_Path.png,Champion's Path,September 2020,2,I48,484,484
+56,056_Pokemon_Futsal_Collection.png,Pokémon Futsal Collection,September 2020,2,I49,484,484
+57,057_Darkness_Ablaze.png,Darkness Ablaze,August 2020,2,I50,484,484
+58,058_Rebel_Clash.png,Rebel Clash,May 2020,2,I51,484,484
+59,059_Sword_Shield.png,Sword & Shield,February 2020,2,I52,484,484
+60,060_SWSH_Black_Star_Promos.png,SWSH Black Star Promos,November 2019,2,I32,484,484
+61,061_Cosmic_Eclipse.png,Cosmic Eclipse,November 2019,2,I53,484,484
+62,062_McDonald_s_Collection_2019.png,McDonald's Collection 2019,October 2019,2,I54,484,484
+63,063_Hidden_Fates.png,Hidden Fates,August 2019,2,I55,484,484
+64,064_Hidden_Fates_Shiny_Vault.png,Hidden Fates Shiny Vault,August 2019,2,I56,484,484
+65,065_Unified_Minds.png,Unified Minds,August 2019,2,I57,484,484
+66,066_Unbroken_Bonds.png,Unbroken Bonds,May 2019,2,I58,484,484
+67,067_Detective_Pikachu.png,Detective Pikachu,April 2019,2,I59,484,484
+68,068_Team_Up.png,Team Up,February 2019,2,I60,484,484
+69,069_Lost_Thunder.png,Lost Thunder,November 2018,2,I61,484,484
+70,070_McDonald_s_Collection_2018.png,McDonald's Collection 2018,October 2018,2,I62,484,484
+71,071_Dragon_Majesty.png,Dragon Majesty,September 2018,2,I63,484,484
+72,072_Celestial_Storm.png,Celestial Storm,August 2018,2,I64,484,484
+73,073_Forbidden_Light.png,Forbidden Light,May 2018,2,I65,484,484
+74,074_Ultra_Prism.png,Ultra Prism,February 2018,2,I66,484,484
+75,075_McDonald_s_Collection_2017.png,McDonald's Collection 2017,November 2017,2,I67,484,484
+76,076_Crimson_Invasion.png,Crimson Invasion,November 2017,2,I68,484,484
+77,077_Shining_Legends.png,Shining Legends,October 2017,2,I69,484,484
+78,078_Burning_Shadows.png,Burning Shadows,August 2017,2,I70,484,484
+79,079_Guardians_Rising.png,Guardians Rising,May 2017,2,I71,484,484
+80,080_Sun_Moon_Trainer_Kit_Lycanroc.png,Sun & Moon Trainer Kit Lycanroc,April 2017,2,I72,484,484
+81,081_Sun_Moon_Trainer_Kit_Alolan_Raichu.png,Sun & Moon Trainer Kit Alolan Raichu,April 2017,2,I73,484,484
+82,082_Sun_Moon.png,Sun & Moon,February 2017,2,I74,484,484
+83,083_SM_Black_Star_Promos.png,SM Black Star Promos,February 2017,2,I32,484,484
+84,084_Evolutions.png,Evolutions,November 2016,2,I75,484,484
+85,085_McDonald_s_Collection_2016.png,McDonald's Collection 2016,August 2016,2,I76,484,484
+86,086_Steam_Siege.png,Steam Siege,August 2016,2,I77,484,484
+87,087_Fates_Collide.png,Fates Collide,May 2016,2,I78,484,484
+88,088_XY_Trainer_Kit_Pikachu_Libre.png,XY Trainer Kit Pikachu Libre,April 2016,2,I79,484,484
+89,089_XY_Trainer_Kit_Suicune.png,XY Trainer Kit Suicune,April 2016,2,I80,484,484
+90,090_Generations.png,Generations,February 2016,2,I81,484,484
+91,091_BREAKpoint.png,BREAKpoint,February 2016,2,I82,484,484
+92,092_McDonald_s_Collection_2015.png,McDonald's Collection 2015,November 2015,2,I83,484,484
+93,093_BREAKthrough.png,BREAKthrough,November 2015,2,I84,484,484
+94,094_Ancient_Origins.png,Ancient Origins,August 2015,2,I85,484,484
+95,095_Roaring_Skies.png,Roaring Skies,May 2015,2,I86,484,484
+96,096_XY_Trainer_Kit_Latias.png,XY Trainer Kit Latias,April 2015,2,I87,484,484
+97,097_XY_Trainer_Kit_Latios.png,XY Trainer Kit Latios,April 2015,3,I88,484,484
+98,098_Double_Crisis.png,Double Crisis,March 2015,3,I89,484,484
+99,099_Primal_Clash.png,Primal Clash,February 2015,3,I90,484,484
+100,100_XY_Trainer_Kit_Bisharp.png,XY Trainer Kit Bisharp,November 2014,3,I91,484,484
+101,101_XY_Trainer_Kit_Wigglytuff.png,XY Trainer Kit Wigglytuff,November 2014,3,I92,484,484
+102,102_Phantom_Forces.png,Phantom Forces,November 2014,3,I93,484,484
+103,103_Furious_Fists.png,Furious Fists,August 2014,3,I94,484,484
+104,104_McDonald_s_Collection_2014.png,McDonald's Collection 2014,May 2014,3,I95,484,484
+105,105_Flashfire.png,Flashfire,May 2014,3,I96,484,484
+106,106_XY_Trainer_Kit_Sylveon.png,XY Trainer Kit Sylveon,March 2014,3,I97,484,484
+107,107_XY_Trainer_Kit_Noivern.png,XY Trainer Kit Noivern,March 2014,3,I98,484,484
+108,108_XY.png,XY,February 2014,3,I99,484,484
+109,109_Kalos_Starter_Set.png,Kalos Starter Set,November 2013,3,I100,484,484
+110,110_Legendary_Treasures.png,Legendary Treasures,November 2013,3,I101,484,484
+111,111_XY_Black_Star_Promos.png,XY Black Star Promos,October 2013,3,I32,484,484
+112,112_Plasma_Blast.png,Plasma Blast,August 2013,3,I102,484,484
+113,113_Plasma_Freeze.png,Plasma Freeze,May 2013,3,I103,484,484
+114,114_Plasma_Storm.png,Plasma Storm,February 2013,3,I104,484,484
+115,115_Boundaries_Crossed.png,Boundaries Crossed,November 2012,3,I105,484,484
+116,116_Dragon_Vault.png,Dragon Vault,October 2012,3,I106,484,484
+117,117_Dragons_Exalted.png,Dragons Exalted,August 2012,3,I107,484,484
+118,118_McDonald_s_Collection_2012.png,McDonald's Collection 2012,June 2012,3,I108,484,484
+119,119_Dark_Explorers.png,Dark Explorers,May 2012,3,I109,484,484
+120,120_Next_Destinies.png,Next Destinies,February 2012,3,I110,484,484
+121,121_Noble_Victories.png,Noble Victories,November 2011,3,I111,484,484
+122,122_Black_White_Trainer_Kit_Excadrill.png,Black & White Trainer Kit Excadrill,September 2011,3,I112,484,484
+123,123_Black_White_Trainer_Kit_Zoroark.png,Black & White Trainer Kit Zoroark,September 2011,3,I113,484,484
+124,124_Emerging_Powers.png,Emerging Powers,August 2011,3,I114,484,484
+125,125_McDonald_s_Collection_2011.png,McDonald's Collection 2011,June 2011,3,I115,484,484
+126,126_Black_White.png,Black & White,April 2011,3,I116,484,484
+127,127_BW_Black_Star_Promos.png,BW Black Star Promos,March 2011,3,I32,484,484
+128,128_Call_of_Legends.png,Call of Legends,February 2011,3,I117,484,484
+129,129_HS_Triumphant.png,HS-Triumphant,November 2010,3,I118,484,484
+130,130_HS_Undaunted.png,HS-Undaunted,August 2010,3,I119,484,484
+131,131_HS_Unleashed.png,HS-Unleashed,May 2010,3,I120,484,484
+132,132_HS_Trainer_Kit_Gyarados.png,HS Trainer Kit Gyarados,May 2010,3,I121,484,484
+133,133_HS_Trainer_Kit_Raichu.png,HS Trainer Kit Raichu,May 2010,3,I122,484,484
+134,134_HeartGold_SoulSilver.png,HeartGold & SoulSilver,February 2010,3,I123,484,484
+135,135_HGSS_Black_Star_Promos.png,HGSS Black Star Promos,February 2010,3,I32,484,484
+136,136_Pokemon_Rumble.png,Pokémon Rumble,December 2009,3,I124,484,484
+137,137_Arceus.png,Arceus,November 2009,3,I125,484,484
+138,138_Supreme_Victors.png,Supreme Victors,August 2009,3,I126,484,484
+139,139_Rising_Rivals.png,Rising Rivals,May 2009,3,I127,484,484
+140,140_POP_Series_9.png,POP Series 9,March 2009,3,I128,484,484
+141,141_Platinum.png,Platinum,February 2009,3,I129,484,484
+142,142_Stormfront.png,Stormfront,November 2008,3,I130,484,484
+143,143_POP_Series_8.png,POP Series 8,September 2008,3,I131,484,484
+144,144_Legends_Awakened.png,Legends Awakened,August 2008,3,I132,484,484
+145,145_Majestic_Dawn.png,Majestic Dawn,May 2008,4,I133,484,484
+146,146_POP_Series_7.png,POP Series 7,March 2008,4,I134,484,484
+147,147_Great_Encounters.png,Great Encounters,February 2008,4,I135,484,484
+148,148_Secret_Wonders.png,Secret Wonders,November 2007,4,I136,484,484
+149,149_Diamond_Pearl_Trainer_Kit_Manaphy.png,Diamond & Pearl Trainer Kit Manaphy,September 2007,4,I137,484,484
+150,150_Diamond_Pearl_Trainer_Kit_Lucario.png,Diamond & Pearl Trainer Kit Lucario,September 2007,4,I138,484,484
+151,151_POP_Series_6.png,POP Series 6,September 2007,4,I139,484,484
+152,152_Mysterious_Treasures.png,Mysterious Treasures,August 2007,4,I140,484,484
+153,153_Diamond_Pearl.png,Diamond & Pearl,May 2007,4,I141,484,484
+154,154_DP_Black_Star_Promos.png,DP Black Star Promos,May 2007,4,I32,484,484
+155,155_POP_Series_5.png,POP Series 5,March 2007,4,I142,484,484
+156,156_Power_Keepers.png,Power Keepers,February 2007,4,I143,484,484
+157,157_Dragon_Frontiers.png,Dragon Frontiers,November 2006,4,I144,484,484
+158,158_Crystal_Guardians.png,Crystal Guardians,August 2006,4,I145,484,484
+159,159_POP_Series_4.png,POP Series 4,August 2006,4,I146,484,484
+160,160_Holon_Phantoms.png,Holon Phantoms,May 2006,4,I147,484,484
+161,161_POP_Series_3.png,POP Series 3,April 2006,4,I148,484,484
+162,162_EX_Trainer_Kit_2_Plusle.png,EX Trainer Kit 2 Plusle,March 2006,4,I149,484,484
+163,163_EX_Trainer_Kit_2_Minun.png,EX Trainer Kit 2 Minun,March 2006,4,I150,484,484
+164,164_Legend_Maker.png,Legend Maker,February 2006,4,I151,484,484
+165,165_Delta_Species.png,Delta Species,October 2005,4,I152,484,484
+166,166_Unseen_Forces.png,Unseen Forces,August 2005,4,I153,484,484
+167,167_POP_Series_2.png,POP Series 2,August 2005,4,I154,484,484
+168,168_Emerald.png,Emerald,May 2005,4,I155,484,484
+169,169_Deoxys.png,Deoxys,February 2005,4,I156,484,484
+170,170_Team_Rocket_Returns.png,Team Rocket Returns,November 2004,4,I157,484,484
+171,171_FireRed_LeafGreen.png,FireRed & LeafGreen,September 2004,4,I158,484,484
+172,172_POP_Series_1.png,POP Series 1,September 2004,4,I159,484,484
+173,173_Hidden_Legends.png,Hidden Legends,June 2004,4,I160,484,484
+174,174_EX_Trainer_Kit_Latias.png,EX Trainer Kit Latias,June 2004,4,I161,484,484
+175,175_EX_Trainer_Kit_Latios.png,EX Trainer Kit Latios,June 2004,4,I162,484,484
+176,176_Team_Magma_vs_Team_Aqua.png,Team Magma vs Team Aqua,March 2004,4,I163,484,484
+177,177_Dragon.png,Dragon,November 2003,4,I164,484,484
+178,178_Nintendo_Black_Star_Promos.png,Nintendo Black Star Promos,October 2003,4,I32,484,484
+179,179_Sandstorm.png,Sandstorm,September 2003,4,I165,484,484
+180,180_Ruby_Sapphire.png,Ruby & Sapphire,July 2003,4,I166,484,484
+181,181_Skyridge.png,Skyridge,May 2003,4,I167,484,484
+182,182_Aquapolis.png,Aquapolis,January 2003,4,I168,484,484
+183,183_Best_of_Game.png,Best of Game,December 2002,4,I169,484,484
+184,184_Expedition_Base_Set.png,Expedition Base Set,September 2002,4,I170,484,484
+185,185_Legendary_Collection.png,Legendary Collection,May 2002,4,I171,484,484
+186,186_Neo_Destiny.png,Neo Destiny,February 2002,4,I172,484,484
+187,187_Neo_Revelation.png,Neo Revelation,September 2001,4,I173,484,484
+188,188_Southern_Islands.png,Southern Islands,July 2001,4,I174,484,484
+189,189_Neo_Discovery.png,Neo Discovery,June 2001,4,I175,484,484
+190,190_Neo_Genesis.png,Neo Genesis,December 2000,4,I176,484,484
+191,191_Gym_Challenge.png,Gym Challenge,October 2000,4,I177,484,484
+192,192_Gym_Heroes.png,Gym Heroes,August 2000,4,I178,484,484
+193,193_Team_Rocket.png,Team Rocket,April 2000,5,I179,484,484
+194,194_Base_Set_2.png,Base Set 2,February 2000,5,I180,484,484
+195,195_Fossil.png,Fossil,October 1999,5,I181,484,484
+196,196_Wizards_Black_Star_Promos.png,Wizards Black Star Promos,July 1999,5,I32,484,484
+197,197_Jungle.png,Jungle,June 1999,5,I182,484,484
+198,198_Base.png,Base,January 1999,5,I183,484,484

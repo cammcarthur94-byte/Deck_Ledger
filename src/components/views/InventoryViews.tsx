@@ -49,6 +49,7 @@ import {
   normalizeFinish,
   NORMALIZED_FINISH_OPTIONS,
 } from '@/src/lib/scanning/foil-detection';
+import {findPokemonSetSymbol} from '@/src/lib/scanning/pokemonSetSymbols';
 import {
   DataTable,
   type DataTableColumn,
@@ -996,6 +997,9 @@ export function InventoryViews({
               </div>
             );
           }
+          const setSymbol = item.category.toLowerCase().includes('pok')
+            ? findPokemonSetSymbol(item.set_name, meta.year)
+            : null;
           return (
             <button
               type="button"
@@ -1007,8 +1011,18 @@ export function InventoryViews({
               title="Click to edit set name"
               className="min-w-[130px] text-left group"
             >
-              <div className="text-xs font-medium text-slate-900 group-hover:text-emerald-700 group-hover:underline">
-                {item.set_name || 'Standard'}
+              <div className="flex items-center gap-1.5 text-xs font-medium text-slate-900 group-hover:text-emerald-700 group-hover:underline">
+                {setSymbol && (
+                  <img
+                    src={setSymbol.symbolUrl}
+                    alt=""
+                    className="h-4 w-4 shrink-0 object-contain"
+                    onError={(e) => {
+                      e.currentTarget.style.display = 'none';
+                    }}
+                  />
+                )}
+                <span>{item.set_name || 'Standard'}</span>
               </div>
               <div className="text-[11px] text-slate-500 tabular-nums mt-0.5">
                 {meta.setCode ?? '—'}

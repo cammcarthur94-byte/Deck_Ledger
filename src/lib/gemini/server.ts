@@ -34,6 +34,10 @@ import {
   fetchRecentCorrectionHints,
 } from '@/src/lib/scanning/scanCorrections';
 import {
+  findPokemonSetSymbol,
+  loadPokemonSymbolBase64,
+} from '@/src/lib/scanning/pokemonSetSymbols';
+import {
   getRoiCropRegions,
   isSportsFrontOnlyGame,
   type RoiRegionSpec,
@@ -696,9 +700,23 @@ export async function runSideBySideVisualChoicePass2(params: {
     };
   }
 
+  const isPokemon = (params.game ?? '').toLowerCase().includes('pok');
   const thumbs = await Promise.all(
     candidates.map((c) => (c.imageUrl ? fetchCandidateThumbnailPart(c.imageUrl) : Promise.resolve(null))),
   );
+  const vintageSymbolParts = isPokemon
+    ? await Promise.all(
+        candidates.map(async (c) => {
+          const isVintage =
+            (typeof c.year === 'number' && c.year < 2023) ||
+            !c.setCode ||
+            c.setCode.length > 4;
+          if (!isVintage) return null;
+          const sym = findPokemonSetSymbol(c.setName, c.year);
+          return sym ? loadPokemonSymbolBase64(sym.filename) : null;
+        }),
+      )
+    : candidates.map(() => null);
 
   const parts: Array<{mimeType: string; base64Data: string; label?: string}> = [];
   for (const crop of params.scanCrops) {
@@ -712,6 +730,7 @@ export async function runSideBySideVisualChoicePass2(params: {
   const candidateLines = candidates.map((c, idx) => {
     const num = idx + 1;
     const thumb = thumbs[idx];
+    const symPart = vintageSymbolParts[idx];
     if (thumb) {
       parts.push({
         mimeType: thumb.mimeType,
@@ -719,7 +738,14 @@ export async function runSideBySideVisualChoicePass2(params: {
         label: `CANDIDATE_${num}`,
       });
     }
-    return `Candidate ${num}: ${c.cardName} | Set: ${c.setName} (${c.setCode}) | #${c.collectorNumber} | Rarity: ${c.rarity ?? 'Unknown'} | Lang: ${c.language ?? 'EN'} | Year: ${c.year ?? 'Unknown'}${thumb ? ' [Image attached]' : ' [Text metadata only]'}`;
+    if (symPart) {
+      parts.push({
+        mimeType: symPart.mimeType,
+        base64Data: symPart.base64Data,
+        label: `CANDIDATE_${num}_SET_SYMBOL`,
+      });
+    }
+    return `Candidate ${num}: ${c.cardName} | Set: ${c.setName} (${c.setCode}) | #${c.collectorNumber} | Rarity: ${c.rarity ?? 'Unknown'} | Lang: ${c.language ?? 'EN'} | Year: ${c.year ?? 'Unknown'}${thumb ? ' [Image attached]' : ''}${symPart ? ' [Set Symbol attached]' : ''}`;
   });
 
   const userPrompt = [
