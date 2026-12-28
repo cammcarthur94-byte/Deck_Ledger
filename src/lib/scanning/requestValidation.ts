@@ -12,6 +12,12 @@ export interface ValidatedCropInput {
   byteLength: number;
 }
 
+export interface ScanBatchHints {
+  game?: string;
+  set?: string;
+  language?: string;
+}
+
 export interface ValidatedScanPayload {
   mode: CropMode;
   crops: ValidatedCropInput[];
@@ -20,6 +26,8 @@ export interface ValidatedScanPayload {
   isComposite: boolean;
   includedRegions?: SourceCropRegionKey[];
   catalogFinishes?: string[];
+  batchHints?: ScanBatchHints;
+  clientScanId?: string;
 }
 
 export type ScanValidationResult =
@@ -246,6 +254,22 @@ export function validateScanPayload(body: unknown): ScanValidationResult {
     );
   }
 
+  let batchHints: ScanBatchHints | undefined;
+  if (record.batchHints && typeof record.batchHints === 'object') {
+    const rawHints = record.batchHints as Record<string, unknown>;
+    const game = typeof rawHints.game === 'string' && rawHints.game.trim() ? rawHints.game.trim().slice(0, 60) : undefined;
+    const set = typeof rawHints.set === 'string' && rawHints.set.trim() ? rawHints.set.trim().slice(0, 100) : undefined;
+    const language = typeof rawHints.language === 'string' && rawHints.language.trim() ? rawHints.language.trim().slice(0, 20) : undefined;
+    if (game || set || language) {
+      batchHints = {game, set, language};
+    }
+  }
+
+  const clientScanId =
+    typeof record.clientScanId === 'string' && record.clientScanId.trim().length >= 4
+      ? record.clientScanId.trim().slice(0, 120)
+      : undefined;
+
   return {
     ok: true,
     data: {
@@ -256,6 +280,8 @@ export function validateScanPayload(body: unknown): ScanValidationResult {
       isComposite,
       includedRegions,
       catalogFinishes,
+      batchHints,
+      clientScanId,
     },
   };
 }

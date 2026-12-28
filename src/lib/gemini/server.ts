@@ -26,7 +26,10 @@ import {
 import type {SourceCropRegionKey} from '@/src/lib/scanning/cropRegions';
 import {resolveFinishLock} from '@/src/lib/scanning/foil-detection';
 import {isLanguageUncertain, normalizeLanguage} from '@/src/lib/scanning/language';
-import type {ValidatedCropInput} from '@/src/lib/scanning/requestValidation';
+import type {
+  ScanBatchHints,
+  ValidatedCropInput,
+} from '@/src/lib/scanning/requestValidation';
 import {
   buildGameCheatSheetPromptSection,
 } from '@/src/lib/scanning/card-identifiers-cheat-sheet';
@@ -1739,6 +1742,7 @@ export interface RunCardScanParams {
   pass1TimeoutMs?: number;
   pass2TimeoutMs?: number;
   catalogTimeoutMs?: number;
+  batchHints?: ScanBatchHints;
 }
 
 export async function analyzeCardCropsWithGemini(
@@ -1778,11 +1782,20 @@ export async function analyzeCardCropsWithGemini(
     : pass1Crops.map((c) => c.region).join(', ');
 
   // --- PASS 1: Fast, lean identifier extraction (or Sports Front + Back paired extraction) ---
-  const pass1Prompt = isSportsFrontBack
+  const hintParts: string[] = [];
+  if (params.batchHints?.game) hintParts.push(`game=${params.batchHints.game}`);
+  if (params.batchHints?.set) hintParts.push(`set=${params.batchHints.set}`);
+  if (params.batchHints?.language) hintParts.push(`language=${params.batchHints.language}`);
+  const batchHintSuffix =
+    hintParts.length > 0
+      ? ` Optional batch context hints (verify against printed card text): ${hintParts.join(', ')}.`
+      : '';
+
+  const pass1Prompt = (isSportsFrontBack
     ? `Read these paired FRONT and BACK images (${pass1RegionSummary}) of one sports card. Extract player/team/sport/brand/RC/parallel/autograph from FRONT, and literal printed_card_number, printed_copyright_year, exact set/subset, and serial_number from BACK.`
     : isComposite
       ? `Read this single stitched WebP card contact sheet containing labeled regions (${pass1RegionSummary}). Return lean JSON identifiers only.`
-      : `Read these ${pass1Crops.length} cropped regions (${pass1RegionSummary}) from one card photo. Return lean JSON identifiers only.`;
+      : `Read these ${pass1Crops.length} cropped regions (${pass1RegionSummary}) from one card photo. Return lean JSON identifiers only.`) + batchHintSuffix;
 
   const invokeWithJsonRetry = async (
     req: GeminiPassCallRequest,

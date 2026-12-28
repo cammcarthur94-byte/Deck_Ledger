@@ -1082,3 +1082,205 @@ export async function safePrepareScanImages(
     };
   }
 }
+
+export const CLIENT_MAX_LONG_EDGE_PX = 1400;
+export const CLIENT_PREP_QUALITY = 0.84;
+
+/**
+ * Pure sizing helper: scales `(width, height)` down proportionally so the longest edge
+ * is at most `maxLongEdge` (default 1400px, within 1200–1600px). Never upscales small images.
+ */
+export function computeTargetImageDimensions(
+  width: number,
+  height: number,
+  maxLongEdge = CLIENT_MAX_LONG_EDGE_PX,
+): {width: number; height: number; resized: boolean} {
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    return {width: 0, height: 0, resized: false};
+  }
+  const longEdge = Math.max(width, height);
+  if (longEdge <= maxLongEdge) {
+    return {width: Math.round(width), height: Math.round(height), resized: false};
+  }
+  const scale = maxLongEdge / longEdge;
+  return {
+    width: Math.max(1, Math.round(width * scale)),
+    height: Math.max(1, Math.round(height * scale)),
+    resized: true,
+  };
+}
+
+/**
+ * Fast, non-blocking check on the lower 28% of the card for severe blur or bright glare.
+ */
+export function assessLowerCardQuality(
+  rgba: Uint8ClampedArray | number[],
+  width: number,
+  height: number,
+): {isBlurry: boolean; hasGlare: boolean; warning: string | null} {
+  if (width < 16 || height < 16 || rgba.length < width * height * 4) {
+    return {isBlurry: false, hasGlare: false, warning: null};
+  }
+  const startY = Math.floor(height * 0.72);
+  let totalPixels = 0;
+  let clippedPixels = 0;
+  let edgeSum = 0;
+  let edgeSamples = 0;
+
+  // Sample every 2nd pixel for speed
+  for (let y = startY; y < height - 1; y += 2) {
+    for (let x = 1; x < width - 1; x += 2) {
+      const idx = (y * width + x) * 4;
+      const r = rgba[idx];
+      const g = rgba[idx + 1];
+      const b = rgba[idx + 2];
+      totalPixels += 1;
+      if (r >= 244 && g >= 244 && b >= 244) {
+        clippedPixels += 1;
+      }
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      const rightIdx = (y * width + (x + 1)) * 4;
+      const lumRight =
+        0.299 * rgba[rightIdx] + 0.587 * rgba[rightIdx + 1] + 0.114 * rgba[rightIdx + 2];
+      edgeSum += Math.abs(lum - lumRight);
+      edgeSamples += 1;
+    }
+  }
+
+  const glareRatio = totalPixels > 0 ? clippedPixels / totalPixels : 0;
+  const avgEdge = edgeSamples > 0 ? edgeSum / edgeSamples : 99;
+  const hasGlare = glareRatio > 0.22;
+  const isBlurry = edgeSamples > 50 && avgEdge < 3.2;
+
+  if (hasGlare || isBlurry) {
+    return {
+      isBlurry,
+      hasGlare,
+      warning: 'Glare or blur detected — retake for better accuracy',
+    };
+  }
+  return {isBlurry: false, hasGlare: false, warning: null};
+}
+
+/**
+ * Browser-side image prep before upload:
+ * - Auto-orients phone photos (`imageOrientation: 'from-image'`)
+ * - Resizes oversized photos to <= 1400px long edge at ~0.84 WebP/JPEG quality
+ * - Runs a non-blocking blur & lower-card glare check
+ */
+export async function prepareClientCardImage(
+  file: Blob,
+  options?: {maxLongEdge?: number; quality?: number},
+): Promise<{
+  blob: Blob;
+  mimeType: 'image/webp' | 'image/jpeg';
+  width: number;
+  height: number;
+  qualityWarning: string | null;
+}> {
+  const maxLongEdge = options?.maxLongEdge ?? CLIENT_MAX_LONG_EDGE_PX;
+  const quality = options?.quality ?? CLIENT_PREP_QUALITY;
+  const fallbackMime: 'image/webp' | 'image/jpeg' =
+    file.type === 'image/webp' ? 'image/webp' : 'image/jpeg';
+
+  if (typeof document === 'undefined') {
+    return {blob: file, mimeType: fallbackMime, width: 0, height: 0, qualityWarning: null};
+  }
+
+  let bitmap: ImageBitmap | null = null;
+  let imgEl: HTMLImageElement | null = null;
+  let objectUrl: string | null = null;
+
+  try {
+    let srcWidth = 0;
+    let srcHeight = 0;
+
+    if (typeof createImageBitmap === 'function') {
+      try {
+        bitmap = await createImageBitmap(file, {imageOrientation: 'from-image'});
+      } catch {
+        bitmap = await createImageBitmap(file);
+      }
+      srcWidth = bitmap.width;
+      srcHeight = bitmap.height;
+    } else {
+      objectUrl = URL.createObjectURL(file);
+      const url = objectUrl;
+      const loadedImg = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const img = new Image();
+        img.onload = () => resolve(img);
+        img.onerror = () => reject(new Error('Image decode failed'));
+        img.src = url;
+      });
+      imgEl = loadedImg;
+      srcWidth = loadedImg.naturalWidth || loadedImg.width;
+      srcHeight = loadedImg.naturalHeight || loadedImg.height;
+    }
+
+    const target = computeTargetImageDimensions(srcWidth, srcHeight, maxLongEdge);
+    if (target.width <= 0 || target.height <= 0) {
+      return {blob: file, mimeType: fallbackMime, width: 0, height: 0, qualityWarning: null};
+    }
+
+    const canvas = document.createElement('canvas');
+    canvas.width = target.width;
+    canvas.height = target.height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      return {
+        blob: file,
+        mimeType: fallbackMime,
+        width: target.width,
+        height: target.height,
+        qualityWarning: null,
+      };
+    }
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    if (bitmap) {
+      ctx.drawImage(bitmap, 0, 0, target.width, target.height);
+    } else if (imgEl) {
+      ctx.drawImage(imgEl, 0, 0, target.width, target.height);
+    }
+
+    let qualityWarning: string | null = null;
+    try {
+      const imgData = ctx.getImageData(0, 0, target.width, target.height);
+      qualityWarning = assessLowerCardQuality(imgData.data, target.width, target.height).warning;
+    } catch {
+      // Non-fatal
+    }
+
+    const encodeBlob = (mime: string): Promise<Blob | null> =>
+      new Promise((resolve) => canvas.toBlob((b) => resolve(b), mime, quality));
+
+    let outBlob = await encodeBlob('image/webp');
+    let outMime: 'image/webp' | 'image/jpeg' = 'image/webp';
+    if (!outBlob || outBlob.type !== 'image/webp') {
+      outBlob = await encodeBlob('image/jpeg');
+      outMime = 'image/jpeg';
+    }
+    if (!outBlob || outBlob.size === 0) {
+      return {
+        blob: file,
+        mimeType: fallbackMime,
+        width: target.width,
+        height: target.height,
+        qualityWarning,
+      };
+    }
+
+    return {
+      blob: outBlob,
+      mimeType: outMime,
+      width: target.width,
+      height: target.height,
+      qualityWarning,
+    };
+  } catch {
+    return {blob: file, mimeType: fallbackMime, width: 0, height: 0, qualityWarning: null};
+  } finally {
+    bitmap?.close?.();
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+  }
+}

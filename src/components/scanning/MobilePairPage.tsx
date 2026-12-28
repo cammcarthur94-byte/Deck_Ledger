@@ -358,6 +358,7 @@ export function MobilePairPage({
         body: JSON.stringify({
           pairingToken: session.pairing_token,
           clientItemId: job.id,
+          clientScanId: job.id,
           previewDataUrl: job.previewUrl,
           mode: job.bottomStripBase64 ? 'full_corners' : 'full_only',
           crops: [

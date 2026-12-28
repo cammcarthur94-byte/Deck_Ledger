@@ -80,6 +80,7 @@ import type {
   ScanMeta,
 } from '@/src/lib/scanning/classification';
 import {
+  prepareClientCardImage,
   safePrepareScanImages,
   type CroppedImagePayload,
   type CropRegionKey,
@@ -139,6 +140,7 @@ export interface ScanQueueItem {
   sorterBinName?: string;
   rowPhase?: ScanRowPhase;
   rowError?: string | null;
+  qualityWarning?: string | null;
   sourceFile?: File;
 }
 
@@ -613,6 +615,9 @@ export function ScanningView({
   const [committing, setCommitting] = useState(false);
   const [commitModalOpen, setCommitModalOpen] = useState(false);
   const [commitLocationId, setCommitLocationId] = useState('');
+  const [hintGame, setHintGame] = useState('');
+  const [hintSet, setHintSet] = useState('');
+  const [hintLanguage, setHintLanguage] = useState('');
   const [creatingLocationOpen, setCreatingLocationOpen] = useState(false);
   const [newLocName, setNewLocName] = useState('');
   const [newLocPrefix, setNewLocPrefix] = useState('');
@@ -1018,17 +1023,30 @@ export function ScanningView({
       setStatusMessage(`Preparing card scan… (${file.name})`);
     }
     const prepStartMs = performance.now();
-    const prepared = await safePrepareScanImages(file);
+    const clientPrepped = await prepareClientCardImage(file);
+    const prepared = await safePrepareScanImages(clientPrepped.blob);
     const imagePrepMs = Math.round(performance.now() - prepStartMs);
     const {fullFrontPreview, compositePreview, bottomStripPreview, includedRegions} = prepared;
+
+    const id = opts?.rowId ?? crypto.randomUUID();
+    const activeBatchHints =
+      hintGame || hintSet.trim() || hintLanguage
+        ? {
+            ...(hintGame ? {game: hintGame} : {}),
+            ...(hintSet.trim() ? {set: hintSet.trim()} : {}),
+            ...(hintLanguage ? {language: hintLanguage} : {}),
+          }
+        : undefined;
 
     const fullImageCrop = fullFrontPreview ?? compositePreview;
     const sendDualWithBottomStrip = Boolean(bottomStripPreview?.base64Data);
     const requestBody = JSON.stringify({
       orgId: workspace.organization.id,
       sessionId: activeSession?.id ?? null,
+      clientScanId: id,
       planTier: workspace.organization.plan_tier,
       cropMs: imagePrepMs,
+      ...(activeBatchHints ? {batchHints: activeBatchHints} : {}),
       mode: sendDualWithBottomStrip
         ? 'full_corners'
         : compositePreview.region === 'composite'
@@ -1148,7 +1166,6 @@ export function ScanningView({
         ? [fullFrontPreview, compositePreview]
         : [compositePreview];
 
-    const id = opts?.rowId ?? crypto.randomUUID();
     const aiPrediction: ScanPredictionSnapshot = {
       name: data.result.cardName,
       set_name: data.result.setName ?? null,
@@ -1170,6 +1187,7 @@ export function ScanningView({
       result: data.result,
       scanMeta,
       aiPrediction,
+      qualityWarning: clientPrepped.qualityWarning,
       destinationLocationId: defaultDestinationId || null,
     };
   };
@@ -2413,6 +2431,13 @@ export function ScanningView({
                 </span>
               </div>
             )}
+            {row.qualityWarning && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800">
+                  {row.qualityWarning}
+                </span>
+              </div>
+            )}
             {row.rowPhase === 'failed' && (
               <div className="flex flex-wrap items-center gap-1.5 pt-1">
                 <span className="inline-flex items-center gap-1 rounded-full border border-red-200 bg-red-50 px-2 py-0.5 text-[11px] font-semibold text-red-700">
@@ -3381,6 +3406,34 @@ export function ScanningView({
                 placeholder={locationSelectOptions.length > 0 ? 'Select Location' : 'No locations yet'}
                 onChange={setDefaultDestinationId}
                 className="min-w-[170px]"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-xs font-medium text-slate-500 whitespace-nowrap">
+                Batch Hints:
+              </span>
+              <PortalSelect
+                value={hintGame}
+                options={[{value: '', label: 'Game: Auto-detect'}, ...gameSelectOptions]}
+                ariaLabel="Optional batch game hint"
+                onChange={setHintGame}
+                className="min-w-[140px]"
+              />
+              <input
+                type="text"
+                value={hintSet}
+                onChange={(e) => setHintSet(e.target.value)}
+                placeholder="Set: Auto-detect"
+                aria-label="Optional batch set hint"
+                className="h-[34px] w-[140px] rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-800 placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none"
+              />
+              <PortalSelect
+                value={hintLanguage}
+                options={[{value: '', label: 'Lang: Auto-detect'}, ...CARD_LANGUAGE_OPTIONS]}
+                ariaLabel="Optional batch language hint"
+                onChange={setHintLanguage}
+                className="min-w-[130px]"
               />
             </div>
 

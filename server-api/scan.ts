@@ -145,6 +145,7 @@ export default async function handler(req: Request, res: Response) {
       skipPass2Escalation: true,
       pass1TimeoutMs: PASS1_TIMEOUT_MS,
       catalogTimeoutMs: EXTERNAL_FETCH_TIMEOUT_MS,
+      batchHints: validation.data.batchHints,
     });
     const pass1Ms = Date.now() - pass1StartMs;
 
@@ -186,12 +187,13 @@ export default async function handler(req: Request, res: Response) {
     }
     let result = verification.result;
 
+    const skipPricing = body.skipPricing === true;
     let finalMarketPrice = result.marketPrice;
     let priceSource: string | null = result.scanMeta?.catalogMatched ? 'catalog_cache' : null;
     let resolvedMarketQuote: Awaited<ReturnType<typeof resolveMarketPriceQuote>>['quote'] = null;
     let pricingMs = 0;
 
-    if (!finalMarketPrice || finalMarketPrice <= 0) {
+    if (!skipPricing && (!finalMarketPrice || finalMarketPrice <= 0)) {
       const pricingStartMs = Date.now();
       let priceRes: Awaited<ReturnType<typeof resolveMarketPriceQuote>>;
       try {
@@ -293,6 +295,7 @@ export default async function handler(req: Request, res: Response) {
 
     const payload = {
       mode: validation.data.mode,
+      clientScanId: validation.data.clientScanId,
       cropsSent: validation.data.isComposite
         ? (validation.data.includedRegions ?? ['composite'])
         : validation.data.crops.map((c) => c.region),

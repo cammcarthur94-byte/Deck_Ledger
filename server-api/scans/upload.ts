@@ -120,10 +120,13 @@ export default async function handler(req: Request, res: Response) {
   }
 
   // 3. Insert initial status: 'processing' row BEFORE calling Gemini Vision
-  const scanItemId =
-    typeof body.clientItemId === 'string' && body.clientItemId.trim()
-      ? body.clientItemId.trim()
-      : crypto.randomUUID();
+  const rawClientScanId =
+    validation.data.clientScanId ??
+    (typeof body.clientItemId === 'string' ? body.clientItemId.trim() : '');
+  const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+    rawClientScanId,
+  );
+  const scanItemId = isUuid ? rawClientScanId : crypto.randomUUID();
   const nowIso = new Date().toISOString();
   const firstCrop = validation.data.crops[0];
   const previewDataUrl =
@@ -149,14 +152,14 @@ export default async function handler(req: Request, res: Response) {
     estimated_price: 0,
     status: 'processing',
     diagnostic_reason: null,
-    raw_ai_payload: {},
+    raw_ai_payload: rawClientScanId ? {clientScanId: rawClientScanId} : {},
     image_url: previewDataUrl,
     created_at: nowIso,
     updated_at: nowIso,
   };
 
   if (supabase) {
-    let {error: insertErr} = await supabase.from('scan_items').insert({
+    const insertPayload = {
       id: processingRow.id,
       org_id: processingRow.org_id,
       session_id: processingRow.session_id,
@@ -171,7 +174,19 @@ export default async function handler(req: Request, res: Response) {
       status: processingRow.status,
       raw_ai_payload: processingRow.raw_ai_payload,
       image_url: processingRow.image_url,
-    });
+    };
+    let {error: insertErr} = await supabase.from('scan_items').insert(insertPayload);
+    if (insertErr && isUuid && /duplicate key|23505/i.test(insertErr.message)) {
+      const retryUpdate = await supabase
+        .from('scan_items')
+        .update({
+          status: processingRow.status,
+          raw_ai_payload: processingRow.raw_ai_payload,
+          updated_at: processingRow.updated_at,
+        })
+        .eq('id', processingRow.id);
+      insertErr = retryUpdate.error;
+    }
     if (insertErr && /batch_id|scan_items_status_check/i.test(insertErr.message)) {
       const fallbackInsert = await supabase.from('scan_items').insert({
         id: processingRow.id,
@@ -251,6 +266,7 @@ export default async function handler(req: Request, res: Response) {
         skipPass2Escalation: true,
         pass1TimeoutMs: PASS1_TIMEOUT_MS,
         catalogTimeoutMs: EXTERNAL_FETCH_TIMEOUT_MS,
+        batchHints: validation.data.batchHints,
       }),
       GEMINI_TIMEOUT_MS,
       'Gemini Vision request timed out after 12 seconds.',

@@ -1654,11 +1654,12 @@ export async function loadPokemonSymbolBase64(
   if (!filename || typeof process === 'undefined' || !process.versions?.node) {
     return null;
   }
+  let resolvedPath = filename;
   try {
     const fsMod = await import('node:fs/promises');
     const pathMod = await import('node:path');
     const safeName = pathMod.basename(filename);
-    const filePath = pathMod.join(
+    resolvedPath = pathMod.join(
       process.cwd(),
       'public',
       'assets',
@@ -1666,13 +1667,19 @@ export async function loadPokemonSymbolBase64(
       'symbols',
       safeName,
     );
-    const buf = await fsMod.readFile(filePath);
+    const buf = await fsMod.readFile(resolvedPath);
     if (!buf || buf.byteLength === 0) return null;
     return {
       mimeType: 'image/png',
       base64Data: buf.toString('base64'),
     };
-  } catch {
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null)?.code ?? 'UNKNOWN';
+    console.warn('[DeckLedger:PokemonSymbol] Failed to read symbol from disk; continuing without symbol', {
+      filename,
+      filePath: resolvedPath,
+      code,
+    });
     return null;
   }
 }
