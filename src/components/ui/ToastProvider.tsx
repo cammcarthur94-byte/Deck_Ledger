@@ -65,10 +65,12 @@ export function ToastProvider({children}: {children: ReactNode}) {
           : toastOrTitle;
       const id = crypto.randomUUID();
       setToasts((prev) => [...prev.slice(-3), {...toast, id}]);
-      const dwellMs = toast.action ? 5500 : 3400;
-      window.setTimeout(() => {
-        setToasts((prev) => prev.filter((t) => t.id !== id));
-      }, dwellMs);
+      if (toast.tone !== 'error') {
+        const dwellMs = toast.action ? 5500 : 3400;
+        window.setTimeout(() => {
+          setToasts((prev) => prev.filter((t) => t.id !== id));
+        }, dwellMs);
+      }
     },
     [],
   );
@@ -91,7 +93,7 @@ export function ToastProvider({children}: {children: ReactNode}) {
       <div
         aria-live="polite"
         aria-atomic="false"
-        className="fixed top-5 left-1/2 -translate-x-1/2 z-50 flex flex-col gap-2.5 max-w-sm w-[calc(100vw-2.5rem)] pointer-events-none"
+        className="fixed top-[calc(1rem+env(safe-area-inset-top,0px))] left-1/2 -translate-x-1/2 z-50 flex flex-col gap-2.5 max-w-md w-[calc(100vw-1.5rem)] pointer-events-none"
       >
         {toasts.map((toast) => {
           const toneClasses =
@@ -116,8 +118,8 @@ export function ToastProvider({children}: {children: ReactNode}) {
           return (
             <div
               key={toast.id}
-              role="status"
-              className={`pointer-events-auto animate-toast-in flex items-start gap-3 rounded-xl border px-4 py-3 shadow-lg ${toneClasses}`}
+              role={toast.tone === 'error' ? 'alert' : 'status'}
+              className={`pointer-events-auto animate-toast-in flex items-start gap-3 rounded-2xl border px-4 py-3 shadow-lg ${toneClasses}`}
             >
               {icon}
               <div className="min-w-0 flex-1">
@@ -145,10 +147,10 @@ export function ToastProvider({children}: {children: ReactNode}) {
               <button
                 type="button"
                 onClick={() => dismissToast(toast.id)}
-                className="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition-colors"
+                className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-[36px] sm:min-w-[36px] shrink-0 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700 motion-safe:transition-colors"
                 aria-label="Dismiss notification"
               >
-                <X className="h-3.5 w-3.5" />
+                <X className="h-4 w-4" />
               </button>
             </div>
           );

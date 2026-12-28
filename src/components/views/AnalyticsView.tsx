@@ -944,7 +944,11 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
                         axisLine={false}
                         tickLine={false}
                       />
-                      <Tooltip content={<RichTooltip currency={currency} />} />
+                      <Tooltip
+                            allowEscapeViewBox={{x: false, y: false}}
+                            wrapperStyle={{zIndex: 40, maxWidth: 'calc(100vw - 2rem)'}}
+                            content={<RichTooltip currency={currency} />}
+                          />
                       <Area
                         type="monotone"
                         dataKey="grossSales"
@@ -1046,6 +1050,8 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
                             ))}
                           </Pie>
                           <Tooltip
+                            allowEscapeViewBox={{x: false, y: false}}
+                            wrapperStyle={{zIndex: 40, maxWidth: 'calc(100vw - 2rem)'}}
                             content={
                               <RichTooltip currency={currency} totalForPct={salesMetrics.gross} />
                             }
@@ -1069,7 +1075,11 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
                             tickLine={false}
                             tickFormatter={(v) => formatMoney(Number(v), currency) ?? ''}
                           />
-                          <Tooltip content={<RichTooltip currency={currency} />} />
+                          <Tooltip
+                            allowEscapeViewBox={{x: false, y: false}}
+                            wrapperStyle={{zIndex: 40, maxWidth: 'calc(100vw - 2rem)'}}
+                            content={<RichTooltip currency={currency} />}
+                          />
                           {activeRevenueChannels.map((ch) => (
                             <Line
                               key={ch.platformKey}
@@ -1194,6 +1204,8 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
                       tickLine={false}
                     />
                     <Tooltip
+                      allowEscapeViewBox={{x: false, y: false}}
+                      wrapperStyle={{zIndex: 40, maxWidth: 'calc(100vw - 2rem)'}}
                       content={
                         <RichTooltip currency={currency} totalForPct={salesMetrics.gross} />
                       }
@@ -1590,7 +1602,11 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
                             tickFormatter={formatCompactAxisTick}
                             tick={{fontSize: 12, fill: '#475569'}}
                           />
-                          <Tooltip content={<RichTooltip currency={currency} />} />
+                          <Tooltip
+                            allowEscapeViewBox={{x: false, y: false}}
+                            wrapperStyle={{zIndex: 40, maxWidth: 'calc(100vw - 2rem)'}}
+                            content={<RichTooltip currency={currency} />}
+                          />
                           <Area
                             type="monotone"
                             dataKey="totalSales"
@@ -1620,7 +1636,11 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
                             tickFormatter={formatCompactAxisTick}
                             tick={{fontSize: 12, fill: '#475569'}}
                           />
-                          <Tooltip content={<RichTooltip currency={currency} />} />
+                          <Tooltip
+                            allowEscapeViewBox={{x: false, y: false}}
+                            wrapperStyle={{zIndex: 40, maxWidth: 'calc(100vw - 2rem)'}}
+                            content={<RichTooltip currency={currency} />}
+                          />
                           <Line
                             type="monotone"
                             dataKey="totalSales"
@@ -1650,7 +1670,11 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
                             tickFormatter={formatCompactAxisTick}
                             tick={{fontSize: 12, fill: '#475569'}}
                           />
-                          <Tooltip content={<RichTooltip currency={currency} />} />
+                          <Tooltip
+                            allowEscapeViewBox={{x: false, y: false}}
+                            wrapperStyle={{zIndex: 40, maxWidth: 'calc(100vw - 2rem)'}}
+                            content={<RichTooltip currency={currency} />}
+                          />
                           <Bar
                             dataKey="totalSales"
                             name="Total Sales"

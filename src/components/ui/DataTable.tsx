@@ -1507,21 +1507,42 @@ export function DataTable<T>({
           onClick={() => setMobileFilterDrawerOpen(false)}
         >
           <div
-            className="w-80 max-w-[85vw] h-full overflow-y-auto bg-white p-4 shadow-2xl"
+            className="w-80 max-w-[88vw] h-full flex flex-col bg-white shadow-2xl animate-modal-in"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between pb-3 mb-3 border-b border-slate-100">
-              <span className="text-sm font-bold text-slate-900">Filter Cards</span>
+            <div className="flex items-center justify-between px-4 py-3 border-b border-slate-100 shrink-0">
+              <span className="text-sm font-bold text-slate-900">Filter</span>
               <button
                 type="button"
                 onClick={() => setMobileFilterDrawerOpen(false)}
                 aria-label="Close filters"
-                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 hover:text-slate-700"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
-            {renderSidebarFilterControls()}
+            <div className="flex-1 overflow-y-auto p-4">
+              {renderSidebarFilterControls()}
+            </div>
+            <div className="shrink-0 border-t border-slate-100 bg-white px-4 py-3 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  clearAllFilters();
+                  onClearExternalFilters?.();
+                }}
+                className="min-h-[44px] flex-1 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Clear
+              </button>
+              <button
+                type="button"
+                onClick={() => setMobileFilterDrawerOpen(false)}
+                className="min-h-[44px] flex-1 rounded-xl bg-emerald-600 px-3 text-xs font-semibold text-white hover:bg-emerald-700"
+              >
+                Apply
+              </button>
+            </div>
           </div>
         </div>
       )}

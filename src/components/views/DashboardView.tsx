@@ -754,6 +754,8 @@ export function DashboardView({
                     tickLine={false}
                   />
                   <Tooltip
+                    allowEscapeViewBox={{x: false, y: false}}
+                    wrapperStyle={{zIndex: 40, maxWidth: 'calc(100vw - 2rem)'}}
                     content={<TrendTooltip metric={trendMetric} currency={currency} />}
                   />
                   <Area
@@ -864,7 +866,11 @@ export function DashboardView({
                         />
                       ))}
                     </Pie>
-                    <Tooltip content={<DonutTooltip mode={stockMode} currency={currency} />} />
+                    <Tooltip
+                      allowEscapeViewBox={{x: false, y: false}}
+                      wrapperStyle={{zIndex: 40, maxWidth: 'calc(100vw - 2rem)'}}
+                      content={<DonutTooltip mode={stockMode} currency={currency} />}
+                    />
                   </PieChart>
                 </ResponsiveContainer>
               </div>
