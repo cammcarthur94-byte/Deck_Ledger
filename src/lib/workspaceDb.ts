@@ -629,6 +629,13 @@ export async function persistWorkspaceDiff(
     if (diff.syncQueue) {
       store.syncQueue = mergeById(store.syncQueue, diff.syncQueue.upserts, diff.syncQueue.deleteIds);
     }
+    if (diff.listingBatches) {
+      store.listingBatches = mergeById(
+        store.listingBatches ?? [],
+        diff.listingBatches.upserts,
+        diff.listingBatches.deleteIds,
+      );
+    }
     if (diff.sorterDevices) {
       store.sorterDevices = mergeById(store.sorterDevices ?? [], diff.sorterDevices.upserts, diff.sorterDevices.deleteIds);
     }
@@ -986,6 +993,15 @@ function normalizeInventoryCondition(
       .from('order_items')
       .upsert(diff.orderItems.upserts.map((r) => ({...r, org_id: orgId})), {onConflict: 'id'});
     assertOk(res, 'Failed to upsert order_items');
+  }
+
+  if (diff.listingBatches?.upserts?.length) {
+    const res = await supabase
+      .from('listing_batches')
+      .upsert(diff.listingBatches.upserts.map((r) => ({...r, org_id: orgId})), {onConflict: 'id'});
+    if (res.error && !/listing_batches/i.test(res.error.message)) {
+      assertOk(res, 'Failed to upsert listing_batches');
+    }
   }
 
   if (diff.syncQueue?.upserts?.length) {

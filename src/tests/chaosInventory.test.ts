@@ -5,6 +5,7 @@ import {
   computeDaysInStock,
   formatInternalCopySku,
   isLowValueBulkItem,
+  resequenceItemsToBatch,
   sortLocationsByPickSequence,
 } from '@/src/lib/locations/chaosInventory';
 import {buildPickListRows} from '@/src/lib/orders/pickList';
@@ -273,5 +274,31 @@ describe('Chaos Inventory Workflow', () => {
     expect(computeDaysInStock(freshItem.created_at, nowMs)).toBe(9);
     expect(isLowValueBulkItem(oldItem, 1)).toBe(true);
     expect(isLowValueBulkItem(freshItem, 1)).toBe(false);
+  });
+
+  it('resequences selected items into a target batch with sequential slot_position and internal_sku', () => {
+    const targetBatch = makeLocation({
+      id: 'loc-b15',
+      name: 'BATCH-015',
+      prefix: 'B015',
+      current_slot_count: 10,
+      last_sequence_num: 10,
+      slot_capacity: 120,
+      max_capacity: 120,
+    });
+    const item1 = makeInventoryItem({id: 'i-1', internal_sku: 'DL-B014-001', slot_position: 1});
+    const item2 = makeInventoryItem({id: 'i-2', internal_sku: 'DL-B014-002', slot_position: 2});
+
+    const {updatedItems, updatedLocation} = resequenceItemsToBatch({
+      items: [item1, item2],
+      targetLocation: targetBatch,
+    });
+
+    expect(updatedItems.map((i) => [i.id, i.slot_position, i.location_slot, i.internal_sku])).toEqual([
+      ['i-1', 11, 'B015-011', 'DL-B015-011'],
+      ['i-2', 12, 'B015-012', 'DL-B015-012'],
+    ]);
+    expect(updatedLocation.current_slot_count).toBe(12);
+    expect(updatedLocation.last_sequence_num).toBe(12);
   });
 });

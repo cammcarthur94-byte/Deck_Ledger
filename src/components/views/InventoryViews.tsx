@@ -99,7 +99,15 @@ import {
   selectWinningRuleForListing,
 } from '@/src/lib/repricing/engine';
 import type {NavigationPresetFilter} from '@/src/components/views/AnalyticsView';
-import {isLowValueBulkItem} from '@/src/lib/locations/chaosInventory';
+import {
+  findPriceDriftListings,
+  type PriceDriftListingItem,
+} from '@/src/lib/pricing/calculateListingPrice';
+import {
+  formatInternalCopySku,
+  isLowValueBulkItem,
+  resequenceItemsToBatch,
+} from '@/src/lib/locations/chaosInventory';
 import {LocationsView} from '@/src/components/views/LocationsView';
 import {useRowFlash} from '@/src/hooks/useHotkeys';
 import {
@@ -158,6 +166,8 @@ interface InventoryViewsProps {
   onOpenPhotoStudio?: (item: InventoryItem) => void;
   onOpenLocationTransfer?: () => void;
   onOpenBundleBuilder?: (initialItemIds?: string[]) => void;
+  onOpenBulkListing?: (items: InventoryItem[]) => void;
+  onSyncPriceDrift?: (drifted: PriceDriftListingItem[]) => Promise<void>;
   onUpdateInventoryItem: (item: InventoryItem) => Promise<void>;
   onBulkUpdateInventoryItems?: (items: InventoryItem[]) => Promise<void>;
   onDeleteInventoryItem: (itemId: string) => Promise<void>;
@@ -222,6 +232,8 @@ export function InventoryViews({
   onOpenPhotoStudio,
   onOpenLocationTransfer,
   onOpenBundleBuilder,
+  onOpenBulkListing,
+  onSyncPriceDrift,
   onUpdateInventoryItem,
   onBulkUpdateInventoryItems,
   onDeleteInventoryItem,
@@ -721,55 +733,70 @@ export function InventoryViews({
       const previousItems: InventoryItem[] = [];
       const updatedItems: InventoryItem[] = [];
       let skippedMissingMarket = 0;
+      let movedLocation: StorageLocation | null = null;
 
-      for (const item of targetRows) {
-        let nextItem: InventoryItem | null = null;
-        if (payload.field === 'cost_basis' || payload.field === 'list_price') {
-          const parsedVal = Number(payload.value);
-          if (!Number.isFinite(parsedVal) || parsedVal < 0) continue;
-          let resolvedAmount = parsedVal;
-          if (payload.pricingMode === 'pct_market') {
-            const marketDisp = getDisplayMarketPrice(item, currencyCtx).amount;
-            if (marketDisp === null || marketDisp <= 0) {
-              skippedMissingMarket += 1;
-              continue;
-            }
-            resolvedAmount = Math.round(marketDisp * (parsedVal / 100) * 100) / 100;
+      if (payload.field === 'location_id') {
+        const locId = payload.value || null;
+        const loc = workspace.storageLocations.find((l) => l.id === locId);
+        if (loc) {
+          const reseq = resequenceItemsToBatch({items: targetRows, targetLocation: loc});
+          for (const it of targetRows) previousItems.push(it);
+          for (const it of reseq.updatedItems) updatedItems.push(it);
+          movedLocation = reseq.updatedLocation;
+        } else {
+          for (const it of targetRows) {
+            previousItems.push(it);
+            updatedItems.push({
+              ...it,
+              location_id: null,
+              location_slot: null,
+              slot_position: null,
+              internal_sku: null,
+            });
           }
-          nextItem =
-            payload.field === 'cost_basis'
-              ? {...item, cost_basis: resolvedAmount}
-              : {...item, list_price: resolvedAmount, manual_price_override: true};
-        } else if (payload.field === 'condition') {
-          nextItem = {...item, condition: payload.value || 'NM'};
-        } else if (payload.field === 'finish') {
-          const meta = extractCardMetadata(item);
-          const allowed = getAllowedFinishes({
-            game: item.category,
-            rarity: meta.rarity,
-            cardName: item.title,
-          });
-          const requested = normalizeFinish(payload.value || 'normal');
-          const safeFinish = allowed.includes(requested)
-            ? requested
-            : allowed.includes('holo')
-              ? 'holo'
-              : allowed[0];
-          nextItem = {...item, finish: safeFinish};
-        } else if (payload.field === 'language') {
-          nextItem = {...item, language: normalizeLanguage(payload.value || 'EN')};
-        } else if (payload.field === 'location_id') {
-          const locId = payload.value || null;
-          const loc = workspace.storageLocations.find((l) => l.id === locId);
-          nextItem = {
-            ...item,
-            location_id: locId,
-            location_slot: loc ? item.location_slot || `${loc.prefix}-001` : null,
-          };
         }
-        if (nextItem) {
-          previousItems.push(item);
-          updatedItems.push(nextItem);
+      } else {
+        for (const item of targetRows) {
+          let nextItem: InventoryItem | null = null;
+          if (payload.field === 'cost_basis' || payload.field === 'list_price') {
+            const parsedVal = Number(payload.value);
+            if (!Number.isFinite(parsedVal) || parsedVal < 0) continue;
+            let resolvedAmount = parsedVal;
+            if (payload.pricingMode === 'pct_market') {
+              const marketDisp = getDisplayMarketPrice(item, currencyCtx).amount;
+              if (marketDisp === null || marketDisp <= 0) {
+                skippedMissingMarket += 1;
+                continue;
+              }
+              resolvedAmount = Math.round(marketDisp * (parsedVal / 100) * 100) / 100;
+            }
+            nextItem =
+              payload.field === 'cost_basis'
+                ? {...item, cost_basis: resolvedAmount}
+                : {...item, list_price: resolvedAmount, manual_price_override: true};
+          } else if (payload.field === 'condition') {
+            nextItem = {...item, condition: payload.value || 'NM'};
+          } else if (payload.field === 'finish') {
+            const meta = extractCardMetadata(item);
+            const allowed = getAllowedFinishes({
+              game: item.category,
+              rarity: meta.rarity,
+              cardName: item.title,
+            });
+            const requested = normalizeFinish(payload.value || 'normal');
+            const safeFinish = allowed.includes(requested)
+              ? requested
+              : allowed.includes('holo')
+                ? 'holo'
+                : allowed[0];
+            nextItem = {...item, finish: safeFinish};
+          } else if (payload.field === 'language') {
+            nextItem = {...item, language: normalizeLanguage(payload.value || 'EN')};
+          }
+          if (nextItem) {
+            previousItems.push(item);
+            updatedItems.push(nextItem);
+          }
         }
       }
 
@@ -788,6 +815,9 @@ export function InventoryViews({
       setBulkBusy(true);
       try {
         await persistInventoryBatch(updatedItems);
+        if (movedLocation) {
+          await onUpdateLocation(movedLocation);
+        }
         const currencySymbol = currency === 'CAD' ? 'CA$' : currency === 'EUR' ? '€' : '$';
         const valuePreview = formatBulkValuePreview(
           payload.field,
@@ -1740,34 +1770,102 @@ export function InventoryViews({
       },
       {
         id: 'slot',
-        header: 'Shelf Slot',
-        accessor: (item) => item.location_slot ?? '',
+        header: 'Location / Slot',
+        accessor: (item) => {
+          const loc = workspace.storageLocations.find((l) => l.id === item.location_id);
+          return [
+            loc?.name,
+            loc?.prefix,
+            item.location_slot,
+            item.internal_sku,
+            item.slot_position != null ? `#${item.slot_position}` : null,
+          ]
+            .filter(Boolean)
+            .join(' ');
+        },
         sortType: 'slot',
-        render: (item) =>
-          item.location_slot ? (
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onNavigate?.('locations');
-              }}
-              className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-bold tabular-nums text-slate-800 hover:border-emerald-300 hover:bg-emerald-50/50 hover:text-emerald-800 motion-safe:transition-colors whitespace-nowrap"
-              title="Open in Storage Locations"
+        render: (item) => {
+          const loc = workspace.storageLocations.find((l) => l.id === item.location_id);
+          return (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="min-w-[180px] space-y-1"
             >
-              {item.location_slot}
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onNavigate?.('locations');
-              }}
-              className="text-xs font-medium text-slate-400 hover:text-slate-700 whitespace-nowrap"
-            >
-              Unassigned
-            </button>
-          ),
+              <div className="flex items-center gap-1.5">
+                <select
+                  value={item.location_id ?? ''}
+                  aria-label={`Location for ${item.title}`}
+                  onChange={(e) => {
+                    const nextLocId = e.target.value || null;
+                    const nextLoc = workspace.storageLocations.find((l) => l.id === nextLocId);
+                    if (!nextLoc) {
+                      void onUpdateInventoryItem({
+                        ...item,
+                        location_id: null,
+                        location_slot: null,
+                        slot_position: null,
+                        internal_sku: null,
+                      });
+                      return;
+                    }
+                    const nextPos =
+                      item.slot_position ??
+                      (nextLoc.current_slot_count ?? nextLoc.last_sequence_num ?? 0) + 1;
+                    const padded = String(nextPos).padStart(3, '0');
+                    const prefix = (nextLoc.prefix || nextLoc.name || 'LOC').toUpperCase();
+                    void onUpdateInventoryItem({
+                      ...item,
+                      location_id: nextLoc.id,
+                      slot_position: nextPos,
+                      location_slot: `${prefix}-${padded}`,
+                      internal_sku: formatInternalCopySku(prefix, nextPos),
+                    });
+                  }}
+                  className="min-h-[30px] max-w-[125px] rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-xs font-semibold text-slate-800 focus:border-emerald-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+                >
+                  <option value="">Unassigned</option>
+                  {workspace.storageLocations.map((l) => (
+                    <option key={l.id} value={l.id}>
+                      {l.prefix} ({l.name})
+                    </option>
+                  ))}
+                </select>
+                {loc && (
+                  <CommitNumberInput
+                    value={item.slot_position ?? 1}
+                    min={1}
+                    step={1}
+                    aria-label={`Slot position for ${item.title}`}
+                    onCommit={(val) => {
+                      const pos = Math.max(1, Math.round(val));
+                      const padded = String(pos).padStart(3, '0');
+                      const prefix = (loc.prefix || loc.name || 'LOC').toUpperCase();
+                      void onUpdateInventoryItem({
+                        ...item,
+                        slot_position: pos,
+                        location_slot: `${prefix}-${padded}`,
+                        internal_sku: formatInternalCopySku(prefix, pos),
+                      });
+                    }}
+                    className="min-h-[30px] w-16 rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-right text-xs font-semibold tabular-nums text-slate-800 focus:border-emerald-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+                  />
+                )}
+              </div>
+              <div className="flex items-center gap-1.5 text-[11px] tabular-nums text-slate-500">
+                <span>
+                  {loc
+                    ? `${loc.prefix} · #${String(item.slot_position ?? 1).padStart(3, '0')}`
+                    : item.location_slot || 'No slot'}
+                </span>
+                {item.internal_sku && (
+                  <span className="rounded bg-slate-100 px-1.5 py-0.2 font-mono-tabular text-[10px] font-semibold text-slate-700">
+                    {item.internal_sku}
+                  </span>
+                )}
+              </div>
+            </div>
+          );
+        },
       },
       {
         id: 'game',
@@ -2207,6 +2305,18 @@ export function InventoryViews({
           }
           toolbarRight={
             <>
+              {selectedIdsList.length > 0 && onOpenBulkListing && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const selected = workspace.inventoryItems.filter((i) => selectedInvIds[i.id]);
+                    if (selected.length > 0) onOpenBulkListing(selected);
+                  }}
+                  className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 whitespace-nowrap"
+                >
+                  <span>Create Bulk Listings ({selectedIdsList.length})</span>
+                </button>
+              )}
               <div ref={tipPopoverRef} className="relative">
                 <button
                   type="button"
@@ -2782,11 +2892,20 @@ export function InventoryViews({
       sortValue: (i) => i.title,
       hideable: false,
       render: (item) => (
-        <div>
-          <div className="font-semibold text-slate-900">{item.title}</div>
-          <div className="text-xs text-slate-500 tabular-nums">
-            <span>{item.sku}</span> · {item.category} · Market{' '}
-            {item.market_price != null ? formatMoney(item.market_price, currency) : '—'}
+        <div className="flex items-center gap-3">
+          <CardThumbnailCell
+            src={resolveInventoryThumbnailUrl(item)}
+            title={item.title}
+            subtitle={`${item.set_name || item.category} · #${item.card_number || '—'}`}
+            density="compact"
+            onOpenLightbox={setLightboxTarget}
+          />
+          <div className="min-w-0">
+            <div className="font-semibold text-slate-900 truncate">{item.title}</div>
+            <div className="text-xs text-slate-500 tabular-nums">
+              <span>{item.sku}</span> · {item.category} · Market{' '}
+              {item.market_price != null ? formatMoney(item.market_price, currency) : '—'}
+            </div>
           </div>
         </div>
       ),
@@ -2848,10 +2967,19 @@ export function InventoryViews({
       sortValue: (i) => i.title,
       hideable: false,
       render: (item) => (
-        <div>
-          <div className="font-semibold text-slate-900">{item.title}</div>
-          <div className="text-xs text-slate-500">
-            <span className="font-mono-tabular">{item.sku}</span> · Qty {item.quantity}
+        <div className="flex items-center gap-3">
+          <CardThumbnailCell
+            src={resolveInventoryThumbnailUrl(item)}
+            title={item.title}
+            subtitle={`${item.set_name || item.category} · #${item.card_number || '—'}`}
+            density="compact"
+            onOpenLightbox={setLightboxTarget}
+          />
+          <div className="min-w-0">
+            <div className="font-semibold text-slate-900 truncate">{item.title}</div>
+            <div className="text-xs text-slate-500">
+              <span className="font-mono-tabular">{item.sku}</span> · Qty {item.quantity}
+            </div>
           </div>
         </div>
       ),
@@ -2911,11 +3039,20 @@ export function InventoryViews({
       sortValue: (i) => i.title,
       hideable: false,
       render: (item) => (
-        <div>
-          <div className="font-semibold text-slate-900">{item.title}</div>
-          <div className="text-xs text-slate-500">
-            <span className="font-mono-tabular">{item.sku}</span> · Market{' '}
-            {item.market_price != null ? formatMoney(item.market_price, currency) : '—'}
+        <div className="flex items-center gap-3">
+          <CardThumbnailCell
+            src={resolveInventoryThumbnailUrl(item)}
+            title={item.title}
+            subtitle={`${item.set_name || item.category} · #${item.card_number || '—'}`}
+            density="compact"
+            onOpenLightbox={setLightboxTarget}
+          />
+          <div className="min-w-0">
+            <div className="font-semibold text-slate-900 truncate">{item.title}</div>
+            <div className="text-xs text-slate-500">
+              <span className="font-mono-tabular">{item.sku}</span> · Market{' '}
+              {item.market_price != null ? formatMoney(item.market_price, currency) : '—'}
+            </div>
           </div>
         </div>
       ),
@@ -2964,8 +3101,47 @@ export function InventoryViews({
     },
   ];
 
+  const priceDriftItems = useMemo(
+    () =>
+      findPriceDriftListings({
+        listings: workspace.marketplaceListings,
+        inventoryItems: workspace.inventoryItems,
+        rules: workspace.repricingRules,
+        feeConfigs: workspace.platformFeeConfigs,
+        currencyCtx,
+      }),
+    [
+      workspace.marketplaceListings,
+      workspace.inventoryItems,
+      workspace.repricingRules,
+      workspace.platformFeeConfigs,
+      currencyCtx,
+    ],
+  );
+
   return (
     <div className="space-y-5">
+      {priceDriftItems.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50/70 px-4 py-3">
+          <div className="min-w-0">
+            <div className="text-xs font-bold text-amber-900 tabular-nums">
+              Price Out of Sync ({priceDriftItems.length})
+            </div>
+            <div className="text-xs text-amber-800 mt-0.5">
+              Active unlocked listings differ from their expected pricing rule output.
+            </div>
+          </div>
+          {onSyncPriceDrift && (
+            <button
+              type="button"
+              onClick={() => void onSyncPriceDrift(priceDriftItems)}
+              className="inline-flex min-h-[44px] sm:min-h-[38px] items-center rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 whitespace-nowrap"
+            >
+              Sync to Rule
+            </button>
+          )}
+        </div>
+      )}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4">
         <div>
           <h2 className="text-base font-semibold text-slate-900">Inventory Cleanup</h2>
@@ -3256,6 +3432,11 @@ export function InventoryViews({
           )}
         </div>
       )}
+
+      <CardImageLightboxModal
+        target={lightboxTarget}
+        onClose={() => setLightboxTarget(null)}
+      />
     </div>
   );
 }

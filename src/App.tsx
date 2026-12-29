@@ -9,9 +9,17 @@ import {AuthPlanModal} from '@/src/components/AuthPlanModal';
 import {LandingPage} from '@/src/components/landing/LandingPage';
 import {FEATURES} from '@/src/config/features';
 import {
+  BulkListingDrawer,
+  type BulkListingEnqueuePayload,
+} from '@/src/components/BulkListingDrawer';
+import {
   CreateListingModal,
   type MultiChannelCreatePayload,
 } from '@/src/components/CreateListingModal';
+import {
+  buildListingIdempotencyKey,
+  type PriceDriftListingItem,
+} from '@/src/lib/pricing/calculateListingPrice';
 import type {CredentialConnectPayload} from '@/src/components/marketplaces/MarketplaceConnectModal';
 import {LocationTransferModal} from '@/src/components/growth/LocationTransferModal';
 import {LotBundleBuilderModal} from '@/src/components/growth/LotBundleBuilderModal';
@@ -19,7 +27,7 @@ import {PhotoWatermarkStudioModal} from '@/src/components/growth/PhotoWatermarkS
 import {PublicBinderModal, PublicBinderView} from '@/src/components/growth/PublicBinderModal';
 import {Sidebar} from '@/src/components/Sidebar';
 import {TopBar} from '@/src/components/TopBar';
-import {assignNextChaosSlot} from '@/src/lib/locations/chaosInventory';
+import {assignNextChaosSlot, resequenceItemsToBatch} from '@/src/lib/locations/chaosInventory';
 import {generateSku} from '@/src/lib/scanning/catalogVerifier';
 import {ErrorBoundary} from '@/src/components/ui/ErrorBoundary';
 import {useToast} from '@/src/components/ui/ToastProvider';
@@ -346,6 +354,7 @@ export default function App() {
   );
   const [photoStudioItem, setPhotoStudioItem] = useState<InventoryItem | null>(null);
   const [createListingItem, setCreateListingItem] = useState<InventoryItem | null>(null);
+  const [bulkListingItems, setBulkListingItems] = useState<InventoryItem[] | null>(null);
   const [publicBinderToken, setPublicBinderToken] = useState<string | null>(
     getInitialPublicBinderToken,
   );
@@ -3849,6 +3858,70 @@ export default function App() {
                   }
                   onNavigate={navigateToView}
                   onOpenCreateListing={(item) => setCreateListingItem(item)}
+                  onOpenBulkListing={(items) => setBulkListingItems(items)}
+                  onSyncPriceDrift={async (drifted: PriceDriftListingItem[]) => {
+                    if (!workspace || drifted.length === 0) return;
+                    const now = new Date().toISOString();
+                    const batchId = crypto.randomUUID();
+                    const updatedListings = drifted.map((d) => ({
+                      ...d.listing,
+                      listed_price: d.expectedRulePrice,
+                      expected_rule_price: d.expectedRulePrice,
+                      applied_rule_id: d.appliedRuleId,
+                      pricing_source: d.pricingSource,
+                      updated_at: now,
+                    }));
+                    const jobs = drifted.map((d) => ({
+                      id: crypto.randomUUID(),
+                      org_id: workspace.organization.id,
+                      connection_id: d.listing.connection_id,
+                      listing_id: d.listing.id,
+                      batch_id: batchId,
+                      idempotency_key: buildListingIdempotencyKey({
+                        orgId: workspace.organization.id,
+                        inventoryItemId: d.item.id,
+                        platform: d.listing.platform,
+                        batchId,
+                      }),
+                      platform: d.listing.platform,
+                      operation: 'update_price' as const,
+                      payload: {
+                        listingId: d.listing.id,
+                        inventoryItemId: d.item.id,
+                        price: d.expectedRulePrice,
+                      },
+                      status: 'queued' as const,
+                      attempts: 0,
+                      max_attempts: 5,
+                      next_attempt_at: now,
+                      last_error: null,
+                      created_at: now,
+                      updated_at: now,
+                    }));
+                    await persistWorkspaceDiff(workspace.organization.id, {
+                      marketplaceListings: {upserts: updatedListings},
+                      listingBatches: {
+                        upserts: [
+                          {
+                            id: batchId,
+                            org_id: workspace.organization.id,
+                            label: `Rule Sync · ${drifted.length} listings`,
+                            target_channels: Array.from(
+                              new Set(drifted.map((d) => d.listing.platform)),
+                            ),
+                            status: 'queued',
+                            total_jobs: jobs.length,
+                            published_jobs: 0,
+                            failed_jobs: 0,
+                            created_at: now,
+                            updated_at: now,
+                          },
+                        ],
+                      },
+                      syncQueue: {upserts: jobs},
+                    });
+                    await reloadCurrentOrg();
+                  }}
                   onOpenAddModal={() => setAddModalOpen(true)}
                   onOpenPublicBinder={() => setPublicBinderOpen(true)}
                   onOpenPhotoStudio={(item) => setPhotoStudioItem(item)}
@@ -3909,6 +3982,17 @@ export default function App() {
                   onUpdateOrderTracking={handleUpdateOrderTracking}
                   onImportTcgplayerOrders={handleImportTcgplayerOrders}
                   onLinkTcgplayerSku={handleLinkTcgplayerSku}
+                  onReassignItemLocation={async (inventoryItemId, nextLocationId) => {
+                    const item = workspace.inventoryItems.find((i) => i.id === inventoryItemId);
+                    const loc = workspace.storageLocations.find((l) => l.id === nextLocationId);
+                    if (!item || !loc) return;
+                    const reseq = resequenceItemsToBatch({items: [item], targetLocation: loc});
+                    await persistWorkspaceDiff(workspace.organization.id, {
+                      inventoryItems: {upserts: reseq.updatedItems},
+                      storageLocations: {upserts: [reseq.updatedLocation]},
+                    });
+                    await reloadCurrentOrg();
+                  }}
                   onUpdateFeeConfig={handleUpdateFeeConfig}
                   onSaveRepricingRule={handleSaveRepricingRule}
                   onDeleteRepricingRule={handleDeleteRepricingRule}
@@ -3976,6 +4060,7 @@ export default function App() {
                       onStageHardwareScan={handleStageHardwareScan}
                       onOpenPricing={() => navigateToView('pricing')}
                       onBuyScanPack={handleBuyScanPack}
+                      onOpenBulkListing={(items) => setBulkListingItems(items)}
                     />
                   }
                   historyContent={
@@ -4097,6 +4182,45 @@ export default function App() {
           shopName={workspace.organization.name}
           onClose={() => setPhotoStudioItem(null)}
           onSaveCleanedPhoto={handleSaveCleanedPhoto}
+        />
+      )}
+
+      {workspace && (
+        <BulkListingDrawer
+          open={Boolean(bulkListingItems && bulkListingItems.length > 0)}
+          orgId={workspace.organization.id}
+          items={bulkListingItems ?? []}
+          connections={workspace.marketplaceConnections}
+          templates={workspace.listingTemplates}
+          rules={workspace.repricingRules}
+          feeConfigs={workspace.platformFeeConfigs}
+          currencyCtx={getOrgCurrencyContext(workspace.organization)}
+          existingSyncQueue={workspace.syncQueue}
+          onClose={() => setBulkListingItems(null)}
+          onUpdateItemInline={handleUpdateInventoryItem}
+          onEnqueueBatch={async (payload: BulkListingEnqueuePayload) => {
+            await persistWorkspaceDiff(workspace.organization.id, {
+              listingBatches: {upserts: [payload.batch]},
+              marketplaceListings: {upserts: payload.listings},
+              syncQueue: payload.jobs.length > 0 ? {upserts: payload.jobs} : undefined,
+            });
+            await reloadCurrentOrg();
+          }}
+          onRetryFailedJobs={async (failed) => {
+            const now = new Date().toISOString();
+            await persistWorkspaceDiff(workspace.organization.id, {
+              syncQueue: {
+                upserts: failed.map((j) => ({
+                  ...j,
+                  status: 'queued',
+                  next_attempt_at: now,
+                  last_error: null,
+                  updated_at: now,
+                })),
+              },
+            });
+            await reloadCurrentOrg();
+          }}
         />
       )}
 

@@ -118,7 +118,7 @@ describe('Inventory Table Polish & Data Mapping', () => {
     expect(headers).toContain('Condition');
     expect(headers).toContain('List Price');
     expect(headers).toContain('Market Price');
-    expect(headers).toContain('Shelf Slot');
+    expect(headers).toContain('Location / Slot');
     // Secondary columns hidden by default
     expect(headers).not.toContain('Game');
     expect(headers).not.toContain('Language');

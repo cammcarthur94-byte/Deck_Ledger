@@ -116,6 +116,10 @@ interface SellingViewsProps {
     tcgplayerId: string;
     orderNumber?: string;
   }) => Promise<void>;
+  onReassignItemLocation?: (
+    inventoryItemId: string,
+    nextLocationId: string,
+  ) => Promise<void>;
   onUpdateFeeConfig: (config: PlatformFeeConfig) => Promise<void>;
   onSaveRepricingRule: (rule: RepricingRule) => Promise<void>;
   onDeleteRepricingRule: (ruleId: string) => Promise<void>;
@@ -229,6 +233,7 @@ export function SellingViews({
   onUpdateOrderTracking,
   onImportTcgplayerOrders,
   onLinkTcgplayerSku,
+  onReassignItemLocation,
   onUpdateFeeConfig,
   onSaveRepricingRule,
   onDeleteRepricingRule,
@@ -897,6 +902,7 @@ export function SellingViews({
         onUpdateOrderTracking={onUpdateOrderTracking}
         onImportTcgplayerOrders={onImportTcgplayerOrders}
         onLinkTcgplayerSku={onLinkTcgplayerSku}
+        onReassignItemLocation={onReassignItemLocation}
       />
     );
   }

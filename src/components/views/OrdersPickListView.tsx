@@ -7,6 +7,7 @@ import {
   Download,
   Image as ImageIcon,
   Link2,
+  Pencil,
   Plus,
   Printer,
   RotateCcw,
@@ -68,6 +69,10 @@ interface OrdersPickListViewProps {
     tcgplayerId: string;
     orderNumber?: string;
   }) => Promise<void>;
+  onReassignItemLocation?: (
+    inventoryItemId: string,
+    nextLocationId: string,
+  ) => Promise<void>;
 }
 
 const CHANNEL_LABELS: Record<OrderPlatform, string> = {
@@ -120,6 +125,7 @@ export function OrdersPickListView({
   onUpdateOrderTracking,
   onImportTcgplayerOrders,
   onLinkTcgplayerSku,
+  onReassignItemLocation,
 }: OrdersPickListViewProps) {
   const {showToast} = useToast();
   const currencyCtx = useMemo(
@@ -168,6 +174,7 @@ export function OrdersPickListView({
   // Pick List Generator controls (defaulting to Paid + Pending across all channels)
   const [sortMode, setSortMode] = useState<PickListSortMode>('by_location');
   const [verifyPullInput, setVerifyPullInput] = useState('');
+  const [editingBinRowId, setEditingBinRowId] = useState<string | null>(null);
   const [channelFilter, setChannelFilter] = useState<'all' | OrderPlatform>('all');
   const [includePaid, setIncludePaid] = useState(true);
   const [includePending, setIncludePending] = useState(true);
@@ -1436,16 +1443,56 @@ export function OrdersPickListView({
                               />
                             </label>
                           </td>
-                          <td className="px-4 py-3 tabular-nums text-xs font-bold text-slate-900 whitespace-nowrap">
-                            <div>
-                              {row.locationSlot}
-                              {row.slotPosition !== null && (
-                                <span className="ml-1.5 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">
-                                  #{row.slotPosition}
-                                </span>
+                          <td className="px-4 py-3 tabular-nums text-xs text-slate-900 whitespace-nowrap">
+                            <div className="flex items-center gap-1.5">
+                              <span className="inline-flex items-center rounded-lg border border-slate-300 bg-slate-100 px-2 py-0.5 text-xs font-bold tabular-nums text-slate-900">
+                                {row.locationSlot}
+                                {row.slotPosition !== null
+                                  ? ` · #${String(row.slotPosition).padStart(3, '0')}`
+                                  : ''}
+                              </span>
+                              {row.inventoryItemId && onReassignItemLocation && (
+                                <button
+                                  type="button"
+                                  aria-label="Reassign location"
+                                  title="Reassign location"
+                                  onClick={() =>
+                                    setEditingBinRowId((prev) =>
+                                      prev === row.rowId ? null : row.rowId,
+                                    )
+                                  }
+                                  className="inline-flex min-h-[28px] min-w-[28px] items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 hover:bg-slate-50 hover:text-slate-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+                                >
+                                  <Pencil className="h-3 w-3" />
+                                </button>
                               )}
                             </div>
-                            <div className="font-normal text-[11px] text-slate-500">
+                            {editingBinRowId === row.rowId &&
+                              row.inventoryItemId &&
+                              onReassignItemLocation && (
+                                <div className="mt-1.5">
+                                  <select
+                                    defaultValue={matchedInv?.location_id ?? ''}
+                                    aria-label={`Select new bin for ${row.title}`}
+                                    onChange={async (e) => {
+                                      const nextLocId = e.target.value;
+                                      setEditingBinRowId(null);
+                                      if (!nextLocId || !row.inventoryItemId) return;
+                                      await onReassignItemLocation(row.inventoryItemId, nextLocId);
+                                      showToast(`Reassigned ${row.title} to new bin.`, 'success');
+                                    }}
+                                    className="min-h-[30px] rounded-lg border border-emerald-400 bg-white px-2 py-0.5 text-xs font-medium text-slate-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+                                  >
+                                    <option value="">Choose bin...</option>
+                                    {workspace.storageLocations.map((loc) => (
+                                      <option key={loc.id} value={loc.id}>
+                                        {loc.prefix} ({loc.name})
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+                              )}
+                            <div className="mt-0.5 font-normal text-[11px] text-slate-500">
                               {row.locationName}
                               {row.internalSku ? ` · ${row.internalSku}` : ''}
                             </div>

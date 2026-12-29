@@ -14,6 +14,7 @@ import {useMemo, useRef, useState, type FormEvent} from 'react';
 import {MarketplaceChannelBadge} from '@/src/components/ui/CardTableCells';
 import {DataTable, type DataTableColumn} from '@/src/components/ui/DataTable';
 import {InlineSavedCheck, useToast} from '@/src/components/ui/ToastProvider';
+import {calculateListingPrice} from '@/src/lib/pricing/calculateListingPrice';
 import {evaluatePriceGuard} from '@/src/lib/catalog/intelligence';
 import {
   convertAmount,
@@ -386,6 +387,85 @@ export function PriceRulesView({
     workspace.platformFeeConfigs,
     category,
     conditionFilter,
+    currencyCtx,
+  ]);
+
+  const ruleImpactPreview = useMemo(() => {
+    const targetPlatform = platform === 'all' || platform === 'manual' ? null : platform;
+    const draftRule: RepricingRule = {
+      id: 'preview-rule',
+      org_id: workspace.organization.id,
+      name: name || 'Preview Rule',
+      platform: targetPlatform,
+      platforms: targetPlatform ? [targetPlatform] : [],
+      category: category === 'all' ? null : category,
+      set_filter: null,
+      condition_filter: conditionFilter === 'all' ? null : conditionFilter,
+      language_filter: languageFilter === 'ALL' ? null : languageFilter,
+      min_market_price: minMarketPrice ? Number(minMarketPrice) : null,
+      max_market_price: null,
+      skip_non_english: skipNonEnglish,
+      strategy,
+      adjustment_value: Number(adjustmentValue) || 0,
+      fee_percent_override: feePctOverride ? Number(feePctOverride) : null,
+      fixed_fee_override: fixedFeeOverride ? Number(fixedFeeOverride) : null,
+      min_margin_percent: Number(minMarginPercent) || 0,
+      floor_price: Number(floorPrice) || 0.25,
+      rounding_mode: roundingMode,
+      priority: 100,
+      auto_apply: autoApply,
+      is_active: true,
+      created_at: '',
+      updated_at: '',
+    };
+    const invMap = new Map(workspace.inventoryItems.map((i) => [i.id, i]));
+    let affected = 0;
+    let deltaSum = 0;
+    let floorBlocked = 0;
+    for (const listing of workspace.marketplaceListings) {
+      if (listing.status !== 'active' && listing.status !== 'draft') continue;
+      if (targetPlatform && listing.platform !== targetPlatform) continue;
+      const item = invMap.get(listing.inventory_item_id);
+      if (!item) continue;
+      const res = calculateListingPrice({
+        item,
+        platform: listing.platform,
+        rules: [draftRule],
+        feeConfigs: workspace.platformFeeConfigs,
+        currencyCtx,
+        targetCurrency: listing.currency ?? currencyCtx.baseCurrency,
+        listing,
+      });
+      if (res.appliedRuleId === 'preview-rule' && res.price !== null) {
+        affected += 1;
+        deltaSum += res.price - listing.listed_price;
+        if (res.guardrailFlags.includes('floor_clamped')) {
+          floorBlocked += 1;
+        }
+      }
+    }
+    const avgDelta = affected > 0 ? deltaSum / affected : 0;
+    return {affected, avgDelta, floorBlocked};
+  }, [
+    workspace.organization.id,
+    workspace.inventoryItems,
+    workspace.marketplaceListings,
+    workspace.platformFeeConfigs,
+    name,
+    platform,
+    category,
+    conditionFilter,
+    languageFilter,
+    minMarketPrice,
+    skipNonEnglish,
+    strategy,
+    adjustmentValue,
+    feePctOverride,
+    fixedFeeOverride,
+    minMarginPercent,
+    floorPrice,
+    roundingMode,
+    autoApply,
     currencyCtx,
   ]);
 
@@ -1326,6 +1406,22 @@ export function PriceRulesView({
               </div>
             </div>
           )}
+
+          <div className="rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs text-slate-700 tabular-nums">
+            Dry-run impact: Affects{' '}
+            <span className="font-semibold text-slate-900">{ruleImpactPreview.affected}</span>{' '}
+            listing(s) · Avg change{' '}
+            <span
+              className={`font-semibold ${
+                ruleImpactPreview.avgDelta >= 0 ? 'text-emerald-700' : 'text-rose-600'
+              }`}
+            >
+              {ruleImpactPreview.avgDelta >= 0 ? '+' : ''}
+              {formatMoneyOrDash(ruleImpactPreview.avgDelta, currencyCtx.baseCurrency)}
+            </span>{' '}
+            · <span className="font-semibold text-slate-900">{ruleImpactPreview.floorBlocked}</span>{' '}
+            blocked by floor guardrail
+          </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
             <div className="flex flex-col gap-2">

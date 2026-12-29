@@ -169,6 +169,7 @@ import {
   type PartitionedSessionEntry,
 } from '@/src/lib/scanning/sessions';
 import type {
+  InventoryItem,
   ScanItem,
   ScanSession,
   ScanSessionCloseReason,
@@ -652,6 +653,7 @@ interface ScanningViewProps {
   ) => Promise<void>;
   onOpenPricing?: () => void;
   onBuyScanPack?: () => Promise<void>;
+  onOpenBulkListing?: (items: InventoryItem[]) => void;
 }
 
 const CLIENT_SCAN_CONCURRENCY = 4;
@@ -680,6 +682,7 @@ export function ScanningView({
   onStageHardwareScan,
   onOpenPricing,
   onBuyScanPack,
+  onOpenBulkListing,
 }: ScanningViewProps) {
   const {pushToast} = useToast();
   const runtimeMode = getRuntimeMode();
@@ -754,6 +757,7 @@ export function ScanningView({
   const [creatingLocationBusy, setCreatingLocationBusy] = useState(false);
   const [bulkEditOpen, setBulkEditOpen] = useState(false);
   const [bulkBusy, setBulkBusy] = useState(false);
+  const [lastCommittedItemsCount, setLastCommittedItemsCount] = useState(0);
   const latestFilteredQueueRef = useRef<ScanQueueItem[]>([]);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -2177,6 +2181,7 @@ export function ScanningView({
     setScanError(null);
     try {
       await onCommitScanQueue(selectedItems);
+      setLastCommittedItemsCount(selectedItems.length);
       setQueue(remainingAfter);
       setCommitModalOpen(false);
       if (chosenLocId) {
@@ -3367,6 +3372,58 @@ export function ScanningView({
       },
     },
     {
+      id: 'bin_slot',
+      header: 'Bin / Slot',
+      accessor: (r) => {
+        const loc = workspace.storageLocations.find((l) => l.id === r.destinationLocationId);
+        return loc ? `${loc.prefix} ${loc.name}` : 'Unassigned';
+      },
+      sortValue: (r) => {
+        const loc = workspace.storageLocations.find((l) => l.id === r.destinationLocationId);
+        return loc?.prefix ?? 'ZZZ';
+      },
+      render: (row) => {
+        const targetLoc =
+          workspace.storageLocations.find((l) => l.id === row.destinationLocationId) ??
+          workspace.storageLocations.find((l) => l.id === defaultDestinationId);
+        const nextPos = targetLoc
+          ? (targetLoc.current_slot_count ?? targetLoc.last_sequence_num ?? 0) + 1
+          : null;
+        return (
+          <div
+            onClick={(e) => {
+              e.stopPropagation();
+              setActiveRowId(row.id);
+            }}
+            className="min-w-[140px] space-y-0.5 p-0.5"
+          >
+            <PortalSelect
+              borderless
+              value={row.destinationLocationId ?? ''}
+              options={[
+                {value: '', label: targetLoc ? `${targetLoc.prefix} (Default)` : 'Unassigned'},
+                ...locationSelectOptions,
+              ]}
+              ariaLabel={`Bin / Slot for ${row.result.cardName}`}
+              onChange={(val) =>
+                updateRow(
+                  row.id,
+                  (cur) => ({...cur, destinationLocationId: val || null}),
+                  val ? 'Bin reassigned' : 'Using default batch',
+                )
+              }
+              className="w-full"
+            />
+            {targetLoc && nextPos !== null && (
+              <div className="px-1 text-[10px] font-semibold tabular-nums text-slate-500">
+                {targetLoc.prefix} · #{String(nextPos).padStart(3, '0')}
+              </div>
+            )}
+          </div>
+        );
+      },
+    },
+    {
       id: 'est_market_price',
       header: 'Est. Market Price',
       sortValue: (r) => r.result.marketPrice ?? -1,
@@ -4161,6 +4218,21 @@ export function ScanningView({
             >
               ?
             </button>
+            {lastCommittedItemsCount > 0 && onOpenBulkListing && (
+              <button
+                type="button"
+                onClick={() => {
+                  const recent = workspace.inventoryItems.slice(0, lastCommittedItemsCount);
+                  if (recent.length > 0) {
+                    onOpenBulkListing(recent);
+                    setLastCommittedItemsCount(0);
+                  }
+                }}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap"
+              >
+                <span>List {lastCommittedItemsCount} Ready Cards →</span>
+              </button>
+            )}
 
             {batchSetupOpen && (
               <div className="absolute right-0 top-full z-40 mt-2 w-[320px] sm:w-[360px] rounded-2xl border border-slate-200 bg-white p-4 shadow-xl space-y-3">

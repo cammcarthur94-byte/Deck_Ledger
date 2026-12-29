@@ -190,3 +190,45 @@ export function isLowValueBulkItem(item: InventoryItem, maxPriceUsd = 1): boolea
           : 0;
   return price < maxPriceUsd;
 }
+
+export function resequenceItemsToBatch(params: {
+  items: InventoryItem[];
+  targetLocation: StorageLocation;
+}): {
+  updatedItems: InventoryItem[];
+  updatedLocation: StorageLocation;
+} {
+  const {items, targetLocation} = params;
+  const now = new Date().toISOString();
+  let nextPos =
+    (typeof targetLocation.current_slot_count === 'number'
+      ? targetLocation.current_slot_count
+      : targetLocation.last_sequence_num ?? 0) + 1;
+  const prefix = (targetLocation.prefix || targetLocation.name || 'LOC')
+    .toUpperCase()
+    .replace(/\s+/g, '');
+
+  const updatedItems = items.map((item) => {
+    const pos = nextPos;
+    nextPos += 1;
+    const padded = String(pos).padStart(3, '0');
+    return {
+      ...item,
+      location_id: targetLocation.id,
+      slot_position: pos,
+      internal_sku: formatInternalCopySku(targetLocation.prefix || targetLocation.name, pos),
+      location_slot: `${prefix}-${padded}`,
+      updated_at: now,
+    };
+  });
+
+  const finalCount = nextPos - 1;
+  const updatedLocation: StorageLocation = {
+    ...targetLocation,
+    current_slot_count: finalCount,
+    last_sequence_num: Math.max(targetLocation.last_sequence_num ?? 0, finalCount),
+    updated_at: now,
+  };
+
+  return {updatedItems, updatedLocation};
+}

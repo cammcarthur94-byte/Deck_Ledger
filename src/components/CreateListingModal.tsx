@@ -1,5 +1,6 @@
-import {AlertTriangle, Lock, Sparkles, X} from 'lucide-react';
+import {AlertTriangle, ChevronDown, Lock, Sparkles, X} from 'lucide-react';
 import {useEffect, useMemo, useState, type FormEvent} from 'react';
+import {createPortal} from 'react-dom';
 import {
   convertAmount,
   DEFAULT_FX_RATES,
@@ -66,6 +67,23 @@ const PLATFORM_NAMES: Record<MarketplacePlatform, string> = {
   tcgplayer: 'TCGplayer',
   cardmarket: 'Cardmarket',
 };
+
+const PLATFORM_DOMAINS: Record<MarketplacePlatform, string> = {
+  ebay: 'ebay.com',
+  shopify: 'shopify.com',
+  wix: 'wix.com',
+  square: 'squareup.com',
+  mana_pool: 'manapool.com',
+  woocommerce: 'woocommerce.com',
+  tcgplayer: 'tcgplayer.com',
+  cardmarket: 'cardmarket.com',
+};
+
+function currencySymbolFor(curr: SupportedCurrency): string {
+  if (curr === 'CAD') return 'CA$';
+  if (curr === 'EUR') return '€';
+  return '$';
+}
 
 const PLATFORMS: MarketplacePlatform[] = [
   'ebay',
@@ -134,6 +152,8 @@ export function CreateListingModal({
   const [selectedRuleId, setSelectedRuleId] = useState<string>('');
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [bulkPriceInput, setBulkPriceInput] = useState('');
+  const [showDisconnected, setShowDisconnected] = useState(true);
 
   const selectedItem = useMemo(
     () => availableItems.find((i) => i.id === selectedItemId) ?? availableItems[0] ?? null,
@@ -417,9 +437,182 @@ export function CreateListingModal({
     }
   };
 
-  return (
+  const connectedPlatforms = useMemo(
+    () =>
+      PLATFORMS.filter(
+        (p) => connections.find((c) => c.platform === p)?.status === 'connected',
+      ),
+    [connections],
+  );
+  const disconnectedPlatforms = useMemo(
+    () =>
+      PLATFORMS.filter(
+        (p) => connections.find((c) => c.platform === p)?.status !== 'connected',
+      ),
+    [connections],
+  );
+
+  const handleSelectAllConnected = () => {
+    setSelectedPlatforms((prev) => {
+      const next = new Set(prev);
+      for (const p of connectedPlatforms) next.add(p);
+      return Array.from(next);
+    });
+  };
+
+  const handleClearChannels = () => {
+    setSelectedPlatforms([]);
+  };
+
+  const handleApplyBulkPrice = () => {
+    const parsed = Number.parseFloat(bulkPriceInput);
+    if (!Number.isFinite(parsed) || parsed <= 0) return;
+    const rounded = Math.round(parsed * 100) / 100;
+    setPricingMode('manual');
+    setPriceByPlatform((prev) => {
+      const next = {...prev};
+      const targets = selectedPlatforms.length > 0 ? selectedPlatforms : PLATFORMS;
+      for (const p of targets) {
+        next[p] = rounded;
+      }
+      return next;
+    });
+  };
+
+  const renderChannelRow = (platform: MarketplacePlatform) => {
+    const checked = selectedPlatforms.includes(platform);
+    const conn = connections.find((c) => c.platform === platform);
+    const isConnected = conn?.status === 'connected';
+    const platformTpls = templates.filter((t) => t.platform === platform);
+    const channelCurrency = getChannelCurrency(platform);
+    const sym = currencySymbolFor(channelCurrency);
+    const calc = calculatePlatformFees(
+      platform,
+      priceByPlatform[platform] || 0,
+      feeConfigs,
+    );
+    const net = calc.estimatedEarnings;
+    const netClass =
+      net > 0
+        ? 'text-emerald-700 font-medium'
+        : net < 0
+          ? 'text-rose-600 font-medium'
+          : 'text-slate-500';
+
+    return (
+      <div
+        key={platform}
+        className={`flex flex-col gap-3 rounded-xl border p-3.5 md:rounded-none md:border-0 md:grid md:grid-cols-[auto_1.4fr_1.6fr_0.9fr_0.8fr] md:items-center md:gap-3 md:px-4 md:py-3 transition-colors ${
+          checked
+            ? 'border-emerald-200 bg-emerald-50/35'
+            : 'border-slate-200 bg-white hover:bg-slate-50/60'
+        }`}
+      >
+        <div className="flex items-center justify-between gap-2 md:contents">
+          <label className="inline-flex min-h-[44px] md:min-h-0 items-center gap-2.5 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={checked}
+              onChange={() => togglePlatform(platform)}
+              aria-label={`Select ${PLATFORM_NAMES[platform]}`}
+              className="h-4 w-4 rounded border-slate-300 accent-emerald-600 focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+            />
+          </label>
+
+          <div
+            onClick={() => togglePlatform(platform)}
+            className="flex flex-1 items-center gap-2.5 min-w-0 cursor-pointer"
+          >
+            <img
+              src={`https://www.google.com/s2/favicons?domain=${PLATFORM_DOMAINS[platform]}&sz=32`}
+              alt=""
+              className="h-5 w-5 shrink-0 rounded-md border border-slate-200 bg-white object-contain"
+              onError={(e) => {
+                e.currentTarget.style.display = 'none';
+              }}
+            />
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-sm font-semibold text-slate-900">
+                  {PLATFORM_NAMES[platform]}
+                </span>
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                    isConnected
+                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                      : 'bg-slate-100 text-slate-500 border border-slate-200'
+                  }`}
+                >
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      isConnected ? 'bg-emerald-500' : 'bg-slate-400'
+                    }`}
+                  />
+                  <span>{isConnected ? 'Connected' : 'Draft only'}</span>
+                </span>
+              </div>
+              {winningRuleByPlatform[platform] && (
+                <div className="mt-0.5 inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">
+                  <span>Rule: {winningRuleByPlatform[platform]?.name}</span>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        <select
+          disabled={!checked}
+          value={templateByPlatform[platform]}
+          aria-label={`Listing template for ${PLATFORM_NAMES[platform]}`}
+          onChange={(e) => {
+            setTemplateByPlatform((prev) => ({...prev, [platform]: e.target.value}));
+            setPreviewPlatform(platform);
+          }}
+          className="w-full min-h-[44px] md:min-h-[36px] rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm text-slate-800 focus:border-emerald-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/30 disabled:bg-slate-50 disabled:text-slate-400"
+        >
+          {platformTpls.map((t) => (
+            <option key={t.id} value={t.id}>
+              {t.name} {t.is_default ? '(Default)' : ''}
+            </option>
+          ))}
+        </select>
+
+        <div className="flex items-center justify-between gap-3 md:contents">
+          <div className="relative flex flex-1 md:flex-none items-center">
+            <span className="pointer-events-none absolute left-2.5 text-xs font-medium tabular-nums text-slate-400">
+              {sym}
+            </span>
+            <input
+              type="number"
+              step="0.01"
+              min="0.01"
+              disabled={!checked}
+              aria-label={`List price for ${PLATFORM_NAMES[platform]}`}
+              value={priceByPlatform[platform] || 0}
+              onChange={(e) => {
+                setPricingMode('manual');
+                setPriceByPlatform((prev) => ({
+                  ...prev,
+                  [platform]: Math.max(0.01, Number.parseFloat(e.target.value) || 0),
+                }));
+              }}
+              className="w-full min-h-[44px] md:min-h-[36px] rounded-lg border border-slate-200 bg-white pl-9 pr-2.5 py-1.5 text-right font-mono-tabular text-sm text-slate-900 focus:border-emerald-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/30 disabled:bg-slate-50 disabled:text-slate-400"
+            />
+          </div>
+
+          <div
+            className={`font-mono-tabular text-xs tabular-nums text-right whitespace-nowrap ${netClass}`}
+          >
+            {formatMoneyOrDash(net, channelCurrency)}
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  const modalContent = (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/50 sm:p-4 overscroll-contain-strict"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/40 backdrop-blur-[2px] sm:p-4 overscroll-contain-strict"
       role="dialog"
       aria-modal="true"
       aria-label="Create Multichannel Listing"
@@ -430,22 +623,28 @@ export function CreateListingModal({
         }
       }}
     >
-      <div className="w-full sm:max-w-3xl max-h-[92dvh] sm:max-h-[90vh] overflow-y-auto overscroll-contain-strict rounded-t-2xl sm:rounded-2xl border border-slate-200 bg-white shadow-xl animate-sheet-up sm:animate-modal-in pb-safe">
-        <div className="sticky top-0 z-10 border-b border-slate-200 bg-white px-4 sm:px-6 pt-2.5 sm:pt-4 pb-3.5">
+      <form
+        onSubmit={handleSubmit}
+        className="max-w-4xl w-full max-h-[92dvh] sm:max-h-[88vh] flex flex-col rounded-t-2xl sm:rounded-2xl bg-white shadow-2xl border border-slate-200 animate-sheet-up sm:animate-modal-in overflow-hidden"
+      >
+        {/* Sticky Header */}
+        <div className="shrink-0 border-b border-slate-200 bg-white px-4 sm:px-6 pt-2.5 sm:pt-4 pb-3.5">
           <div aria-hidden="true" className="mx-auto mb-2.5 h-1.5 w-10 rounded-full bg-slate-300 sm:hidden" />
           <div className="flex items-start justify-between gap-3">
-            <div>
+            <div className="min-w-0">
               <h2 className="text-base font-semibold text-slate-900">
                 Create Multichannel Listing
               </h2>
-              <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
-                Pre-selects connected channels using default templates with per-channel override.
+              <p className="text-xs text-slate-500 mt-0.5 truncate tabular-nums">
+                {selectedItem
+                  ? `${selectedItem.title} · ${selectedItem.sku} · Qty ${selectedItem.quantity}`
+                  : 'Select an inventory card and target channels.'}
               </p>
             </div>
             <button
               type="button"
               onClick={onClose}
-              className="inline-flex min-h-[44px] min-w-[44px] -mr-2 -mt-1 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+              className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-[38px] sm:min-w-[38px] -mr-2 -mt-1 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
               aria-label="Close Create Listing modal"
             >
               <X className="h-5 w-5" />
@@ -453,15 +652,20 @@ export function CreateListingModal({
           </div>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-6 space-y-5">
+        {/* Scrollable Body */}
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain-strict px-4 sm:px-6 py-5 space-y-5">
           <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">
+            <label
+              htmlFor="create-listing-card-select"
+              className="block text-xs font-medium text-slate-700 mb-1.5"
+            >
               Inventory Card
             </label>
             <select
+              id="create-listing-card-select"
               value={selectedItem?.id ?? ''}
               onChange={(e) => setSelectedItemId(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-blue-600 focus:outline-none"
+              className="w-full min-h-[44px] sm:min-h-[38px] rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/30"
             >
               {availableItems.map((item) => (
                 <option key={item.id} value={item.id}>
@@ -525,7 +729,7 @@ export function CreateListingModal({
                     <select
                       value={selectedRuleId}
                       onChange={(e) => handleApplyRule(e.target.value)}
-                      className="min-h-[36px] rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 focus:border-emerald-600 focus:outline-none"
+                      className="min-h-[36px] rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 focus:border-emerald-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/30"
                     >
                       {matchingRules.map((rule) => {
                         const preview = previewRulePriceForPlatform(rule, previewPlatform);
@@ -566,96 +770,96 @@ export function CreateListingModal({
             </div>
           )}
 
+          {/* Target Channels & Per-Channel Template Override */}
           <div className="space-y-2.5">
-            <span className="block text-xs font-medium text-slate-700">
-              Target Channels & Per-Channel Template Override
-            </span>
-            <div className="divide-y divide-slate-100 rounded-xl border border-slate-200">
-              {PLATFORMS.map((platform) => {
-                const checked = selectedPlatforms.includes(platform);
-                const conn = connections.find((c) => c.platform === platform);
-                const platformTpls = templates.filter((t) => t.platform === platform);
-                const calc = calculatePlatformFees(
-                  platform,
-                  priceByPlatform[platform] || 0,
-                  feeConfigs,
-                );
-                return (
-                  <div
-                    key={platform}
-                    className={`flex flex-wrap items-center justify-between gap-3 px-4 py-3 ${
-                      checked ? 'bg-blue-50/30' : ''
-                    }`}
-                  >
-                    <label className="inline-flex items-center gap-2.5 cursor-pointer min-w-[140px]">
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() => togglePlatform(platform)}
-                        className="h-4 w-4 rounded border-slate-300 text-blue-600"
-                      />
-                      <div>
-                        <div className="text-sm font-semibold text-slate-900">
-                          {PLATFORM_NAMES[platform]}
-                        </div>
-                        <div className="text-[11px] text-slate-500">
-                          {conn?.status === 'connected'
-                            ? `${conn.mode === 'live' ? 'Live' : 'Simulated'} connected`
-                            : 'Disconnected (saves as draft/sim)'}
-                        </div>
-                        {winningRuleByPlatform[platform] && (
-                          <div className="mt-0.5 inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">
-                            <span>Rule: {winningRuleByPlatform[platform]?.name}</span>
-                          </div>
-                        )}
-                      </div>
-                    </label>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-800">
+                Target Channels &amp; Per-Channel Template Override
+              </span>
 
-                    <div className="flex flex-wrap items-center gap-2">
-                      <select
-                        disabled={!checked}
-                        value={templateByPlatform[platform]}
-                        onChange={(e) => {
-                          setTemplateByPlatform((prev) => ({...prev, [platform]: e.target.value}));
-                          setPreviewPlatform(platform);
-                        }}
-                        className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs disabled:opacity-50"
-                      >
-                        {platformTpls.map((t) => (
-                          <option key={t.id} value={t.id}>
-                            {t.name} {t.is_default ? '(Default)' : ''}
-                          </option>
-                        ))}
-                      </select>
-
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-[11px] font-mono-tabular text-slate-500">
-                          {getChannelCurrency(platform)}
-                        </span>
-                        <input
-                          type="number"
-                          step="0.01"
-                          min="0.01"
-                          disabled={!checked}
-                          value={priceByPlatform[platform] || 0}
-                          onChange={(e) => {
-                            setPricingMode('manual');
-                            setPriceByPlatform((prev) => ({
-                              ...prev,
-                              [platform]: Math.max(0.01, Number.parseFloat(e.target.value) || 0),
-                            }));
-                          }}
-                          className="w-24 rounded-lg border border-slate-300 px-2.5 py-1.5 text-right font-mono-tabular text-xs disabled:opacity-50"
-                        />
-                      </div>
-
-                      <span className="font-mono-tabular text-[11px] text-emerald-700 min-w-[92px] text-right">
-                        Net {formatMoneyOrDash(calc.estimatedEarnings, getChannelCurrency(platform))}
-                      </span>
-                    </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleSelectAllConnected}
+                  disabled={connectedPlatforms.length === 0}
+                  className="inline-flex min-h-[34px] items-center rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                >
+                  Select all connected
+                </button>
+                <button
+                  type="button"
+                  onClick={handleClearChannels}
+                  disabled={selectedPlatforms.length === 0}
+                  className="inline-flex min-h-[34px] items-center rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-40"
+                >
+                  Clear
+                </button>
+                <div className="flex items-center gap-1.5">
+                  <div className="relative flex items-center">
+                    <span className="pointer-events-none absolute left-2 text-[11px] font-medium tabular-nums text-slate-400">
+                      {currencySymbolFor(ctx.baseCurrency)}
+                    </span>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0.01"
+                      value={bulkPriceInput}
+                      onChange={(e) => setBulkPriceInput(e.target.value)}
+                      placeholder="0.00"
+                      aria-label="Apply price to all channels"
+                      className="w-24 min-h-[34px] rounded-lg border border-slate-200 bg-white pl-8 pr-2 text-right font-mono-tabular text-xs text-slate-900 focus:border-emerald-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/30"
+                    />
                   </div>
-                );
-              })}
+                  <button
+                    type="button"
+                    onClick={handleApplyBulkPrice}
+                    disabled={!bulkPriceInput || Number.parseFloat(bulkPriceInput) <= 0}
+                    className="inline-flex min-h-[34px] items-center rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-40"
+                  >
+                    Apply
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+              <div className="hidden md:grid md:grid-cols-[auto_1.4fr_1.6fr_0.9fr_0.8fr] items-center gap-3 border-b border-slate-200 bg-slate-50/70 px-4 py-2 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                <span className="w-4" />
+                <span>Channel</span>
+                <span>Listing Template</span>
+                <span className="text-right">List Price</span>
+                <span className="text-right">Est. Net</span>
+              </div>
+
+              {connectedPlatforms.length > 0 && (
+                <div className="space-y-2.5 p-2.5 md:space-y-0 md:p-0 md:divide-y md:divide-slate-100">
+                  {connectedPlatforms.map(renderChannelRow)}
+                </div>
+              )}
+
+              {disconnectedPlatforms.length > 0 && (
+                <div className={connectedPlatforms.length > 0 ? 'border-t border-slate-200' : ''}>
+                  <button
+                    type="button"
+                    onClick={() => setShowDisconnected((prev) => !prev)}
+                    className="flex w-full items-center justify-between bg-slate-50/60 px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100/70"
+                  >
+                    <span>
+                      Disconnected / Draft-Only Channels ({disconnectedPlatforms.length})
+                    </span>
+                    <ChevronDown
+                      className={`h-4 w-4 text-slate-400 transition-transform ${
+                        showDisconnected ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </button>
+                  {showDisconnected && (
+                    <div className="space-y-2.5 p-2.5 md:space-y-0 md:p-0 md:divide-y md:divide-slate-100 border-t border-slate-100">
+                      {disconnectedPlatforms.map(renderChannelRow)}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           </div>
 
@@ -665,13 +869,13 @@ export function CreateListingModal({
                 <span className="text-xs font-semibold text-slate-700">
                   Rendered Payload Preview
                 </span>
-                <div className="flex items-center gap-1">
+                <div className="flex flex-wrap items-center gap-1">
                   {PLATFORMS.map((p) => (
                     <button
                       key={p}
                       type="button"
                       onClick={() => setPreviewPlatform(p)}
-                      className={`rounded px-2.5 py-1 text-[11px] font-medium ${
+                      className={`rounded-lg px-2.5 py-1 text-[11px] font-medium ${
                         previewPlatform === p
                           ? 'bg-white text-slate-900 shadow-xs border border-slate-200'
                           : 'text-slate-600 hover:text-slate-900'
@@ -704,27 +908,36 @@ export function CreateListingModal({
               <span>{submitError}</span>
             </div>
           )}
+        </div>
 
-          <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200">
+        {/* Sticky Footer */}
+        <div className="shrink-0 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-white px-4 sm:px-6 py-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))]">
+          <span className="text-xs font-medium tabular-nums text-slate-600">
+            {selectedPlatforms.length}{' '}
+            {selectedPlatforms.length === 1 ? 'channel' : 'channels'} selected
+          </span>
+          <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={onClose}
-              className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              className="min-h-[44px] sm:min-h-[38px] rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={submitting || !selectedItem || selectedPlatforms.length === 0}
-              className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+              className="min-h-[44px] sm:min-h-[38px] rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
             >
-              {submitting
-                ? 'Publishing...'
-                : `Publish to ${selectedPlatforms.length} Channel(s)`}
+              {submitting ? 'Creating...' : 'Create Listings'}
             </button>
           </div>
-        </form>
-      </div>
+        </div>
+      </form>
     </div>
   );
+
+  return typeof document !== 'undefined'
+    ? createPortal(modalContent, document.body)
+    : modalContent;
 }

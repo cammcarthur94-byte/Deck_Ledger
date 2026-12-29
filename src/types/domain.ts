@@ -321,6 +321,28 @@ export interface MarketplaceConnectionSafe {
   updated_at: string;
 }
 
+export type PricingSource =
+  | 'manual_lock'
+  | 'listing_rule'
+  | 'segment_rule'
+  | 'channel_default'
+  | 'global_floor'
+  | 'missing_price_hold';
+
+export interface ListingBatch {
+  id: string;
+  org_id: string;
+  created_by?: string | null;
+  label: string | null;
+  target_channels: MarketplacePlatform[];
+  status: 'queued' | 'processing' | 'completed' | 'partial_failure' | 'failed';
+  total_jobs: number;
+  published_jobs: number;
+  failed_jobs: number;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface MarketplaceListing {
   id: string;
   org_id: string;
@@ -339,6 +361,10 @@ export interface MarketplaceListing {
   rendered_description: string | null;
   rendered_payload: Record<string, unknown> | null;
   manual_price_override?: boolean;
+  applied_rule_id?: string | null;
+  pricing_source?: PricingSource;
+  is_price_locked?: boolean;
+  expected_rule_price?: number | null;
   last_synced_at: string | null;
   created_at: string;
   updated_at: string;
@@ -665,6 +691,8 @@ export interface MarketplaceSyncQueueItem {
   org_id: string;
   connection_id: string | null;
   listing_id: string | null;
+  batch_id?: string | null;
+  idempotency_key?: string | null;
   platform: MarketplacePlatform;
   operation: 'publish_listing' | 'update_price' | 'sync_quantity' | 'end_listing' | 'pull_orders';
   payload: Record<string, unknown>;
@@ -767,6 +795,7 @@ export interface TenantWorkspace {
   scanSessions: ScanSession[];
   scanItems: ScanItem[];
   listingTemplates: ListingTemplate[];
+  listingBatches?: ListingBatch[];
   syncQueue: MarketplaceSyncQueueItem[];
   sorterDevices: SorterDevice[];
   buylistPayoutRules: BuylistPayoutRule[];
@@ -793,6 +822,7 @@ export interface WorkspaceDiff {
   scanItems?: {upserts?: ScanItem[]; deleteIds?: string[]};
   orders?: {upserts?: Order[]};
   orderItems?: {upserts?: OrderItem[]};
+  listingBatches?: {upserts?: ListingBatch[]; deleteIds?: string[]};
   syncQueue?: {upserts?: MarketplaceSyncQueueItem[]; deleteIds?: string[]};
   sorterDevices?: {upserts?: SorterDevice[]; deleteIds?: string[]};
   buylistPayoutRules?: {upserts?: BuylistPayoutRule[]; deleteIds?: string[]};
