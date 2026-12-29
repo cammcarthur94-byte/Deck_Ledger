@@ -2,12 +2,14 @@ import {createHash} from 'crypto';
 import type {PlanTier} from '@/src/types/domain';
 
 export const PLAN_MONTHLY_SCAN_LIMITS: Record<PlanTier, number> = {
-  starter: 1000,
-  business: 2500,
-  pro: 5000,
+  starter: 3000,
+  pro: 8000,
+  business: 20000,
+  scale: 50000,
 };
 
 export function getMonthlyScanLimit(planTier: PlanTier | string | null | undefined): number {
+  if (planTier === 'scale') return PLAN_MONTHLY_SCAN_LIMITS.scale;
   if (planTier === 'pro') return PLAN_MONTHLY_SCAN_LIMITS.pro;
   if (planTier === 'business') return PLAN_MONTHLY_SCAN_LIMITS.business;
   return PLAN_MONTHLY_SCAN_LIMITS.starter;

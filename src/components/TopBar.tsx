@@ -1,4 +1,5 @@
 import {Menu, Plus, ScanLine, UserCircle2, Zap} from 'lucide-react';
+import {FEATURES} from '@/src/config/features';
 import {
   getBillingUsageSummary,
   type OrgBillingRecord,
@@ -34,7 +35,9 @@ export function TopBar({
     viewLabel = SETTINGS_NAV_ITEM.label;
   } else {
     for (const sec of SIDEBAR_SECTIONS) {
-      const found = sec.items.find((i) => i.id === activeView);
+      const found = sec.items.find(
+        (i) => i.id === activeView && (i.id !== 'buylist' || FEATURES.buylistEnabled),
+      );
       if (found) {
         sectionLabel = sec.label;
         viewLabel = found.label;
@@ -93,7 +96,7 @@ export function TopBar({
           </span>
         </button>
 
-        {onQuickScan && (
+        {onQuickScan && activeView !== 'scanning' && (
           <button
             type="button"
             onClick={onQuickScan}

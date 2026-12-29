@@ -1,4 +1,4 @@
-export const CODE_STRIP_WEBP_QUALITY = 0.88;
+export const CODE_STRIP_WEBP_QUALITY = 0.91;
 export const CODE_STRIP_GLARE_THRESHOLD = 0.18;
 export const CODE_STRIP_NEAR_WHITE_LUMA = 245;
 

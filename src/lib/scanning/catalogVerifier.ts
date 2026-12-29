@@ -1731,6 +1731,7 @@ export function evaluateCatalogCrossCheck(params: {
   status: 'matched' | 'needs_review';
   diagnosticReason: string | null;
   candidatePrintings: CandidatePrinting[];
+  clearHallucinatedSetNumber?: boolean;
 } {
   const {
     cardName,
@@ -1773,6 +1774,7 @@ export function evaluateCatalogCrossCheck(params: {
       status: 'needs_review',
       diagnosticReason: 'set_number_name_mismatch',
       candidatePrintings: mergedCandidates,
+      clearHallucinatedSetNumber: true,
     };
   }
 
@@ -1783,15 +1785,33 @@ export function evaluateCatalogCrossCheck(params: {
       diagnosticReason:
         candidatePrintings.length > 1 ? 'ambiguous_reprint' : 'unreadable_set_code',
       candidatePrintings,
+      clearHallucinatedSetNumber: true,
     };
   }
 
-  // 3. Multiple reprints matched when catalog verification & pricing failed
+  // 3. Unverified set/number against catalog when pricing also missed and 1-3 real candidate printings exist by title
+  if (
+    !catalogVerification.matched &&
+    !hasMarketQuote &&
+    candidatePrintings.length >= 1 &&
+    candidatePrintings.length <= 3
+  ) {
+    return {
+      status: 'needs_review',
+      diagnosticReason:
+        candidatePrintings.length > 1 ? 'ambiguous_reprint' : 'Confirm printing',
+      candidatePrintings,
+      clearHallucinatedSetNumber: true,
+    };
+  }
+
+  // 4. Multiple reprints matched when catalog verification & pricing failed
   if (!catalogVerification.matched && !hasMarketQuote && candidatePrintings.length > 1) {
     return {
       status: 'needs_review',
       diagnosticReason: 'ambiguous_reprint',
       candidatePrintings,
+      clearHallucinatedSetNumber: true,
     };
   }
 

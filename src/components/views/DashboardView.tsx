@@ -21,6 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import {useEffect, useMemo, useState} from 'react';
+import {FEATURES} from '@/src/config/features';
 import {
   Bar,
   BarChart,
@@ -284,14 +285,16 @@ export function DashboardView({
           Shop overview for <span className="font-semibold text-slate-700">{workspace.organization.name}</span>
         </span>
         <nav aria-label="Quick actions" className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => onNavigate('buylist')}
-            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-700 hover:border-blue-300 hover:bg-blue-50/40 hover:text-blue-800 motion-safe:transition-colors"
-          >
-            <HandCoins className="h-3.5 w-3.5 text-blue-600" />
-            <span>Start Buylist</span>
-          </button>
+          {FEATURES.buylistEnabled && (
+            <button
+              type="button"
+              onClick={() => onNavigate('buylist')}
+              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-700 hover:border-blue-300 hover:bg-blue-50/40 hover:text-blue-800 motion-safe:transition-colors"
+            >
+              <HandCoins className="h-3.5 w-3.5 text-blue-600" />
+              <span>Start Buylist</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => onNavigate('inventory', {openImportCsv: true})}
@@ -653,7 +656,9 @@ export function DashboardView({
           <div>
             <h2 className="text-sm font-semibold text-slate-900">Today&apos;s Action Queue</h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Most urgent tasks across orders, pricing, syncs, and trade-ins.
+              {FEATURES.buylistEnabled
+                ? 'Most urgent tasks across orders, pricing, syncs, and trade-ins.'
+                : 'Most urgent tasks across orders, pricing, and syncs.'}
             </p>
           </div>
           <button

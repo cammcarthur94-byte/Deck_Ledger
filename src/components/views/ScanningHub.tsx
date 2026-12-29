@@ -1,29 +1,24 @@
 import type {ReactNode} from 'react';
 
-export type ScanningHubTab = 'queue' | 'sift' | 'history';
+export type ScanningHubTab = 'queue' | 'history';
 
 interface ScanningHubProps {
   activeTab: ScanningHubTab;
   onTabChange: (tab: ScanningHubTab) => void;
-  siftItemCount: number;
   historyCount: number;
   queueContent: ReactNode;
-  siftContent: ReactNode;
   historyContent: ReactNode;
 }
 
 export function ScanningHub({
   activeTab,
   onTabChange,
-  siftItemCount,
   historyCount,
   queueContent,
-  siftContent,
   historyContent,
 }: ScanningHubProps) {
   const tabs: Array<{id: ScanningHubTab; label: string; count?: number}> = [
     {id: 'queue', label: 'Scan Queue'},
-    {id: 'sift', label: 'Scan & Sift', count: siftItemCount},
     {id: 'history', label: 'Scan History', count: historyCount},
   ];
 
@@ -33,7 +28,7 @@ export function ScanningHub({
         <div>
           <h2 className="text-base font-semibold text-slate-900">Scanning Station</h2>
           <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
-            Scan incoming singles, route cards into automated sift bins, and review past scan batches.
+            Scan incoming singles and review past scan batches.
           </p>
         </div>
 
@@ -77,7 +72,6 @@ export function ScanningHub({
 
       <div key={activeTab} className="animate-page-enter">
         {activeTab === 'queue' && queueContent}
-        {activeTab === 'sift' && siftContent}
         {activeTab === 'history' && historyContent}
       </div>
     </div>

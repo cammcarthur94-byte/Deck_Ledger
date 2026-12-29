@@ -7,7 +7,10 @@ import {
   authorizeOrgAdminRequest,
   getServiceSupabase,
 } from '../../src/lib/marketplaces/serverClient';
-import {processSyncQueueItem} from '../../src/lib/marketplaces/syncQueue';
+import {
+  processSyncQueueItem,
+  runSyncJobsWithBoundedConcurrency,
+} from '../../src/lib/marketplaces/syncQueue';
 import type {MarketplaceSyncQueueItem} from '../../src/types/domain';
 
 export default async function handler(req: Request, res: Response) {
@@ -62,6 +65,7 @@ export default async function handler(req: Request, res: Response) {
 
   const now = new Date();
   const nowIso = now.toISOString();
+  const workerId = `worker-${crypto.randomUUID().slice(0, 8)}`;
 
   // If user requested explicit manual retry of a dead_letter or retrying job, reset it first
   if (retryJobId && orgId) {
@@ -77,25 +81,37 @@ export default async function handler(req: Request, res: Response) {
       .eq('org_id', orgId);
   }
 
-  let query = supabase
-    .from('marketplace_sync_queue')
-    .select('*')
-    .in('status', ['queued', 'retrying'])
-    .lte('next_attempt_at', nowIso)
-    .order('created_at', {ascending: true})
-    .limit(25);
+  let jobs: MarketplaceSyncQueueItem[] = [];
+  const claimRes = await supabase.rpc('claim_marketplace_sync_jobs', {
+    p_limit: 25,
+    p_worker_id: workerId,
+    p_org_id: orgId || null,
+  });
 
-  if (orgId) {
-    query = query.eq('org_id', orgId);
+  if (!claimRes.error && Array.isArray(claimRes.data)) {
+    jobs = claimRes.data as MarketplaceSyncQueueItem[];
+  } else {
+    // Fallback if migration has not been applied yet
+    let query = supabase
+      .from('marketplace_sync_queue')
+      .select('*')
+      .in('status', ['queued', 'retrying'])
+      .lte('next_attempt_at', nowIso)
+      .order('created_at', {ascending: true})
+      .limit(25);
+
+    if (orgId) {
+      query = query.eq('org_id', orgId);
+    }
+
+    const {data: jobsData, error: jobsErr} = await query;
+    if (jobsErr) {
+      res.status(500).json({error: jobsErr.message});
+      return;
+    }
+    jobs = (jobsData ?? []) as MarketplaceSyncQueueItem[];
   }
 
-  const {data: jobsData, error: jobsErr} = await query;
-  if (jobsErr) {
-    res.status(500).json({error: jobsErr.message});
-    return;
-  }
-
-  const jobs = (jobsData ?? []) as MarketplaceSyncQueueItem[];
   if (jobs.length === 0) {
     res.status(200).json({ok: true, processed: 0, succeeded: 0, retrying: 0, deadLettered: 0});
     return;
@@ -125,35 +141,35 @@ export default async function handler(req: Request, res: Response) {
   let retrying = 0;
   let deadLettered = 0;
 
-  for (const job of jobs) {
-    await supabase
-      .from('marketplace_sync_queue')
-      .update({status: 'processing'})
-      .eq('id', job.id);
+  await runSyncJobsWithBoundedConcurrency(
+    jobs,
+    async (job) => {
+      const conn =
+        connections.find((c) => c.org_id === job.org_id && c.platform === job.platform) ?? null;
+      const {adapter} = resolveMarketplaceAdapter(conn);
+      const updated = await processSyncQueueItem(job, adapter, new Date());
 
-    const conn =
-      connections.find((c) => c.org_id === job.org_id && c.platform === job.platform) ?? null;
-    const {adapter} = resolveMarketplaceAdapter(conn);
-    const updated = await processSyncQueueItem(job, adapter, new Date());
+      await supabase
+        .from('marketplace_sync_queue')
+        .update({
+          status: updated.status,
+          attempts: updated.attempts,
+          next_attempt_at: updated.next_attempt_at,
+          last_error: updated.last_error,
+        })
+        .eq('id', job.id);
 
-    await supabase
-      .from('marketplace_sync_queue')
-      .update({
-        status: updated.status,
-        attempts: updated.attempts,
-        next_attempt_at: updated.next_attempt_at,
-        last_error: updated.last_error,
-      })
-      .eq('id', job.id);
-
-    if (updated.status === 'succeeded') {
-      succeeded += 1;
-    } else if (updated.status === 'dead_letter') {
-      deadLettered += 1;
-    } else {
-      retrying += 1;
-    }
-  }
+      if (updated.status === 'succeeded') {
+        succeeded += 1;
+      } else if (updated.status === 'dead_letter') {
+        deadLettered += 1;
+      } else {
+        retrying += 1;
+      }
+      return updated;
+    },
+    5,
+  );
 
   res.status(200).json({
     ok: true,

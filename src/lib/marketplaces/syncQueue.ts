@@ -170,3 +170,45 @@ export function buildCrossChannelSyncJobs(params: {
       updated_at: now,
     }));
 }
+
+/**
+ * Interleaves jobs round-robin by platform and runs them with bounded concurrency
+ * (`Promise.allSettled`) so a slow or failing channel cannot stall other channels.
+ */
+export async function runSyncJobsWithBoundedConcurrency<TResult>(
+  jobs: ReadonlyArray<MarketplaceSyncQueueItem>,
+  worker: (job: MarketplaceSyncQueueItem) => Promise<TResult>,
+  maxConcurrency: number = 5,
+): Promise<Array<PromiseSettledResult<TResult>>> {
+  if (jobs.length === 0) return [];
+
+  const byPlatform = new Map<string, MarketplaceSyncQueueItem[]>();
+  for (const job of jobs) {
+    const bucket = byPlatform.get(job.platform) ?? [];
+    bucket.push(job);
+    byPlatform.set(job.platform, bucket);
+  }
+
+  const interleaved: MarketplaceSyncQueueItem[] = [];
+  const queues = Array.from(byPlatform.values());
+  let remaining = true;
+  while (remaining) {
+    remaining = false;
+    for (const q of queues) {
+      const next = q.shift();
+      if (next) {
+        interleaved.push(next);
+        if (q.length > 0) remaining = true;
+      }
+    }
+  }
+
+  const results: Array<PromiseSettledResult<TResult>> = [];
+  const batchSize = Math.max(1, Math.floor(maxConcurrency));
+  for (let i = 0; i < interleaved.length; i += batchSize) {
+    const slice = interleaved.slice(i, i + batchSize);
+    const settled = await Promise.allSettled(slice.map((job) => worker(job)));
+    results.push(...settled);
+  }
+  return results;
+}

@@ -32,12 +32,13 @@ import {
   isSportsFrontOnlyGame,
   type RoiRegionSpec,
 } from '../../src/lib/scanning/roiProfiles';
+import {evaluateSiftCandidate} from '../../src/lib/sifting/siftEngine';
 import {
   checkSlidingWindowRateLimit,
   getClientIp,
   getScanUploadRateLimitPerMinute,
 } from '../../src/lib/security/rateLimiter';
-import type {ScanItem} from '../../src/types/domain';
+import type {ScanItem, SiftBin, SiftRule} from '../../src/types/domain';
 
 const GEMINI_TIMEOUT_MS = 12_000;
 
@@ -140,7 +141,8 @@ export default async function handler(req: Request, res: Response) {
         ? `data:${firstCrop.mimeType};base64,${firstCrop.base64Data}`
         : null;
 
-  let persistedImageUrl: string | null = supabase ? null : previewDataUrl;
+  // Never persist inline base64 data URLs in scan_items.image_url; only Supabase Storage URLs/paths.
+  let persistedImageUrl: string | null = null;
   if (supabase && previewDataUrl && previewDataUrl.startsWith('data:')) {
     try {
       const commaIdx = previewDataUrl.indexOf(',');
@@ -200,6 +202,37 @@ export default async function handler(req: Request, res: Response) {
   const eventFingerprint = `${batchId}:${idempotencyKey}`;
 
   if (supabase) {
+    // Check per-capture idempotency before running Gemini Vision so offline/network retries never duplicate scans
+    try {
+      const scanItemsTable = supabase.from('scan_items') as unknown as {
+        select?: (cols: string) => {
+          eq: (col: string, val: string) => {
+            eq: (col: string, val: string) => {
+              maybeSingle: () => Promise<{data: unknown}>;
+            };
+          };
+        };
+      };
+      if (typeof scanItemsTable.select === 'function') {
+        const {data: existingItem} = await scanItemsTable
+          .select('*')
+          .eq('session_id', batchId)
+          .eq('event_fingerprint', eventFingerprint)
+          .maybeSingle();
+        if (existingItem && (existingItem as ScanItem).status !== 'processing') {
+          await refundOrgScanQuota({orgId, source: quota.source, supabase});
+          res.status(200).json({
+            ok: true,
+            duplicate: true,
+            item: existingItem,
+          });
+          return;
+        }
+      }
+    } catch {
+      // Ignore idempotency pre-check errors on partial/mock clients
+    }
+
     const insertPayload = {
       id: processingRow.id,
       org_id: processingRow.org_id,
@@ -481,7 +514,7 @@ export default async function handler(req: Request, res: Response) {
       verification.candidatePrintings.length === 0 &&
       (!aiResult.setCode ||
         catalogVerification.mismatchReason === 'set_number_name_mismatch' ||
-        (!catalogVerification.matched && !hasMatchedCatalog));
+        !catalogVerification.matched);
 
     const candidatePrintings =
       verification.candidatePrintings.length > 0
@@ -512,27 +545,41 @@ export default async function handler(req: Request, res: Response) {
       aiDiagnosticReason: aiResult.diagnosticReason,
     });
 
+    const shouldClearHallucinatedSetNumber = Boolean(crossCheck.clearHallucinatedSetNumber);
     const resolvedUploadSet = resolveSetFromRawExtraction({
       game: aiResult.game,
-      rawSetCode: aiResult.printedSetCode ?? aiResult.setCode,
-      rawCollectorNumber: aiResult.printedCardNumber ?? aiResult.collectorNumber,
+      rawSetCode: shouldClearHallucinatedSetNumber
+        ? null
+        : (aiResult.printedSetCode ?? aiResult.setCode),
+      rawCollectorNumber: shouldClearHallucinatedSetNumber
+        ? null
+        : (aiResult.printedCardNumber ?? aiResult.collectorNumber),
       rawCopyrightYear: aiResult.printedCopyrightYear ?? (aiResult.year ? String(aiResult.year) : null),
       rawSetSymbolDescription: aiResult.identifiersRead?.setSymbolDescription,
-      setCode: aiResult.setCode,
-      setName: aiResult.setName,
-      collectorNumber: aiResult.collectorNumber,
+      setCode: shouldClearHallucinatedSetNumber ? null : aiResult.setCode,
+      setName: shouldClearHallucinatedSetNumber ? '' : aiResult.setName,
+      collectorNumber: shouldClearHallucinatedSetNumber ? null : aiResult.collectorNumber,
       year: aiResult.year,
     });
-    const effectiveSetName = resolvedUploadSet.isResolved
-      ? resolvedUploadSet.setName
-      : aiResult.setName;
-    const effectiveSetCode = resolvedUploadSet.setCode ?? aiResult.setCode;
+    const effectiveSetName = shouldClearHallucinatedSetNumber
+      ? ''
+      : resolvedUploadSet.isResolved
+        ? resolvedUploadSet.setName
+        : aiResult.setName;
+    const effectiveSetCode = shouldClearHallucinatedSetNumber
+      ? null
+      : (resolvedUploadSet.setCode ?? aiResult.setCode);
+    const effectiveCollectorNumber = shouldClearHallucinatedSetNumber
+      ? ''
+      : (aiResult.collectorNumber ?? '');
     const confirmDiag = buildConfirmPrintingDiagnostic({
       setName: effectiveSetName,
       setCode: effectiveSetCode,
-      collectorNumber: aiResult.collectorNumber,
+      collectorNumber: effectiveCollectorNumber || null,
       candidateCount: crossCheck.candidatePrintings.length,
-      verificationMethod: aiResult.verificationMethod,
+      verificationMethod: shouldClearHallucinatedSetNumber
+        ? 'needs_review'
+        : aiResult.verificationMethod,
       needsFinishReview: aiResult.needsFinishReview,
       finish: aiResult.finish,
       existingDiagnosticReason: crossCheck.diagnosticReason || aiResult.diagnosticReason,
@@ -557,7 +604,9 @@ export default async function handler(req: Request, res: Response) {
       category: aiResult.game,
       title: aiResult.cardName || 'Unidentified Card',
       set_name: effectiveSetName ?? effectiveSetCode ?? '',
-      card_number: aiResult.collectorNumber ?? aiResult.printedCardNumber ?? '',
+      card_number: shouldClearHallucinatedSetNumber
+        ? ''
+        : (effectiveCollectorNumber || (aiResult.printedCardNumber ?? '')),
       condition: aiResult.conditionEstimate || 'NM',
       confidence: confirmDiag.safeConfidence,
       estimated_price: resolvedUsdPrice,
@@ -568,19 +617,20 @@ export default async function handler(req: Request, res: Response) {
         allowedFinishes: aiResult.allowedFinishes,
         rarity: aiResult.rarity,
         year: aiResult.year,
-        setCode: aiResult.setCode,
-        ...parseCollectorNumber(aiResult.collectorNumber),
-        catalog_verified: Boolean(aiResult.catalogVerified),
-        verification_method:
-          aiResult.verificationMethod ??
-          (finalStatus === 'matched' ? 'exact_match' : 'needs_review'),
+        setCode: effectiveSetCode,
+        ...parseCollectorNumber(shouldClearHallucinatedSetNumber ? null : effectiveCollectorNumber),
+        catalog_verified: shouldClearHallucinatedSetNumber ? false : Boolean(aiResult.catalogVerified),
+        verification_method: shouldClearHallucinatedSetNumber
+          ? 'needs_review'
+          : (aiResult.verificationMethod ??
+            (finalStatus === 'matched' ? 'exact_match' : 'needs_review')),
         official_image_url: aiResult.officialImageUrl ?? null,
         suggested_matches: crossCheck.candidatePrintings,
         ai_prediction: {
           name: aiResult.cardName,
-          set_name: aiResult.setName ?? null,
-          set_code: aiResult.setCode ?? null,
-          collector_number: aiResult.collectorNumber ?? null,
+          set_name: shouldClearHallucinatedSetNumber ? null : (effectiveSetName || null),
+          set_code: effectiveSetCode ?? null,
+          collector_number: shouldClearHallucinatedSetNumber ? null : (effectiveCollectorNumber || null),
           rarity: aiResult.rarity ?? null,
           finish: aiResult.finish,
           language: aiResult.language,
@@ -600,6 +650,44 @@ export default async function handler(req: Request, res: Response) {
       updated_at: new Date().toISOString(),
     };
 
+    let assignedBin: {id: string; name: string} | null = null;
+    if (supabase) {
+      try {
+        const [binsRes, rulesRes] = await Promise.all([
+          supabase.from('sift_bins').select('*').eq('org_id', orgId),
+          supabase.from('sift_rules').select('*').eq('org_id', orgId).eq('is_active', true),
+        ]);
+        const bins = (binsRes.data ?? []) as SiftBin[];
+        const rules = (rulesRes.data ?? []) as SiftRule[];
+        if (bins.length > 0 && rules.length > 0) {
+          const siftResult = evaluateSiftCandidate({
+            candidate: {
+              id: scanItemId,
+              title: updatedPayload.title,
+              category: updatedPayload.category,
+              set_name: updatedPayload.set_name,
+              card_number: updatedPayload.card_number,
+              rarity: aiResult.rarity ?? null,
+              finish: aiResult.finish,
+              condition: updatedPayload.condition,
+              market_price: updatedPayload.estimated_price,
+              confidence: updatedPayload.confidence,
+              is_foil: Boolean(aiResult.finish && aiResult.finish !== 'normal' && aiResult.finish !== 'unknown'),
+            },
+            rules,
+            bins,
+          });
+          updatedPayload.assigned_bin_id = siftResult.targetBinId;
+          assignedBin = {
+            id: siftResult.targetBinId,
+            name: siftResult.targetBinName,
+          };
+        }
+      } catch {
+        // Sift evaluation is best-effort; never fail a scan upload if sift tables are absent
+      }
+    }
+
     const dbWriteStartMs = Date.now();
     if (supabase) {
       let {error: updateErr} = await supabase
@@ -612,6 +700,7 @@ export default async function handler(req: Request, res: Response) {
           condition: updatedPayload.condition,
           confidence: updatedPayload.confidence,
           estimated_price: updatedPayload.estimated_price,
+          assigned_bin_id: updatedPayload.assigned_bin_id,
           status: updatedPayload.status,
           diagnostic_reason: updatedPayload.diagnostic_reason,
           raw_ai_payload: updatedPayload.raw_ai_payload,
@@ -675,7 +764,15 @@ export default async function handler(req: Request, res: Response) {
     res.status(200).json({
       ok: true,
       item: updatedPayload,
+      assignedBin,
       marketQuote: priceRes.quote,
+      geminiImageMeta: {
+        crops: validation.data.crops.map((c) => ({
+          region: c.region,
+          mimeType: c.mimeType,
+          byteLength: c.byteLength,
+        })),
+      },
       timings,
     });
   } catch (err) {

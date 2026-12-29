@@ -21,6 +21,7 @@ export interface ToastItem {
   description?: string;
   tone: ToastTone;
   action?: ToastAction;
+  groupKey?: string;
 }
 
 interface ToastContextValue {
@@ -64,7 +65,17 @@ export function ToastProvider({children}: {children: ReactNode}) {
           ? {title: toastOrTitle, tone, description, action}
           : toastOrTitle;
       const id = crypto.randomUUID();
-      setToasts((prev) => [...prev.slice(-3), {...toast, id}]);
+      setToasts((prev) => {
+        if (toast.groupKey) {
+          const idx = prev.findIndex((t) => t.groupKey === toast.groupKey);
+          if (idx >= 0) {
+            const copy = [...prev];
+            copy[idx] = {...toast, id};
+            return copy;
+          }
+        }
+        return [...prev.slice(-3), {...toast, id}];
+      });
       if (toast.tone !== 'error') {
         const dwellMs = toast.action ? 5500 : 3400;
         window.setTimeout(() => {
@@ -93,7 +104,7 @@ export function ToastProvider({children}: {children: ReactNode}) {
       <div
         aria-live="polite"
         aria-atomic="false"
-        className="fixed top-[calc(1rem+env(safe-area-inset-top,0px))] left-1/2 -translate-x-1/2 z-50 flex flex-col gap-2.5 max-w-md w-[calc(100vw-1.5rem)] pointer-events-none"
+        className="fixed bottom-[calc(1rem+env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 sm:left-auto sm:translate-x-0 sm:right-6 z-50 flex flex-col gap-2.5 max-w-md w-[calc(100vw-1.5rem)] pointer-events-none"
       >
         {toasts.map((toast) => {
           const toneClasses =

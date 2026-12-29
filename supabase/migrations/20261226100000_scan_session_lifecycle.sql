@@ -34,4 +34,16 @@ ALTER TABLE public.scan_items
 
 ALTER TABLE public.scan_items
   ADD CONSTRAINT scan_items_status_check
-  CHECK (status IN ('pending', 'confirmed', 'manual_review', 'committed', 'dismissed'));
+  CHECK (
+    status IN (
+      'pending',
+      'confirmed',
+      'manual_review',
+      'committed',
+      'dismissed',
+      'processing',
+      'matched',
+      'needs_review',
+      'failed'
+    )
+  );

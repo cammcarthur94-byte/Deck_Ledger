@@ -1,6 +1,6 @@
 import type {MarketplaceChannelSettings} from '@/src/lib/marketplaces/settings';
 
-export type PlanTier = 'starter' | 'pro' | 'business';
+export type PlanTier = 'starter' | 'pro' | 'business' | 'scale';
 
 export type SupportedCurrency = 'CAD' | 'USD' | 'EUR';
 
@@ -43,53 +43,72 @@ export const PAID_SAAS_PLANS: SubscriptionPlanDefinition[] = [
     annualMonthlyPrice: 15,
     limits: {
       seats: '1 team seat',
-      inventoryItems: 'Up to 5,000 active cards',
-      monthlyAiScans: '1,500 AI card scans / mo',
-      marketplaces: '2 connected channels',
-      siftRuleSets: '1 Sift rule set',
+      inventoryItems: 'Up to 25,000 active cards',
+      monthlyAiScans: '3,000 AI card scans / mo',
+      marketplaces: 'All games · 2 live marketplaces',
+      siftRuleSets: 'CSV exports & templates for all marketplaces',
     },
     highlights: [
-      'Sequential bin slot allocator & rollover',
-      'Multi-format Pull Sheets & Price Rules',
-      'Fee-aware pricing calculator',
+      'QR mobile scanning',
+      'CSV Hub (exports & templates for all marketplaces)',
+      'Basic storage locations & market repricing',
     ],
   },
   {
     tier: 'pro',
-    name: 'Shop Pro',
-    audience: 'For local game stores & growing card shops',
+    name: 'Pro',
+    audience: 'For active sellers & growing card shops',
     monthlyPrice: 49,
     annualMonthlyPrice: 39,
     limits: {
       seats: '3 team seats',
-      inventoryItems: 'Up to 25,000 active cards',
-      monthlyAiScans: '6,000 AI card scans / mo',
-      marketplaces: 'All 4 channels (eBay, Shopify, Square, Wix)',
-      siftRuleSets: '10 Sift rule sets + mobile scan links',
+      inventoryItems: 'Up to 75,000 active cards',
+      monthlyAiScans: '8,000 AI card scans / mo',
+      marketplaces: 'All games · 4 live marketplaces',
+      siftRuleSets: 'Scan & Sift + printable pull sheets',
     },
     highlights: [
-      'Scan & Sift automated bin routing',
-      'Automated repricing proposals with margin floors',
-      'Mobile QR live scan & Shop Analytics',
+      'Scan & Sift bin rules & printable pull sheets',
+      'Full CSV Hub presets (TCGplayer, Mana Pool, ManaBox)',
+      'Fee-aware repricing across 4 live marketplaces',
     ],
   },
   {
     tier: 'business',
-    name: 'Scale',
-    audience: 'For multi-counter shops & high-volume breakers',
+    name: 'Store',
+    audience: 'For local game stores & multi-counter shops',
     monthlyPrice: 99,
     annualMonthlyPrice: 79,
     limits: {
-      seats: '10 team seats',
-      inventoryItems: 'Up to 100,000 active cards',
-      monthlyAiScans: '15,000 AI card scans / mo',
-      marketplaces: 'All channels + priority sync',
+      seats: '8 team seats',
+      inventoryItems: 'Unlimited active cards',
+      monthlyAiScans: '20,000 AI card scans / mo',
+      marketplaces: 'All games · All marketplaces',
       siftRuleSets: 'Unlimited Sift rule sets',
     },
     highlights: [
-      'Dedicated multi-zone warehouse bin rollover',
-      'Auto-apply repricing rules & dead-letter recovery',
-      'Full audit log & priority onboarding',
+      'Multi-room warehouse slots & bulk repricing floors',
+      'Profit/loss analytics & saved CSV mapping profiles',
+      'One-click CSV import rollback',
+    ],
+  },
+  {
+    tier: 'scale',
+    name: 'Scale',
+    audience: 'For multi-branch operations & high-volume breakers',
+    monthlyPrice: 249,
+    annualMonthlyPrice: 199,
+    limits: {
+      seats: '15 team seats',
+      inventoryItems: 'Unlimited (priority DB/CSV)',
+      monthlyAiScans: '50,000 AI card scans / mo',
+      marketplaces: 'All games · All + priority sync',
+      siftRuleSets: 'Unlimited Sift rule sets',
+    },
+    highlights: [
+      'Priority onboarding/migration & multi-branch stock',
+      'Fastest sync polling & role-based staff activity logs',
+      'Early access: Buylist & Show Mode (Coming Soon)',
     ],
   },
 ];
@@ -129,6 +148,7 @@ export type NavViewId =
   | 'scan_history'
   | 'inventory'
   | 'locations'
+  | 'csv_center'
   | 'inventory_cleanup'
   | 'listings'
   | 'orders'
@@ -165,10 +185,12 @@ export const SIDEBAR_SECTIONS: {
     key: 'inventory',
     label: 'Inventory & Intake',
     items: [
-      {id: 'scanning', label: 'Scanning', section: 'inventory', description: 'Scan queue, automated Scan & Sift sorting, and scan history.'},
+      {id: 'scanning', label: 'Scanning', section: 'inventory', description: 'Scan queue and scan batch history.'},
+      {id: 'scan_sift', label: 'Scan & Sift', section: 'inventory', description: 'Automated bin routing, custom sort rules, and high-speed card sifting.'},
       {id: 'buylist', label: 'Buylist & Trade-In', section: 'inventory', description: 'Quote counter trade-ins, print receipts, and add accepted cards to stock.'},
       {id: 'inventory', label: 'Inventory', section: 'inventory', description: 'Searchable catalog of singles, graded slabs, and bulk lots.'},
       {id: 'locations', label: 'Locations', section: 'inventory', description: 'Binders, cabinets, shelf slots, and event kit transfers.'},
+      {id: 'csv_center', label: 'CSV Hub', section: 'inventory', description: 'Export shop data, download templates, and import inventory, sales, or locations CSVs.'},
     ],
   },
   {

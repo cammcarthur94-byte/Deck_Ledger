@@ -1,4 +1,5 @@
 import {AlertTriangle, PauseCircle, Sparkles, Zap} from 'lucide-react';
+import {FEATURES} from '@/src/config/features';
 import {
   getBillingUsageSummary,
   SCAN_PACK_ADDON,
@@ -32,7 +33,9 @@ export function ScanQuotaBanner({
                 Monthly AI Scan Allowance
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                Tracks card photos processed across Scanning and Buylist this billing cycle.
+                {FEATURES.buylistEnabled
+                  ? 'Tracks card photos processed across Scanning and Buylist this billing cycle.'
+                  : 'Tracks card photos processed during Scanning this billing cycle.'}
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">

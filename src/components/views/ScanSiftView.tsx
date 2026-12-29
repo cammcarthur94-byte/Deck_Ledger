@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import {useCallback, useEffect, useMemo, useRef, useState, type FormEvent} from 'react';
+import {FEATURES} from '@/src/config/features';
 import {HotkeyToolbarControls, ShortcutSheetModal} from '@/src/components/ShortcutSheetModal';
 import {useToast} from '@/src/components/ui/ToastProvider';
 import {
@@ -721,7 +722,11 @@ export function ScanSiftView({
             required
             value={sessionName}
             onChange={(e) => setSessionName(e.target.value)}
-            placeholder="New session name (e.g. Saturday Trade-In Counter #15)"
+            placeholder={
+              FEATURES.buylistEnabled
+                ? 'New session name (e.g. Saturday Trade-In Counter #15)'
+                : 'New session name (e.g. Saturday Showcase #15)'
+            }
             className="flex-1 min-w-[240px] rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none"
           />
           <button

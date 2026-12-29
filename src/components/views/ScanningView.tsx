@@ -61,6 +61,8 @@ import {PortalSelect, type PortalSelectOption} from '@/src/components/ui/PortalS
 import {InlineSavedCheck, useToast} from '@/src/components/ui/ToastProvider';
 import {SingleCardReviewView} from '@/src/components/views/SingleCardReviewView';
 import {SorterBridgePanel} from '@/src/components/views/SorterBridgePanel';
+import {DesktopUsbCameraPanel} from '@/src/components/scanning/DesktopUsbCameraPanel';
+import {FEATURES} from '@/src/config/features';
 import {
   isTypingTarget,
   stepRowIndex,
@@ -692,6 +694,7 @@ export function ScanningView({
   const [renamingHubSessionId, setRenamingHubSessionId] = useState<string | null>(null);
   const [renamingHubSessionValue, setRenamingHubSessionValue] = useState('');
   const [showSorterPanel, setShowSorterPanel] = useState(false);
+  const [usbCameraOpen, setUsbCameraOpen] = useState(false);
   const [sessionMethodById, setSessionMethodById] = useState<
     Record<string, 'computer' | 'mobile'>
   >({});
@@ -1809,10 +1812,12 @@ export function ScanningView({
           const cleared = finish !== 'unknown';
           return {
             ...row,
+            ...(cleared ? {rowPhase: 'ready' as const} : {}),
             result: {
               ...row.result,
               finish,
               needsFinishReview: !cleared,
+              ...(cleared && row.result.confidence < 0.75 ? {confidence: 0.85} : {}),
               diagnosticReason:
                 cleared && !row.result.candidatePrintings?.length
                   ? ''
@@ -1852,9 +1857,14 @@ export function ScanningView({
         (row) => ({
           ...row,
           selected: true,
+          rowPhase: 'ready',
           result: {
             ...row.result,
             needsFinishReview: false,
+            catalogVerified: true,
+            verificationMethod: 'exact_match',
+            diagnosticReason: '',
+            confidence: Math.max(row.result.confidence, 0.85),
             finish: row.result.finish === 'unknown' ? 'normal' : row.result.finish,
           },
         }),
@@ -1889,6 +1899,11 @@ export function ScanningView({
     [queue, updateRow, viewMode, cardReviewIndex, visibleRowIds, isRowNeedsReview],
   );
 
+  const removedBatchRef = useRef<{
+    items: Array<{item: ScanQueueItem; index: number}>;
+    resetTimer: number | null;
+  }>({items: [], resetTimer: null});
+
   const handleRemoveRowWithUndo = useCallback(
     (id: string) => {
       const removedIndex = queue.findIndex((item) => item.id === id);
@@ -1913,23 +1928,48 @@ export function ScanningView({
         setActiveRowId(remainingVisible[nextIdx] ?? null);
       }
 
+      if (removedBatchRef.current.resetTimer !== null) {
+        window.clearTimeout(removedBatchRef.current.resetTimer);
+      }
+      removedBatchRef.current.items.push({item: removedItem, index: removedIndex});
+      const batchSnapshot = [...removedBatchRef.current.items];
+      removedBatchRef.current.resetTimer = window.setTimeout(() => {
+        removedBatchRef.current.items = [];
+        removedBatchRef.current.resetTimer = null;
+      }, 5500);
+
+      const count = batchSnapshot.length;
+      const title =
+        count === 1
+          ? `Removed "${removedItem.result.cardName}"`
+          : `Removed ${count} cards`;
+
       pushToast({
         tone: 'info',
-        title: `Removed "${removedItem.result.cardName}"`,
+        groupKey: 'scan-remove-undo',
+        title,
         action: {
           label: 'Undo',
           onClick: () => {
+            if (removedBatchRef.current.resetTimer !== null) {
+              window.clearTimeout(removedBatchRef.current.resetTimer);
+            }
+            removedBatchRef.current.items = [];
+            removedBatchRef.current.resetTimer = null;
             setQueue((prev) => {
-              if (prev.some((i) => i.id === removedItem.id)) {
-                return prev;
-              }
               const copy = [...prev];
-              copy.splice(Math.min(removedIndex, copy.length), 0, removedItem);
+              for (const entry of batchSnapshot) {
+                if (!copy.some((i) => i.id === entry.item.id)) {
+                  copy.splice(Math.min(entry.index, copy.length), 0, entry.item);
+                }
+              }
               return copy;
             });
-            persistRowToScanItems(removedItem);
-            setActiveRowId(removedItem.id);
-            triggerRowFlash(removedItem.id);
+            for (const entry of batchSnapshot) {
+              persistRowToScanItems(entry.item);
+            }
+            setActiveRowId(batchSnapshot[batchSnapshot.length - 1].item.id);
+            triggerRowFlash(batchSnapshot[batchSnapshot.length - 1].item.id);
           },
         },
       });
@@ -2920,6 +2960,7 @@ export function ScanningView({
                     row.id,
                     (cur) => ({
                       ...cur,
+                      rowPhase: 'ready',
                       result: {
                         ...cur.result,
                         cardName: chosen.cardName || cur.result.cardName,
@@ -2930,6 +2971,9 @@ export function ScanningView({
                         finish: mappedFinish,
                         marketPrice: chosen.marketPrice ?? cur.result.marketPrice,
                         needsFinishReview: false,
+                        catalogVerified: true,
+                        verificationMethod: 'exact_match',
+                        confidence: Math.max(cur.result.confidence, 0.9),
                         candidatePrintings: [],
                         diagnosticReason: '',
                       },
@@ -3974,7 +4018,11 @@ export function ScanningView({
               type="button"
               disabled={committing || commitTargetCount === 0}
               onClick={openCommitModal}
-              className="inline-flex min-h-[44px] sm:min-h-[40px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 whitespace-nowrap motion-safe:transition-colors"
+              className={`inline-flex min-h-[44px] sm:min-h-[40px] items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold whitespace-nowrap motion-safe:transition-colors ${
+                commitTargetCount > 0 && !committing
+                  ? 'bg-emerald-600 text-white hover:bg-emerald-700 shadow-xs'
+                  : 'border border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed'
+              }`}
             >
               <Check className="h-4 w-4" />
               <span>
@@ -3999,6 +4047,21 @@ export function ScanningView({
               onChange={handleFilesSelected}
               className="hidden"
             />
+            {FEATURES.usbCameraEnabled && (
+              <button
+                type="button"
+                onClick={() => setUsbCameraOpen((v) => !v)}
+                aria-pressed={usbCameraOpen}
+                className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold whitespace-nowrap motion-safe:transition-colors ${
+                  usbCameraOpen
+                    ? 'border-emerald-500 bg-emerald-600 text-white hover:bg-emerald-700'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                <Camera className="h-3.5 w-3.5" />
+                <span>{usbCameraOpen ? 'USB Camera On' : 'USB Camera'}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => void openPairingModal(activeSession.id)}
@@ -4007,17 +4070,15 @@ export function ScanningView({
               <QrCode className="h-3.5 w-3.5" />
               <span>Pair Phone / QR Code</span>
             </button>
-            {activeMethod !== 'mobile' && (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => fileInputRef.current?.click()}
-                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
-              >
-                <Upload className="h-3.5 w-3.5" />
-                <span>{busy ? 'Scanning…' : 'Upload Photos'}</span>
-              </button>
-            )}
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+            >
+              <Upload className="h-3.5 w-3.5" />
+              <span>{busy ? 'Scanning…' : 'Upload Photos'}</span>
+            </button>
             {(busy || statusMessage) && (
               <span
                 role="status"
@@ -4159,7 +4220,7 @@ export function ScanningView({
           onClick={() => setQuickFilter('all')}
           className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 font-semibold tabular-nums motion-safe:transition-colors ${
             quickFilter === 'all'
-              ? 'bg-slate-900 text-white'
+              ? 'border border-emerald-200 bg-emerald-50 text-emerald-800'
               : 'text-slate-700 hover:bg-slate-100'
           }`}
         >
@@ -4213,8 +4274,19 @@ export function ScanningView({
         onRegenerate={() => void openPairingModal(activeSession.id)}
       />
 
-      {/* Computer Upload Dropzone when session queue is empty */}
-      {activeMethod === 'computer' && queue.length === 0 && (
+      {FEATURES.usbCameraEnabled && (
+        <DesktopUsbCameraPanel
+          open={usbCameraOpen}
+          isPaused={activeSession.status !== 'open'}
+          isEndingSession={Boolean(closeModalSession) || closingBusy}
+          busy={busy}
+          onCaptureFile={(file) => handleFilesArray([file])}
+          onClose={() => setUsbCameraOpen(false)}
+        />
+      )}
+
+      {/* Interactive Empty Session Queue Dropzone */}
+      {queue.length === 0 && (
         <div
           onDragOver={(e) => {
             e.preventDefault();
@@ -4222,22 +4294,50 @@ export function ScanningView({
           }}
           onDragLeave={() => setDragOver(false)}
           onDrop={handleDropFiles}
-          onClick={() => fileInputRef.current?.click()}
-          className={`cursor-pointer rounded-2xl border-2 border-dashed p-10 text-center motion-safe:transition-colors ${
+          className={`rounded-2xl border-2 border-dashed p-8 sm:p-10 text-center motion-safe:transition-colors ${
             dragOver
               ? 'border-emerald-500 bg-emerald-50/50'
-              : 'border-slate-200 bg-white hover:border-emerald-300 hover:bg-emerald-50/20'
+              : 'border-slate-200 bg-white hover:border-emerald-300'
           }`}
         >
           <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-50 text-emerald-700">
             <Upload className="h-6 w-6" />
           </div>
           <h3 className="mt-3 text-sm font-bold text-slate-900">
-            {busy ? 'Scanning your cards...' : 'Drop card photos here or click to browse'}
+            {busy ? 'Scanning your cards...' : 'Drop card photos here to start scanning'}
           </h3>
-          <p className="mt-1 text-xs text-slate-500">
-            Upload one or more JPG/PNG photos. DeckLedger automatically reads the card, set, rarity, foil finish, and market price.
+          <p className="mt-1 text-xs text-slate-500 max-w-md mx-auto">
+            Upload JPG/PNG/WebP photos from your computer or pair your phone camera via QR code. DeckLedger reads card name, set, finish, and market price automatically.
           </p>
+          <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 whitespace-nowrap"
+            >
+              <Upload className="h-4 w-4" />
+              <span>{busy ? 'Scanning…' : 'Upload Photos'}</span>
+            </button>
+            {FEATURES.usbCameraEnabled && (
+              <button
+                type="button"
+                onClick={() => setUsbCameraOpen(true)}
+                className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+              >
+                <Camera className="h-4 w-4 text-emerald-600" />
+                <span>Use USB Camera</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => void openPairingModal(activeSession.id)}
+              className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap"
+            >
+              <QrCode className="h-4 w-4" />
+              <span>Pair Phone / QR Code</span>
+            </button>
+          </div>
         </div>
       )}
 
@@ -4289,7 +4389,11 @@ export function ScanningView({
               type="button"
               disabled={readyToCommitCount === 0}
               onClick={openCommitModal}
-              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-40 whitespace-nowrap motion-safe:transition-colors"
+              className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap motion-safe:transition-colors ${
+                readyToCommitCount > 0
+                  ? 'bg-emerald-600 text-white hover:bg-emerald-700 shadow-xs'
+                  : 'border border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed'
+              }`}
             >
               <Check className="h-3.5 w-3.5" />
               <span>Confirm Ready ({readyToCommitCount})</span>

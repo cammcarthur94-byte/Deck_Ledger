@@ -12,6 +12,8 @@ import {
   Shield,
 } from 'lucide-react';
 import {useEffect, useMemo, useState} from 'react';
+import {FEATURES} from '@/src/config/features';
+import {InventoryQuotaBanner} from '@/src/components/billing/InventoryQuotaBanner';
 import {ScanQuotaBanner} from '@/src/components/billing/ScanQuotaBanner';
 import {DataTable, type DataTableColumn, type DataTableFilterDef} from '@/src/components/ui/DataTable';
 import {useToast} from '@/src/components/ui/ToastProvider';
@@ -594,12 +596,16 @@ export function ScanAndWorkspaceViews({
                   {
                     role: 'Admin',
                     badge: 'border-indigo-200 bg-indigo-50 text-indigo-800',
-                    desc: 'Manage inventory, price rules, listings, orders, buylists, and storage boxes.',
+                    desc: FEATURES.buylistEnabled
+                      ? 'Manage inventory, price rules, listings, orders, buylists, and storage boxes.'
+                      : 'Manage inventory, price rules, listings, orders, and storage boxes.',
                   },
                   {
                     role: 'Staff',
                     badge: 'border-slate-200 bg-slate-100 text-slate-700',
-                    desc: 'Scan cards, pull & pack orders, and run counter trade-in quotes.',
+                    desc: FEATURES.buylistEnabled
+                      ? 'Scan cards, pull & pack orders, and run counter trade-in quotes.'
+                      : 'Scan cards, pull & pack orders, and organize shelf slots.',
                   },
                 ].map((r) => (
                   <div
@@ -634,12 +640,22 @@ export function ScanAndWorkspaceViews({
           <div className="animate-page-enter space-y-6">
             {(() => {
               const billingRecord = resolveWorkspaceBillingRecord(workspace);
+              const activeInventoryCount = workspace.inventoryItems.filter(
+                (i) => !i.deleted_at,
+              ).length;
               return (
-                <ScanQuotaBanner
-                  billing={billingRecord}
-                  onBuyScanPack={onBuyScanPack ? () => void onBuyScanPack() : undefined}
-                  onUpgradePlan={onOpenPricing}
-                />
+                <div className="space-y-4">
+                  <ScanQuotaBanner
+                    billing={billingRecord}
+                    onBuyScanPack={onBuyScanPack ? () => void onBuyScanPack() : undefined}
+                    onUpgradePlan={onOpenPricing}
+                  />
+                  <InventoryQuotaBanner
+                    billing={billingRecord}
+                    currentInventoryCount={activeInventoryCount}
+                    onUpgradePlan={onOpenPricing}
+                  />
+                </div>
               );
             })()}
             <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
@@ -671,7 +687,7 @@ export function ScanAndWorkspaceViews({
                   )}
                 </div>
               </div>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
                 {PAID_SUBSCRIPTION_PLANS.map((plan) => {
                   const currentPlanId =
                     workspace.billing?.plan_id ?? toBillingPlanId(workspace.organization.plan_tier);
@@ -694,7 +710,11 @@ export function ScanAndWorkspaceViews({
                         <div>
                           {plan.seats} {plan.seats === 1 ? 'seat' : 'seats'} · {plan.channelsLabel}
                         </div>
-                        <div>Up to {plan.activeCardsCap.toLocaleString()} active cards</div>
+                        <div>
+                          {plan.activeCardsCap === null
+                            ? 'Unlimited active cards'
+                            : `Up to ${plan.activeCardsCap.toLocaleString()} active cards`}
+                        </div>
                       </div>
                       <button
                         type="button"
@@ -1170,7 +1190,9 @@ export function ScanAndWorkspaceViews({
                 <span>Keyboard Shortcuts</span>
               </div>
               <p className="text-sm text-slate-600 leading-relaxed">
-                Enable fast single-key shortcuts on Scanning, Scan &amp; Sift, and Buylist &amp; Trade-In screens. Shortcuts pause automatically whenever you type inside any text box.
+                {FEATURES.buylistEnabled
+                  ? 'Enable fast single-key shortcuts on Scanning, Scan & Sift, and Buylist & Trade-In screens. Shortcuts pause automatically whenever you type inside any text box.'
+                  : 'Enable fast single-key shortcuts on Scanning and Scan & Sift screens. Shortcuts pause automatically whenever you type inside any text box.'}
               </p>
             </div>
             <button
@@ -1182,7 +1204,9 @@ export function ScanAndWorkspaceViews({
                 setHotkeysEnabled(next);
                 showToast(
                   next
-                    ? 'Keyboard shortcuts turned on for Scanning, Scan & Sift, and Buylist.'
+                    ? FEATURES.buylistEnabled
+                      ? 'Keyboard shortcuts turned on for Scanning, Scan & Sift, and Buylist.'
+                      : 'Keyboard shortcuts turned on for Scanning and Scan & Sift.'
                     : 'Keyboard shortcuts turned off.',
                   'info',
                 );

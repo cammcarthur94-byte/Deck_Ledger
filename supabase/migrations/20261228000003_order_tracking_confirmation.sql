@@ -7,6 +7,7 @@ ALTER TABLE public.orders
   ADD CONSTRAINT orders_status_check
   CHECK (
     status IN (
+      'open',
       'pending',
       'paid',
       'imported',
@@ -19,7 +20,7 @@ ALTER TABLE public.orders
       'canceled',
       'refunded'
     )
-  );
+  ) NOT VALID;
 
 ALTER TABLE public.orders
   ADD COLUMN IF NOT EXISTS tracking_exported_at timestamptz,

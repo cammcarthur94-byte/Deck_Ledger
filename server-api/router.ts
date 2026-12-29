@@ -3,8 +3,13 @@ import billingCheckoutHandler from './billing/checkout';
 import billingPortalHandler from './billing/portal';
 import billingWebhookHandler from './billing/webhook';
 import cronSyncTcgcsvHandler from './cron/sync-tcgcsv';
+import csvImportLocationsHandler from './csv/import-locations';
+import csvImportSalesHandler from './csv/import-sales';
+import csvRollbackImportHandler from './csv/rollback-import';
 import currencyRatesHandler from './currency/rates';
 import healthHandler from './health';
+import inventoryImportCommitHandler from './inventory/import-commit';
+import inventoryImportMatchHandler from './inventory/import-match';
 import marketplaceConnectCredentialsHandler from './marketplaces/connect-credentials';
 import marketplaceEbayPoliciesHandler from './marketplaces/ebay/policies';
 import marketplaceOAuthCallbackHandler from './marketplaces/oauth/callback';
@@ -17,6 +22,7 @@ import pricingLookupHandler from './pricing/lookup';
 import scanHandler from './scan';
 import scanCorrectionsExportHandler from './scan-corrections/export';
 import scansBatchHandler from './scans/batch';
+import scansItemHandler from './scans/item';
 import scansPairHandler from './scans/pair';
 import scansUploadHandler from './scans/upload';
 import sorterScanHandler from './sorter/scan';
@@ -27,10 +33,16 @@ import wixWebhookHandler from './webhooks/wix/orders';
 
 const ROUTE_TABLE: Record<string, (req: Request, res: Response) => Promise<void> | void> = {
   '/api/health': healthHandler,
+  '/api/inventory/import-match': inventoryImportMatchHandler,
+  '/api/inventory/import-commit': inventoryImportCommitHandler,
+  '/api/csv/import-sales': csvImportSalesHandler,
+  '/api/csv/import-locations': csvImportLocationsHandler,
+  '/api/csv/rollback-import': csvRollbackImportHandler,
   '/api/scan': scanHandler,
   '/api/scan-corrections/export': scanCorrectionsExportHandler,
   '/api/scans/pair': scansPairHandler,
   '/api/scans/batch': scansBatchHandler,
+  '/api/scans/item': scansItemHandler,
   '/api/scans/upload': scansUploadHandler,
   '/api/mobile-scan/submit': mobileScanSubmitHandler,
   '/api/sorter/scan': sorterScanHandler,

@@ -1,8 +1,5 @@
--- DeckLedger Combined Migrations (21 files)
--- Generated: 2026-12-28T09:19:47.7259785-05:00
-
--- ============================================================================
--- MIGRATION: 0001_init.sql
+﻿-- ============================================================================
+-- Migration: 0001_init.sql
 -- ============================================================================
 -- 0001_init.sql: Core multi-tenant schema, RLS, storage slot allocation, and atomic order processing
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
@@ -482,7 +479,7 @@ $$;
 
 
 -- ============================================================================
--- MIGRATION: 0002_repricing_fees.sql
+-- Migration: 0002_repricing_fees.sql
 -- ============================================================================
 -- 0002_repricing_fees.sql: Platform fee configurations, repricing rules, proposals, and fee triggers
 CREATE TABLE IF NOT EXISTS public.platform_fee_configs (
@@ -527,7 +524,7 @@ BEGIN
   END IF;
   ALTER TABLE public.repricing_rules
     ADD CONSTRAINT repricing_rules_strategy_check
-    CHECK (strategy IN ('match_market', 'undercut_percent', 'markup_percent', 'margin_floor', 'pct_above', 'pct_below', 'flat_above', 'flat_below'));
+    CHECK (strategy IN ('match_market', 'undercut_percent', 'markup_percent', 'margin_floor', 'pct_above', 'pct_below', 'flat_above', 'flat_below', 'fee_offset'));
 END $$;
 
 ALTER TABLE public.inventory_items
@@ -678,7 +675,7 @@ CREATE POLICY repricing_proposals_tenant ON public.repricing_proposals FOR ALL U
 
 
 -- ============================================================================
--- MIGRATION: 0003_scan_sift_bins.sql
+-- Migration: 0003_scan_sift_bins.sql
 -- ============================================================================
 -- 0003_scan_sift_bins.sql: Automated sifting rule sets, locked Manual Review bin, scan sessions, and scan items
 CREATE TABLE IF NOT EXISTS public.sift_rule_sets (
@@ -816,7 +813,7 @@ CREATE POLICY scan_items_tenant ON public.scan_items FOR ALL USING (public.is_or
 
 
 -- ============================================================================
--- MIGRATION: 0004_listing_templates.sql
+-- Migration: 0004_listing_templates.sql
 -- ============================================================================
 -- 0004_listing_templates.sql: Platform listing templates and rendered listing payload columns
 CREATE TABLE IF NOT EXISTS public.listing_templates (
@@ -867,7 +864,7 @@ CREATE POLICY listing_templates_tenant ON public.listing_templates FOR ALL USING
 
 
 -- ============================================================================
--- MIGRATION: 0005_live_marketplace_wiring.sql
+-- Migration: 0005_live_marketplace_wiring.sql
 -- ============================================================================
 -- 0005_live_marketplace_wiring.sql: Encrypted credentials, safe projection view, webhook dedupe, and sync queue
 ALTER TABLE public.marketplace_connections
@@ -878,6 +875,7 @@ ALTER TABLE public.marketplace_connections
   ADD COLUMN IF NOT EXISTS token_expires_at timestamptz,
   ADD COLUMN IF NOT EXISTS key_version integer NOT NULL DEFAULT 1;
 
+DROP VIEW IF EXISTS public.marketplace_connections_safe;
 CREATE OR REPLACE VIEW public.marketplace_connections_safe
 WITH (security_invoker = true) AS
 SELECT
@@ -950,7 +948,7 @@ CREATE POLICY marketplace_sync_queue_tenant ON public.marketplace_sync_queue FOR
 
 
 -- ============================================================================
--- MIGRATION: 0006_multi_currency.sql
+-- Migration: 0006_multi_currency.sql
 -- ============================================================================
 -- 0006_multi_currency.sql: Multi-Currency & FX Buffer (CAD / USD / EUR) support
 
@@ -996,7 +994,7 @@ CREATE INDEX IF NOT EXISTS idx_marketplace_listings_org_currency
 
 
 -- ============================================================================
--- MIGRATION: 0007_sorter_bridge.sql
+-- Migration: 0007_sorter_bridge.sql
 -- ============================================================================
 -- 0007_sorter_bridge.sql: Physical Card Sorter chute mapping and hardware device authentication
 
@@ -1037,7 +1035,7 @@ CREATE POLICY sorter_devices_tenant ON public.sorter_devices
 
 
 -- ============================================================================
--- MIGRATION: 20261226060000_buylist_intake.sql
+-- Migration: 20261226060000_buylist_intake.sql
 -- ============================================================================
 -- 20261226060000_buylist_intake.sql: Buylist & Trade-In payout rules, sessions, line items, and inventory purchase_cost tracking
 
@@ -1163,7 +1161,7 @@ CREATE TRIGGER trg_buylist_items_updated_at
 
 
 -- ============================================================================
--- MIGRATION: 20261226070000_card_catalog_cache.sql
+-- Migration: 20261226070000_card_catalog_cache.sql
 -- ============================================================================
 -- Shared card catalog cache populated daily from TCGCSV public endpoints
 -- Readable by authenticated users; writable strictly by server service_role (no client write policies)
@@ -1234,7 +1232,7 @@ create policy "Authenticated users can read catalog cache"
 
 
 -- ============================================================================
--- MIGRATION: 20261226090000_storage_realtime_setup.sql
+-- Migration: 20261226090000_storage_realtime_setup.sql
 -- ============================================================================
 -- 20261226090000_storage_realtime_setup.sql
 -- Configures private shop-scoped card photo storage (`card-photos`) and enables
@@ -1330,7 +1328,7 @@ $$;
 
 
 -- ============================================================================
--- MIGRATION: 20261226100000_scan_session_lifecycle.sql
+-- Migration: 20261226100000_scan_session_lifecycle.sql
 -- ============================================================================
 -- 20261226100000_scan_session_lifecycle.sql: Add explicit open/closed status, closed_at, and close_reason to scan_sessions, plus 'dismissed' status on scan_items
 
@@ -1368,11 +1366,23 @@ ALTER TABLE public.scan_items
 
 ALTER TABLE public.scan_items
   ADD CONSTRAINT scan_items_status_check
-  CHECK (status IN ('pending', 'confirmed', 'manual_review', 'committed', 'dismissed'));
+  CHECK (
+    status IN (
+      'pending',
+      'confirmed',
+      'manual_review',
+      'committed',
+      'dismissed',
+      'processing',
+      'matched',
+      'needs_review',
+      'failed'
+    )
+  );
 
 
 -- ============================================================================
--- MIGRATION: 20261226110000_card_language.sql
+-- Migration: 20261226110000_card_language.sql
 -- ============================================================================
 -- Add card language tracking to inventory_items and card_catalog_cache
 
@@ -1390,7 +1400,7 @@ create index if not exists idx_card_catalog_cache_lookup_lang
 
 
 -- ============================================================================
--- MIGRATION: 20261226120000_org_billing_quota.sql
+-- Migration: 20261226120000_org_billing_quota.sql
 -- ============================================================================
 -- DeckLedger Billing & Atomic Scan Quota Enforcement
 -- Strictly scoped by org_id with RLS (read-only for org members, mutations via service_role).
@@ -1598,7 +1608,7 @@ GRANT EXECUTE ON FUNCTION public.credit_bonus_scans(uuid, integer) TO service_ro
 
 
 -- ============================================================================
--- MIGRATION: 20261226130000_catalog_cache_keyless_pricing.sql
+-- Migration: 20261226130000_catalog_cache_keyless_pricing.sql
 -- ============================================================================
 -- Extend card_catalog_cache to support free keyless pricing sources
 -- (Scryfall, YGOProDeck, TCGdex, Lorcast, SWU-DB) alongside TCGCSV with 24h price TTL.
@@ -1624,7 +1634,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_card_catalog_cache_card_key
 
 
 -- ============================================================================
--- MIGRATION: 20261226140000_mobile_pairing_pipeline.sql
+-- Migration: 20261226140000_mobile_pairing_pipeline.sql
 -- ============================================================================
 -- 20261226140000_mobile_pairing_pipeline.sql
 -- Dedicated mobile pairing sessions + extended scan_items statuses for live pipeline
@@ -1693,12 +1703,13 @@ ALTER TABLE public.scan_items
 
 
 -- ============================================================================
--- MIGRATION: 20261227000000_marketplace_settings.sql
+-- Migration: 20261227000000_marketplace_settings.sql
 -- ============================================================================
 -- 20261227000000_marketplace_settings.sql: Add per-marketplace settings JSONB column
 ALTER TABLE public.marketplace_connections
   ADD COLUMN IF NOT EXISTS settings jsonb NOT NULL DEFAULT '{}'::jsonb;
 
+DROP VIEW IF EXISTS public.marketplace_connections_safe;
 CREATE OR REPLACE VIEW public.marketplace_connections_safe
 WITH (security_invoker = true) AS
 SELECT
@@ -1724,7 +1735,7 @@ GRANT SELECT ON public.marketplace_connections_safe TO authenticated;
 
 
 -- ============================================================================
--- MIGRATION: 20261227000001_new_marketplaces.sql
+-- Migration: 20261227000001_new_marketplaces.sql
 -- ============================================================================
 -- Expand platform CHECK constraints to support Mana Pool, WooCommerce, TCGplayer, and Cardmarket
 
@@ -1811,7 +1822,7 @@ ALTER TABLE IF EXISTS marketplace_webhook_events
 
 
 -- ============================================================================
--- MIGRATION: 20261227000002_scan_corrections.sql
+-- Migration: 20261227000002_scan_corrections.sql
 -- ============================================================================
 -- ---------------------------------------------------------------------------
 -- 20261227000002_scan_corrections.sql
@@ -1878,7 +1889,7 @@ create policy "scan_corrections_org_update"
 
 
 -- ============================================================================
--- MIGRATION: 20261228000001_seed_new_marketplace_fees.sql
+-- Migration: 20261228000001_seed_new_marketplace_fees.sql
 -- ============================================================================
 -- Seed default platform_fee_configs for Mana Pool, WooCommerce, TCGplayer, and Cardmarket
 -- and backfill existing organizations.
@@ -1927,7 +1938,7 @@ ON CONFLICT (org_id, platform) DO NOTHING;
 
 
 -- ============================================================================
--- MIGRATION: 20261228000002_tcgplayer_csv_roundtrip.sql
+-- Migration: 20261228000002_tcgplayer_csv_roundtrip.sql
 -- ============================================================================
 -- TCGplayer CSV round-trip sync:
 -- 1. Add tcgplayer_id + fallback match metadata to inventory_items
@@ -1951,7 +1962,7 @@ ALTER TABLE IF EXISTS public.orders
 
 
 -- ============================================================================
--- MIGRATION: 20261228000003_order_tracking_confirmation.sql
+-- Migration: 20261228000003_order_tracking_confirmation.sql
 -- ============================================================================
 -- 20261228000003_order_tracking_confirmation.sql: Tracking Exported -> Confirmed Shipped fulfillment workflow
 
@@ -1962,6 +1973,7 @@ ALTER TABLE public.orders
   ADD CONSTRAINT orders_status_check
   CHECK (
     status IN (
+      'open',
       'pending',
       'paid',
       'imported',
@@ -1974,7 +1986,7 @@ ALTER TABLE public.orders
       'canceled',
       'refunded'
     )
-  );
+  ) NOT VALID;
 
 ALTER TABLE public.orders
   ADD COLUMN IF NOT EXISTS tracking_exported_at timestamptz,
@@ -1988,5 +2000,581 @@ CREATE INDEX IF NOT EXISTS idx_orders_org_status_ordered
 CREATE INDEX IF NOT EXISTS idx_orders_org_tracking_batch
   ON public.orders (org_id, tracking_export_batch_id)
   WHERE tracking_export_batch_id IS NOT NULL;
+
+
+-- ============================================================================
+-- Migration: 20261228000004_scan_items_diagnostic_reason_index.sql
+-- ============================================================================
+-- Ensure scan_items has diagnostic_reason for tracking why cards enter Confirm printing
+-- Safe to run on both fresh and existing databases.
+
+ALTER TABLE public.scan_items
+  ADD COLUMN IF NOT EXISTS diagnostic_reason TEXT;
+
+COMMENT ON COLUMN public.scan_items.diagnostic_reason IS
+  'Reason a scanned card required manual review or Confirm printing (e.g. multiple_sets_same_number_total, missing_set_total, catalog_miss, symbol_glare, code_unreadable).';
+
+-- Partial index to make querying flagged / stuck rows fast
+CREATE INDEX IF NOT EXISTS idx_scan_items_diagnostic_reason
+  ON public.scan_items (diagnostic_reason)
+  WHERE diagnostic_reason IS NOT NULL;
+
+
+-- ============================================================================
+-- Migration: 20261228180000_sync_org_billing_with_plan_tier.sql
+-- ============================================================================
+-- Ensure org_billing stays in sync with organizations.plan_tier for orgs without a Stripe subscription,
+-- preventing paid/upgraded orgs (e.g. business/scale, pro/shop_pro, starter) from being stuck on an
+-- auto-created or expired 50-scan trial row.
+
+-- 1. Backfill missing org_billing rows from organizations.plan_tier
+INSERT INTO public.org_billing (
+  org_id,
+  plan_id,
+  status,
+  trial_ends_at,
+  current_period_start,
+  current_period_end
+)
+SELECT
+  o.id,
+  CASE o.plan_tier
+    WHEN 'business' THEN 'scale'
+    WHEN 'pro' THEN 'shop_pro'
+    WHEN 'starter' THEN 'starter'
+    ELSE 'trial'
+  END,
+  CASE
+    WHEN o.plan_tier IN ('starter', 'pro', 'business') THEN
+      CASE
+        WHEN o.billing_status IN ('past_due', 'canceled', 'expired') THEN o.billing_status
+        ELSE 'active'
+      END
+    ELSE 'trialing'
+  END,
+  CASE
+    WHEN o.plan_tier IN ('starter', 'pro', 'business') THEN NULL
+    ELSE now() + interval '7 days'
+  END,
+  date_trunc('month', now()),
+  date_trunc('month', now()) + interval '1 month'
+FROM public.organizations o
+WHERE NOT EXISTS (
+  SELECT 1 FROM public.org_billing b WHERE b.org_id = o.id
+);
+
+-- 2. Sync any existing non-Stripe trial rows whose organization already has a paid plan_tier
+UPDATE public.org_billing b
+SET
+  plan_id = CASE o.plan_tier
+    WHEN 'business' THEN 'scale'
+    WHEN 'pro' THEN 'shop_pro'
+    WHEN 'starter' THEN 'starter'
+    ELSE b.plan_id
+  END,
+  status = CASE
+    WHEN o.billing_status IN ('past_due', 'canceled', 'expired') THEN o.billing_status
+    ELSE 'active'
+  END,
+  trial_ends_at = NULL,
+  updated_at = now()
+FROM public.organizations o
+WHERE b.org_id = o.id
+  AND b.stripe_subscription_id IS NULL
+  AND b.plan_id = 'trial'
+  AND o.plan_tier IN ('starter', 'pro', 'business');
+
+-- 3. Update consume_scan_quota to initialize/sync from organizations.plan_tier when no Stripe subscription is attached
+CREATE OR REPLACE FUNCTION public.consume_scan_quota(
+  p_org_id uuid,
+  p_monthly_cap integer DEFAULT NULL
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_row public.org_billing%ROWTYPE;
+  v_org_plan_tier text;
+  v_org_billing_status text;
+  v_expected_plan_id text;
+  v_expected_status text;
+  v_cap integer;
+  v_source text := 'none';
+  v_allowed boolean := false;
+  v_pct integer := 100;
+BEGIN
+  SELECT o.plan_tier, o.billing_status
+  INTO v_org_plan_tier, v_org_billing_status
+  FROM public.organizations o
+  WHERE o.id = p_org_id;
+
+  v_expected_plan_id := CASE v_org_plan_tier
+    WHEN 'business' THEN 'scale'
+    WHEN 'pro' THEN 'shop_pro'
+    WHEN 'starter' THEN 'starter'
+    ELSE 'trial'
+  END;
+
+  v_expected_status := CASE
+    WHEN v_expected_plan_id <> 'trial' THEN
+      CASE
+        WHEN v_org_billing_status IN ('past_due', 'canceled', 'expired') THEN v_org_billing_status
+        ELSE 'active'
+      END
+    ELSE 'trialing'
+  END;
+
+  -- Ensure a row exists initialized from organizations.plan_tier if org_billing was not created yet.
+  INSERT INTO public.org_billing (
+    org_id,
+    plan_id,
+    status,
+    trial_ends_at,
+    current_period_start,
+    current_period_end
+  )
+  VALUES (
+    p_org_id,
+    v_expected_plan_id,
+    v_expected_status,
+    CASE WHEN v_expected_plan_id = 'trial' THEN now() + interval '7 days' ELSE NULL END,
+    date_trunc('month', now()),
+    date_trunc('month', now()) + interval '1 month'
+  )
+  ON CONFLICT (org_id) DO NOTHING;
+
+  SELECT *
+  INTO v_row
+  FROM public.org_billing
+  WHERE org_id = p_org_id
+  FOR UPDATE;
+
+  -- If this org has no Stripe subscription and is still on a trial row while organizations.plan_tier
+  -- is a paid tier, sync org_billing so the org receives its actual plan allowance.
+  IF v_row.stripe_subscription_id IS NULL
+     AND v_row.plan_id = 'trial'
+     AND v_expected_plan_id <> 'trial' THEN
+    UPDATE public.org_billing
+    SET plan_id = v_expected_plan_id,
+        status = v_expected_status,
+        trial_ends_at = NULL,
+        updated_at = now()
+    WHERE org_id = p_org_id
+    RETURNING * INTO v_row;
+  END IF;
+
+  v_cap := COALESCE(
+    p_monthly_cap,
+    CASE v_row.plan_id
+      WHEN 'trial' THEN 50
+      WHEN 'starter' THEN 1500
+      WHEN 'shop_pro' THEN 6000
+      WHEN 'scale' THEN 15000
+      ELSE 50
+    END
+  );
+
+  -- Check trial expiration or inactive subscription status.
+  IF v_row.status NOT IN ('trialing', 'active') THEN
+    v_pct := CASE WHEN v_cap > 0 THEN LEAST(100, ROUND((v_row.scans_used_this_period::numeric / v_cap) * 100)::integer) ELSE 100 END;
+    RETURN jsonb_build_object(
+      'allowed', false,
+      'source', 'none',
+      'scans_used', v_row.scans_used_this_period,
+      'monthly_cap', v_cap,
+      'bonus_balance', v_row.bonus_scans_balance,
+      'usage_pct', v_pct
+    );
+  END IF;
+
+  IF v_row.plan_id = 'trial' AND v_row.trial_ends_at IS NOT NULL AND v_row.trial_ends_at <= now() THEN
+    UPDATE public.org_billing
+    SET status = 'expired', updated_at = now()
+    WHERE org_id = p_org_id;
+
+    v_pct := CASE WHEN v_cap > 0 THEN LEAST(100, ROUND((v_row.scans_used_this_period::numeric / v_cap) * 100)::integer) ELSE 100 END;
+    RETURN jsonb_build_object(
+      'allowed', false,
+      'source', 'none',
+      'scans_used', v_row.scans_used_this_period,
+      'monthly_cap', v_cap,
+      'bonus_balance', v_row.bonus_scans_balance,
+      'usage_pct', v_pct
+    );
+  END IF;
+
+  -- Consume from monthly allowance first, then spill over to bonus_scans_balance.
+  IF v_row.scans_used_this_period < v_cap THEN
+    UPDATE public.org_billing
+    SET scans_used_this_period = scans_used_this_period + 1,
+        updated_at = now()
+    WHERE org_id = p_org_id
+    RETURNING * INTO v_row;
+    v_allowed := true;
+    v_source := 'monthly';
+  ELSIF v_row.bonus_scans_balance > 0 THEN
+    UPDATE public.org_billing
+    SET bonus_scans_balance = bonus_scans_balance - 1,
+        updated_at = now()
+    WHERE org_id = p_org_id
+    RETURNING * INTO v_row;
+    v_allowed := true;
+    v_source := 'bonus';
+  ELSE
+    v_allowed := false;
+    v_source := 'none';
+  END IF;
+
+  v_pct := CASE WHEN v_cap > 0 THEN LEAST(100, ROUND((v_row.scans_used_this_period::numeric / v_cap) * 100)::integer) ELSE 100 END;
+
+  RETURN jsonb_build_object(
+    'allowed', v_allowed,
+    'source', v_source,
+    'scans_used', v_row.scans_used_this_period,
+    'monthly_cap', v_cap,
+    'bonus_balance', v_row.bonus_scans_balance,
+    'usage_pct', v_pct
+  );
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.consume_scan_quota(uuid, integer) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.consume_scan_quota(uuid, integer) TO service_role;
+
+
+-- ============================================================================
+-- Migration: 20261228181500_repricing_rules_extended_columns.sql
+-- ============================================================================
+-- Add extended RepricingRule columns to public.repricing_rules so rules saved from
+-- PriceRulesView (including condition_filter, language_filter, min_market_price, etc.)
+-- persist without schema-cache errors.
+
+ALTER TABLE public.repricing_rules
+  ADD COLUMN IF NOT EXISTS platforms text[],
+  ADD COLUMN IF NOT EXISTS condition_filter text,
+  ADD COLUMN IF NOT EXISTS language_filter text,
+  ADD COLUMN IF NOT EXISTS min_market_price numeric(12,2),
+  ADD COLUMN IF NOT EXISTS skip_non_english boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS fee_percent_override numeric(6,4),
+  ADD COLUMN IF NOT EXISTS fixed_fee_override numeric(10,2),
+  ADD COLUMN IF NOT EXISTS priority integer NOT NULL DEFAULT 10;
+
+DO $$
+BEGIN
+  -- Drop the old constraint first so normalizing legacy rows doesn't trip it
+  IF EXISTS (
+    SELECT 1 FROM pg_constraint WHERE conname = 'repricing_rules_rounding_mode_check'
+  ) THEN
+    ALTER TABLE public.repricing_rules DROP CONSTRAINT repricing_rules_rounding_mode_check;
+  END IF;
+
+  -- Normalize any legacy or null rounding_mode values before enforcing the updated check constraint
+  UPDATE public.repricing_rules
+  SET rounding_mode = CASE
+    WHEN rounding_mode IN ('charm', 'nearest_dollar', 'quarter', 'exact') THEN rounding_mode
+    WHEN rounding_mode IN ('none', 'raw') THEN 'exact'
+    WHEN rounding_mode ILIKE '%nearest%' OR rounding_mode ILIKE '%dollar%' THEN 'nearest_dollar'
+    WHEN rounding_mode ILIKE '%quarter%' THEN 'quarter'
+    ELSE 'charm'
+  END
+  WHERE rounding_mode IS NULL
+     OR rounding_mode NOT IN ('charm', 'nearest_dollar', 'quarter', 'exact');
+
+  ALTER TABLE public.repricing_rules
+    ADD CONSTRAINT repricing_rules_rounding_mode_check
+    CHECK (rounding_mode IN ('charm', 'nearest_dollar', 'quarter', 'exact'));
+END $$;
+
+
+-- ============================================================================
+-- Migration: 20261228192500_fx_rates.sql
+-- ============================================================================
+-- Create fx_rates table for daily USD -> CAD/EUR/GBP reference exchange rates
+CREATE TABLE IF NOT EXISTS public.fx_rates (
+  base_currency text NOT NULL,
+  target_currency text NOT NULL,
+  rate numeric(12,6) NOT NULL CHECK (rate > 0),
+  source text NOT NULL DEFAULT 'frankfurter',
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (base_currency, target_currency)
+);
+
+ALTER TABLE public.fx_rates ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "fx_rates_select_authenticated" ON public.fx_rates;
+CREATE POLICY "fx_rates_select_authenticated"
+  ON public.fx_rates
+  FOR SELECT
+  TO authenticated
+  USING (true);
+
+REVOKE INSERT, UPDATE, DELETE ON public.fx_rates FROM PUBLIC, anon, authenticated;
+GRANT SELECT ON public.fx_rates TO authenticated;
+GRANT ALL ON public.fx_rates TO service_role;
+
+INSERT INTO public.fx_rates (base_currency, target_currency, rate, source)
+VALUES
+  ('USD', 'CAD', 1.380000, 'seed_default'),
+  ('USD', 'EUR', 0.920000, 'seed_default'),
+  ('USD', 'GBP', 0.790000, 'seed_default')
+ON CONFLICT (base_currency, target_currency) DO NOTHING;
+
+
+-- ============================================================================
+-- Migration: 20261228194500_scan_items_event_fingerprint.sql
+-- ============================================================================
+-- Add event_fingerprint to scan_items for per-session idempotent deduplication
+-- Derived from session_id + per-capture idempotency_key (never card name or filename alone),
+-- so 5+ physical copies of the same card in one batch are preserved while retries stay idempotent.
+
+ALTER TABLE public.scan_items
+  ADD COLUMN IF NOT EXISTS event_fingerprint text;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_scan_items_session_event_fingerprint
+  ON public.scan_items (session_id, event_fingerprint)
+  WHERE event_fingerprint IS NOT NULL;
+
+
+-- ============================================================================
+-- Migration: 20261229000001_scale_tier_and_inventory_packs.sql
+-- ============================================================================
+-- Add Scale tier (50,000 scans / 250,000 inventory / 15 seats), Store tier alias,
+-- and stackable +50k Inventory Slots add-on quantity on org_billing.
+
+ALTER TABLE public.org_billing
+  ADD COLUMN IF NOT EXISTS inventory_pack_qty integer NOT NULL DEFAULT 0
+  CHECK (inventory_pack_qty >= 0);
+
+ALTER TABLE public.org_billing
+  DROP CONSTRAINT IF EXISTS org_billing_plan_id_check;
+
+ALTER TABLE public.org_billing
+  ADD CONSTRAINT org_billing_plan_id_check
+  CHECK (plan_id IN ('trial', 'starter', 'shop_pro', 'store', 'scale'));
+
+ALTER TABLE public.organizations
+  DROP CONSTRAINT IF EXISTS organizations_plan_tier_check;
+
+ALTER TABLE public.organizations
+  ADD CONSTRAINT organizations_plan_tier_check
+  CHECK (plan_tier IN ('starter', 'pro', 'business', 'scale'));
+
+CREATE OR REPLACE FUNCTION public.consume_scan_quota(
+  p_org_id uuid,
+  p_monthly_cap integer DEFAULT NULL
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_row public.org_billing%ROWTYPE;
+  v_org_plan_tier text;
+  v_org_billing_status text;
+  v_expected_plan_id text;
+  v_expected_status text;
+  v_cap integer;
+  v_source text := 'none';
+  v_allowed boolean := false;
+  v_pct integer := 100;
+BEGIN
+  SELECT o.plan_tier, o.billing_status
+  INTO v_org_plan_tier, v_org_billing_status
+  FROM public.organizations o
+  WHERE o.id = p_org_id;
+
+  v_expected_plan_id := CASE v_org_plan_tier
+    WHEN 'scale' THEN 'scale'
+    WHEN 'business' THEN 'store'
+    WHEN 'pro' THEN 'shop_pro'
+    WHEN 'starter' THEN 'starter'
+    ELSE 'trial'
+  END;
+
+  v_expected_status := CASE
+    WHEN v_org_plan_tier IN ('starter', 'pro', 'business', 'scale') THEN
+      CASE
+        WHEN v_org_billing_status IN ('past_due', 'canceled', 'expired') THEN v_org_billing_status
+        ELSE 'active'
+      END
+    ELSE 'trialing'
+  END;
+
+  INSERT INTO public.org_billing (
+    org_id,
+    plan_id,
+    status,
+    trial_ends_at,
+    current_period_start,
+    current_period_end
+  )
+  VALUES (
+    p_org_id,
+    v_expected_plan_id,
+    v_expected_status,
+    CASE WHEN v_expected_plan_id = 'trial' THEN now() + interval '7 days' ELSE NULL END,
+    date_trunc('month', now()),
+    date_trunc('month', now()) + interval '1 month'
+  )
+  ON CONFLICT (org_id) DO NOTHING;
+
+  SELECT *
+  INTO v_row
+  FROM public.org_billing
+  WHERE org_id = p_org_id
+  FOR UPDATE;
+
+  IF v_row.stripe_subscription_id IS NULL
+     AND v_row.plan_id = 'trial'
+     AND v_org_plan_tier IN ('starter', 'pro', 'business', 'scale') THEN
+    UPDATE public.org_billing
+    SET
+      plan_id = v_expected_plan_id,
+      status = v_expected_status,
+      trial_ends_at = NULL,
+      updated_at = now()
+    WHERE org_id = p_org_id
+    RETURNING * INTO v_row;
+  END IF;
+
+  v_cap := COALESCE(
+    p_monthly_cap,
+    CASE v_row.plan_id
+      WHEN 'trial' THEN 50
+      WHEN 'starter' THEN 3000
+      WHEN 'shop_pro' THEN 8000
+      WHEN 'store' THEN 20000
+      WHEN 'scale' THEN 50000
+      ELSE 50
+    END
+  );
+
+  IF v_row.status NOT IN ('trialing', 'active') THEN
+    v_pct := CASE WHEN v_cap > 0 THEN LEAST(100, ROUND((v_row.scans_used_this_period::numeric / v_cap) * 100)::integer) ELSE 100 END;
+    RETURN jsonb_build_object(
+      'allowed', false,
+      'source', 'none',
+      'scans_used', v_row.scans_used_this_period,
+      'monthly_cap', v_cap,
+      'bonus_balance', v_row.bonus_scans_balance,
+      'usage_pct', v_pct
+    );
+  END IF;
+
+  IF v_row.plan_id = 'trial' AND v_row.trial_ends_at IS NOT NULL AND v_row.trial_ends_at <= now() THEN
+    UPDATE public.org_billing
+    SET status = 'expired', updated_at = now()
+    WHERE org_id = p_org_id;
+
+    v_pct := CASE WHEN v_cap > 0 THEN LEAST(100, ROUND((v_row.scans_used_this_period::numeric / v_cap) * 100)::integer) ELSE 100 END;
+    RETURN jsonb_build_object(
+      'allowed', false,
+      'source', 'none',
+      'scans_used', v_row.scans_used_this_period,
+      'monthly_cap', v_cap,
+      'bonus_balance', v_row.bonus_scans_balance,
+      'usage_pct', v_pct
+    );
+  END IF;
+
+  IF v_row.scans_used_this_period < v_cap THEN
+    UPDATE public.org_billing
+    SET scans_used_this_period = scans_used_this_period + 1,
+        updated_at = now()
+    WHERE org_id = p_org_id
+    RETURNING * INTO v_row;
+    v_allowed := true;
+    v_source := 'monthly';
+  ELSIF v_row.bonus_scans_balance > 0 THEN
+    UPDATE public.org_billing
+    SET bonus_scans_balance = bonus_scans_balance - 1,
+        updated_at = now()
+    WHERE org_id = p_org_id
+    RETURNING * INTO v_row;
+    v_allowed := true;
+    v_source := 'bonus';
+  ELSE
+    v_allowed := false;
+    v_source := 'none';
+  END IF;
+
+  v_pct := CASE WHEN v_cap > 0 THEN LEAST(100, ROUND((v_row.scans_used_this_period::numeric / v_cap) * 100)::integer) ELSE 100 END;
+
+  RETURN jsonb_build_object(
+    'allowed', v_allowed,
+    'source', v_source,
+    'scans_used', v_row.scans_used_this_period,
+    'monthly_cap', v_cap,
+    'bonus_balance', v_row.bonus_scans_balance,
+    'usage_pct', v_pct
+  );
+END;
+$$;
+
+
+-- ============================================================================
+-- Migration: 20261229000002_p1_perf_indexes_and_sync_claim.sql
+-- ============================================================================
+-- P1-1: Composite indexes for inventory_items and scan_items
+-- Note: Supabase migrations execute inside a transaction block, so `CONCURRENTLY`
+-- cannot be used here. For large live production tables with active writes, run
+-- `CREATE INDEX CONCURRENTLY IF NOT EXISTS ...` manually outside a transaction.
+
+ALTER TABLE public.inventory_items
+  ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
+
+CREATE INDEX IF NOT EXISTS idx_inventory_items_org_active_created
+  ON public.inventory_items (org_id, created_at DESC, id DESC)
+  WHERE deleted_at IS NULL;
+
+CREATE INDEX IF NOT EXISTS idx_scan_items_org_created
+  ON public.scan_items (org_id, created_at DESC, id DESC);
+
+-- P1-4: Atomic job claiming for marketplace_sync_queue using FOR UPDATE SKIP LOCKED
+ALTER TABLE public.marketplace_sync_queue
+  ADD COLUMN IF NOT EXISTS claimed_by text,
+  ADD COLUMN IF NOT EXISTS claimed_at timestamptz;
+
+CREATE OR REPLACE FUNCTION public.claim_marketplace_sync_jobs(
+  p_limit integer DEFAULT 25,
+  p_worker_id text DEFAULT NULL,
+  p_org_id uuid DEFAULT NULL
+)
+RETURNS SETOF public.marketplace_sync_queue
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_limit integer := LEAST(GREATEST(COALESCE(p_limit, 25), 1), 100);
+BEGIN
+  RETURN QUERY
+  WITH candidate AS (
+    SELECT q.id
+    FROM public.marketplace_sync_queue q
+    WHERE q.status IN ('queued', 'retrying')
+      AND q.next_attempt_at <= now()
+      AND (p_org_id IS NULL OR q.org_id = p_org_id)
+    ORDER BY q.created_at ASC, q.id ASC
+    LIMIT v_limit
+    FOR UPDATE SKIP LOCKED
+  )
+  UPDATE public.marketplace_sync_queue target
+  SET
+    status = 'processing',
+    claimed_by = p_worker_id,
+    claimed_at = now(),
+    updated_at = now()
+  FROM candidate
+  WHERE target.id = candidate.id
+  RETURNING target.*;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.claim_marketplace_sync_jobs(integer, text, uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.claim_marketplace_sync_jobs(integer, text, uuid) TO service_role;
 
 

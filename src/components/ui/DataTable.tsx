@@ -112,6 +112,8 @@ export interface DataTableProps<T> {
   quickFilterBar?: ReactNode;
   /** Render filters in a sticky left sidebar ('sidebar') or classic top bar ('top', default). */
   filterLayout?: 'top' | 'sidebar';
+  /** Allow collapsing the top filter dropdowns behind a Hide/Show Filters button (default true). */
+  collapsibleTopFilters?: boolean;
   /** Default the left filter sidebar to collapsed when no saved preference exists. */
   defaultSideFiltersCollapsed?: boolean;
   /** Merge title, Filters button, count, density, Customize, and toolbarRight into one compact row. */
@@ -234,6 +236,7 @@ export function DataTable<T>({
   columnMenuExtra,
   quickFilterBar,
   filterLayout = 'top',
+  collapsibleTopFilters = true,
   defaultSideFiltersCollapsed = false,
   compactSidebarHeader = false,
   sidebarQuickFilters,
@@ -821,13 +824,13 @@ export function DataTable<T>({
 
           <div className="flex flex-wrap items-center gap-2">
             {/* Density toggle */}
-            <div className="hidden md:inline-flex rounded-xl border border-slate-200 bg-white p-0.5 text-xs">
+            <div className="hidden md:inline-flex rounded-xl border border-slate-200 bg-slate-100 p-0.5 text-xs">
               <button
                 type="button"
                 onClick={() => setDensity('comfortable')}
                 className={`rounded-lg px-2.5 py-1 font-semibold whitespace-nowrap motion-safe:transition-colors ${
                   density === 'comfortable'
-                    ? 'bg-slate-900 text-white'
+                    ? 'bg-white text-emerald-800 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
@@ -838,7 +841,7 @@ export function DataTable<T>({
                 onClick={() => setDensity('compact')}
                 className={`rounded-lg px-2.5 py-1 font-semibold whitespace-nowrap motion-safe:transition-colors ${
                   density === 'compact'
-                    ? 'bg-slate-900 text-white'
+                    ? 'bg-white text-emerald-800 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
@@ -945,7 +948,7 @@ export function DataTable<T>({
               )}
             </div>
 
-            {(filters.length > 0 || quickFilterBar) && (
+            {collapsibleTopFilters && (filters.length > 0 || quickFilterBar) && (
               <button
                 type="button"
                 onClick={toggleTopFilters}
@@ -963,7 +966,7 @@ export function DataTable<T>({
               </button>
             )}
 
-            {topFiltersOpen &&
+            {(topFiltersOpen || !collapsibleTopFilters) &&
               filters.map((filter) => (
               <label key={filter.id} className="flex items-center gap-1.5 text-xs font-medium text-slate-600">
                 <span className="sr-only">{filter.label}</span>
@@ -1494,58 +1497,60 @@ export function DataTable<T>({
         </>
       )}
 
-      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-white px-4 sm:px-5 py-3 text-xs text-slate-600">
-        <div className="tabular-nums">
-          Showing <span className="font-semibold text-slate-900">{startIndex}</span>–
-          <span className="font-semibold text-slate-900">{endIndex}</span> of{' '}
-          <span className="font-semibold text-slate-900">{totalCount}</span>
-        </div>
+      {totalCount > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-white px-4 sm:px-5 py-3 text-xs text-slate-600">
+          <div className="tabular-nums">
+            Showing <span className="font-semibold text-slate-900">{startIndex}</span>–
+            <span className="font-semibold text-slate-900">{endIndex}</span> of{' '}
+            <span className="font-semibold text-slate-900">{totalCount}</span>
+          </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
-          <label className="inline-flex items-center gap-2">
-            <span className="text-slate-500 whitespace-nowrap">Rows</span>
-            <select
-              aria-label="Rows per page"
-              value={pageSize}
-              onChange={(e) => {
-                setPageSize(Number(e.target.value));
-                setPage(1);
-              }}
-              className="min-h-[44px] md:min-h-[32px] rounded-lg border border-slate-200 bg-white px-2.5 py-1 tabular-nums text-xs text-slate-800 focus:border-emerald-600 focus:outline-none"
-            >
-              {pageSizeOptions.map((opt) => (
-                <option key={opt} value={opt}>
-                  {opt}
-                </option>
-              ))}
-            </select>
-          </label>
+          <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
+            <label className="inline-flex items-center gap-2">
+              <span className="text-slate-500 whitespace-nowrap">Rows</span>
+              <select
+                aria-label="Rows per page"
+                value={pageSize}
+                onChange={(e) => {
+                  setPageSize(Number(e.target.value));
+                  setPage(1);
+                }}
+                className="min-h-[44px] md:min-h-[32px] rounded-lg border border-slate-200 bg-white px-2.5 py-1 tabular-nums text-xs text-slate-800 focus:border-emerald-600 focus:outline-none"
+              >
+                {pageSizeOptions.map((opt) => (
+                  <option key={opt} value={opt}>
+                    {opt}
+                  </option>
+                ))}
+              </select>
+            </label>
 
-          <div className="inline-flex items-center gap-1.5">
-            <button
-              type="button"
-              disabled={safePage <= 1}
-              onClick={() => setPage((p) => Math.max(1, p - 1))}
-              className="inline-flex min-h-[44px] md:min-h-[34px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap motion-safe:transition-colors"
-            >
-              <ChevronLeft className="h-4 w-4 md:h-3.5 md:w-3.5" />
-              <span>Prev</span>
-            </button>
-            <span className="px-2 tabular-nums text-xs text-slate-700 whitespace-nowrap">
-              {safePage} / {totalPages}
-            </span>
-            <button
-              type="button"
-              disabled={safePage >= totalPages}
-              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-              className="inline-flex min-h-[44px] md:min-h-[34px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap motion-safe:transition-colors"
-            >
-              <span>Next</span>
-              <ChevronRight className="h-4 w-4 md:h-3.5 md:w-3.5" />
-            </button>
+            <div className="inline-flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={safePage <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                className="inline-flex min-h-[44px] md:min-h-[34px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap motion-safe:transition-colors"
+              >
+                <ChevronLeft className="h-4 w-4 md:h-3.5 md:w-3.5" />
+                <span>Prev</span>
+              </button>
+              <span className="px-2 tabular-nums text-xs text-slate-700 whitespace-nowrap">
+                {safePage} / {totalPages}
+              </span>
+              <button
+                type="button"
+                disabled={safePage >= totalPages}
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                className="inline-flex min-h-[44px] md:min-h-[34px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap motion-safe:transition-colors"
+              >
+                <span>Next</span>
+                <ChevronRight className="h-4 w-4 md:h-3.5 md:w-3.5" />
+              </button>
+            </div>
           </div>
         </div>
-      </div>
+      )}
 
       {/* Floating thumb-reachable bulk action bar */}
       {mobileBulkBar && (

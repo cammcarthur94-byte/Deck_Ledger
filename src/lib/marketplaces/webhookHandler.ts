@@ -2,6 +2,7 @@ import type {Request, Response} from 'express';
 import {
   decryptSecret,
   verifyEbayHmac,
+  verifyHmacSha256,
   verifyShopifyHmac,
   verifySquareHmac,
   verifyWixHmac,
@@ -69,18 +70,58 @@ function getHeader(req: Request, keys: string[]): string | undefined {
   return undefined;
 }
 
+export interface WebhookSignatureVerificationResult {
+  ok: boolean;
+  status?: 401 | 501;
+  reason?: string;
+}
+
 export function verifyPlatformWebhookSignature(params: {
   platform: MarketplacePlatform;
   rawBody: Buffer;
   secret: string;
   signature: string | undefined;
   notificationUrl?: string;
-}): boolean {
+}): WebhookSignatureVerificationResult {
+  if (
+    params.platform === 'mana_pool' ||
+    params.platform === 'tcgplayer' ||
+    params.platform === 'cardmarket'
+  ) {
+    return {
+      ok: false,
+      status: 501,
+      reason: 'webhook_verifier_not_configured',
+    };
+  }
+
+  if (params.platform === 'woocommerce') {
+    if (!params.secret) {
+      return {
+        ok: false,
+        status: 501,
+        reason: 'webhook_verifier_not_configured',
+      };
+    }
+    if (!params.signature) {
+      return {ok: false, status: 401, reason: 'missing_signature'};
+    }
+    const valid = verifyHmacSha256({
+      rawBody: params.rawBody,
+      secret: params.secret,
+      signature: params.signature,
+      encoding: 'base64',
+    });
+    return valid ? {ok: true} : {ok: false, status: 401, reason: 'invalid_signature'};
+  }
+
   if (!params.secret || !params.signature) {
-    return false;
+    return {ok: false, status: 401, reason: 'missing_signature_or_secret'};
   }
   if (params.platform === 'shopify') {
-    return verifyShopifyHmac(params.rawBody, params.secret, params.signature);
+    return verifyShopifyHmac(params.rawBody, params.secret, params.signature)
+      ? {ok: true}
+      : {ok: false, status: 401, reason: 'invalid_signature'};
   }
   if (params.platform === 'square') {
     return verifySquareHmac(
@@ -88,12 +129,21 @@ export function verifyPlatformWebhookSignature(params: {
       params.secret,
       params.signature,
       params.notificationUrl || '',
-    );
+    )
+      ? {ok: true}
+      : {ok: false, status: 401, reason: 'invalid_signature'};
   }
   if (params.platform === 'wix') {
-    return verifyWixHmac(params.rawBody, params.secret, params.signature);
+    return verifyWixHmac(params.rawBody, params.secret, params.signature)
+      ? {ok: true}
+      : {ok: false, status: 401, reason: 'invalid_signature'};
   }
-  return verifyEbayHmac(params.rawBody, params.secret, params.signature);
+  if (params.platform === 'ebay') {
+    return verifyEbayHmac(params.rawBody, params.secret, params.signature)
+      ? {ok: true}
+      : {ok: false, status: 401, reason: 'invalid_signature'};
+  }
+  return {ok: false, status: 501, reason: 'webhook_verifier_not_configured'};
 }
 
 export async function handleMarketplaceOrderWebhook(
@@ -149,7 +199,7 @@ export async function handleMarketplaceOrderWebhook(
   }
 
   const notificationUrl = `${process.env.APP_URL || process.env.VITE_APP_URL || ''}/api/webhooks/${platform}/orders`;
-  const signatureValid = verifyPlatformWebhookSignature({
+  const sigCheck = verifyPlatformWebhookSignature({
     platform,
     rawBody,
     secret: webhookSecret,
@@ -157,8 +207,14 @@ export async function handleMarketplaceOrderWebhook(
     notificationUrl,
   });
 
-  if (!signatureValid) {
-    res.status(401).json({error: `Invalid or missing ${platform} webhook HMAC signature.`});
+  if (!sigCheck.ok) {
+    res.status(sigCheck.status ?? 401).json({
+      error:
+        sigCheck.reason === 'webhook_verifier_not_configured'
+          ? `${platform} webhook verifier is not configured.`
+          : `Invalid or missing ${platform} webhook HMAC signature.`,
+      reason: sigCheck.reason,
+    });
     return;
   }
 

@@ -90,13 +90,16 @@ describe('DeckLedger Stage 1 Domain & Formatting', () => {
       ['starter', 19],
       ['pro', 49],
       ['business', 99],
+      ['scale', 249],
     ]);
     expect(DEFAULT_CARD_CATEGORIES.length).toBe(14);
     expect(SIDEBAR_SECTIONS).toHaveLength(4);
     expect(SIDEBAR_SECTIONS.every((s) => s.items.length >= 2)).toBe(true);
     const allSidebarItems = SIDEBAR_SECTIONS.flatMap((s) => s.items);
-    expect(allSidebarItems).toHaveLength(11);
+    expect(allSidebarItems).toHaveLength(13);
+    expect(allSidebarItems.some((item) => item.id === 'scan_sift')).toBe(true);
     expect(allSidebarItems.some((item) => item.id === 'buylist')).toBe(true);
+    expect(allSidebarItems.some((item) => item.id === 'csv_center')).toBe(true);
   });
 });
 
@@ -180,6 +183,7 @@ describe('DeckLedger Stage 1 workspaceDb Persistence', () => {
     const chain = {
       select: () => chain,
       eq: () => chain,
+      is: () => chain,
       order: () => chain,
       limit: () => Promise.resolve({data: [], error: null}),
       single: () =>

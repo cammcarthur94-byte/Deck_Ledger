@@ -4,6 +4,12 @@ import {
   MIN_COOLDOWN_MS,
   STABILITY_HOLD_MS,
 } from '@/src/lib/scanning/autoCapture';
+import {
+  DESKTOP_SAMPLE_HEIGHT,
+  DESKTOP_SAMPLE_WIDTH,
+  DesktopMotionSettleMachine,
+  shouldIgnoreSpacebarCapture,
+} from '@/src/lib/scanning/desktopAutoCapture';
 
 const WIDTH = 32;
 const HEIGHT = 24;
@@ -162,5 +168,149 @@ describe('Continuous Auto-Capture Detector', () => {
     detector.resume();
     expect(detector.isPaused()).toBe(false);
     expect(detector.getState()).toBe('waiting_for_card');
+  });
+
+  it('7. swapping card during cooldown still exits waiting_for_swap once cooldown finishes', () => {
+    const detector = new AutoCaptureDetector();
+    const card1 = makeCardFrame(0);
+    const card2 = makeCardFrame(1);
+
+    detector.step({gray: card1, width: WIDTH, height: HEIGHT, nowMs: 0});
+    detector.step({gray: card1, width: WIDTH, height: HEIGHT, nowMs: 200});
+    const cap1 = detector.step({gray: card1, width: WIDTH, height: HEIGHT, nowMs: 750});
+    expect(cap1.shouldCapture).toBe(true);
+    detector.markCaptured(750, card1);
+
+    // Swap happens DURING cooldown (so prevGray becomes card2 before cooldown ends)
+    const duringCooldown = detector.step({
+      gray: card2,
+      width: WIDTH,
+      height: HEIGHT,
+      nowMs: 750 + 400,
+    });
+    expect(duringCooldown.state).toBe('waiting_for_swap');
+
+    // Once cooldown finishes, holding card2 still differs from capturedGray (card1)
+    const afterCooldown = detector.step({
+      gray: card2,
+      width: WIDTH,
+      height: HEIGHT,
+      nowMs: 750 + MIN_COOLDOWN_MS + 50,
+    });
+    expect(afterCooldown.state).toBe('waiting_for_card');
+
+    // Hold card2 steady for >= 500ms -> triggers capture #2
+    detector.step({
+      gray: card2,
+      width: WIDTH,
+      height: HEIGHT,
+      nowMs: 750 + MIN_COOLDOWN_MS + 250,
+    });
+    const cap2 = detector.step({
+      gray: card2,
+      width: WIDTH,
+      height: HEIGHT,
+      nowMs: 750 + MIN_COOLDOWN_MS + 250 + STABILITY_HOLD_MS,
+    });
+    expect(cap2.shouldCapture).toBe(true);
+
+    // End / reset clears all state cleanly
+    detector.reset();
+    expect(detector.getState()).toBe('waiting_for_card');
+    expect(detector.isPaused()).toBe(false);
+  });
+
+  it('8. DesktopMotionSettleMachine transitions waiting_for_motion -> settling -> capturing -> cooldown_wait_swap without double-capturing', () => {
+    const machine = new DesktopMotionSettleMachine();
+    const blank = new Uint8Array(DESKTOP_SAMPLE_WIDTH * DESKTOP_SAMPLE_HEIGHT).fill(30);
+    const cardA = new Uint8Array(DESKTOP_SAMPLE_WIDTH * DESKTOP_SAMPLE_HEIGHT).fill(180);
+    const cardB = new Uint8Array(DESKTOP_SAMPLE_WIDTH * DESKTOP_SAMPLE_HEIGHT).fill(90);
+
+    const s0 = machine.step({
+      gray: blank,
+      width: DESKTOP_SAMPLE_WIDTH,
+      height: DESKTOP_SAMPLE_HEIGHT,
+      nowMs: 0,
+    });
+    expect(s0.state).toBe('waiting_for_motion');
+    expect(s0.statusLabel).toBe('Place card');
+    expect(s0.shouldCapture).toBe(false);
+
+    const s1 = machine.step({
+      gray: cardA,
+      width: DESKTOP_SAMPLE_WIDTH,
+      height: DESKTOP_SAMPLE_HEIGHT,
+      nowMs: 150,
+    });
+    expect(s1.state).toBe('settling');
+    expect(s1.statusLabel).toBe('Hold still…');
+
+    const s2 = machine.step({
+      gray: cardA,
+      width: DESKTOP_SAMPLE_WIDTH,
+      height: DESKTOP_SAMPLE_HEIGHT,
+      nowMs: 300,
+      settleMs: 500,
+    });
+    expect(s2.state).toBe('settling');
+    expect(s2.shouldCapture).toBe(false);
+
+    const s3 = machine.step({
+      gray: cardA,
+      width: DESKTOP_SAMPLE_WIDTH,
+      height: DESKTOP_SAMPLE_HEIGHT,
+      nowMs: 800,
+      settleMs: 500,
+    });
+    expect(s3.state).toBe('capturing');
+    expect(s3.shouldCapture).toBe(true);
+    machine.completeCapture(800);
+    expect(machine.getState()).toBe('cooldown_wait_swap');
+
+    const s4 = machine.step({
+      gray: cardA,
+      width: DESKTOP_SAMPLE_WIDTH,
+      height: DESKTOP_SAMPLE_HEIGHT,
+      nowMs: 1500,
+    });
+    expect(s4.state).toBe('cooldown_wait_swap');
+    expect(s4.statusLabel).toBe('Captured — swap card');
+    expect(s4.shouldCapture).toBe(false);
+
+    const s5 = machine.step({
+      gray: cardB,
+      width: DESKTOP_SAMPLE_WIDTH,
+      height: DESKTOP_SAMPLE_HEIGHT,
+      nowMs: 1650,
+      settleMs: 350,
+    });
+    expect(s5.state).toBe('settling');
+
+    machine.step({
+      gray: cardB,
+      width: DESKTOP_SAMPLE_WIDTH,
+      height: DESKTOP_SAMPLE_HEIGHT,
+      nowMs: 1800,
+      settleMs: 350,
+    });
+    const s6 = machine.step({
+      gray: cardB,
+      width: DESKTOP_SAMPLE_WIDTH,
+      height: DESKTOP_SAMPLE_HEIGHT,
+      nowMs: 2150,
+      settleMs: 350,
+    });
+    expect(s6.shouldCapture).toBe(true);
+  });
+
+  it('9. shouldIgnoreSpacebarCapture blocks inputs, textareas, selects, and contentEditable targets', () => {
+    expect(shouldIgnoreSpacebarCapture({tagName: 'INPUT'} as unknown as EventTarget)).toBe(true);
+    expect(shouldIgnoreSpacebarCapture({tagName: 'TEXTAREA'} as unknown as EventTarget)).toBe(true);
+    expect(shouldIgnoreSpacebarCapture({tagName: 'SELECT'} as unknown as EventTarget)).toBe(true);
+    expect(
+      shouldIgnoreSpacebarCapture({tagName: 'DIV', isContentEditable: true} as unknown as EventTarget),
+    ).toBe(true);
+    expect(shouldIgnoreSpacebarCapture({tagName: 'BUTTON'} as unknown as EventTarget)).toBe(false);
+    expect(shouldIgnoreSpacebarCapture(null)).toBe(false);
   });
 });

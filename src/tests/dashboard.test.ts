@@ -140,13 +140,13 @@ describe('Dashboard Command Center Metrics', () => {
 
     const allowance = computeMonthlyScanAllowance(demo);
     expect(allowance.planTier).toBe('pro');
-    expect(allowance.limit).toBe(6000);
+    expect(allowance.limit).toBe(8000);
     expect(allowance.remaining).toBe(allowance.limit - allowance.used);
 
     const empty = createEmptyWorkspace();
     const starterAllowance = computeMonthlyScanAllowance(empty);
     expect(starterAllowance.planTier).toBe('starter');
-    expect(starterAllowance.limit).toBe(1500);
+    expect(starterAllowance.limit).toBe(3000);
     expect(starterAllowance.used).toBe(0);
     expect(starterAllowance.status).toBe('healthy');
   });

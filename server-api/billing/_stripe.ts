@@ -26,12 +26,22 @@ export function getStripeWebhookSecret(): string {
   return secret;
 }
 
+export type CheckoutPurchaseType =
+  | 'subscription'
+  | 'scan_pack_250'
+  | 'scan_pack_1000'
+  | 'inventory_pack_50k';
+
 export function resolveStripePriceId(params: {
-  purchaseType: 'subscription' | 'scan_pack_250' | 'scan_pack_1000';
+  purchaseType: CheckoutPurchaseType;
   planId?: BillingPlanId;
   interval?: BillingInterval;
 }): string {
-  if (params.purchaseType === 'scan_pack_250' || params.purchaseType === 'scan_pack_1000') {
+  if (
+    params.purchaseType === 'scan_pack_250' ||
+    params.purchaseType === 'scan_pack_1000' ||
+    params.purchaseType === 'inventory_pack_50k'
+  ) {
     const envName = STRIPE_PRICE_ENV_KEYS[params.purchaseType];
     const priceId = process.env[envName]?.trim();
     if (!priceId) {
@@ -42,7 +52,7 @@ export function resolveStripePriceId(params: {
 
   const planId = params.planId;
   const interval = params.interval ?? 'monthly';
-  if (planId !== 'starter' && planId !== 'shop_pro' && planId !== 'scale') {
+  if (planId !== 'starter' && planId !== 'shop_pro' && planId !== 'store' && planId !== 'scale') {
     throw new Error('Invalid paid subscription plan selected.');
   }
   const envName = STRIPE_PRICE_ENV_KEYS[planId][interval];

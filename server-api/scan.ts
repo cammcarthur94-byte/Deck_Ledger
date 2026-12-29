@@ -74,7 +74,6 @@ export default async function handler(req: Request, res: Response) {
   }
 
   const sessionId = typeof body.sessionId === 'string' && body.sessionId.trim() ? body.sessionId.trim() : null;
-  const planTier = typeof body.planTier === 'string' ? body.planTier : 'starter';
   const idempotencyHeader = req.headers?.['idempotency-key'];
   const idempotencyKey =
     typeof idempotencyHeader === 'string'
@@ -104,21 +103,8 @@ export default async function handler(req: Request, res: Response) {
     return;
   }
 
-  if (typeof body.remainingScans === 'number' && body.remainingScans <= 0) {
-    res.status(402).json({
-      code: 'SCAN_QUOTA_EXCEEDED',
-      error:
-        "You've reached this month's scan limit. Existing inventory, orders, and analytics are still available — add a $5 scan pack or upgrade your plan to keep scanning.",
-      monthly_cap: 0,
-      scans_used: 0,
-      bonus_balance: 0,
-    });
-    return;
-  }
-
   const quota = await consumeOrgScanQuota({
     orgId,
-    planTier,
     supabase,
   });
   if (!quota.allowed) {

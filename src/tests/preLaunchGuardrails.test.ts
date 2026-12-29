@@ -65,7 +65,7 @@ function makeInventoryItem(overrides: Partial<InventoryItem> = {}): InventoryIte
 describe('Pre-Launch Guardrails & Safety Nets', () => {
   it('1. rejects with HTTP 429 before Gemini is called when monthly scan allowance hits 0', () => {
     resetScanGuardrailsStoreForTest();
-    setOrgMonthlyScanUsageForTest('org-quota', 1000);
+    setOrgMonthlyScanUsageForTest('org-quota', 3000);
 
     const quota = consumeMonthlyScanQuota({
       orgId: 'org-quota',

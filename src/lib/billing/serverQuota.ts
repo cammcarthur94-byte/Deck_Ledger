@@ -1,9 +1,11 @@
 import type {SupabaseClient} from '@supabase/supabase-js';
 import {
+  checkMarketplaceSyncLimit,
   createDefaultOrgBilling,
   EXTRA_SEAT_MONTHLY_PRICE_USD,
   getBillingPlanConfig,
   getBillingUsageSummary,
+  getPlanEntitlements,
   SCAN_PACK_1000_ADDON,
   SCAN_PACK_ADDON,
   toBillingPlanId,
@@ -62,7 +64,12 @@ async function syncNonStripeTrialFromOrgPlan(
 
     const orgPlanTier = (orgRow as {plan_tier?: string | null} | null)?.plan_tier;
     const orgBillingStatus = (orgRow as {billing_status?: string | null} | null)?.billing_status;
-    if (orgPlanTier !== 'starter' && orgPlanTier !== 'pro' && orgPlanTier !== 'business') {
+    if (
+      orgPlanTier !== 'starter' &&
+      orgPlanTier !== 'pro' &&
+      orgPlanTier !== 'business' &&
+      orgPlanTier !== 'scale'
+    ) {
       return false;
     }
 
@@ -322,6 +329,35 @@ export async function processStripeWebhookEvent(params: {
   ) {
     const stripeSubId = typeof obj.id === 'string' ? obj.id : null;
     const stripeCustId = typeof obj.customer === 'string' ? obj.customer : null;
+    const purchaseType = String(metadata.purchase_type ?? '');
+
+    if (purchaseType === 'inventory_pack_50k') {
+      const itemsObj = obj.items as {data?: Array<{quantity?: number}>} | undefined;
+      const itemQty = itemsObj?.data?.[0]?.quantity;
+      const metaQty = Number(metadata.inventory_pack_qty ?? 0);
+      const packQty = Math.max(0, Math.floor(typeof itemQty === 'number' ? itemQty : metaQty || 1));
+
+      if (supabase && orgId) {
+        await supabase
+          .from('org_billing')
+          .update({
+            inventory_pack_qty: packQty,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('org_id', orgId);
+        return {duplicate: false, handled: true};
+      }
+      if (orgId) {
+        const existing =
+          inMemoryBillingStore.get(orgId) ?? createDefaultOrgBilling(orgId, 'store', 0, 0);
+        existing.inventory_pack_qty = packQty;
+        existing.updated_at = new Date().toISOString();
+        inMemoryBillingStore.set(orgId, existing);
+        return {duplicate: false, handled: true};
+      }
+      return {duplicate: false, handled: false};
+    }
+
     const planId = toBillingPlanId(
       typeof metadata.plan_id === 'string' ? metadata.plan_id : 'shop_pro',
     ) as BillingPlanId;
@@ -394,6 +430,28 @@ export async function processStripeWebhookEvent(params: {
 
   if (event.type === 'customer.subscription.deleted') {
     const stripeSubId = typeof obj.id === 'string' ? obj.id : null;
+    const purchaseType = String(metadata.purchase_type ?? '');
+
+    if (purchaseType === 'inventory_pack_50k') {
+      if (supabase && orgId) {
+        await supabase
+          .from('org_billing')
+          .update({
+            inventory_pack_qty: 0,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('org_id', orgId);
+        return {duplicate: false, handled: true};
+      }
+      if (orgId && inMemoryBillingStore.has(orgId)) {
+        const existing = inMemoryBillingStore.get(orgId)!;
+        existing.inventory_pack_qty = 0;
+        existing.updated_at = new Date().toISOString();
+        return {duplicate: false, handled: true};
+      }
+      return {duplicate: false, handled: false};
+    }
+
     if (supabase) {
       const query = supabase
         .from('org_billing')
@@ -510,5 +568,201 @@ export async function checkOrgSeatLimit(params: {
     currentSeats,
     maxSeats,
     extraSeatMonthlyUsd: EXTRA_SEAT_MONTHLY_PRICE_USD,
+  };
+}
+
+export interface InventoryLimitCheckResult {
+  allowed: boolean;
+  status: 200 | 403;
+  code?: 'INVENTORY_LIMIT_REACHED';
+  currentCount: number;
+  additionalItems: number;
+  limit: number | null;
+  remaining: number | null;
+  planName: string;
+  error?: string;
+}
+
+export async function checkOrgInventoryLimit(params: {
+  orgId: string;
+  additionalItems?: number;
+  currentInventoryCount?: number;
+  supabase?: SupabaseClient | null;
+}): Promise<InventoryLimitCheckResult> {
+  const additionalItems = Math.max(0, Math.floor(params.additionalItems ?? 1));
+  let planId: BillingPlanId = 'trial';
+  let inventoryPackQty = 0;
+  let currentCount = Math.max(0, Math.floor(params.currentInventoryCount ?? 0));
+
+  if (params.supabase) {
+    const [{data: billingRow}, {data: orgRow}] = await Promise.all([
+      params.supabase
+        .from('org_billing')
+        .select('plan_id, inventory_pack_qty')
+        .eq('org_id', params.orgId)
+        .maybeSingle(),
+      params.supabase
+        .from('organizations')
+        .select('plan_tier')
+        .eq('id', params.orgId)
+        .maybeSingle(),
+    ]);
+
+    const billingPlan = (billingRow as {plan_id?: string | null} | null)?.plan_id;
+    const orgPlanTier = (orgRow as {plan_tier?: string | null} | null)?.plan_tier;
+    planId = toBillingPlanId(billingPlan ?? orgPlanTier ?? 'trial');
+    inventoryPackQty = Math.max(
+      0,
+      Math.floor((billingRow as {inventory_pack_qty?: number | null} | null)?.inventory_pack_qty ?? 0),
+    );
+
+    if (params.currentInventoryCount === undefined) {
+      const {count} = await params.supabase
+        .from('inventory_items')
+        .select('id', {count: 'exact', head: true})
+        .eq('org_id', params.orgId)
+        .is('deleted_at', null);
+      currentCount = typeof count === 'number' ? count : 0;
+    }
+  } else {
+    const record = inMemoryBillingStore.get(params.orgId);
+    if (record) {
+      planId = record.plan_id;
+      inventoryPackQty = Math.max(0, Math.floor(record.inventory_pack_qty ?? 0));
+    }
+  }
+
+  const entitlements = getPlanEntitlements({
+    plan_id: planId,
+    inventory_pack_qty: inventoryPackQty,
+  });
+
+  if (entitlements.inventoryLimit === null) {
+    return {
+      allowed: true,
+      status: 200,
+      currentCount,
+      additionalItems,
+      limit: null,
+      remaining: null,
+      planName: entitlements.plan.name,
+    };
+  }
+
+  const limit = entitlements.inventoryLimit;
+  const remaining = Math.max(0, limit - currentCount);
+  if (currentCount + additionalItems > limit) {
+    return {
+      allowed: false,
+      status: 403,
+      code: 'INVENTORY_LIMIT_REACHED',
+      currentCount,
+      additionalItems,
+      limit,
+      remaining,
+      planName: entitlements.plan.name,
+      error: `Inventory limit reached (${currentCount.toLocaleString()} of ${limit.toLocaleString()} slots used on ${entitlements.plan.name}). Upgrade to Scale or add +50k inventory slots.`,
+    };
+  }
+
+  return {
+    allowed: true,
+    status: 200,
+    currentCount,
+    additionalItems,
+    limit,
+    remaining,
+    planName: entitlements.plan.name,
+  };
+}
+
+export interface ServerMarketplaceSyncLimitResult {
+  allowed: boolean;
+  status: 200 | 403;
+  code?: 'MARKETPLACE_SYNC_LIMIT_REACHED';
+  connectedCount: number;
+  limit: number | null;
+  planName: string;
+  error?: string;
+}
+
+export async function checkOrgMarketplaceSyncLimit(params: {
+  orgId: string;
+  targetPlatform: string;
+  connectedPlatforms?: ReadonlyArray<string>;
+  supabase?: SupabaseClient | null;
+}): Promise<ServerMarketplaceSyncLimitResult> {
+  let planId: BillingPlanId = 'trial';
+  let connectedPlatforms: string[] = [...(params.connectedPlatforms ?? [])];
+
+  if (params.supabase) {
+    try {
+      const [{data: billingRow}, {data: orgRow}] = await Promise.all([
+        params.supabase
+          .from('org_billing')
+          .select('plan_id')
+          .eq('org_id', params.orgId)
+          .maybeSingle(),
+        params.supabase
+          .from('organizations')
+          .select('plan_tier')
+          .eq('id', params.orgId)
+          .maybeSingle(),
+      ]);
+
+      const billingPlan = (billingRow as {plan_id?: string | null} | null)?.plan_id;
+      const orgPlanTier = (orgRow as {plan_tier?: string | null} | null)?.plan_tier;
+      planId = toBillingPlanId(billingPlan ?? orgPlanTier ?? 'trial');
+
+      if (params.connectedPlatforms === undefined) {
+        const {data: connRows} = await params.supabase
+          .from('marketplace_connections')
+          .select('platform')
+          .eq('org_id', params.orgId)
+          .eq('status', 'connected');
+        connectedPlatforms = ((connRows ?? []) as Array<{platform?: string}>)
+          .map((r) => r.platform ?? '')
+          .filter(Boolean);
+      }
+    } catch {
+      return {
+        allowed: true,
+        status: 200,
+        connectedCount: connectedPlatforms.length,
+        limit: null,
+        planName: 'Store',
+      };
+    }
+  } else {
+    const record = inMemoryBillingStore.get(params.orgId);
+    if (record) {
+      planId = record.plan_id;
+    }
+  }
+
+  const check = checkMarketplaceSyncLimit({
+    billing: {plan_id: planId},
+    connectedPlatforms,
+    targetPlatform: params.targetPlatform,
+  });
+
+  if (!check.allowed) {
+    return {
+      allowed: false,
+      status: 403,
+      code: 'MARKETPLACE_SYNC_LIMIT_REACHED',
+      connectedCount: check.connectedCount,
+      limit: check.limit,
+      planName: check.planName,
+      error: check.error,
+    };
+  }
+
+  return {
+    allowed: true,
+    status: 200,
+    connectedCount: check.connectedCount,
+    limit: check.limit,
+    planName: check.planName,
   };
 }

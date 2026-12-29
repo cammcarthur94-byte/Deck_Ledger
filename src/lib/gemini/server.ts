@@ -562,6 +562,19 @@ export async function withAbortTimeout<T>(
   }
 }
 
+export function parseGeminiJsonSafely<T>(rawText: string): T {
+  const trimmed = rawText.trim();
+  const unfenced = trimmed
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  try {
+    return JSON.parse(unfenced) as T;
+  } catch {
+    throw new GeminiScannerError('Gemini returned malformed JSON for card recognition.', 502);
+  }
+}
+
 export async function runWithConcurrencyAndBackoff<T>(
   task: () => Promise<T>,
   options?: {
@@ -570,6 +583,7 @@ export async function runWithConcurrencyAndBackoff<T>(
     baseDelayMs?: number;
     sleepFn?: (ms: number) => Promise<void>;
     signal?: AbortSignal;
+    retryOnError?: (err: unknown) => boolean;
   },
 ): Promise<T> {
   const maxConcurrency = options?.maxConcurrency ?? MAX_CONCURRENT_GEMINI_SCANS;
@@ -615,7 +629,9 @@ export async function runWithConcurrencyAndBackoff<T>(
       try {
         return await task();
       } catch (err) {
-        if (signal?.aborted || !isRetryableRateLimitError(err) || attempt >= maxRetries) {
+        const shouldRetry =
+          isRetryableRateLimitError(err) || Boolean(options?.retryOnError?.(err));
+        if (signal?.aborted || !shouldRetry || attempt >= maxRetries) {
           throw err;
         }
         const jitter = Math.floor(Math.random() * 120);
@@ -2625,11 +2641,11 @@ async function defaultInvokeGeminiPass(
     generationConfig.thinking_level = 'minimal';
   }
 
-  const interaction = await withAbortTimeout(
+  const {interaction, parsed} = await withAbortTimeout(
     (signal) =>
       runWithConcurrencyAndBackoff(
-        () =>
-          ai.interactions.create(
+        async () => {
+          const resp = await ai.interactions.create(
             {
               model: req.model,
               system_instruction: req.systemInstruction,
@@ -2643,11 +2659,20 @@ async function defaultInvokeGeminiPass(
               },
             },
             {signal, timeout: timeoutMs},
-          ),
+          );
+          const rawText = resp.output_text?.trim();
+          if (!rawText) {
+            throw new GeminiScannerError('Gemini returned an empty recognition response.', 502);
+          }
+          const json = parseGeminiJsonSafely<RawGeminiCardJson>(rawText);
+          return {interaction: resp, parsed: json};
+        },
         {
           maxRetries: 1,
           baseDelayMs: 300,
           signal,
+          retryOnError: (err) =>
+            err instanceof GeminiScannerError && err.status === 502,
         },
       ),
     timeoutMs,
@@ -2655,18 +2680,6 @@ async function defaultInvokeGeminiPass(
     504,
     req.signal,
   );
-
-  const rawText = interaction.output_text?.trim();
-  if (!rawText) {
-    throw new GeminiScannerError('Gemini returned an empty recognition response.', 502);
-  }
-
-  let parsed: RawGeminiCardJson;
-  try {
-    parsed = JSON.parse(rawText) as RawGeminiCardJson;
-  } catch {
-    throw new GeminiScannerError('Gemini returned malformed JSON for card recognition.', 502);
-  }
 
   const anyInteraction = interaction as unknown as {
     usage?: GeminiPassCallResponse['usageMetadata'];

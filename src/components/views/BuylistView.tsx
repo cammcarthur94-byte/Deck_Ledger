@@ -3,7 +3,10 @@ import {
   Camera,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Download,
+  HelpCircle,
   Lock,
   Plus,
   Printer,
@@ -16,7 +19,7 @@ import {
 } from 'lucide-react';
 import {useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent} from 'react';
 import {getSupabaseAuthHeaders} from '@/src/lib/supabaseClient';
-import {HotkeyToolbarControls, ShortcutSheetModal} from '@/src/components/ShortcutSheetModal';
+import {ShortcutSheetModal} from '@/src/components/ShortcutSheetModal';
 import {QrCodeSvg} from '@/src/components/growth/PublicBinderModal';
 import {DataTable, type DataTableColumn, type DataTableFilterDef} from '@/src/components/ui/DataTable';
 import {InlineSavedCheck, useToast} from '@/src/components/ui/ToastProvider';
@@ -113,6 +116,7 @@ export function BuylistView({
   const [shortcutSheetOpen, setShortcutSheetOpen] = useState(false);
   const [showConfirmIntakeModal, setShowConfirmIntakeModal] = useState(false);
   const [showManualForm, setShowManualForm] = useState(false);
+  const [showCustomerFields, setShowCustomerFields] = useState(false);
   const [showPhoneQrModal, setShowPhoneQrModal] = useState(false);
   const [showReceiptModal, setShowReceiptModal] = useState(false);
   const [scanningCard, setScanningCard] = useState(false);
@@ -1095,6 +1099,15 @@ export function BuylistView({
     },
   ];
 
+  const totalUnits = useMemo(
+    () => activeItems.reduce((sum, item) => sum + item.quantity, 0),
+    [activeItems],
+  );
+  const pendingCount = useMemo(
+    () => activeItems.filter((item) => item.status === 'pending').length,
+    [activeItems],
+  );
+
   const splitCashValue =
     activeSession?.payout_type === 'split'
       ? Math.min(
@@ -1109,11 +1122,24 @@ export function BuylistView({
     activeSession?.payout_type === 'split'
       ? roundMoney(rollup.totalCreditOffer * rollup.splitCreditShare)
       : 0;
+  const splitCashPct =
+    rollup.totalCashOffer > 0 ? Math.round(rollup.splitCashShare * 100) : 0;
+  const splitCreditPct =
+    rollup.totalCashOffer > 0
+      ? Math.round(rollup.splitCreditShare * 100)
+      : rollup.totalCreditOffer > 0
+        ? 100
+        : 0;
+  const hasCustomerInfo = Boolean(
+    activeSession?.customer_name.trim() ||
+      activeSession?.customer_email.trim() ||
+      activeSession?.notes.trim(),
+  );
 
   return (
-    <div className="space-y-5 pb-36">
+    <div className="space-y-4 pb-32">
       {/* Top Bar: Session Switcher & View Tabs */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white px-5 py-4 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] print:hidden">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white px-5 py-3.5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] print:hidden">
         <div>
           <h2 className="text-base font-bold text-slate-900">Buylist &amp; Trade-In Desk</h2>
           <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
@@ -1121,7 +1147,7 @@ export function BuylistView({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           <div
             role="tablist"
             aria-label="Buylist views"
@@ -1141,7 +1167,7 @@ export function BuylistView({
               role="tab"
               aria-selected={subTab === 'quote'}
               onClick={() => setSubTab('quote')}
-              className={`relative z-10 min-h-[36px] px-3 py-1.5 text-xs font-semibold whitespace-nowrap ${
+              className={`relative z-10 min-h-[34px] px-3 py-1 text-xs font-semibold whitespace-nowrap ${
                 subTab === 'quote' ? 'text-slate-900' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
@@ -1152,7 +1178,7 @@ export function BuylistView({
               role="tab"
               aria-selected={subTab === 'rules'}
               onClick={() => setSubTab('rules')}
-              className={`relative z-10 inline-flex min-h-[36px] items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold whitespace-nowrap ${
+              className={`relative z-10 inline-flex min-h-[34px] items-center justify-center gap-1.5 px-3 py-1 text-xs font-semibold whitespace-nowrap ${
                 subTab === 'rules' ? 'text-slate-900' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
@@ -1164,7 +1190,7 @@ export function BuylistView({
               role="tab"
               aria-selected={subTab === 'history'}
               onClick={() => setSubTab('history')}
-              className={`relative z-10 min-h-[36px] px-3 py-1.5 text-xs font-semibold whitespace-nowrap ${
+              className={`relative z-10 min-h-[34px] px-3 py-1 text-xs font-semibold whitespace-nowrap ${
                 subTab === 'history' ? 'text-slate-900' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
@@ -1175,7 +1201,7 @@ export function BuylistView({
           <button
             type="button"
             onClick={() => void handleStartNewQuote()}
-            className="inline-flex min-h-[44px] sm:min-h-[40px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 whitespace-nowrap motion-safe:transition-colors"
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 whitespace-nowrap motion-safe:transition-colors"
           >
             <Plus className="h-3.5 w-3.5" />
             <span>New Quote</span>
@@ -1185,43 +1211,32 @@ export function BuylistView({
             <button
               type="button"
               onClick={() => setConfirmDiscardOpen(true)}
-              className="inline-flex min-h-[44px] sm:min-h-[40px] items-center gap-1.5 rounded-xl border border-red-200 bg-white px-3.5 py-2 text-xs font-semibold text-red-700 hover:bg-red-50 whitespace-nowrap motion-safe:transition-colors"
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-red-200 bg-white px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50 whitespace-nowrap motion-safe:transition-colors"
             >
               <Trash2 className="h-3.5 w-3.5" />
               <span>Discard Draft</span>
             </button>
           )}
 
-          <HotkeyToolbarControls
-            enabled={hotkeysEnabled}
-            onToggleEnabled={() => setHotkeysEnabled(!hotkeysEnabled)}
-            onOpenSheet={() => setShortcutSheetOpen(true)}
-          />
-        </div>
-      </div>
-
-      {/* 3-Card KPI Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 print:hidden">
-        <div className="rounded-2xl border border-slate-200/80 bg-white px-4 py-3.5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
-          <div className="text-xs font-semibold text-slate-500">Items in Quote</div>
-          <div className="mt-1.5 text-2xl font-bold tabular-nums text-slate-900">
-            {rollup.acceptedCount}
-            <span className="ml-1.5 text-xs font-medium text-slate-500">
-              / {activeItems.length} lines
-            </span>
-          </div>
-        </div>
-        <div className="rounded-2xl border border-slate-200/80 bg-white px-4 py-3.5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
-          <div className="text-xs font-semibold text-slate-500">Total Cash Offer</div>
-          <div className="mt-1.5 text-2xl font-bold tabular-nums text-slate-900">
-            {formatMoney(rollup.totalCashOffer, currency)}
-          </div>
-        </div>
-        <div className="rounded-2xl border border-slate-200/80 bg-white px-4 py-3.5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
-          <div className="text-xs font-semibold text-slate-500">Total Store Credit Offer</div>
-          <div className="mt-1.5 text-2xl font-bold tabular-nums text-emerald-700">
-            {formatMoney(rollup.totalCreditOffer, currency)}
-          </div>
+          <button
+            type="button"
+            onClick={() => setShortcutSheetOpen(true)}
+            title={`Keyboard Shortcuts (${hotkeysEnabled ? 'On' : 'Off'}) — Press ?`}
+            aria-label="Keyboard Shortcuts"
+            className={`relative inline-flex h-[38px] w-[38px] items-center justify-center rounded-xl border text-xs font-semibold whitespace-nowrap transition-colors ${
+              hotkeysEnabled
+                ? 'border-slate-200 bg-white text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/40'
+                : 'border-slate-200 bg-slate-50 text-slate-400 hover:text-slate-700'
+            }`}
+          >
+            <HelpCircle className="h-4 w-4" />
+            {hotkeysEnabled && (
+              <span
+                aria-hidden="true"
+                className="absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full bg-emerald-500"
+              />
+            )}
+          </button>
         </div>
       </div>
 
@@ -1586,11 +1601,12 @@ export function BuylistView({
         </div>
       ) : (
         <>
-          {/* Quote Header & Customer Info */}
+          {/* Quote Header & Intake Controls */}
           {activeSession ? (
-            <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-4 print:hidden">
+            <div className="rounded-2xl border border-slate-200/80 bg-white p-4 sm:p-5 space-y-3.5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] print:hidden">
+              {/* Row 1: Quote Selector, Progress & Payout Mode */}
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex flex-wrap items-center gap-3">
+                <div className="flex flex-wrap items-center gap-2.5">
                   <select
                     value={activeSession.id}
                     onChange={(e) => setSelectedSessionId(e.target.value)}
@@ -1607,13 +1623,44 @@ export function BuylistView({
                   {isLocked ? (
                     <span className="inline-flex items-center gap-1.5 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-800 whitespace-nowrap">
                       <CheckCircle2 className="h-3.5 w-3.5" />
-                      <span>Completed & Locked</span>
+                      <span>Completed &amp; Locked</span>
                     </span>
                   ) : (
-                    <span className="text-xs text-slate-500">
-                      Open counter quote · changes save automatically
+                    <span className="text-xs text-slate-500 whitespace-nowrap">
+                      Auto-saves
                     </span>
                   )}
+
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-[11px] font-medium text-slate-700 tabular-nums whitespace-nowrap">
+                    <span>
+                      {totalUnits} {totalUnits === 1 ? 'card' : 'cards'} · {activeItems.length}{' '}
+                      {activeItems.length === 1 ? 'line' : 'lines'}
+                    </span>
+                    {activeItems.length > 0 && (
+                      <>
+                        <span className="text-slate-300">·</span>
+                        <span className="text-emerald-700 font-semibold">
+                          {rollup.acceptedCount} Accepted
+                        </span>
+                        {pendingCount > 0 && (
+                          <>
+                            <span className="text-slate-300">·</span>
+                            <span className="text-amber-700 font-semibold">
+                              {pendingCount} Pending
+                            </span>
+                          </>
+                        )}
+                        {rollup.declinedCount > 0 && (
+                          <>
+                            <span className="text-slate-300">·</span>
+                            <span className="text-slate-500">
+                              {rollup.declinedCount} Declined
+                            </span>
+                          </>
+                        )}
+                      </>
+                    )}
+                  </span>
                 </div>
 
                 {/* Payout Mode Segmented Control */}
@@ -1648,121 +1695,9 @@ export function BuylistView({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Customer Name (Optional)
-                  </label>
-                  <input
-                    type="text"
-                    disabled={isLocked}
-                    value={activeSession.customer_name}
-                    placeholder="Walk-in collector name"
-                    onChange={(e) =>
-                      void onUpdateSession({
-                        ...activeSession,
-                        customer_name: e.target.value,
-                        updated_at: new Date().toISOString(),
-                      })
-                    }
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none disabled:bg-slate-50"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Customer Email (Optional)
-                  </label>
-                  <input
-                    type="email"
-                    disabled={isLocked}
-                    value={activeSession.customer_email}
-                    placeholder="receipt@collector.com"
-                    onChange={(e) =>
-                      void onUpdateSession({
-                        ...activeSession,
-                        customer_email: e.target.value,
-                        updated_at: new Date().toISOString(),
-                      })
-                    }
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none disabled:bg-slate-50"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Counter Notes
-                  </label>
-                  <input
-                    type="text"
-                    disabled={isLocked}
-                    value={activeSession.notes}
-                    placeholder="e.g. Local trade night binder buy"
-                    onChange={(e) =>
-                      void onUpdateSession({
-                        ...activeSession,
-                        notes: e.target.value,
-                        updated_at: new Date().toISOString(),
-                      })
-                    }
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none disabled:bg-slate-50"
-                  />
-                </div>
-              </div>
-
-              {/* Split Payout Controls */}
-              {activeSession.payout_type === 'split' && (
-                <div className="rounded-lg border border-blue-200 bg-blue-50/50 p-3.5 flex flex-wrap items-center justify-between gap-4">
-                  <div className="space-y-0.5">
-                    <div className="text-xs font-semibold text-slate-900">
-                      Split Payout Ratio ({Math.round(rollup.splitCashShare * 100)}% Cash /{' '}
-                      {Math.round(rollup.splitCreditShare * 100)}% Store Credit)
-                    </div>
-                    <div className="text-xs text-slate-600">
-                      Each card&apos;s inventory purchase cost uses the weighted blend of its cash and credit offers.
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-4">
-                    <label className="flex items-center gap-2 text-xs text-slate-700">
-                      <span>Cash Portion</span>
-                      <input
-                        type="number"
-                        step="0.50"
-                        min={0}
-                        max={rollup.totalCashOffer}
-                        disabled={isLocked}
-                        value={splitCashValue}
-                        onChange={(e) => {
-                          const parsed = Math.max(
-                            0,
-                            Math.min(rollup.totalCashOffer, Number.parseFloat(e.target.value) || 0),
-                          );
-                          const nextRollup = computeBuylistSessionRollup(
-                            activeItems,
-                            'split',
-                            parsed,
-                          );
-                          void onUpdateSession({
-                            ...activeSession,
-                            split_cash_amount: roundMoney(parsed),
-                            final_payout_amount: nextRollup.finalPayoutAmount,
-                            updated_at: new Date().toISOString(),
-                          });
-                        }}
-                        className="w-24 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-right tabular-nums text-xs font-semibold text-slate-900"
-                      />
-                    </label>
-                    <div className="text-xs text-slate-700 tabular-nums">
-                      Store Credit Remainder:{' '}
-                      <strong className="text-emerald-700">
-                        {formatMoney(splitCreditValue, currency)}
-                      </strong>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* Quick Intake Action Bar */}
-              {!isLocked && (
-                <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+              {/* Row 2: Primary Intake Actions Above the Fold */}
+              <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+                {!isLocked ? (
                   <div className="flex flex-wrap items-center gap-2">
                     <input
                       ref={scanFileInputRef}
@@ -1798,8 +1733,14 @@ export function BuylistView({
                       <span>{showManualForm ? 'Hide Manual Entry' : 'Add Manually'}</span>
                     </button>
                   </div>
+                ) : (
+                  <div className="text-xs text-slate-500">
+                    This intake is locked and added to inventory.
+                  </div>
+                )}
 
-                  {activeItems.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2">
+                  {activeItems.length > 0 && !isLocked && (
                     <button
                       type="button"
                       onClick={() => void handleRecalculateActiveQuote()}
@@ -1809,6 +1750,177 @@ export function BuylistView({
                       <span>Refresh Rule Offers</span>
                     </button>
                   )}
+
+                  <button
+                    type="button"
+                    aria-expanded={showCustomerFields}
+                    onClick={() => setShowCustomerFields((prev) => !prev)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                  >
+                    <span>
+                      {showCustomerFields
+                        ? 'Hide Customer / Notes'
+                        : hasCustomerInfo
+                          ? 'Customer / Notes (Added)'
+                          : 'Add Customer / Notes'}
+                    </span>
+                    {showCustomerFields ? (
+                      <ChevronUp className="h-3.5 w-3.5 text-slate-400" />
+                    ) : (
+                      <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              {/* Collapsible Customer & Counter Notes (collapsed by default) */}
+              {showCustomerFields && (
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-3 border-t border-slate-100">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Customer Name (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      disabled={isLocked}
+                      value={activeSession.customer_name}
+                      placeholder="Walk-in collector name"
+                      onChange={(e) =>
+                        void onUpdateSession({
+                          ...activeSession,
+                          customer_name: e.target.value,
+                          updated_at: new Date().toISOString(),
+                        })
+                      }
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none disabled:bg-slate-50"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Customer Email (Optional)
+                    </label>
+                    <input
+                      type="email"
+                      disabled={isLocked}
+                      value={activeSession.customer_email}
+                      placeholder="receipt@collector.com"
+                      onChange={(e) =>
+                        void onUpdateSession({
+                          ...activeSession,
+                          customer_email: e.target.value,
+                          updated_at: new Date().toISOString(),
+                        })
+                      }
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none disabled:bg-slate-50"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Counter Notes
+                    </label>
+                    <input
+                      type="text"
+                      disabled={isLocked}
+                      value={activeSession.notes}
+                      placeholder="e.g. Local trade night binder buy"
+                      onChange={(e) =>
+                        void onUpdateSession({
+                          ...activeSession,
+                          notes: e.target.value,
+                          updated_at: new Date().toISOString(),
+                        })
+                      }
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none disabled:bg-slate-50"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* Split Payout Controls */}
+              {activeSession.payout_type === 'split' && (
+                <div className="rounded-lg border border-blue-200 bg-blue-50/50 p-3.5 flex flex-wrap items-center justify-between gap-4">
+                  <div className="space-y-0.5">
+                    <div className="text-xs font-semibold text-slate-900">
+                      Split Payout Ratio ({splitCashPct}% Cash / {splitCreditPct}% Store Credit)
+                    </div>
+                    <div className="text-xs text-slate-600">
+                      Each card&apos;s inventory purchase cost uses the weighted blend of its cash and credit offers.
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <div className="flex items-center gap-1">
+                      {[
+                        {label: '25% Cash', share: 0.25},
+                        {label: '50/50', share: 0.5},
+                        {label: '75% Cash', share: 0.75},
+                      ].map((preset) => (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          disabled={isLocked || rollup.totalCashOffer <= 0}
+                          onClick={() => {
+                            const nextCash = roundMoney(rollup.totalCashOffer * preset.share);
+                            const nextRollup = computeBuylistSessionRollup(
+                              activeItems,
+                              'split',
+                              nextCash,
+                            );
+                            void onUpdateSession({
+                              ...activeSession,
+                              payout_type: 'split',
+                              split_cash_amount: nextCash,
+                              final_payout_amount: nextRollup.finalPayoutAmount,
+                              updated_at: new Date().toISOString(),
+                            });
+                          }}
+                          className="rounded-md border border-blue-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-blue-50 disabled:opacity-50 whitespace-nowrap"
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <label className="flex items-center gap-2 text-xs text-slate-700">
+                      <span>Cash Portion</span>
+                      <div className="relative flex items-center">
+                        <span className="pointer-events-none absolute left-2.5 text-xs font-medium text-slate-500">
+                          {getCurrencySymbol(currency)}
+                        </span>
+                        <input
+                          type="number"
+                          step="0.50"
+                          min={0}
+                          max={rollup.totalCashOffer}
+                          disabled={isLocked}
+                          value={splitCashValue}
+                          onChange={(e) => {
+                            const parsed = Math.max(
+                              0,
+                              Math.min(rollup.totalCashOffer, Number.parseFloat(e.target.value) || 0),
+                            );
+                            const nextRollup = computeBuylistSessionRollup(
+                              activeItems,
+                              'split',
+                              parsed,
+                            );
+                            void onUpdateSession({
+                              ...activeSession,
+                              split_cash_amount: roundMoney(parsed),
+                              final_payout_amount: nextRollup.finalPayoutAmount,
+                              updated_at: new Date().toISOString(),
+                            });
+                          }}
+                          className="w-28 rounded-md border border-slate-300 bg-white pl-9 pr-2.5 py-1 text-right tabular-nums text-xs font-semibold text-slate-900"
+                        />
+                      </div>
+                    </label>
+                    <div className="text-xs text-slate-700 tabular-nums">
+                      Store Credit Remainder:{' '}
+                      <strong className="text-emerald-700">
+                        {formatMoney(splitCreditValue, currency)}
+                      </strong>
+                    </div>
+                  </div>
                 </div>
               )}
 
@@ -1923,18 +2035,50 @@ export function BuylistView({
 
           {/* Intake Line Items DataTable */}
           {activeSession && (
-            <div className="print:hidden">
+            <div className="print:hidden pb-4">
               <DataTable
                 rows={activeItems}
                 rowKey={(i) => i.id}
                 columns={itemColumns}
                 filters={itemFilters}
+                collapsibleTopFilters={false}
                 searchPlaceholder="Search cards by name, set, or game..."
                 searchAccessor={(i) =>
                   `${i.card_name} ${i.game} ${i.set_name} ${i.collector_number} ${i.condition} ${i.finish}`
                 }
                 emptyTitle="No cards in this quote yet"
-                emptyDescription="Use Scan Card, Scan via Phone QR, or Add Manually above to start quoting."
+                emptyDescription="Scan a walk-in card, pair a phone camera, or add one manually to start building this offer."
+                emptyAction={
+                  !isLocked ? (
+                    <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={scanningCard}
+                        onClick={() => scanFileInputRef.current?.click()}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                      >
+                        <Camera className="h-3.5 w-3.5" />
+                        <span>{scanningCard ? 'Scanning Card...' : 'Scan Card'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowPhoneQrModal(true)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                      >
+                        <QrCode className="h-3.5 w-3.5" />
+                        <span>Scan via Phone QR</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowManualForm(true)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        <span>Add Manually</span>
+                      </button>
+                    </div>
+                  ) : undefined
+                }
                 activeRowId={activeRowId}
                 flashedRowId={flashedRowId}
                 onRowClick={(row) => setActiveRowId(row.id)}
@@ -1946,7 +2090,7 @@ export function BuylistView({
 
           {/* Sticky Summary Footer */}
           {activeSession && (
-            <div className="sm:sticky sm:bottom-3 z-10 rounded-xl border border-slate-200 bg-white/95 backdrop-blur-xs shadow-sm px-4 py-3 sm:px-5 sm:py-4 print:hidden">
+            <div className="sm:sticky sm:bottom-3 z-20 mt-4 rounded-xl border border-slate-200 bg-white/95 backdrop-blur-xs shadow-sm px-4 py-3 sm:px-5 sm:py-4 print:hidden">
               <div className="flex flex-wrap items-center justify-between gap-3 sm:gap-4">
                 <div className="flex flex-wrap items-center gap-3 sm:gap-6">
                   <div>
@@ -1993,6 +2137,7 @@ export function BuylistView({
                 <div className="flex flex-wrap items-center gap-2.5">
                   {!isLocked && (
                     <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-xs font-medium text-slate-500">Destination:</span>
                       <select
                         value={locationMode}
                         onChange={(e) =>

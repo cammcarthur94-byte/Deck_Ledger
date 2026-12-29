@@ -9,6 +9,7 @@ export const DEFAULT_CROP_MODE: CropMode = 'full_corners';
 
 export type CropRegionKey =
   | 'full'
+  | 'titleBar'
   | 'bottomStrip'
   | 'topLeft'
   | 'topRight'
@@ -23,6 +24,7 @@ export type SourceCropRegionKey = Exclude<CropRegionKey, 'composite' | 'back' | 
 
 export const COMPOSITE_BADGE_LABELS: Record<SourceCropRegionKey, string> = {
   full: 'FULL',
+  titleBar: 'TITLE',
   topLeft: 'TL',
   topRight: 'TR',
   bottomLeft: 'BL',
@@ -127,6 +129,15 @@ export const REGION_SPECS: Record<SourceCropRegionKey, NormalizedRegionSpec> = {
     wRatio: 1,
     hRatio: 1,
     maxEdge: 1024,
+  },
+  titleBar: {
+    region: 'titleBar',
+    label: 'Top Title Bar',
+    xRatio: 0,
+    yRatio: 0,
+    wRatio: 1,
+    hRatio: 0.18,
+    maxEdge: 1280,
   },
   bottomStrip: {
     region: 'bottomStrip',

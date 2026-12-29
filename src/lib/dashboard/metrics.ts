@@ -1,4 +1,5 @@
 import {getBillingUsageSummary} from '@/src/lib/billing/plans';
+import {FEATURES} from '@/src/config/features';
 import {
   DEFAULT_AGING_DAYS_THRESHOLD,
   DEFAULT_PRICE_VARIANCE_THRESHOLD,
@@ -100,9 +101,10 @@ export interface MonthlyScanAllowance {
 }
 
 const PLAN_MONTHLY_SCAN_LIMITS: Record<PlanTier, {limit: number; label: string}> = {
-  starter: {limit: 1500, label: 'Starter'},
-  pro: {limit: 6000, label: 'Shop Pro'},
-  business: {limit: 15000, label: 'Scale'},
+  starter: {limit: 3000, label: 'Starter'},
+  pro: {limit: 8000, label: 'Pro'},
+  business: {limit: 20000, label: 'Store'},
+  scale: {limit: 50000, label: 'Scale'},
 };
 
 const GAME_CHART_COLORS = [
@@ -642,9 +644,11 @@ export function computeTodayActionQueue(
   }
 
   // 5. Pending buylist quotes
-  const pendingBuylists = workspace.buylistSessions.filter(
-    (s) => s.status === 'draft' || s.status === 'quoted',
-  );
+  const pendingBuylists = FEATURES.buylistEnabled
+    ? workspace.buylistSessions.filter(
+        (s) => s.status === 'draft' || s.status === 'quoted',
+      )
+    : [];
   if (pendingBuylists.length > 0) {
     const first = pendingBuylists[0];
     queue.push({

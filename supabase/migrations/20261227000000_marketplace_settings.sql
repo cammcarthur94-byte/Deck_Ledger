@@ -2,6 +2,7 @@
 ALTER TABLE public.marketplace_connections
   ADD COLUMN IF NOT EXISTS settings jsonb NOT NULL DEFAULT '{}'::jsonb;
 
+DROP VIEW IF EXISTS public.marketplace_connections_safe;
 CREATE OR REPLACE VIEW public.marketplace_connections_safe
 WITH (security_invoker = true) AS
 SELECT

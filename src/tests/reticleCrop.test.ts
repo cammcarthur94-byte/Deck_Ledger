@@ -25,9 +25,9 @@ describe('Mobile Reticle Crop & High-Res Resize Helpers', () => {
     expect(ratio).toBeLessThan(0.78);
   });
 
-  it('resizes cropped card to 1280px on the long edge without upscaling smaller frames', () => {
-    const scaled = computeTargetDimensions(1400, 1960, MOBILE_CARD_MAX_LONG_EDGE);
-    expect(Math.max(scaled.width, scaled.height)).toBe(1280);
+  it('resizes cropped card to 2048px on the long edge without upscaling smaller frames', () => {
+    const scaled = computeTargetDimensions(2400, 3360, MOBILE_CARD_MAX_LONG_EDGE);
+    expect(Math.max(scaled.width, scaled.height)).toBe(2048);
     expect(scaled.width).toBeLessThan(scaled.height);
 
     const small = computeTargetDimensions(600, 840, MOBILE_CARD_MAX_LONG_EDGE);

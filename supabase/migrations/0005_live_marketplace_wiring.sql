@@ -7,6 +7,7 @@ ALTER TABLE public.marketplace_connections
   ADD COLUMN IF NOT EXISTS token_expires_at timestamptz,
   ADD COLUMN IF NOT EXISTS key_version integer NOT NULL DEFAULT 1;
 
+DROP VIEW IF EXISTS public.marketplace_connections_safe;
 CREATE OR REPLACE VIEW public.marketplace_connections_safe
 WITH (security_invoker = true) AS
 SELECT

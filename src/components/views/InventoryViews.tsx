@@ -18,7 +18,9 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import {useEffect, useMemo, useRef, useState, type ChangeEvent} from 'react';
+import {useEffect, useMemo, useRef, useState} from 'react';
+import {InventoryQuotaBanner} from '@/src/components/billing/InventoryQuotaBanner';
+import {resolveWorkspaceBillingRecord} from '@/src/lib/billing/plans';
 import {
   CardImageLightboxModal,
   CardThumbnailCell,
@@ -115,7 +117,6 @@ import {
 import {
   exportManaPoolCsv,
   exportTcgplayerMassUpdateCsv,
-  parseMarketplaceCsvImport,
   type MarketplaceCsvExportFormat,
   type ParsedCsvImportRow,
 } from '@/src/lib/exports/marketplaceCsv';
@@ -155,6 +156,7 @@ interface InventoryViewsProps {
   onOpenPublicBinder?: () => void;
   onOpenPhotoStudio?: (item: InventoryItem) => void;
   onOpenLocationTransfer?: () => void;
+  onOpenBundleBuilder?: (initialItemIds?: string[]) => void;
   onUpdateInventoryItem: (item: InventoryItem) => Promise<void>;
   onBulkUpdateInventoryItems?: (items: InventoryItem[]) => Promise<void>;
   onDeleteInventoryItem: (itemId: string) => Promise<void>;
@@ -174,6 +176,9 @@ interface InventoryViewsProps {
   ) => Promise<void>;
   onMergeDuplicateGroup: (items: InventoryItem[]) => Promise<void>;
   onImportCsvRows: (rows: ParsedCsvImportRow[], locationId: string | null) => Promise<void>;
+  mode?: 'demo' | 'supabase';
+  actorLabel?: string;
+  onRefreshWorkspace?: () => Promise<void>;
 }
 
 type CleanupTab = 'missing_cost' | 'missing_location' | 'unpriced' | 'duplicates' | 'trash';
@@ -213,6 +218,7 @@ export function InventoryViews({
   onOpenPublicBinder,
   onOpenPhotoStudio,
   onOpenLocationTransfer,
+  onOpenBundleBuilder,
   onUpdateInventoryItem,
   onBulkUpdateInventoryItems,
   onDeleteInventoryItem,
@@ -222,7 +228,10 @@ export function InventoryViews({
   onUpdateLocation,
   onDeleteLocation,
   onMergeDuplicateGroup,
-  onImportCsvRows,
+  onImportCsvRows: _onImportCsvRows,
+  mode = 'demo',
+  actorLabel,
+  onRefreshWorkspace,
 }: InventoryViewsProps) {
   const {pushToast} = useToast();
   const currencyCtx = useMemo(
@@ -314,12 +323,6 @@ export function InventoryViews({
   const [tcgPricingModalOpen, setTcgPricingModalOpen] = useState(false);
   const [tcgPricingDeltas, setTcgPricingDeltas] = useState<Record<string, number>>({});
 
-  // Import CSV Wizard modal state
-  const [importModalOpen, setImportModalOpen] = useState(false);
-  const [importCsvText, setImportCsvText] = useState('');
-  const [importLocationId, setImportLocationId] = useState(workspace.storageLocations[0]?.id ?? '');
-  const [importing, setImporting] = useState(false);
-
   // Toolbar dropdown & tip popover state
   const [csvMenuOpen, setCsvMenuOpen] = useState(false);
   const [tipPopoverOpen, setTipPopoverOpen] = useState(false);
@@ -352,10 +355,10 @@ export function InventoryViews({
 
   useEffect(() => {
     if (view === 'inventory' && initialOpenImportCsv) {
-      setImportModalOpen(true);
+      onNavigate?.('csv_center', {tab: 'import'});
       onImportCsvPresetConsumed?.();
     }
-  }, [view, initialOpenImportCsv, onImportCsvPresetConsumed]);
+  }, [view, initialOpenImportCsv, onImportCsvPresetConsumed, onNavigate]);
 
   const initialInventoryFilters = useMemo(() => {
     const next: Record<string, string> = {};
@@ -387,13 +390,6 @@ export function InventoryViews({
     }
     return exportManaPoolCsv(sourceItems, {mode: 'tcgplayer_app', includeProColumns});
   }, [workspace.inventoryItems, exportFormat, includeProColumns]);
-
-  const importPreview = useMemo(() => {
-    if (!importCsvText.trim()) {
-      return null;
-    }
-    return parseMarketplaceCsvImport(importCsvText);
-  }, [importCsvText]);
 
   const tcgPricingPreview = useMemo(() => {
     return exportTcgplayerStagedPricingCsv(workspace.inventoryItems, {
@@ -427,34 +423,6 @@ export function InventoryViews({
       title: 'Spreadsheet downloaded',
       description: `Exported ${exportPreview.rowCount} rows to ${exportPreview.filename}.`,
     });
-  };
-
-  const handleUploadCsvFile = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) {
-      return;
-    }
-    const text = await file.text();
-    setImportCsvText(text);
-  };
-
-  const handleConfirmImport = async () => {
-    if (!importPreview || importPreview.rows.length === 0) {
-      return;
-    }
-    setImporting(true);
-    try {
-      await onImportCsvRows(importPreview.rows, importLocationId || null);
-      pushToast({
-        tone: 'success',
-        title: 'Cards imported',
-        description: `Added ${importPreview.rows.length} cards to your inventory.`,
-      });
-      setImportCsvText('');
-      setImportModalOpen(false);
-    } finally {
-      setImporting(false);
-    }
   };
 
   // Unique dynamic filter options for Inventory DataTable
@@ -1973,6 +1941,12 @@ export function InventoryViews({
 
     return (
       <div className="space-y-4">
+        <InventoryQuotaBanner
+          billing={resolveWorkspaceBillingRecord(workspace)}
+          currentInventoryCount={workspace.inventoryItems.filter((i) => !i.deleted_at).length}
+          compact
+          onUpgradePlan={onNavigate ? () => onNavigate('pricing') : undefined}
+        />
         {/* Compact KPI Strip above Inventory Table */}
         <div className="grid grid-cols-2 xl:grid-cols-4 gap-3.5">
           <button
@@ -2172,6 +2146,24 @@ export function InventoryViews({
                   <span>Start Scanning</span>
                 </button>
               )}
+              {onOpenBundleBuilder && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onOpenBundleBuilder(
+                      selectedIdsList.length > 0 ? selectedIdsList : undefined,
+                    )
+                  }
+                  className="inline-flex min-h-[44px] md:min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                >
+                  <Layers className="h-3.5 w-3.5 text-emerald-600" />
+                  <span>
+                    {selectedIdsList.length > 0
+                      ? `Build Lot (${selectedIdsList.length})`
+                      : 'Build Lot'}
+                  </span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={onOpenAddModal}
@@ -2215,6 +2207,14 @@ export function InventoryViews({
                   <span>Share Trade Binder</span>
                 </button>
               )}
+              <button
+                type="button"
+                onClick={() => onNavigate?.('csv_center', {tab: 'import'})}
+                className="inline-flex min-h-[44px] md:min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap motion-safe:transition-colors"
+              >
+                <Upload className="h-3.5 w-3.5 text-emerald-600" />
+                <span>Import CSV</span>
+              </button>
               <div ref={csvMenuRef} className="relative">
                 <button
                   type="button"
@@ -2238,12 +2238,12 @@ export function InventoryViews({
                       role="menuitem"
                       onClick={() => {
                         setCsvMenuOpen(false);
-                        setImportModalOpen(true);
+                        onNavigate?.('csv_center', {tab: 'import'});
                       }}
                       className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50"
                     >
                       <Upload className="h-3.5 w-3.5 text-slate-500" />
-                      <span>Import CSV</span>
+                      <span>Import CSV (CSV Hub)</span>
                     </button>
                     <button
                       type="button"
@@ -2634,161 +2634,6 @@ export function InventoryViews({
           </div>
         )}
 
-        {/* CSV Import Wizard Modal */}
-        {importModalOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 overflow-y-auto">
-            <div className="animate-modal-in w-full max-w-2xl rounded-xl border border-slate-200 bg-white shadow-lg">
-              <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
-                <div>
-                  <h2 className="text-base font-semibold text-slate-900">Import Cards from CSV</h2>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    Automatically recognizes TCGplayer, Mana Pool, SortSwift, TCG Automate, and standard spreadsheets.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setImportModalOpen(false)}
-                  className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"
-                  aria-label="Close import modal"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-
-              <div className="p-6 space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <label className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer">
-                    <Upload className="h-3.5 w-3.5 text-blue-600" />
-                    <span>Choose .csv File</span>
-                    <input
-                      type="file"
-                      accept=".csv,text/csv"
-                      onChange={handleUploadCsvFile}
-                      className="hidden"
-                    />
-                  </label>
-
-                  <div className="flex items-center gap-2">
-                    <label className="text-xs font-medium text-slate-600">Place Imported Cards In:</label>
-                    <select
-                      value={importLocationId}
-                      onChange={(e) => setImportLocationId(e.target.value)}
-                      className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-blue-600 focus:outline-none"
-                    >
-                      <option value="">Leave Unassigned</option>
-                      {workspace.storageLocations.map((loc) => (
-                        <option key={loc.id} value={loc.id}>
-                          {loc.name} ({loc.prefix})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Or Paste CSV Text
-                  </label>
-                  <textarea
-                    rows={5}
-                    value={importCsvText}
-                    onChange={(e) => setImportCsvText(e.target.value)}
-                    placeholder="TCGplayer Id,Add to Quantity,TCG Marketplace Price&#10;552881,2,42.50"
-                    className="w-full rounded-lg border border-slate-300 p-3 text-xs font-mono-tabular focus:border-blue-600 focus:outline-none"
-                  />
-                </div>
-
-                {importPreview && (
-                  <div className="space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                      <span className="font-semibold text-slate-900">
-                        Detected Format: {FORMAT_LABELS[importPreview.detectedFormat] ?? importPreview.detectedFormat}
-                      </span>
-                      <span className="font-mono-tabular text-slate-600">
-                        {importPreview.rows.length} ready · {importPreview.skippedCount} skipped
-                      </span>
-                    </div>
-
-                    {importPreview.warnings.length > 0 && (
-                      <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 space-y-0.5 max-h-24 overflow-y-auto">
-                        {importPreview.warnings.map((w, idx) => (
-                          <div key={idx}>• {w}</div>
-                        ))}
-                      </div>
-                    )}
-
-                    {importPreview.rows.length > 0 && (
-                      <div className="rounded-xl border border-slate-200 overflow-x-auto max-h-56">
-                        <table className="w-full text-left text-xs">
-                          <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
-                            <tr>
-                              <th className="px-2.5 py-2">Name</th>
-                              <th className="px-2.5 py-2">Game</th>
-                              <th className="px-2.5 py-2">Set</th>
-                              <th className="px-2.5 py-2">Rarity</th>
-                              <th className="px-2.5 py-2">Finish</th>
-                              <th className="px-2.5 py-2">Lang</th>
-                              <th className="px-2.5 py-2">Cond</th>
-                              <th className="px-2.5 py-2 text-right">Year</th>
-                              <th className="px-2.5 py-2 text-right">Qty</th>
-                              <th className="px-2.5 py-2">Location</th>
-                              <th className="px-2.5 py-2 text-right">Est. Market Price</th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-slate-100 tabular-nums">
-                            {importPreview.rows.slice(0, 5).map((row, idx) => (
-                              <tr key={idx}>
-                                <td className="px-2.5 py-1.5 font-medium text-slate-900 whitespace-nowrap">{row.title}</td>
-                                <td className="px-2.5 py-1.5 text-slate-600 whitespace-nowrap">{row.category}</td>
-                                <td className="px-2.5 py-1.5 text-slate-600 whitespace-nowrap">{row.setName || '—'}</td>
-                                <td className="px-2.5 py-1.5 text-slate-600 whitespace-nowrap">{row.rarity || '—'}</td>
-                                <td className="px-2.5 py-1.5 text-slate-600 whitespace-nowrap">{row.finish}</td>
-                                <td className="px-2.5 py-1.5 font-semibold text-slate-700">{row.language}</td>
-                                <td className="px-2.5 py-1.5 text-slate-700">{row.condition}</td>
-                                <td className="px-2.5 py-1.5 text-right text-slate-600">{row.year ?? '—'}</td>
-                                <td className="px-2.5 py-1.5 text-right font-semibold">{row.quantity}</td>
-                                <td className="px-2.5 py-1.5 text-slate-600 whitespace-nowrap">{row.location || 'Auto'}</td>
-                                <td className="px-2.5 py-1.5 text-right">
-                                  {row.listPrice !== null ? (
-                                    formatMoney(row.listPrice, currency)
-                                  ) : (
-                                    <span className="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
-                                      — · Needs Price
-                                    </span>
-                                  )}
-                                </td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-200">
-                  <button
-                    type="button"
-                    onClick={() => setImportModalOpen(false)}
-                    className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    disabled={importing || !importPreview || importPreview.rows.length === 0}
-                    onClick={handleConfirmImport}
-                    className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
-                  >
-                    {importing
-                      ? 'Importing...'
-                      : `Import ${importPreview?.rows.length ?? 0} Cards`}
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
       </div>
     );
   }

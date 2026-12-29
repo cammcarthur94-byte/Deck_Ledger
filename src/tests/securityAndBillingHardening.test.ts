@@ -1,19 +1,25 @@
+import crypto from 'node:crypto';
 import type {Request, Response} from 'express';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {beforeEach, describe, expect, it, vi} from 'vitest';
+import {createDefaultOrgBilling} from '@/src/lib/billing/plans';
 import {
   getInMemoryOrgBilling,
   processStripeWebhookEvent,
   resetBillingQuotaStoreForTest,
+  seedOrgBillingForTest,
 } from '@/src/lib/billing/serverQuota';
 import {extractTokenUsage} from '@/src/lib/gemini/server';
 import {estimateGeminiCostUsd} from '@/src/lib/gemini/telemetry';
+import {runSyncJobsWithBoundedConcurrency} from '@/src/lib/marketplaces/syncQueue';
+import {verifyPlatformWebhookSignature} from '@/src/lib/marketplaces/webhookHandler';
 import {
   createPairingSession,
   resetPairingStoreForTest,
 } from '@/src/lib/scanning/pairingStore';
 import {resetRateLimitersForTest} from '@/src/lib/security/rateLimiter';
+import {persistWorkspaceDiff, sanitizeInventoryImageUrl} from '@/src/lib/workspaceDb';
 
 const mockGetServiceSupabase = vi.fn();
 
@@ -371,5 +377,194 @@ describe('P0/P1 Security, Rate Limiting, Telemetry & Billing Hardening', () => {
       allowed.res,
     );
     expect(allowed.state.statusCode).toBe(200);
+  });
+
+  it('6. strips inline data:image/ base64 URLs from inventory_items.image_url in persistWorkspaceDiff', async () => {
+    expect(sanitizeInventoryImageUrl('data:image/webp;base64,AAAA')).toBeNull();
+    expect(sanitizeInventoryImageUrl('https://cdn.example.com/card.webp')).toBe(
+      'https://cdn.example.com/card.webp',
+    );
+
+    const upsertedPayloads: Array<Array<Record<string, unknown>>> = [];
+    const fakeSupabase = {
+      from: () => ({
+        upsert: async (rows: Array<Record<string, unknown>>) => {
+          upsertedPayloads.push(rows);
+          return {error: null};
+        },
+      }),
+    };
+
+    await persistWorkspaceDiff(
+      'org-img-guard',
+      {
+        inventoryItems: {
+          upserts: [
+            {
+              id: 'inv-1',
+              org_id: 'org-img-guard',
+              sku: 'SKU-1',
+              category: 'Pokémon',
+              title: 'Charizard',
+              set_name: 'Base Set',
+              card_number: '4',
+              condition: 'NM',
+              finish: 'Holo',
+              grading_company: null,
+              grade_value: null,
+              quantity: 1,
+              is_bulk: false,
+              cost_basis: 10,
+              market_price: 100,
+              list_price: 100,
+              location_id: null,
+              location_slot: null,
+              image_url: 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4',
+              status: 'in_stock',
+              notes: '',
+              created_at: '2026-12-29T00:00:00.000Z',
+              updated_at: '2026-12-29T00:00:00.000Z',
+            },
+          ],
+        },
+      },
+      fakeSupabase as never,
+    );
+
+    expect(upsertedPayloads).toHaveLength(1);
+    expect(upsertedPayloads[0][0].image_url).toBeNull();
+  });
+
+  it('7. POST /api/scan ignores spoofed planTier and remainingScans in request body', async () => {
+    const orgId = 'org-scan-spoof';
+    // Server billing has trial exhausted (50/50)
+    seedOrgBillingForTest(createDefaultOrgBilling(orgId, 'trial', 50, 0));
+
+    const {res, state} = createMockRes();
+    await scanHandler(
+      {
+        method: 'POST',
+        headers: {},
+        body: {
+          orgId,
+          planTier: 'scale',
+          remainingScans: 99999,
+          crops: [
+            {
+              region: 'full',
+              mimeType: 'image/webp',
+              base64Data: Buffer.alloc(128, 1).toString('base64'),
+            },
+          ],
+        },
+      } as unknown as Request,
+      res,
+    );
+
+    expect(state.statusCode).toBe(402);
+    expect((state.body as {code: string}).code).toBe('SCAN_QUOTA_EXCEEDED');
+  });
+
+  it('8. verifyPlatformWebhookSignature fails closed for unconfigured verifiers and validates WooCommerce HMAC', () => {
+    const rawBody = Buffer.from('{"id":123}', 'utf8');
+    const secret = 'whsec_test_secret';
+    const ebaySig = crypto.createHmac('sha256', secret).update(rawBody).digest('hex');
+
+    // Never fall through to verifyEbayHmac for mana_pool, tcgplayer, or cardmarket
+    for (const platform of ['mana_pool', 'tcgplayer', 'cardmarket'] as const) {
+      const check = verifyPlatformWebhookSignature({
+        platform,
+        rawBody,
+        secret,
+        signature: ebaySig,
+      });
+      expect(check).toEqual({
+        ok: false,
+        status: 501,
+        reason: 'webhook_verifier_not_configured',
+      });
+    }
+
+    // Unconfigured woocommerce (no secret) fails closed with 501
+    expect(
+      verifyPlatformWebhookSignature({
+        platform: 'woocommerce',
+        rawBody,
+        secret: '',
+        signature: ebaySig,
+      }),
+    ).toEqual({
+      ok: false,
+      status: 501,
+      reason: 'webhook_verifier_not_configured',
+    });
+
+    // Configured woocommerce rejects eBay hex sig and accepts valid base64 HMAC-SHA256 sig
+    expect(
+      verifyPlatformWebhookSignature({
+        platform: 'woocommerce',
+        rawBody,
+        secret,
+        signature: ebaySig,
+      }),
+    ).toEqual({
+      ok: false,
+      status: 401,
+      reason: 'invalid_signature',
+    });
+
+    const wcSig = crypto.createHmac('sha256', secret).update(rawBody).digest('base64');
+    expect(
+      verifyPlatformWebhookSignature({
+        platform: 'woocommerce',
+        rawBody,
+        secret,
+        signature: wcSig,
+      }),
+    ).toEqual({ok: true});
+  });
+
+  it('9. runSyncJobsWithBoundedConcurrency isolates channel failures and interleaves platforms', async () => {
+    const orderExecuted: string[] = [];
+    const makeJob = (id: string, platform: 'ebay' | 'shopify' | 'square') => ({
+      id,
+      org_id: 'org-1',
+      connection_id: null,
+      listing_id: null,
+      platform,
+      operation: 'sync_quantity' as const,
+      payload: {sku: id, targetQuantity: 1},
+      status: 'processing' as const,
+      attempts: 0,
+      max_attempts: 5,
+      next_attempt_at: '2026-12-29T00:00:00.000Z',
+      last_error: null,
+      created_at: '2026-12-29T00:00:00.000Z',
+      updated_at: '2026-12-29T00:00:00.000Z',
+    });
+
+    const jobs = [
+      makeJob('ebay-1', 'ebay'),
+      makeJob('ebay-2', 'ebay'),
+      makeJob('shopify-1', 'shopify'),
+      makeJob('square-1', 'square'),
+    ];
+
+    const settled = await runSyncJobsWithBoundedConcurrency(
+      jobs,
+      async (job) => {
+        orderExecuted.push(job.id);
+        if (job.platform === 'ebay') {
+          throw new Error('eBay timeout');
+        }
+        return job.id;
+      },
+      2,
+    );
+
+    // Round-robin interleaved: ebay-1, shopify-1, square-1, ebay-2
+    expect(orderExecuted).toEqual(['ebay-1', 'shopify-1', 'square-1', 'ebay-2']);
+    expect(settled.filter((r) => r.status === 'fulfilled')).toHaveLength(2);
+    expect(settled.filter((r) => r.status === 'rejected')).toHaveLength(2);
   });
 });

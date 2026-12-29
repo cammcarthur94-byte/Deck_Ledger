@@ -28,6 +28,17 @@ import type {
 } from '@/src/types/domain';
 
 const DEMO_STORAGE_KEY = 'deckledger_demo_workspace_v1';
+export const WORKSPACE_INITIAL_PAGE_SIZE = 500;
+export const INVENTORY_ITEMS_LIST_COLUMNS =
+  'id,org_id,sku,category,title,set_name,card_number,condition,finish,language,grading_company,grade_value,quantity,is_bulk,cost_basis,purchase_cost,market_price,market_price_usd,price_updated_at,source_currency,list_price,location_id,location_slot,image_url,status,notes,tcgplayer_id,tcgplayer_match_meta,manual_price_override,deleted_at,created_at,updated_at';
+export const ORDERS_LIST_COLUMNS =
+  'id,org_id,platform,external_order_id,buyer_name,status,subtotal,shipping_amount,shipping_collected,shipping_label_cost,packaging_cost,sales_tax,fee_amount,total_amount,currency,fx_rate_snapshot,product_weight_oz,value_of_products,tracking_number,carrier,shipping_address,tracking_exported_at,confirmed_shipped_at,tracking_export_batch_id,fulfillment_note,import_meta,ordered_at,created_at,updated_at';
+export const ORDER_ITEMS_LIST_COLUMNS =
+  'id,org_id,order_id,inventory_item_id,sku,title,quantity,unit_price,created_at';
+export const MARKETPLACE_LISTINGS_LIST_COLUMNS =
+  'id,org_id,inventory_item_id,connection_id,platform,external_listing_id,status,currency,listed_price,listed_quantity,estimated_fees,estimated_earnings,template_id,rendered_title,rendered_description,rendered_payload,manual_price_override,last_synced_at,created_at,updated_at';
+export const REPRICING_PROPOSALS_LIST_COLUMNS =
+  'id,org_id,rule_id,listing_id,inventory_item_id,platform,current_price,proposed_price,estimated_fees,estimated_earnings,status,reason,created_at,updated_at';
 const SCAN_ITEMS_LIST_COLUMNS =
   'id,org_id,session_id,batch_id,inventory_item_id,assigned_bin_id,category,title,set_name,card_number,condition,confidence,estimated_price,status,diagnostic_reason,event_fingerprint,raw_ai_payload,created_at,updated_at';
 const ALL_PLATFORMS: MarketplacePlatform[] = [
@@ -292,20 +303,51 @@ export async function loadTenantWorkspace(
     supabase.from('organizations').select('*').eq('id', orgId).single(),
     supabase.from('org_members').select('*').eq('org_id', orgId).order('created_at', {ascending: true}),
     supabase.from('storage_locations').select('*').eq('org_id', orgId).order('prefix', {ascending: true}),
-    supabase.from('inventory_items').select('*').eq('org_id', orgId).order('created_at', {ascending: false}),
+    supabase
+      .from('inventory_items')
+      .select(INVENTORY_ITEMS_LIST_COLUMNS)
+      .eq('org_id', orgId)
+      .is('deleted_at', null)
+      .order('created_at', {ascending: false})
+      .order('id', {ascending: false})
+      .limit(WORKSPACE_INITIAL_PAGE_SIZE),
     supabase.from('marketplace_connections_safe').select('*').eq('org_id', orgId).order('platform', {ascending: true}),
-    supabase.from('marketplace_listings').select('*').eq('org_id', orgId).order('updated_at', {ascending: false}),
-    supabase.from('orders').select('*').eq('org_id', orgId).order('ordered_at', {ascending: false}),
-    supabase.from('order_items').select('*').eq('org_id', orgId),
+    supabase
+      .from('marketplace_listings')
+      .select(MARKETPLACE_LISTINGS_LIST_COLUMNS)
+      .eq('org_id', orgId)
+      .order('updated_at', {ascending: false})
+      .limit(WORKSPACE_INITIAL_PAGE_SIZE),
+    supabase
+      .from('orders')
+      .select(ORDERS_LIST_COLUMNS)
+      .eq('org_id', orgId)
+      .order('ordered_at', {ascending: false})
+      .limit(WORKSPACE_INITIAL_PAGE_SIZE),
+    supabase
+      .from('order_items')
+      .select(ORDER_ITEMS_LIST_COLUMNS)
+      .eq('org_id', orgId)
+      .limit(WORKSPACE_INITIAL_PAGE_SIZE * 2),
     supabase.from('activity_log').select('*').eq('org_id', orgId).order('created_at', {ascending: false}).limit(100),
     supabase.from('platform_fee_configs').select('*').eq('org_id', orgId).order('platform', {ascending: true}),
     supabase.from('repricing_rules').select('*').eq('org_id', orgId).order('created_at', {ascending: true}),
-    supabase.from('repricing_proposals').select('*').eq('org_id', orgId).order('created_at', {ascending: false}),
+    supabase
+      .from('repricing_proposals')
+      .select(REPRICING_PROPOSALS_LIST_COLUMNS)
+      .eq('org_id', orgId)
+      .order('created_at', {ascending: false})
+      .limit(WORKSPACE_INITIAL_PAGE_SIZE),
     supabase.from('sift_rule_sets').select('*').eq('org_id', orgId).order('created_at', {ascending: true}),
     supabase.from('sift_bins').select('*').eq('org_id', orgId).order('sort_order', {ascending: true}),
     supabase.from('sift_rules').select('*').eq('org_id', orgId).order('priority', {ascending: true}),
-    supabase.from('scan_sessions').select('*').eq('org_id', orgId).order('created_at', {ascending: false}),
-    supabase.from('scan_items').select(SCAN_ITEMS_LIST_COLUMNS).eq('org_id', orgId).order('created_at', {ascending: false}),
+    supabase.from('scan_sessions').select('*').eq('org_id', orgId).order('created_at', {ascending: false}).limit(100),
+    supabase
+      .from('scan_items')
+      .select(SCAN_ITEMS_LIST_COLUMNS)
+      .eq('org_id', orgId)
+      .order('created_at', {ascending: false})
+      .limit(WORKSPACE_INITIAL_PAGE_SIZE),
     supabase.from('listing_templates').select('*').eq('org_id', orgId).order('platform', {ascending: true}),
     supabase.from('marketplace_sync_queue').select('*').eq('org_id', orgId).order('created_at', {ascending: false}).limit(100),
     supabase.from('sorter_devices').select('*').eq('org_id', orgId).order('created_at', {ascending: false}),
@@ -451,6 +493,17 @@ function mergeById<T extends {id: string}>(
     }
   }
   return Array.from(map.values());
+}
+
+export function sanitizeInventoryImageUrl(url: string | null | undefined): string | null {
+  if (typeof url !== 'string') {
+    return null;
+  }
+  const trimmed = url.trim();
+  if (!trimmed || /^data:image\//i.test(trimmed)) {
+    return null;
+  }
+  return trimmed;
 }
 
 export async function persistWorkspaceDiff(
@@ -684,6 +737,7 @@ function normalizeInventoryCondition(
       return {
         ...dbRow,
         condition: normalizeInventoryCondition(dbRow.condition),
+        image_url: sanitizeInventoryImageUrl(dbRow.image_url),
         notes,
         org_id: orgId,
       };

@@ -13,6 +13,8 @@ interface AuthPlanModalProps {
   isAuthenticated: boolean;
   userEmail: string;
   organization: Organization | null;
+  initialTab?: 'signin' | 'signup';
+  initialPlan?: PlanTier;
   onClose: () => void;
   onSignIn: (email: string, password: string) => Promise<void>;
   onSignUp: (email: string, password: string) => Promise<void>;
@@ -45,6 +47,8 @@ export function AuthPlanModal({
   isAuthenticated,
   userEmail,
   organization,
+  initialTab,
+  initialPlan,
   onClose,
   onSignIn,
   onSignUp,
@@ -73,6 +77,12 @@ export function AuthPlanModal({
       setBillingAnnual(false);
       return;
     }
+    if (initialTab) {
+      setAuthTab(initialTab);
+    }
+    if (initialPlan) {
+      setSelectedPlan(initialPlan);
+    }
     if (!canClose) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -82,7 +92,7 @@ export function AuthPlanModal({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, canClose, onClose]);
+  }, [open, canClose, onClose, initialTab, initialPlan]);
 
   if (!open) {
     return null;

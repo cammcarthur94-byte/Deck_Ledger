@@ -1,4 +1,5 @@
 import type {Request, Response} from 'express';
+import {checkOrgMarketplaceSyncLimit} from '../../src/lib/billing/serverQuota';
 import {
   getDefaultMarketplaceSettings,
   type CardmarketChannelSettings,
@@ -75,6 +76,27 @@ export default async function handler(req: Request, res: Response) {
   if (!auth.ok) {
     res.status(auth.status).json({error: auth.error});
     return;
+  }
+
+  const isCsvOnlyMode =
+    (platform === 'tcgplayer' && body.tcgplayerMode !== 'api') ||
+    (platform === 'cardmarket' && body.cardmarketMode !== 'api');
+
+  if (!isCsvOnlyMode) {
+    const syncLimit = await checkOrgMarketplaceSyncLimit({
+      orgId,
+      targetPlatform: platform,
+      supabase,
+    });
+    if (!syncLimit.allowed) {
+      res.status(syncLimit.status).json({
+        error: syncLimit.error,
+        code: syncLimit.code,
+        connectedCount: syncLimit.connectedCount,
+        limit: syncLimit.limit,
+      });
+      return;
+    }
   }
 
   const now = new Date().toISOString();

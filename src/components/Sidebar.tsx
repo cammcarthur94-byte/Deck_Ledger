@@ -6,6 +6,7 @@ import {
   Camera,
   CreditCard,
   Eraser,
+  FileSpreadsheet,
   Filter,
   HandCoins,
   HelpCircle,
@@ -23,6 +24,7 @@ import {
   X,
 } from 'lucide-react';
 import {useEffect, useRef, useState, type ComponentType, type TouchEvent} from 'react';
+import {FEATURES} from '@/src/config/features';
 import {getBillingPlanConfig, toBillingPlanId} from '@/src/lib/billing/plans';
 import {
   SETTINGS_NAV_ITEM,
@@ -52,6 +54,7 @@ const VIEW_ICONS: Record<NavViewId, ComponentType<{className?: string}>> = {
   scan_history: History,
   inventory: Boxes,
   locations: MapPin,
+  csv_center: FileSpreadsheet,
   inventory_cleanup: Eraser,
   listings: Tag,
   orders: ShoppingCart,
@@ -188,7 +191,9 @@ export function Sidebar({
               {section.label}
             </div>
             <ul className="space-y-0.5">
-              {section.items.map((item) => {
+              {section.items
+                .filter((item) => item.id !== 'buylist' || FEATURES.buylistEnabled)
+                .map((item) => {
                 const Icon = VIEW_ICONS[item.id];
                 const isActive = activeView === item.id;
                 return (
@@ -287,7 +292,9 @@ export function Sidebar({
             className={secIdx > 0 ? 'pt-2 border-t border-slate-100' : undefined}
           >
             <ul className="flex flex-col items-center gap-1">
-              {section.items.map((item) => {
+              {section.items
+                .filter((item) => item.id !== 'buylist' || FEATURES.buylistEnabled)
+                .map((item) => {
                 const Icon = VIEW_ICONS[item.id];
                 const isActive = activeView === item.id;
                 return (

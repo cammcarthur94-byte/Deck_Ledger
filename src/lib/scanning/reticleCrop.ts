@@ -1,6 +1,7 @@
-export const MOBILE_CARD_MAX_LONG_EDGE = 1280;
-export const MOBILE_DETAIL_MAX_LONG_EDGE = 1024;
-export const MOBILE_CAPTURE_WEBP_QUALITY = 0.88;
+export const MOBILE_CARD_MAX_LONG_EDGE = 2048;
+export const MOBILE_CARD_MAX_CAP_EDGE = 2560;
+export const MOBILE_DETAIL_MAX_LONG_EDGE = 1280;
+export const MOBILE_CAPTURE_WEBP_QUALITY = 0.91;
 export const DEFAULT_RETICLE_PADDING_RATIO = 0.04;
 
 export interface SourceCropRect {
@@ -126,6 +127,20 @@ export function computeBottomStripRect(
     sy,
     sw: Math.max(1, cardWidth),
     sh: Math.max(1, cardHeight - sy),
+  };
+}
+
+/**
+ * Computes the tight top 18% title bar strip of a reticle-cropped source rect
+ * (card name, HP/mana cost, stage/type) in native video pixels.
+ */
+export function computeTopTitleBarSourceRect(rect: SourceCropRect): SourceCropRect {
+  const height = Math.max(1, Math.floor(rect.sh * 0.18));
+  return {
+    sx: rect.sx,
+    sy: rect.sy,
+    sw: Math.max(1, rect.sw),
+    sh: height,
   };
 }
 

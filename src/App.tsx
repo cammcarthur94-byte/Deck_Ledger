@@ -6,12 +6,15 @@
 import {useCallback, useEffect, useMemo, useState} from 'react';
 import {AddInventoryModal} from '@/src/components/AddInventoryModal';
 import {AuthPlanModal} from '@/src/components/AuthPlanModal';
+import {LandingPage} from '@/src/components/landing/LandingPage';
+import {FEATURES} from '@/src/config/features';
 import {
   CreateListingModal,
   type MultiChannelCreatePayload,
 } from '@/src/components/CreateListingModal';
 import type {CredentialConnectPayload} from '@/src/components/marketplaces/MarketplaceConnectModal';
 import {LocationTransferModal} from '@/src/components/growth/LocationTransferModal';
+import {LotBundleBuilderModal} from '@/src/components/growth/LotBundleBuilderModal';
 import {PhotoWatermarkStudioModal} from '@/src/components/growth/PhotoWatermarkStudioModal';
 import {PublicBinderModal, PublicBinderView} from '@/src/components/growth/PublicBinderModal';
 import {Sidebar} from '@/src/components/Sidebar';
@@ -21,6 +24,7 @@ import {ErrorBoundary} from '@/src/components/ui/ErrorBoundary';
 import {useToast} from '@/src/components/ui/ToastProvider';
 import type {NavigationPresetFilter} from '@/src/components/views/AnalyticsView';
 import {BuylistView} from '@/src/components/views/BuylistView';
+import {CsvHubView, type CsvHubTab} from '@/src/components/views/CsvHubView';
 import {InventoryViews} from '@/src/components/views/InventoryViews';
 import {
   OverviewViews,
@@ -38,8 +42,12 @@ import {
   type ScanningHubTab,
 } from '@/src/components/views/ScanningHub';
 import {
+  checkMarketplaceSyncLimit,
   createDefaultOrgBilling,
+  getInventoryUsageSummary,
+  INVENTORY_PACK_ADDON,
   resolveWorkspaceBillingRecord,
+  SCAN_PACK_1000_ADDON,
   SCAN_PACK_ADDON,
   toBillingPlanId,
   toLegacyPlanTier,
@@ -68,6 +76,13 @@ import {
   scanCatalogPriceOutliers,
   type TransferManifest,
 } from '@/src/lib/catalog/intelligence';
+import {
+  applyTieredAgingRules,
+  buildBundleLotPlan,
+  computeBulkAgingMarkdown,
+  type AgingBulkAction,
+  type BuildBundleLotInput,
+} from '@/src/lib/catalog/inventoryHealth';
 import {
   convertAmount,
   getChannelCurrency,
@@ -113,6 +128,7 @@ import {
   processMarketplaceOrder,
   resetDemoStore,
 } from '@/src/lib/workspaceDb';
+import {createDemoWorkspace} from '@/src/lib/demoData';
 import {
   DEFAULT_CARD_CATEGORIES,
   type BuylistItem,
@@ -148,7 +164,9 @@ const PATH_TO_VIEW: Record<string, NavViewId> = {
   '/dashboard': 'dashboard',
   '/action-center': 'action_center',
   '/scanning': 'scanning',
+  '/scan-sift': 'scan_sift',
   '/locations': 'locations',
+  '/csv-center': 'csv_center',
   '/inventory': 'inventory',
   '/listings': 'listings',
   '/orders': 'orders',
@@ -164,7 +182,9 @@ const VIEW_TO_PATH: Partial<Record<NavViewId, string>> = {
   dashboard: '/dashboard',
   action_center: '/action-center',
   scanning: '/scanning',
+  scan_sift: '/scan-sift',
   locations: '/locations',
+  csv_center: '/csv-center',
   inventory: '/inventory',
   listings: '/listings',
   orders: '/orders',
@@ -178,7 +198,6 @@ const VIEW_TO_PATH: Partial<Record<NavViewId, string>> = {
 
 const LEGACY_ROUTE_MAP: Record<string, {view: NavViewId; tab: string}> = {
   '/cleanup': {view: 'action_center', tab: 'cleanup'},
-  '/scan-sift': {view: 'scanning', tab: 'sift'},
   '/scan-history': {view: 'scanning', tab: 'history'},
   '/activity': {view: 'settings', tab: 'activity'},
   '/activity-log': {view: 'settings', tab: 'activity'},
@@ -187,7 +206,6 @@ const LEGACY_ROUTE_MAP: Record<string, {view: NavViewId; tab: string}> = {
 
 const LEGACY_VIEW_MAP: Partial<Record<NavViewId, {view: NavViewId; tab: string}>> = {
   inventory_cleanup: {view: 'action_center', tab: 'cleanup'},
-  scan_sift: {view: 'scanning', tab: 'sift'},
   scan_history: {view: 'scanning', tab: 'history'},
   activity_log: {view: 'settings', tab: 'activity'},
   help_support: {view: 'settings', tab: 'help'},
@@ -205,6 +223,24 @@ function getInitialRouteState(): {
   const params = new URLSearchParams(window.location.search);
   const queryTab = params.get('tab');
   const querySession = params.get('session');
+  const previewParam = params.get('preview');
+
+  if (
+    previewParam === 'dashboard' ||
+    previewParam === 'scanning' ||
+    (previewParam === 'buylist' && FEATURES.buylistEnabled) ||
+    previewParam === 'locations' ||
+    previewParam === 'marketplaces'
+  ) {
+    return {view: previewParam, tab: queryTab, sessionId: querySession};
+  }
+
+  if (!FEATURES.buylistEnabled && (pathname === '/buylist' || pathname.startsWith('/buylist/'))) {
+    if (window.history?.replaceState) {
+      window.history.replaceState(null, '', '/dashboard');
+    }
+    return {view: 'dashboard', tab: null, sessionId: querySession};
+  }
 
   if (pathname.startsWith('/scanning/session/')) {
     const seg = pathname.replace('/scanning/session/', '').split('/')[0];
@@ -258,6 +294,24 @@ function getInitialPublicBinderToken(): string | null {
   return params.get('binder');
 }
 
+function isLandingPathname(): {isLandingRoute: boolean; isExplicitLanding: boolean} {
+  if (typeof window === 'undefined') {
+    return {isLandingRoute: false, isExplicitLanding: false};
+  }
+  const pathname = window.location.pathname.replace(/\/+$/, '') || '/';
+  const params = new URLSearchParams(window.location.search);
+  if (params.get('preview')) {
+    return {isLandingRoute: false, isExplicitLanding: false};
+  }
+  if (pathname === '/landing') {
+    return {isLandingRoute: true, isExplicitLanding: true};
+  }
+  if (pathname === '/' && !params.get('demo') && !params.get('binder')) {
+    return {isLandingRoute: true, isExplicitLanding: false};
+  }
+  return {isLandingRoute: false, isExplicitLanding: false};
+}
+
 export default function App() {
   const {pushToast} = useToast();
   const runtimeMode = getRuntimeMode();
@@ -270,7 +324,9 @@ export default function App() {
     }
   }, []);
   const pairRoute = useMemo(() => getPairRouteState(), []);
+  const landingRoute = useMemo(() => isLandingPathname(), []);
   const initialRoute = useMemo(() => getInitialRouteState(), []);
+  const [showLanding, setShowLanding] = useState<boolean>(landingRoute.isLandingRoute);
   const [activeView, setActiveView] = useState<NavViewId>(initialRoute.view);
   const [hubTab, setHubTab] = useState<string | null>(initialRoute.tab);
   const [scanSessionId, setScanSessionId] = useState<string | null>(initialRoute.sessionId);
@@ -278,8 +334,14 @@ export default function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authModalInitialTab, setAuthModalInitialTab] = useState<'signin' | 'signup'>('signin');
+  const [authModalInitialPlan, setAuthModalInitialPlan] = useState<PlanTier | undefined>(undefined);
   const [publicBinderOpen, setPublicBinderOpen] = useState(false);
   const [locationTransferOpen, setLocationTransferOpen] = useState(false);
+  const [bundleBuilderOpen, setBundleBuilderOpen] = useState(false);
+  const [bundleBuilderInitialIds, setBundleBuilderInitialIds] = useState<string[] | undefined>(
+    undefined,
+  );
   const [photoStudioItem, setPhotoStudioItem] = useState<InventoryItem | null>(null);
   const [createListingItem, setCreateListingItem] = useState<InventoryItem | null>(null);
   const [publicBinderToken, setPublicBinderToken] = useState<string | null>(
@@ -304,10 +366,19 @@ export default function App() {
     setLoading(true);
     setLoadError(null);
     try {
-      if (runtimeMode === 'demo') {
-        const demo = await loadTenantWorkspace('11111111-1111-4111-8111-111111111111');
+      const previewParam =
+        typeof window !== 'undefined'
+          ? new URLSearchParams(window.location.search).get('preview')
+          : null;
+      if (runtimeMode === 'demo' || previewParam) {
+        const demo = previewParam
+          ? createDemoWorkspace()
+          : await loadTenantWorkspace('11111111-1111-4111-8111-111111111111');
         setWorkspace(demo);
         setIsAuthenticated(true);
+        if (previewParam) {
+          setUserEmail('owner@cobaltcrowncards.com');
+        }
         setLoading(false);
         return;
       }
@@ -327,9 +398,28 @@ export default function App() {
         setIsAuthenticated(false);
         setUserEmail('');
         setWorkspace(null);
-        setAuthModalOpen(true);
+        const currentPath =
+          typeof window !== 'undefined' ? window.location.pathname.replace(/\/+$/, '') : '';
+        if (
+          !FEATURES.buylistEnabled &&
+          (currentPath === '/buylist' || currentPath.startsWith('/buylist/'))
+        ) {
+          setShowLanding(true);
+          if (typeof window !== 'undefined' && window.history?.replaceState) {
+            window.history.replaceState(null, '', '/');
+          }
+        } else if (!landingRoute.isLandingRoute) {
+          setAuthModalOpen(true);
+        }
         setLoading(false);
         return;
+      }
+
+      if (landingRoute.isLandingRoute && !landingRoute.isExplicitLanding) {
+        setShowLanding(false);
+        if (typeof window !== 'undefined' && window.history?.replaceState) {
+          window.history.replaceState(null, '', '/dashboard');
+        }
       }
 
       setIsAuthenticated(true);
@@ -424,9 +514,11 @@ export default function App() {
         : '';
     const openOrdersCount =
       openOrdersKey && !dismissedIds.has(openOrdersKey) ? rawOpenOrders.length : 0;
-    const pendingBuylistsCount = workspace.buylistSessions.filter(
-      (s) => (s.status === 'draft' || s.status === 'quoted') && !dismissedIds.has(`buylist:${s.id}`),
-    ).length;
+    const pendingBuylistsCount = FEATURES.buylistEnabled
+      ? workspace.buylistSessions.filter(
+          (s) => (s.status === 'draft' || s.status === 'quoted') && !dismissedIds.has(`buylist:${s.id}`),
+        ).length
+      : 0;
     const cleanupCount =
       findMissingCostItems(workspace.inventoryItems).length +
       findMissingLocationItems(workspace.inventoryItems).length +
@@ -538,9 +630,10 @@ export default function App() {
   };
 
   const handleStartBillingCheckout = async (params: {
-    purchaseType: 'subscription' | 'scan_pack_250';
+    purchaseType: 'subscription' | 'scan_pack_250' | 'scan_pack_1000' | 'inventory_pack_50k';
     planId?: BillingPlanId;
     interval?: BillingInterval;
+    quantity?: number;
   }) => {
     if (!workspace) return;
     if (runtimeMode === 'supabase') {
@@ -558,6 +651,7 @@ export default function App() {
           purchaseType: params.purchaseType,
           planId: params.planId,
           interval: params.interval ?? 'monthly',
+          quantity: params.quantity,
         }),
       });
       const json = (await resp.json().catch(() => ({}))) as {url?: string; error?: string};
@@ -569,14 +663,16 @@ export default function App() {
     }
 
     const cur = getCurrentBillingRecord();
-    if (params.purchaseType === 'scan_pack_250') {
+    if (params.purchaseType === 'scan_pack_250' || params.purchaseType === 'scan_pack_1000') {
+      const pack =
+        params.purchaseType === 'scan_pack_1000' ? SCAN_PACK_1000_ADDON : SCAN_PACK_ADDON;
       setWorkspace((prev) =>
         prev
           ? {
               ...prev,
               billing: {
                 ...cur,
-                bonus_scans_balance: cur.bonus_scans_balance + SCAN_PACK_ADDON.bonusScans,
+                bonus_scans_balance: cur.bonus_scans_balance + pack.bonusScans,
                 updated_at: new Date().toISOString(),
               },
             }
@@ -584,7 +680,27 @@ export default function App() {
       );
       pushToast({
         tone: 'success',
-        title: `Added +${SCAN_PACK_ADDON.bonusScans} bonus scans to your demo workspace.`,
+        title: `Added +${pack.bonusScans.toLocaleString()} bonus scans to your demo workspace.`,
+      });
+      return;
+    }
+    if (params.purchaseType === 'inventory_pack_50k') {
+      const qty = Math.max(1, Math.min(20, Math.floor(params.quantity ?? 1)));
+      setWorkspace((prev) =>
+        prev
+          ? {
+              ...prev,
+              billing: {
+                ...cur,
+                inventory_pack_qty: (cur.inventory_pack_qty ?? 0) + qty,
+                updated_at: new Date().toISOString(),
+              },
+            }
+          : prev,
+      );
+      pushToast({
+        tone: 'success',
+        title: `Added +${(qty * INVENTORY_PACK_ADDON.slotIncrement).toLocaleString()} inventory slots to your demo workspace.`,
       });
       return;
     }
@@ -657,6 +773,13 @@ export default function App() {
       return;
     }
     const orgId = workspace.organization.id;
+    const activeCount = workspace.inventoryItems.filter((i) => !i.deleted_at).length;
+    const invSummary = getInventoryUsageSummary(getCurrentBillingRecord(), activeCount);
+    if (invSummary.isAtLimit && invSummary.limit !== null) {
+      throw new Error(
+        `Inventory limit reached (${invSummary.used.toLocaleString()} of ${invSummary.limit.toLocaleString()} slots). Upgrade to Scale or add +50k inventory slots.`,
+      );
+    }
     let assignedLocationId = payload.locationId;
     let assignedSlot: string | null = null;
 
@@ -1975,6 +2098,24 @@ export default function App() {
       return;
     }
     const nextStatus = conn.status === 'connected' ? 'disconnected' : 'connected';
+    if (nextStatus === 'connected') {
+      const connectedPlatforms = workspace.marketplaceConnections
+        .filter((c) => c.status === 'connected')
+        .map((c) => c.platform);
+      const syncCheck = checkMarketplaceSyncLimit({
+        billing: getCurrentBillingRecord(),
+        connectedPlatforms,
+        targetPlatform: conn.platform,
+      });
+      if (!syncCheck.allowed) {
+        pushToast({
+          tone: 'error',
+          title: 'Live marketplace sync limit reached',
+          description: syncCheck.error,
+        });
+        return;
+      }
+    }
     await persistWorkspaceDiff(workspace.organization.id, {
       marketplaceConnections: {
         upserts: [
@@ -2490,8 +2631,10 @@ export default function App() {
 
   const navigateToView = useCallback((view: NavViewId, preset?: NavigationPresetFilter) => {
     const mapped = LEGACY_VIEW_MAP[view];
-    const targetView = mapped ? mapped.view : view;
-    const targetTab = preset?.tab ?? mapped?.tab ?? null;
+    const requestedView = mapped ? mapped.view : view;
+    const targetView: NavViewId =
+      !FEATURES.buylistEnabled && requestedView === 'buylist' ? 'dashboard' : requestedView;
+    const targetTab = targetView === 'dashboard' && requestedView === 'buylist' ? null : (preset?.tab ?? mapped?.tab ?? null);
 
     setActiveView(targetView);
     setHubTab(targetTab);
@@ -2735,6 +2878,113 @@ export default function App() {
     await reloadCurrentOrg();
   };
 
+  const handleBulkAgingAction = async (items: InventoryItem[], action: AgingBulkAction) => {
+    if (!workspace || items.length === 0) {
+      return;
+    }
+    const orgId = workspace.organization.id;
+    const now = new Date().toISOString();
+    const {updatedItems, actionLabel} = computeBulkAgingMarkdown(items, action, now);
+    await persistWorkspaceDiff(orgId, {
+      inventoryItems: {upserts: updatedItems},
+      activityLog: {
+        inserts: [
+          {
+            id: crypto.randomUUID(),
+            org_id: orgId,
+            actor_user_id: null,
+            actor_label: userEmail || 'Shop Staff',
+            action: `catalog.aging_bulk_${action}`,
+            entity_type: 'inventory_item',
+            entity_id: updatedItems[0].id,
+            summary: `${actionLabel} applied to ${updatedItems.length} aging cards.`,
+            metadata: {action, count: updatedItems.length},
+            created_at: now,
+          },
+        ],
+      },
+    });
+    await reloadCurrentOrg();
+  };
+
+  const handleApplyTieredAgingRules = async (): Promise<number> => {
+    if (!workspace) {
+      return 0;
+    }
+    const orgId = workspace.organization.id;
+    const now = new Date().toISOString();
+    const {updatedItems, appliedCount, tierCounts} = applyTieredAgingRules(
+      workspace.inventoryItems,
+    );
+    if (appliedCount === 0) {
+      return 0;
+    }
+    await persistWorkspaceDiff(orgId, {
+      inventoryItems: {upserts: updatedItems},
+      activityLog: {
+        inserts: [
+          {
+            id: crypto.randomUUID(),
+            org_id: orgId,
+            actor_user_id: null,
+            actor_label: userEmail || 'Shop Staff',
+            action: 'catalog.aging_tiered_rules',
+            entity_type: 'inventory_item',
+            entity_id: updatedItems[0].id,
+            summary: `Applied 60/90/180d aging markdown rules to ${appliedCount} cards.`,
+            metadata: {appliedCount, tierCounts},
+            created_at: now,
+          },
+        ],
+      },
+    });
+    await reloadCurrentOrg();
+    return appliedCount;
+  };
+
+  const handleCreateBundleLot = async (input: BuildBundleLotInput) => {
+    if (!workspace) {
+      return;
+    }
+    const orgId = workspace.organization.id;
+    const now = new Date().toISOString();
+    const {bundleItem, updatedComponents, totalCardsConsumed} = buildBundleLotPlan(
+      workspace.inventoryItems,
+      input,
+      orgId,
+      now,
+    );
+    await persistWorkspaceDiff(orgId, {
+      inventoryItems: {upserts: [bundleItem, ...updatedComponents]},
+      activityLog: {
+        inserts: [
+          {
+            id: crypto.randomUUID(),
+            org_id: orgId,
+            actor_user_id: null,
+            actor_label: userEmail || 'Shop Staff',
+            action: 'catalog.bundle_lot_created',
+            entity_type: 'inventory_item',
+            entity_id: bundleItem.id,
+            summary: `Created lot "${bundleItem.title}" (${bundleItem.sku}) from ${totalCardsConsumed} cards.`,
+            metadata: {
+              sku: bundleItem.sku,
+              lotCopies: bundleItem.quantity,
+              totalCardsConsumed,
+            },
+            created_at: now,
+          },
+        ],
+      },
+    });
+    await reloadCurrentOrg();
+    pushToast({
+      tone: 'success',
+      title: `Created lot "${bundleItem.title}"`,
+      description: `Deducted ${totalCardsConsumed} cards from underlying stock.`,
+    });
+  };
+
   const handleFixPriceGuardOutlier = async (item: InventoryItem, targetPrice: number) => {
     if (!workspace) {
       return;
@@ -2854,9 +3104,38 @@ export default function App() {
     }
     const orgId = workspace.organization.id;
     const now = new Date().toISOString();
+    let persistedImageUrl: string | null = null;
+
+    if (runtimeMode === 'supabase') {
+      const supabase = getSupabaseClient();
+      if (!supabase) {
+        throw new Error('Supabase client is not configured for photo upload.');
+      }
+      const res = await fetch(cleanedDataUrl);
+      const rawBlob = await res.blob();
+      const webpBlob =
+        rawBlob.type === 'image/webp' ? rawBlob : new Blob([rawBlob], {type: 'image/webp'});
+      const storagePath = `${orgId}/inventory-${item.id}.webp`;
+      const {error: uploadErr} = await supabase.storage
+        .from('card-photos')
+        .upload(storagePath, webpBlob, {upsert: true, contentType: 'image/webp'});
+      if (uploadErr) {
+        throw new Error(`Failed to upload cleaned photo: ${uploadErr.message}`);
+      }
+      const {data: signed, error: signErr} = await supabase.storage
+        .from('card-photos')
+        .createSignedUrl(storagePath, 3600);
+      if (signErr || !signed?.signedUrl || !signed.signedUrl.startsWith('https://')) {
+        throw new Error('Could not generate signed Storage URL for cleaned photo.');
+      }
+      persistedImageUrl = signed.signedUrl;
+    } else if (!/^data:image\//i.test(cleanedDataUrl.trim())) {
+      persistedImageUrl = cleanedDataUrl;
+    }
+
     await persistWorkspaceDiff(orgId, {
       inventoryItems: {
-        upserts: [{...item, image_url: cleanedDataUrl, updated_at: now}],
+        upserts: [{...item, image_url: persistedImageUrl, updated_at: now}],
       },
       activityLog: {
         inserts: [
@@ -3292,6 +3571,74 @@ export default function App() {
     );
   }
 
+  if (showLanding) {
+    return (
+      <>
+        <LandingPage
+          runtimeMode={runtimeMode}
+          onSignIn={() => {
+            setAuthModalInitialTab('signin');
+            setAuthModalInitialPlan(undefined);
+            setAuthModalOpen(true);
+          }}
+          onGetStarted={(planTier) => {
+            if (runtimeMode === 'demo') {
+              setShowLanding(false);
+              setActiveView('dashboard');
+              if (typeof window !== 'undefined' && window.history?.pushState) {
+                window.history.pushState(null, '', '/dashboard');
+              }
+              return;
+            }
+            setAuthModalInitialTab('signup');
+            setAuthModalInitialPlan(planTier);
+            setAuthModalOpen(true);
+          }}
+          onEnterDemo={() => {
+            setShowLanding(false);
+            setActiveView('dashboard');
+            if (typeof window !== 'undefined' && window.history?.pushState) {
+              window.history.pushState(null, '', '/dashboard');
+            }
+          }}
+        />
+        {workspace && (
+        <LotBundleBuilderModal
+          open={bundleBuilderOpen}
+          inventoryItems={workspace.inventoryItems}
+          storageLocations={workspace.storageLocations}
+          currency={getOrgCurrencyContext(workspace.organization).baseCurrency}
+          initialItemIds={bundleBuilderInitialIds}
+          onClose={() => {
+            setBundleBuilderOpen(false);
+            setBundleBuilderInitialIds(undefined);
+          }}
+          onSubmit={handleCreateBundleLot}
+        />
+      )}
+
+      <AuthPlanModal
+          open={authModalOpen}
+          canClose
+          runtimeMode={runtimeMode}
+          isAuthenticated={isAuthenticated}
+          userEmail={userEmail}
+          organization={workspace?.organization ?? null}
+          initialTab={authModalInitialTab}
+          initialPlan={authModalInitialPlan}
+          onClose={() => setAuthModalOpen(false)}
+          onSignIn={handleSignIn}
+          onSignUp={handleSignUp}
+          onSignInWithGoogle={handleSignInWithGoogle}
+          onSignOut={handleSignOut}
+          onCreateOrg={handleCreateOrg}
+          onChangePlan={handleChangePlan}
+          onResetDemo={handleResetDemo}
+        />
+      </>
+    );
+  }
+
   return (
     <div className="min-h-screen flex bg-slate-50 text-slate-900">
       <Sidebar
@@ -3383,7 +3730,37 @@ export default function App() {
                   onConfirmScanItem={handleConfirmScanItem}
                   onRetrySyncJob={handleRetrySyncJob}
                   onAgingStockAction={handleAgingStockAction}
+                  onBulkAgingAction={handleBulkAgingAction}
+                  onApplyTieredAgingRules={handleApplyTieredAgingRules}
+                  onOpenBundleBuilder={(ids) => {
+                    setBundleBuilderInitialIds(ids);
+                    setBundleBuilderOpen(true);
+                  }}
                   onFixPriceGuardOutlier={handleFixPriceGuardOutlier}
+                />
+              )}
+
+              {activeView === 'csv_center' && (
+                <CsvHubView
+                  workspace={workspace}
+                  categories={categories}
+                  mode={runtimeMode}
+                  actorLabel={userEmail || undefined}
+                  initialTab={
+                    navPreset.tab === 'export' ||
+                    navPreset.tab === 'templates' ||
+                    navPreset.tab === 'import'
+                      ? navPreset.tab
+                      : initialRoute.tab === 'export' ||
+                          initialRoute.tab === 'templates' ||
+                          initialRoute.tab === 'import'
+                        ? initialRoute.tab
+                        : undefined
+                  }
+                  onTabConsumed={() =>
+                    setNavPreset((prev) => ({...prev, tab: undefined}))
+                  }
+                  onRefreshWorkspace={reloadCurrentOrg}
                 />
               )}
 
@@ -3408,6 +3785,10 @@ export default function App() {
                   onOpenPublicBinder={() => setPublicBinderOpen(true)}
                   onOpenPhotoStudio={(item) => setPhotoStudioItem(item)}
                   onOpenLocationTransfer={() => setLocationTransferOpen(true)}
+                  onOpenBundleBuilder={(ids) => {
+                    setBundleBuilderInitialIds(ids);
+                    setBundleBuilderOpen(true);
+                  }}
                   onUpdateInventoryItem={handleUpdateInventoryItem}
                   onBulkUpdateInventoryItems={handleBulkUpdateInventoryItems}
                   onDeleteInventoryItem={handleDeleteInventoryItem}
@@ -3418,6 +3799,9 @@ export default function App() {
                   onDeleteLocation={handleDeleteLocation}
                   onMergeDuplicateGroup={handleMergeDuplicateGroup}
                   onImportCsvRows={handleImportCsvRows}
+                  mode={runtimeMode}
+                  actorLabel={userEmail || undefined}
+                  onRefreshWorkspace={reloadCurrentOrg}
                 />
               )}
 
@@ -3477,7 +3861,7 @@ export default function App() {
                 />
               )}
 
-              {activeView === 'buylist' && (
+              {FEATURES.buylistEnabled && activeView === 'buylist' && (
                 <BuylistView
                   workspace={workspace}
                   categories={categories}
@@ -3495,13 +3879,8 @@ export default function App() {
 
               {activeView === 'scanning' && (
                 <ScanningHub
-                  activeTab={
-                    hubTab === 'sift' || hubTab === 'history'
-                      ? (hubTab as ScanningHubTab)
-                      : 'queue'
-                  }
+                  activeTab={hubTab === 'history' ? 'history' : 'queue'}
                   onTabChange={(tab) => updateHubTab(tab)}
-                  siftItemCount={workspace.scanItems.filter((item) => item.status !== 'committed').length}
                   historyCount={getClosedSessions(workspace.scanSessions).length}
                   queueContent={
                     <ScanningView
@@ -3529,17 +3908,6 @@ export default function App() {
                       onBuyScanPack={handleBuyScanPack}
                     />
                   }
-                  siftContent={
-                    <ScanSiftView
-                      workspace={workspace}
-                      categories={categories}
-                      onCreateScanSession={handleCreateScanSession}
-                      onSaveSiftRule={handleSaveSiftRule}
-                      onDeleteSiftRule={handleDeleteSiftRule}
-                      onUpdateSiftBin={handleUpdateSiftBin}
-                      onBinItemAction={handleBinItemAction}
-                    />
-                  }
                   historyContent={
                     <ScanAndWorkspaceViews
                       view="scan_history"
@@ -3558,6 +3926,18 @@ export default function App() {
                       }
                     />
                   }
+                />
+              )}
+
+              {activeView === 'scan_sift' && (
+                <ScanSiftView
+                  workspace={workspace}
+                  categories={categories}
+                  onCreateScanSession={handleCreateScanSession}
+                  onSaveSiftRule={handleSaveSiftRule}
+                  onDeleteSiftRule={handleDeleteSiftRule}
+                  onUpdateSiftBin={handleUpdateSiftBin}
+                  onBinItemAction={handleBinItemAction}
                 />
               )}
 
@@ -3664,13 +4044,30 @@ export default function App() {
         />
       )}
 
+      {workspace && (
+        <LotBundleBuilderModal
+          open={bundleBuilderOpen}
+          inventoryItems={workspace.inventoryItems}
+          storageLocations={workspace.storageLocations}
+          currency={getOrgCurrencyContext(workspace.organization).baseCurrency}
+          initialItemIds={bundleBuilderInitialIds}
+          onClose={() => {
+            setBundleBuilderOpen(false);
+            setBundleBuilderInitialIds(undefined);
+          }}
+          onSubmit={handleCreateBundleLot}
+        />
+      )}
+
       <AuthPlanModal
         open={authModalOpen}
-        canClose={runtimeMode === 'demo' || Boolean(workspace)}
+        canClose={runtimeMode === 'demo' || Boolean(workspace) || showLanding}
         runtimeMode={runtimeMode}
         isAuthenticated={isAuthenticated}
         userEmail={userEmail}
         organization={workspace?.organization ?? null}
+        initialTab={authModalInitialTab}
+        initialPlan={authModalInitialPlan}
         onClose={() => setAuthModalOpen(false)}
         onSignIn={handleSignIn}
         onSignUp={handleSignUp}

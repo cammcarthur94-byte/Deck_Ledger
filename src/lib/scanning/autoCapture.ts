@@ -1,8 +1,8 @@
 export const SAMPLE_INTERVAL_MS = 180;
 export const STABILITY_HOLD_MS = 500;
 export const STABLE_DELTA_THRESHOLD = 4.5;
-export const SWAP_DELTA_THRESHOLD = 18;
-export const MIN_COOLDOWN_MS = 900;
+export const SWAP_DELTA_THRESHOLD = 14;
+export const MIN_COOLDOWN_MS = 1100;
 
 export const CARD_EDGE_PRESENCE_THRESHOLD = 10;
 export const BLUR_MIN_GRADIENT_THRESHOLD = 8;
@@ -151,6 +151,7 @@ export interface AutoCaptureConfig {
 export class AutoCaptureDetector {
   private state: AutoCaptureState = 'waiting_for_card';
   private prevGray: Uint8Array | null = null;
+  private capturedGray: Uint8Array | null = null;
   private stableSinceMs: number | null = null;
   private lastCaptureAtMs: number | null = null;
   private paused = false;
@@ -185,20 +186,23 @@ export class AutoCaptureDetector {
     this.state = 'waiting_for_card';
     this.stableSinceMs = null;
     this.prevGray = null;
+    this.capturedGray = null;
   }
 
   reset(): void {
     this.paused = false;
     this.state = 'waiting_for_card';
     this.prevGray = null;
+    this.capturedGray = null;
     this.stableSinceMs = null;
     this.lastCaptureAtMs = null;
   }
 
-  markCaptured(nowMs: number): void {
+  markCaptured(nowMs: number, capturedFrame?: Uint8Array): void {
     this.state = 'waiting_for_swap';
     this.stableSinceMs = null;
     this.lastCaptureAtMs = nowMs;
+    this.capturedGray = capturedFrame ? new Uint8Array(capturedFrame) : this.prevGray ? new Uint8Array(this.prevGray) : null;
   }
 
   step(sample: {
@@ -236,16 +240,20 @@ export class AutoCaptureDetector {
     if (this.state === 'waiting_for_swap') {
       const cooldownDone =
         this.lastCaptureAtMs === null || nowMs - this.lastCaptureAtMs >= this.minCooldownMs;
-      if (cooldownDone && motionDelta >= this.swapDeltaThreshold) {
+      const swapDelta = this.capturedGray
+        ? computeMeanAbsDelta(this.capturedGray, gray)
+        : motionDelta;
+      if (cooldownDone && swapDelta >= this.swapDeltaThreshold) {
         this.state = 'waiting_for_card';
         this.stableSinceMs = null;
+        this.capturedGray = null;
       }
       return {
         state: this.state,
         stabilityProgress: 0,
         qualityHint: 'ok',
         shouldCapture: false,
-        motionDelta,
+        motionDelta: swapDelta,
       };
     }
 
@@ -326,7 +334,9 @@ export class AutoCaptureDetector {
   }
 }
 
-export function playCaptureChime(): void {
+function playToneSequence(
+  steps: Array<{freqStart: number; freqEnd: number; delaySec: number; durationSec: number; gain: number}>,
+): void {
   if (typeof window === 'undefined') return;
   const AudioCtx =
     window.AudioContext ||
@@ -335,21 +345,41 @@ export function playCaptureChime(): void {
 
   try {
     const ctx = new AudioCtx();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(880, ctx.currentTime);
-    osc.frequency.exponentialRampToValueAtTime(1320, ctx.currentTime + 0.06);
-    gain.gain.setValueAtTime(0.08, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.11);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start();
-    osc.stop(ctx.currentTime + 0.12);
+    const baseTime = ctx.currentTime;
+    let maxEnd = 0;
+    for (const step of steps) {
+      const start = baseTime + step.delaySec;
+      const end = start + step.durationSec;
+      maxEnd = Math.max(maxEnd, step.delaySec + step.durationSec);
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(step.freqStart, start);
+      osc.frequency.exponentialRampToValueAtTime(step.freqEnd, end);
+      gain.gain.setValueAtTime(step.gain, start);
+      gain.gain.exponentialRampToValueAtTime(0.001, end);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(start);
+      osc.stop(end + 0.01);
+    }
     window.setTimeout(() => {
       void ctx.close().catch(() => {});
-    }, 200);
+    }, Math.ceil((maxEnd + 0.1) * 1000));
   } catch {
     // Ignore autoplay / audio context restrictions
   }
+}
+
+export function playCaptureChime(): void {
+  playToneSequence([
+    {freqStart: 880, freqEnd: 1320, delaySec: 0, durationSec: 0.11, gain: 0.08},
+  ]);
+}
+
+export function playErrorChime(): void {
+  playToneSequence([
+    {freqStart: 360, freqEnd: 260, delaySec: 0, durationSec: 0.1, gain: 0.07},
+    {freqStart: 260, freqEnd: 190, delaySec: 0.11, durationSec: 0.12, gain: 0.06},
+  ]);
 }

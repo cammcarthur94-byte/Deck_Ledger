@@ -36,6 +36,7 @@ export type ScanValidationResult =
 
 const VALID_REGIONS = new Set<CropRegionKey>([
   'full',
+  'titleBar',
   'bottomStrip',
   'topLeft',
   'topRight',
@@ -47,6 +48,7 @@ const VALID_REGIONS = new Set<CropRegionKey>([
 
 const VALID_SOURCE_REGIONS = new Set<SourceCropRegionKey>([
   'full',
+  'titleBar',
   'bottomStrip',
   'topLeft',
   'topRight',

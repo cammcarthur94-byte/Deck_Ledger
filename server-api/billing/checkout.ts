@@ -5,7 +5,7 @@ import {
   getServiceSupabase,
 } from '../../src/lib/marketplaces/serverClient';
 import {reportError} from '../../src/lib/observability/reportError';
-import {getStripeClient, resolveStripePriceId} from './_stripe';
+import {getStripeClient, resolveStripePriceId, type CheckoutPurchaseType} from './_stripe';
 
 export default async function handler(req: Request, res: Response) {
   if (req.method !== 'POST') {
@@ -15,13 +15,19 @@ export default async function handler(req: Request, res: Response) {
 
   const body = (req.body ?? {}) as Record<string, unknown>;
   const orgId = typeof body.orgId === 'string' ? body.orgId.trim() : '';
-  const purchaseType =
-    body.purchaseType === 'scan_pack_1000'
-      ? 'scan_pack_1000'
-      : body.purchaseType === 'scan_pack_250'
-        ? 'scan_pack_250'
-        : 'subscription';
+  const purchaseType: CheckoutPurchaseType =
+    body.purchaseType === 'inventory_pack_50k'
+      ? 'inventory_pack_50k'
+      : body.purchaseType === 'scan_pack_1000'
+        ? 'scan_pack_1000'
+        : body.purchaseType === 'scan_pack_250'
+          ? 'scan_pack_250'
+          : 'subscription';
   const isScanPack = purchaseType === 'scan_pack_250' || purchaseType === 'scan_pack_1000';
+  const isInventoryPack = purchaseType === 'inventory_pack_50k';
+  const quantity = isInventoryPack
+    ? Math.max(1, Math.min(20, Math.floor(Number(body.quantity) || 1)))
+    : 1;
   const planId = (typeof body.planId === 'string' ? body.planId : 'shop_pro') as BillingPlanId;
   const interval: BillingInterval = body.interval === 'annual' ? 'annual' : 'monthly';
   const origin =
@@ -74,13 +80,14 @@ export default async function handler(req: Request, res: Response) {
     const session = await stripe.checkout.sessions.create({
       mode: isScanPack ? 'payment' : 'subscription',
       customer: customerId,
-      line_items: [{price: priceId, quantity: 1}],
+      line_items: [{price: priceId, quantity}],
       success_url: successUrl,
       cancel_url: cancelUrl,
       metadata: {
         org_id: orgId,
-        plan_id: isScanPack ? purchaseType : planId,
+        plan_id: isScanPack || isInventoryPack ? purchaseType : planId,
         purchase_type: purchaseType,
+        ...(isInventoryPack ? {inventory_pack_qty: String(quantity)} : {}),
         interval,
       },
       ...(!isScanPack
@@ -88,7 +95,10 @@ export default async function handler(req: Request, res: Response) {
             subscription_data: {
               metadata: {
                 org_id: orgId,
-                plan_id: planId,
+                purchase_type: purchaseType,
+                ...(isInventoryPack
+                  ? {inventory_pack_qty: String(quantity)}
+                  : {plan_id: planId}),
                 interval,
               },
             },

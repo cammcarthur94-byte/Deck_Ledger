@@ -41,7 +41,7 @@ BEGIN
   END IF;
   ALTER TABLE public.repricing_rules
     ADD CONSTRAINT repricing_rules_strategy_check
-    CHECK (strategy IN ('match_market', 'undercut_percent', 'markup_percent', 'margin_floor', 'pct_above', 'pct_below', 'flat_above', 'flat_below'));
+    CHECK (strategy IN ('match_market', 'undercut_percent', 'markup_percent', 'margin_floor', 'pct_above', 'pct_below', 'flat_above', 'flat_below', 'fee_offset'));
 END $$;
 
 ALTER TABLE public.inventory_items
