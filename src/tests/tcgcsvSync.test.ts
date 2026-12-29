@@ -3,7 +3,7 @@ import {
   ACTIVE_SCHEDULE_TCGCSV_CATEGORY_IDS,
   executeScheduledTcgcsvSync,
   resetScheduleSyncStateForTest,
-} from '@/api/schedules/sync-tcgcsv';
+} from '@/server-api/schedules/sync-tcgcsv';
 import {verifyCronAuthorization} from '@/server-api/cron/sync-tcgcsv';
 import {
   buildCatalogRows,
@@ -321,9 +321,9 @@ describe('TCGCSV Sync Engine & Cron Auth', () => {
     resetScheduleSyncStateForTest();
 
     const tcgcsvSyncMod = await import('@/src/lib/catalog/tcgcsvSync');
-    const spy = vi.spyOn(tcgcsvSyncMod, 'runTcgcsvSync').mockResolvedValue({
+    const spy = vi.spyOn(tcgcsvSyncMod, 'runTcgcsvSync').mockImplementation(async (opts) => ({
       dryRun: false,
-      categoriesSynced: 3,
+      categoriesSynced: opts?.categoryIds?.length ?? 1,
       groupsFetched: 10,
       emptyGroupsSkipped: 0,
       sealedProductsSkipped: 1,
@@ -333,7 +333,7 @@ describe('TCGCSV Sync Engine & Cron Auth', () => {
       errors: [],
       elapsedMs: 10,
       categoryReports: [],
-    });
+    }));
 
     try {
       const first = await executeScheduledTcgcsvSync({
@@ -342,8 +342,8 @@ describe('TCGCSV Sync Engine & Cron Auth', () => {
         scheduledAt: new Date('2026-12-28T05:00:00-05:00'),
       });
       expect(first.skipped).toBe(false);
-      expect(first.summary?.categoriesSynced).toBe(15); // 5 batches of up to 3 categories
-      expect(spy).toHaveBeenCalledTimes(5);
+      expect(first.summary?.categoriesSynced).toBe(14);
+      expect(spy).toHaveBeenCalledTimes(14);
 
       const duplicate = await executeScheduledTcgcsvSync({
         executionId: 'exec-123',
@@ -352,7 +352,43 @@ describe('TCGCSV Sync Engine & Cron Auth', () => {
       });
       expect(duplicate.skipped).toBe(true);
       expect(duplicate.reason).toBe('duplicate_execution_id');
-      expect(spy).toHaveBeenCalledTimes(5);
+      expect(spy).toHaveBeenCalledTimes(14);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('isolates a single failing category so the schedule job completes without throwing', async () => {
+    resetScheduleSyncStateForTest();
+    const tcgcsvSyncMod = await import('@/src/lib/catalog/tcgcsvSync');
+    const spy = vi.spyOn(tcgcsvSyncMod, 'runTcgcsvSync').mockImplementation(async (opts) => {
+      if (opts?.categoryIds?.[0] === 2) {
+        throw new Error('Upstream TCGCSV 502');
+      }
+      return {
+        dryRun: false,
+        categoriesSynced: 1,
+        groupsFetched: 2,
+        emptyGroupsSkipped: 0,
+        sealedProductsSkipped: 0,
+        productsProcessed: 5,
+        rowsPrepared: 5,
+        rowsUpserted: 5,
+        errors: [],
+        elapsedMs: 5,
+        categoryReports: [],
+      };
+    });
+
+    try {
+      const res = await executeScheduledTcgcsvSync({
+        executionId: 'exec-partial-fail',
+        name: 'sync-tcgcsv',
+        scheduledAt: new Date('2026-12-28T05:00:00-05:00'),
+      });
+      expect(res.skipped).toBe(false);
+      expect(res.summary?.categoriesSynced).toBe(13);
+      expect(res.summary?.errors).toEqual(['Category 2: Upstream TCGCSV 502']);
     } finally {
       spy.mockRestore();
     }

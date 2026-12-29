@@ -5,7 +5,7 @@
       "maxDuration": 300,
       "includeFiles": "public/assets/*-{symbols,references}/**"
     },
-    "api/schedules/sync-tcgcsv.ts": {
+    "api/schedules/sync-tcgcsv.js": {
       "maxDuration": 300,
       "experimentalTriggers": [
         {

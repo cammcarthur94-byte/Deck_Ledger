@@ -3,7 +3,10 @@ import {config as loadDotenv} from 'dotenv';
 import {runTcgcsvSync, type TcgcsvSyncSummary} from '../../src/lib/catalog/tcgcsvSync';
 import {reportError} from '../../src/lib/observability/reportError';
 
-if (!process.env.SUPABASE_URL || !process.env.SUPABASE_SERVICE_ROLE_KEY) {
+if (
+  (!process.env.SUPABASE_URL && !process.env.VITE_SUPABASE_URL) ||
+  !process.env.SUPABASE_SERVICE_ROLE_KEY
+) {
   loadDotenv({path: '.env.local'});
   loadDotenv();
 }
@@ -61,19 +64,47 @@ export async function executeScheduledTcgcsvSync(params: {
 
     for (let i = 0; i < ACTIVE_SCHEDULE_TCGCSV_CATEGORY_IDS.length; i += batchSize) {
       const batch = ACTIVE_SCHEDULE_TCGCSV_CATEGORY_IDS.slice(i, i + batchSize);
-      const batchSummary = await runTcgcsvSync({
-        categoryIds: [...batch],
-        concurrency: 3,
-      });
-      summary.categoriesSynced += batchSummary.categoriesSynced;
-      summary.groupsFetched += batchSummary.groupsFetched;
-      summary.emptyGroupsSkipped += batchSummary.emptyGroupsSkipped;
-      summary.sealedProductsSkipped += batchSummary.sealedProductsSkipped;
-      summary.productsProcessed += batchSummary.productsProcessed;
-      summary.rowsPrepared += batchSummary.rowsPrepared;
-      summary.rowsUpserted += batchSummary.rowsUpserted;
-      summary.errors.push(...batchSummary.errors);
-      summary.categoryReports.push(...batchSummary.categoryReports);
+      for (const categoryId of batch) {
+        const categoryStartMs = Date.now();
+        try {
+          const catSummary = await runTcgcsvSync({
+            categoryIds: [categoryId],
+            concurrency: 3,
+          });
+          summary.categoriesSynced += catSummary.categoriesSynced;
+          summary.groupsFetched += catSummary.groupsFetched;
+          summary.emptyGroupsSkipped += catSummary.emptyGroupsSkipped;
+          summary.sealedProductsSkipped += catSummary.sealedProductsSkipped;
+          summary.productsProcessed += catSummary.productsProcessed;
+          summary.rowsPrepared += catSummary.rowsPrepared;
+          summary.rowsUpserted += catSummary.rowsUpserted;
+          summary.errors.push(...catSummary.errors);
+          summary.categoryReports.push(...catSummary.categoryReports);
+
+          console.info('[DeckLedger:ScheduleSync] Category completed', {
+            executionId: params.executionId,
+            categoryId,
+            groupsFetched: catSummary.groupsFetched,
+            rowsUpserted: catSummary.rowsUpserted,
+            durationMs: Date.now() - categoryStartMs,
+            errorCount: catSummary.errors.length,
+          });
+        } catch (catErr) {
+          const msg = catErr instanceof Error ? catErr.message : String(catErr);
+          summary.errors.push(`Category ${categoryId}: ${msg}`);
+          console.error('[DeckLedger:ScheduleSync] Category failed', {
+            executionId: params.executionId,
+            categoryId,
+            durationMs: Date.now() - categoryStartMs,
+            error: msg,
+          });
+          reportError(catErr, 'api/schedules/sync-tcgcsv', {
+            executionId: params.executionId,
+            name: params.name,
+            categoryId,
+          });
+        }
+      }
     }
 
     summary.elapsedMs = Date.now() - startedAt;
