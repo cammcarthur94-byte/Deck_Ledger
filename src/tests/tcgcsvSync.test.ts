@@ -321,6 +321,12 @@ describe('TCGCSV Sync Engine & Cron Auth', () => {
     resetScheduleSyncStateForTest();
 
     const tcgcsvSyncMod = await import('@/src/lib/catalog/tcgcsvSync');
+    const fxSyncMod = await import('@/src/lib/catalog/fxSync');
+    const fxSpy = vi.spyOn(fxSyncMod, 'syncDailyFxRates').mockResolvedValue({
+      source: 'frankfurter',
+      rates: {CAD: 1.38, EUR: 0.92, GBP: 0.79},
+      rowsUpserted: 3,
+    });
     const spy = vi.spyOn(tcgcsvSyncMod, 'runTcgcsvSync').mockImplementation(async (opts) => ({
       dryRun: false,
       categoriesSynced: opts?.categoryIds?.length ?? 1,
@@ -355,12 +361,19 @@ describe('TCGCSV Sync Engine & Cron Auth', () => {
       expect(spy).toHaveBeenCalledTimes(14);
     } finally {
       spy.mockRestore();
+      fxSpy.mockRestore();
     }
   });
 
   it('isolates a single failing category so the schedule job completes without throwing', async () => {
     resetScheduleSyncStateForTest();
     const tcgcsvSyncMod = await import('@/src/lib/catalog/tcgcsvSync');
+    const fxSyncMod = await import('@/src/lib/catalog/fxSync');
+    const fxSpy = vi.spyOn(fxSyncMod, 'syncDailyFxRates').mockResolvedValue({
+      source: 'frankfurter',
+      rates: {CAD: 1.38, EUR: 0.92, GBP: 0.79},
+      rowsUpserted: 3,
+    });
     const spy = vi.spyOn(tcgcsvSyncMod, 'runTcgcsvSync').mockImplementation(async (opts) => {
       if (opts?.categoryIds?.[0] === 2) {
         throw new Error('Upstream TCGCSV 502');
@@ -391,6 +404,7 @@ describe('TCGCSV Sync Engine & Cron Auth', () => {
       expect(res.summary?.errors).toEqual(['Category 2: Upstream TCGCSV 502']);
     } finally {
       spy.mockRestore();
+      fxSpy.mockRestore();
     }
   });
 });

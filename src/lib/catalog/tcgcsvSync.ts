@@ -207,11 +207,13 @@ export async function runWithConcurrency<T>(
 function createSupabaseServiceUpserter(): CatalogUpsertBatchFn {
   const supabaseUrl =
     process.env.SUPABASE_URL?.trim() || process.env.VITE_SUPABASE_URL?.trim();
-  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+  const serviceRoleKey =
+    process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() ||
+    process.env.SUPABASE_SECRET_KEY?.trim();
 
   if (!supabaseUrl || !serviceRoleKey) {
     throw new Error(
-      'SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required on the server to write card_catalog_cache (or run with --dry-run).',
+      'SUPABASE_URL (or VITE_SUPABASE_URL) and SUPABASE_SERVICE_ROLE_KEY (or SUPABASE_SECRET_KEY) are required on the server to write card_catalog_cache (or run with --dry-run).',
     );
   }
 

@@ -1,11 +1,12 @@
 import {handleSchedule} from '@vercel/schedules';
 import {config as loadDotenv} from 'dotenv';
+import {syncDailyFxRates} from '../../src/lib/catalog/fxSync';
 import {runTcgcsvSync, type TcgcsvSyncSummary} from '../../src/lib/catalog/tcgcsvSync';
 import {reportError} from '../../src/lib/observability/reportError';
 
 if (
   (!process.env.SUPABASE_URL && !process.env.VITE_SUPABASE_URL) ||
-  !process.env.SUPABASE_SERVICE_ROLE_KEY
+  (!process.env.SUPABASE_SERVICE_ROLE_KEY && !process.env.SUPABASE_SECRET_KEY)
 ) {
   loadDotenv({path: '.env.local'});
   loadDotenv();
@@ -46,6 +47,30 @@ export async function executeScheduledTcgcsvSync(params: {
     return {skipped: true, reason: 'overlap_in_progress', durationMs: 0};
   }
 
+  const hasSupabaseUrl = Boolean(
+    process.env.SUPABASE_URL?.trim() || process.env.VITE_SUPABASE_URL?.trim(),
+  );
+  const hasServiceKey = Boolean(
+    process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() ||
+      process.env.SUPABASE_SECRET_KEY?.trim(),
+  );
+  console.info('[sync-tcgcsv] env check', {
+    executionId: params.executionId,
+    name: params.name,
+    hasSupabaseUrl,
+    hasServiceKey,
+  });
+  if (!hasSupabaseUrl || !hasServiceKey) {
+    const envErr = new Error(
+      '[sync-tcgcsv] env check failed: missing SUPABASE_URL/VITE_SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY/SUPABASE_SECRET_KEY',
+    );
+    console.error('[sync-tcgcsv] env check', {
+      executionId: params.executionId,
+      error: envErr.message,
+    });
+    throw envErr;
+  }
+
   const runWork = async (): Promise<TcgcsvSyncSummary> => {
     const batchSize = 3;
     const summary: TcgcsvSyncSummary = {
@@ -81,7 +106,7 @@ export async function executeScheduledTcgcsvSync(params: {
           summary.errors.push(...catSummary.errors);
           summary.categoryReports.push(...catSummary.categoryReports);
 
-          console.info('[DeckLedger:ScheduleSync] Category completed', {
+          console.info(`[sync-tcgcsv] category ${categoryId}`, {
             executionId: params.executionId,
             categoryId,
             groupsFetched: catSummary.groupsFetched,
@@ -91,8 +116,11 @@ export async function executeScheduledTcgcsvSync(params: {
           });
         } catch (catErr) {
           const msg = catErr instanceof Error ? catErr.message : String(catErr);
+          const stage = /card_catalog_cache|supabase|postgres|pgrst/i.test(msg)
+            ? '[sync-tcgcsv] db'
+            : `[sync-tcgcsv] category ${categoryId}`;
           summary.errors.push(`Category ${categoryId}: ${msg}`);
-          console.error('[DeckLedger:ScheduleSync] Category failed', {
+          console.error(stage, {
             executionId: params.executionId,
             categoryId,
             durationMs: Date.now() - categoryStartMs,
@@ -108,6 +136,29 @@ export async function executeScheduledTcgcsvSync(params: {
     }
 
     summary.elapsedMs = Date.now() - startedAt;
+
+    // Daily FX rates sync (USD -> CAD/EUR/GBP) right after catalog sync
+    try {
+      const fxRes = await syncDailyFxRates();
+      console.info('[sync-tcgcsv] fx', {
+        executionId: params.executionId,
+        source: fxRes.source,
+        rates: fxRes.rates,
+        rowsUpserted: fxRes.rowsUpserted,
+      });
+    } catch (fxErr) {
+      const fxMsg = fxErr instanceof Error ? fxErr.message : String(fxErr);
+      summary.errors.push(`FX sync: ${fxMsg}`);
+      console.error('[sync-tcgcsv] fx', {
+        executionId: params.executionId,
+        error: fxMsg,
+      });
+      reportError(fxErr, 'api/schedules/sync-tcgcsv:fx', {
+        executionId: params.executionId,
+        name: params.name,
+      });
+    }
+
     return summary;
   };
 
@@ -141,9 +192,19 @@ export async function executeScheduledTcgcsvSync(params: {
 }
 
 export const POST = handleSchedule(async (metadata) => {
-  await executeScheduledTcgcsvSync({
-    executionId: metadata.executionId,
-    name: metadata.name,
-    scheduledAt: metadata.scheduledAt,
-  });
+  try {
+    await executeScheduledTcgcsvSync({
+      executionId: metadata.executionId,
+      name: metadata.name,
+      scheduledAt: metadata.scheduledAt,
+    });
+  } catch (err) {
+    console.error('[sync-tcgcsv] fatal', {
+      executionId: metadata?.executionId,
+      name: metadata?.name,
+      error: err instanceof Error ? err.message : String(err),
+      stack: err instanceof Error ? err.stack : undefined,
+    });
+    throw err;
+  }
 });

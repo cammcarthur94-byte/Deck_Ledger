@@ -2,8 +2,91 @@
 import { handleSchedule } from "@vercel/schedules";
 import { config as loadDotenv } from "dotenv";
 
-// src/lib/catalog/tcgcsvSync.ts
+// src/lib/catalog/fxSync.ts
 import { createClient } from "@supabase/supabase-js";
+var TARGET_CURRENCIES = ["CAD", "EUR", "GBP"];
+async function fetchFromFrankfurter(fetchImpl) {
+  const res = await fetchImpl(
+    `https://api.frankfurter.app/latest?from=USD&to=${TARGET_CURRENCIES.join(",")}`,
+    { headers: { Accept: "application/json" } }
+  );
+  if (!res.ok) {
+    throw new Error(`Frankfurter HTTP ${res.status}`);
+  }
+  const json = await res.json();
+  const rates = {};
+  for (const code of TARGET_CURRENCIES) {
+    const val = Number(json.rates?.[code]);
+    if (Number.isFinite(val) && val > 0) {
+      rates[code] = Number(val.toFixed(6));
+    }
+  }
+  if (!rates.CAD || !rates.EUR) {
+    throw new Error("Frankfurter response missing CAD/EUR rates");
+  }
+  return { source: "frankfurter", rates };
+}
+async function fetchFromOpenErApi(fetchImpl) {
+  const res = await fetchImpl("https://open.er-api.com/v6/latest/USD", {
+    headers: { Accept: "application/json" }
+  });
+  if (!res.ok) {
+    throw new Error(`open.er-api HTTP ${res.status}`);
+  }
+  const json = await res.json();
+  const rates = {};
+  for (const code of TARGET_CURRENCIES) {
+    const val = Number(json.rates?.[code]);
+    if (Number.isFinite(val) && val > 0) {
+      rates[code] = Number(val.toFixed(6));
+    }
+  }
+  if (!rates.CAD || !rates.EUR) {
+    throw new Error("open.er-api response missing CAD/EUR rates");
+  }
+  return { source: "open.er-api", rates };
+}
+async function syncDailyFxRates(options) {
+  const fetchImpl = options?.fetchImpl ?? fetch;
+  let fetched;
+  try {
+    fetched = await fetchFromFrankfurter(fetchImpl);
+  } catch {
+    fetched = await fetchFromOpenErApi(fetchImpl);
+  }
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  const rows = Object.entries(fetched.rates).map(([target, rate]) => ({
+    base_currency: "USD",
+    target_currency: target,
+    rate,
+    source: fetched.source,
+    updated_at: nowIso
+  }));
+  if (!options?.dryRun) {
+    const supabaseUrl = process.env.SUPABASE_URL?.trim() || process.env.VITE_SUPABASE_URL?.trim();
+    const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() || process.env.SUPABASE_SECRET_KEY?.trim();
+    if (!supabaseUrl || !serviceRoleKey) {
+      throw new Error(
+        "SUPABASE_URL/VITE_SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY/SUPABASE_SECRET_KEY are required to upsert fx_rates."
+      );
+    }
+    const client = createClient(supabaseUrl, serviceRoleKey, {
+      auth: { persistSession: false, autoRefreshToken: false }
+    });
+    const { error } = await client.from("fx_rates").upsert(rows, { onConflict: "base_currency,target_currency" });
+    if (error) {
+      throw new Error(`Failed to upsert fx_rates: ${error.message}`);
+    }
+  }
+  return {
+    source: fetched.source,
+    rates: fetched.rates,
+    rowsUpserted: options?.dryRun ? 0 : rows.length
+  };
+}
+
+// src/lib/catalog/tcgcsvSync.ts
+import { createClient as createClient2 } from "@supabase/supabase-js";
 
 // src/lib/scanning/unionarenaReferences.ts
 var RARITY_WORD_MAP = [
@@ -531,13 +614,13 @@ async function runWithConcurrency(items, concurrency, worker) {
 }
 function createSupabaseServiceUpserter() {
   const supabaseUrl = process.env.SUPABASE_URL?.trim() || process.env.VITE_SUPABASE_URL?.trim();
-  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() || process.env.SUPABASE_SECRET_KEY?.trim();
   if (!supabaseUrl || !serviceRoleKey) {
     throw new Error(
-      "SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required on the server to write card_catalog_cache (or run with --dry-run)."
+      "SUPABASE_URL (or VITE_SUPABASE_URL) and SUPABASE_SERVICE_ROLE_KEY (or SUPABASE_SECRET_KEY) are required on the server to write card_catalog_cache (or run with --dry-run)."
     );
   }
-  const client = createClient(supabaseUrl, serviceRoleKey, {
+  const client = createClient2(supabaseUrl, serviceRoleKey, {
     auth: { persistSession: false, autoRefreshToken: false }
   });
   return async (rows) => {
@@ -740,7 +823,7 @@ function reportError(error, context, metadata) {
 }
 
 // server-api/schedules/sync-tcgcsv.ts
-if (!process.env.SUPABASE_URL && !process.env.VITE_SUPABASE_URL || !process.env.SUPABASE_SERVICE_ROLE_KEY) {
+if (!process.env.SUPABASE_URL && !process.env.VITE_SUPABASE_URL || !process.env.SUPABASE_SERVICE_ROLE_KEY && !process.env.SUPABASE_SECRET_KEY) {
   loadDotenv({ path: ".env.local" });
   loadDotenv();
 }
@@ -782,6 +865,28 @@ async function executeScheduledTcgcsvSync(params) {
     });
     return { skipped: true, reason: "overlap_in_progress", durationMs: 0 };
   }
+  const hasSupabaseUrl = Boolean(
+    process.env.SUPABASE_URL?.trim() || process.env.VITE_SUPABASE_URL?.trim()
+  );
+  const hasServiceKey = Boolean(
+    process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() || process.env.SUPABASE_SECRET_KEY?.trim()
+  );
+  console.info("[sync-tcgcsv] env check", {
+    executionId: params.executionId,
+    name: params.name,
+    hasSupabaseUrl,
+    hasServiceKey
+  });
+  if (!hasSupabaseUrl || !hasServiceKey) {
+    const envErr = new Error(
+      "[sync-tcgcsv] env check failed: missing SUPABASE_URL/VITE_SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY/SUPABASE_SECRET_KEY"
+    );
+    console.error("[sync-tcgcsv] env check", {
+      executionId: params.executionId,
+      error: envErr.message
+    });
+    throw envErr;
+  }
   const runWork = async () => {
     const batchSize = 3;
     const summary = {
@@ -815,7 +920,7 @@ async function executeScheduledTcgcsvSync(params) {
           summary.rowsUpserted += catSummary.rowsUpserted;
           summary.errors.push(...catSummary.errors);
           summary.categoryReports.push(...catSummary.categoryReports);
-          console.info("[DeckLedger:ScheduleSync] Category completed", {
+          console.info(`[sync-tcgcsv] category ${categoryId}`, {
             executionId: params.executionId,
             categoryId,
             groupsFetched: catSummary.groupsFetched,
@@ -825,8 +930,9 @@ async function executeScheduledTcgcsvSync(params) {
           });
         } catch (catErr) {
           const msg = catErr instanceof Error ? catErr.message : String(catErr);
+          const stage = /card_catalog_cache|supabase|postgres|pgrst/i.test(msg) ? "[sync-tcgcsv] db" : `[sync-tcgcsv] category ${categoryId}`;
           summary.errors.push(`Category ${categoryId}: ${msg}`);
-          console.error("[DeckLedger:ScheduleSync] Category failed", {
+          console.error(stage, {
             executionId: params.executionId,
             categoryId,
             durationMs: Date.now() - categoryStartMs,
@@ -841,6 +947,26 @@ async function executeScheduledTcgcsvSync(params) {
       }
     }
     summary.elapsedMs = Date.now() - startedAt;
+    try {
+      const fxRes = await syncDailyFxRates();
+      console.info("[sync-tcgcsv] fx", {
+        executionId: params.executionId,
+        source: fxRes.source,
+        rates: fxRes.rates,
+        rowsUpserted: fxRes.rowsUpserted
+      });
+    } catch (fxErr) {
+      const fxMsg = fxErr instanceof Error ? fxErr.message : String(fxErr);
+      summary.errors.push(`FX sync: ${fxMsg}`);
+      console.error("[sync-tcgcsv] fx", {
+        executionId: params.executionId,
+        error: fxMsg
+      });
+      reportError(fxErr, "api/schedules/sync-tcgcsv:fx", {
+        executionId: params.executionId,
+        name: params.name
+      });
+    }
     return summary;
   };
   activeRunPromise = runWork();
@@ -870,11 +996,21 @@ async function executeScheduledTcgcsvSync(params) {
   }
 }
 var POST = handleSchedule(async (metadata) => {
-  await executeScheduledTcgcsvSync({
-    executionId: metadata.executionId,
-    name: metadata.name,
-    scheduledAt: metadata.scheduledAt
-  });
+  try {
+    await executeScheduledTcgcsvSync({
+      executionId: metadata.executionId,
+      name: metadata.name,
+      scheduledAt: metadata.scheduledAt
+    });
+  } catch (err) {
+    console.error("[sync-tcgcsv] fatal", {
+      executionId: metadata?.executionId,
+      name: metadata?.name,
+      error: err instanceof Error ? err.message : String(err),
+      stack: err instanceof Error ? err.stack : void 0
+    });
+    throw err;
+  }
 });
 export {
   ACTIVE_SCHEDULE_TCGCSV_CATEGORY_IDS,

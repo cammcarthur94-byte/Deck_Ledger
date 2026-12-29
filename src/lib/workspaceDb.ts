@@ -1,7 +1,7 @@
 import type {SupabaseClient} from '@supabase/supabase-js';
 import {extractCardMetadata} from '@/src/components/ui/CardTableCells';
 import {toBillingPlanId, type OrgBillingRecord} from '@/src/lib/billing/plans';
-import {normalizeCurrency} from '@/src/lib/currency';
+import {normalizeCurrency, setDailyFxRates} from '@/src/lib/currency';
 import {createDemoWorkspace} from '@/src/lib/demoData';
 import {resolveFinishLock} from '@/src/lib/scanning/foil-detection';
 import {
@@ -285,6 +285,7 @@ export async function loadTenantWorkspace(
     buylistSessionsRes,
     buylistItemsRes,
     orgBillingRes,
+    fxRatesRes,
   ] = await Promise.all([
     supabase.from('organizations').select('*').eq('id', orgId).single(),
     supabase.from('org_members').select('*').eq('org_id', orgId).order('created_at', {ascending: true}),
@@ -310,6 +311,7 @@ export async function loadTenantWorkspace(
     supabase.from('buylist_sessions').select('*').eq('org_id', orgId).order('created_at', {ascending: false}),
     supabase.from('buylist_items').select('*').eq('org_id', orgId).order('created_at', {ascending: false}),
     supabase.from('org_billing').select('*').eq('org_id', orgId).limit(1),
+    supabase.from('fx_rates').select('base_currency,target_currency,rate').eq('base_currency', 'USD'),
   ]);
 
   assertOk(orgRes, 'Failed to load organization');
@@ -331,6 +333,16 @@ export async function loadTenantWorkspace(
   assertOk(scanItemsRes, 'Failed to load scan_items');
   assertOk(listingTemplatesRes, 'Failed to load listing_templates');
   assertOk(syncQueueRes, 'Failed to load marketplace_sync_queue');
+
+  if (!fxRatesRes.error && Array.isArray(fxRatesRes.data) && fxRatesRes.data.length > 0) {
+    const dailyMap: Partial<Record<string, number>> = {};
+    for (const row of fxRatesRes.data as Array<{target_currency?: string; rate?: number}>) {
+      if (row.target_currency && typeof row.rate === 'number' && Number.isFinite(row.rate) && row.rate > 0) {
+        dailyMap[row.target_currency.toUpperCase()] = row.rate;
+      }
+    }
+    setDailyFxRates(dailyMap);
+  }
 
   return {
     organization: orgRes.data as Organization,

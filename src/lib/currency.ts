@@ -10,6 +10,22 @@ export const DEFAULT_FX_RATES: FxRatesMap = {
   EUR: 0.92,
 };
 
+let dailyDefaultFxRates: FxRatesMap = {...DEFAULT_FX_RATES};
+
+export function setDailyFxRates(rates?: Partial<Record<string, number>> | null): void {
+  const cad = Number(rates?.CAD);
+  const eur = Number(rates?.EUR);
+  dailyDefaultFxRates = {
+    USD: 1,
+    CAD: Number.isFinite(cad) && cad > 0 ? cad : DEFAULT_FX_RATES.CAD,
+    EUR: Number.isFinite(eur) && eur > 0 ? eur : DEFAULT_FX_RATES.EUR,
+  };
+}
+
+export function getDailyFxRates(): FxRatesMap {
+  return {...dailyDefaultFxRates};
+}
+
 export const DEFAULT_FX_BUFFER_PCT = 2.0;
 
 export const STALE_PRICE_DAYS_THRESHOLD = 7;
@@ -49,8 +65,8 @@ export function normalizeFxRates(rates?: Partial<Record<string, number>> | null)
   const eur = Number(rates?.EUR);
   return {
     USD: 1,
-    CAD: Number.isFinite(cad) && cad > 0 ? cad : DEFAULT_FX_RATES.CAD,
-    EUR: Number.isFinite(eur) && eur > 0 ? eur : DEFAULT_FX_RATES.EUR,
+    CAD: Number.isFinite(cad) && cad > 0 ? cad : dailyDefaultFxRates.CAD,
+    EUR: Number.isFinite(eur) && eur > 0 ? eur : dailyDefaultFxRates.EUR,
   };
 }
 
@@ -143,11 +159,25 @@ export function getOrgCurrencyContext(org?: {
   currency?: string | null;
   fx_buffer_pct?: number | null;
   fx_rates_json?: Partial<Record<string, number>> | null;
+  fx_updated_at?: string | null;
 } | null): OrgCurrencyContext {
   const baseCurrency = normalizeCurrency(org?.base_currency ?? org?.currency, 'CAD');
   const rawBuffer = Number(org?.fx_buffer_pct);
   const fxBufferPct = Number.isFinite(rawBuffer) && rawBuffer >= 0 ? rawBuffer : DEFAULT_FX_BUFFER_PCT;
-  const fxRates = normalizeFxRates(org?.fx_rates_json);
+  // Use daily fx_rates defaults unless the workspace has a manual override
+  const hasExplicitNonDefaultRate = Boolean(
+    org?.fx_rates_json &&
+      ((Number.isFinite(Number(org.fx_rates_json.CAD)) &&
+        Number(org.fx_rates_json.CAD) !== DEFAULT_FX_RATES.CAD) ||
+        (Number.isFinite(Number(org.fx_rates_json.EUR)) &&
+          Number(org.fx_rates_json.EUR) !== DEFAULT_FX_RATES.EUR)),
+  );
+  const hasManualOverride = Boolean(
+    (org?.fx_updated_at && org?.fx_rates_json) || hasExplicitNonDefaultRate,
+  );
+  const fxRates = hasManualOverride
+    ? normalizeFxRates(org?.fx_rates_json)
+    : {...dailyDefaultFxRates};
   return {baseCurrency, fxBufferPct, fxRates};
 }
 
