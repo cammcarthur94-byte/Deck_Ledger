@@ -317,8 +317,8 @@ export function DashboardView({
           aria-label="Shop setup checklist"
           className="rounded-2xl border border-emerald-200/80 bg-gradient-to-br from-white via-emerald-50/25 to-slate-50 p-5 shadow-xs"
         >
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div>
+          <div className="flex flex-nowrap items-start justify-between gap-3">
+            <div className="min-w-0 flex-1">
               <div className="inline-flex items-center gap-2 text-xs font-semibold text-emerald-700">
                 <Sparkles className="h-3.5 w-3.5" />
                 <span>Getting Started</span>
@@ -728,8 +728,8 @@ export function DashboardView({
       <section className="grid grid-cols-1 lg:grid-cols-[minmax(0,65fr)_minmax(0,35fr)] gap-6">
         {/* Left (65%): Sales & Profit Trend */}
         <div className="rounded-2xl border border-slate-200 bg-white p-5 flex flex-col justify-between gap-4">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div>
+          <div className="flex flex-nowrap items-start justify-between gap-3">
+            <div className="min-w-0 flex-1">
               <h2 className="text-sm font-semibold text-slate-900">Sales &amp; Profit Trend</h2>
               <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
                 {trendMetric === 'revenue' && (

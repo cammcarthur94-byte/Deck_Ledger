@@ -74,16 +74,58 @@ const KNOWN_SET_CODE_NAMES: Record<string, string> = {
   GYM2: 'Gym Challenge (GYM2)',
 };
 
-function resolveScanSiftSetName(item: {set_name?: string | null; set_code?: string | null}): string {
-  const name = (item.set_name ?? '').trim();
+function resolveScanSiftSetName(item: {
+  set_name?: string | null;
+  set_code?: string | null;
+  raw_ai_payload?: Record<string, unknown> | null;
+}): string {
+  const raw = (item.raw_ai_payload ?? {}) as Record<string, unknown>;
+  const rawSetName =
+    typeof raw.setName === 'string'
+      ? raw.setName.trim()
+      : typeof raw.set_name === 'string'
+        ? raw.set_name.trim()
+        : '';
+  const rawSetCode =
+    typeof raw.setCode === 'string'
+      ? raw.setCode.trim().toUpperCase()
+      : typeof raw.set_code === 'string'
+        ? raw.set_code.trim().toUpperCase()
+        : '';
+
+  const name = (item.set_name ?? '').trim() || rawSetName;
   if (name && !/^unknown set$/i.test(name)) {
     return name;
   }
-  const code = (item.set_code ?? '').trim().toUpperCase();
+  const code = (item.set_code ?? '').trim().toUpperCase() || rawSetCode;
   if (code && KNOWN_SET_CODE_NAMES[code]) {
     return KNOWN_SET_CODE_NAMES[code];
   }
   return code || 'Unknown Set';
+}
+
+function formatFinishDisplay(raw: string | null | undefined): string {
+  const clean = (raw ?? '').trim().toLowerCase();
+  if (!clean || clean === 'unknown') return 'Unknown';
+  if (clean === 'reverse_holo') return 'Reverse Holo';
+  if (clean === 'full_art') return 'Full Art';
+  if (clean === 'alt_art') return 'Alt Art';
+  return clean
+    .split('_')
+    .filter(Boolean)
+    .map((p) => p.charAt(0).toUpperCase() + p.slice(1))
+    .join(' ');
+}
+
+function normalizeConditionDisplay(raw: string | null | undefined): string {
+  const clean = (raw ?? '').trim();
+  const lower = clean.toLowerCase();
+  if (lower === 'near-mint' || lower === 'near mint' || lower === 'nm') return 'NM';
+  if (lower === 'lightly played' || lower === 'lightly-played' || lower === 'lp') return 'LP';
+  if (lower === 'moderately played' || lower === 'moderately-played' || lower === 'mp') return 'MP';
+  if (lower === 'heavily played' || lower === 'heavily-played' || lower === 'hp') return 'HP';
+  if (lower === 'damaged' || lower === 'dmg') return 'DMG';
+  return clean || 'NM';
 }
 
 const CONDITION_FIELD_LABELS: Record<SiftConditionField, string> = {
@@ -953,7 +995,7 @@ export function ScanSiftView({
                         <span className="text-xs font-medium text-emerald-700">{binName}</span>
                       </div>
                       <div className="text-xs text-slate-500 mt-0.5">
-                        {item.category} · {resolveScanSiftSetName(item)} · {item.condition} ·{' '}
+                        {item.category} · {resolveScanSiftSetName(item)} · {normalizeConditionDisplay(item.condition)} ·{' '}
                         <span className="tabular-nums">
                           {Math.round(item.confidence * 100)}%
                         </span>
@@ -1015,10 +1057,10 @@ export function ScanSiftView({
                         <span className="mx-1.5" aria-hidden="true">·</span>
                         <span className="tabular-nums">#{activeNavigatorItem.card_number || 'N/A'}</span>
                         <span className="mx-1.5" aria-hidden="true">·</span>
-                        <span>{activeNavigatorItem.condition}</span>
+                        <span>{normalizeConditionDisplay(activeNavigatorItem.condition)}</span>
                         <span className="mx-1.5" aria-hidden="true">·</span>
                         <span>
-                          Finish: {typeof payload.finish === 'string' && payload.finish ? payload.finish : 'unknown'}
+                          Finish: {formatFinishDisplay(typeof payload.finish === 'string' ? payload.finish : null)}
                         </span>
                         <span className="mx-1.5" aria-hidden="true">·</span>
                         <span className="tabular-nums">
@@ -1538,7 +1580,7 @@ export function ScanSiftView({
                 >
                   <option value="normal">normal</option>
                   <option value="holo">holo</option>
-                  <option value="reverse_holo">reverse_holo</option>
+                  <option value="reverse_holo">Reverse Holo</option>
                   <option value="etched">etched</option>
                   <option value="unknown">unknown (lock)</option>
                 </select>

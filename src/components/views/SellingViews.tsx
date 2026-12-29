@@ -1089,7 +1089,7 @@ export function SellingViews({
             Sales Channels &amp; Connections
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            Connect eBay, Shopify, Square, and Wix to sync inventory and orders automatically.
+            Connect your 8 supported marketplaces (eBay, Shopify, Square, Wix, Mana Pool, WooCommerce, TCGplayer, and Cardmarket) to sync inventory and orders.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">

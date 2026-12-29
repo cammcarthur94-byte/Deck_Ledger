@@ -1446,7 +1446,7 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
                 No sales recorded in {timeframeLabel}
               </div>
               <p className="text-xs text-slate-500 max-w-md mx-auto">
-                No paid orders matched this window — try switching to 30D or 90D to see historical performance.
+                No paid orders matched this window yet. Recorded or synced sales will appear here automatically.
               </p>
               {timeframe !== '30d' && (
                 <button
@@ -2598,7 +2598,7 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
               </p>
             </div>
 
-            {scanStats.byStatus.length === 0 ? (
+            {scanStats.total === 0 || scanStats.byStatus.every((s) => s.count === 0) ? (
               <AnalyticsEmptyCard
                 icon={Camera}
                 title="No scanned cards yet"

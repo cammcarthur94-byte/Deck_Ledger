@@ -73,7 +73,7 @@ interface BuylistViewProps {
 const PAYOUT_LABELS: Record<BuylistPayoutType, string> = {
   cash: 'Cash',
   store_credit: 'Store Credit',
-  split: 'Split (Cash + Credit)',
+  split: 'Split: Cash + Credit',
 };
 
 const FINISH_OPTIONS = ['Regular', 'Foil', 'Holo', 'Reverse Holo', 'Alt Art', 'Full Art', 'Borderless', 'Promo'];
@@ -1929,7 +1929,7 @@ export function BuylistView({
                 rowKey={(i) => i.id}
                 columns={itemColumns}
                 filters={itemFilters}
-                searchPlaceholder="Search cards in this trade-in by name, set, game, or condition (press /)..."
+                searchPlaceholder="Search cards by name, set, or game..."
                 searchAccessor={(i) =>
                   `${i.card_name} ${i.game} ${i.set_name} ${i.collector_number} ${i.condition} ${i.finish}`
                 }

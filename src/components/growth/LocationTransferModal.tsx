@@ -1,5 +1,6 @@
 import {ArrowRightLeft, CheckCircle2, Download, Printer, X} from 'lucide-react';
-import {useMemo, useState} from 'react';
+import {useEffect, useMemo, useState} from 'react';
+import {createPortal} from 'react-dom';
 import {
   buildTransferManifestCsv,
   triggerTextDownload,
@@ -27,7 +28,7 @@ export function LocationTransferModal({
 }: LocationTransferModalProps) {
   const locations = workspace.storageLocations;
   const [fromLocationId, setFromLocationId] = useState(locations[0]?.id ?? '');
-  const [toLocationId, setToLocationId] = useState(locations[1]?.id ?? locations[0]?.id ?? '');
+  const [toLocationId, setToLocationId] = useState(locations[1]?.id ?? '');
   const [transferLabel, setTransferLabel] = useState('Weekend Card Show Binder Kit');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState(false);
@@ -45,6 +46,19 @@ export function LocationTransferModal({
       ),
     [workspace.inventoryItems, fromLocationId],
   );
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setCompletedManifest(null);
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
 
   if (!open) {
     return null;
@@ -77,12 +91,18 @@ export function LocationTransferModal({
     }
   };
 
-  return (
+  const modalContent = (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 overflow-y-auto"
       role="dialog"
       aria-modal="true"
       aria-label="Multi-Location Transfer Manifest"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) {
+          setCompletedManifest(null);
+          onClose();
+        }
+      }}
     >
       <div className="animate-modal-in w-full max-w-3xl max-h-[90vh] flex flex-col rounded-xl border border-slate-200 bg-white shadow-xl overflow-hidden">
         <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
@@ -355,4 +375,6 @@ export function LocationTransferModal({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : modalContent;
 }

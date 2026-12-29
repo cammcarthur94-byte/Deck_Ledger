@@ -200,11 +200,16 @@ export function LocationsView({
           <div className="font-mono-tabular text-sm font-semibold text-slate-900">
             {loc.prefix}
           </div>
-          {loc.next_prefix && (
-            <div className="font-mono-tabular text-xs text-slate-500 mt-0.5">
-              Full → {loc.next_prefix}
-            </div>
-          )}
+          {loc.next_prefix &&
+            workspace.storageLocations.some(
+              (other) =>
+                other.id !== loc.id &&
+                other.prefix.toUpperCase() === loc.next_prefix!.toUpperCase(),
+            ) && (
+              <div className="font-mono-tabular text-xs text-slate-500 mt-0.5">
+                Full → {loc.next_prefix}
+              </div>
+            )}
         </div>
       ),
     },
@@ -224,7 +229,7 @@ export function LocationsView({
             type="button"
             onClick={() => openEditDrawer(loc)}
             title="Click to edit card limit"
-            className="group inline-flex flex-col items-end gap-1.5 rounded-lg px-2 py-1.5 -mr-2 text-right hover:bg-slate-100/80 transition-colors min-w-[152px]"
+            className="group inline-flex flex-col items-start gap-1.5 rounded-lg px-2 py-1.5 -ml-2 text-left hover:bg-slate-100/80 transition-colors min-w-[152px]"
           >
             <div className="inline-flex items-center gap-2 whitespace-nowrap">
               <span
@@ -325,14 +330,19 @@ export function LocationsView({
               <span className="font-mono-tabular font-semibold text-slate-700">
                 Label {loc.prefix}
               </span>
-              {loc.next_prefix && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="font-mono-tabular text-slate-500">
-                    Full → {loc.next_prefix}
-                  </span>
-                </>
-              )}
+              {loc.next_prefix &&
+                workspace.storageLocations.some(
+                  (other) =>
+                    other.id !== loc.id &&
+                    other.prefix.toUpperCase() === loc.next_prefix!.toUpperCase(),
+                ) && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-mono-tabular text-slate-500">
+                      Full → {loc.next_prefix}
+                    </span>
+                  </>
+                )}
             </div>
           </div>
           <span

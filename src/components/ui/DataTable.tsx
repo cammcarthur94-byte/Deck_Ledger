@@ -858,7 +858,7 @@ export function DataTable<T>({
                   <span>Customize</span>
                 </button>
                 {columnMenuOpen && (
-                  <div className="animate-modal-in absolute right-0 z-30 mt-1.5 w-60 rounded-2xl border border-slate-200 bg-white p-2.5 shadow-lg">
+                  <div className="animate-modal-in absolute right-0 z-50 mt-1.5 w-60 rounded-2xl border border-slate-200 bg-white p-2.5 shadow-xl">
                     <div className="flex items-center justify-between px-2 py-1">
                       <span className="text-xs font-semibold text-slate-500">
                         Visible Columns
@@ -1101,7 +1101,7 @@ export function DataTable<T>({
                     <span>Customize</span>
                   </button>
                   {columnMenuOpen && (
-                    <div className="animate-modal-in absolute right-0 z-30 mt-1.5 w-60 rounded-2xl border border-slate-200 bg-white p-2.5 shadow-lg">
+                    <div className="animate-modal-in absolute right-0 z-50 mt-1.5 w-60 rounded-2xl border border-slate-200 bg-white p-2.5 shadow-xl">
                       <div className="flex items-center justify-between px-2 py-1">
                         <span className="text-xs font-semibold text-slate-500">
                           Visible Columns
