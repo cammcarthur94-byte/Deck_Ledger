@@ -140,6 +140,35 @@ export default async function handler(req: Request, res: Response) {
         ? `data:${firstCrop.mimeType};base64,${firstCrop.base64Data}`
         : null;
 
+  let persistedImageUrl: string | null = supabase ? null : previewDataUrl;
+  if (supabase && previewDataUrl && previewDataUrl.startsWith('data:')) {
+    try {
+      const commaIdx = previewDataUrl.indexOf(',');
+      const header = commaIdx > -1 ? previewDataUrl.slice(5, commaIdx) : 'image/webp;base64';
+      const mimeType = header.split(';')[0] || 'image/webp';
+      const base64 = commaIdx > -1 ? previewDataUrl.slice(commaIdx + 1) : '';
+      if (base64) {
+        const buf = Buffer.from(base64, 'base64');
+        const ext = mimeType === 'image/png' ? 'png' : mimeType === 'image/jpeg' ? 'jpg' : 'webp';
+        const storagePath = `${orgId}/${scanItemId}.${ext}`;
+        const {error: uploadErr} = await supabase.storage
+          .from('card-photos')
+          .upload(storagePath, buf, {upsert: true, contentType: mimeType});
+        if (uploadErr) {
+          console.warn('[DeckLedger:MobileUploadStorage] Storage upload failed:', uploadErr.message);
+        } else {
+          const {data: signed} = await supabase.storage
+            .from('card-photos')
+            .createSignedUrl(storagePath, 3600);
+          persistedImageUrl = signed?.signedUrl ?? storagePath;
+        }
+      }
+    } catch (uploadEx) {
+      console.warn('[DeckLedger:MobileUploadStorage] Failed to upload photo to Storage:', uploadEx);
+      persistedImageUrl = null;
+    }
+  }
+
   const processingRow: ScanItem = {
     id: scanItemId,
     org_id: orgId,
@@ -157,10 +186,18 @@ export default async function handler(req: Request, res: Response) {
     status: 'processing',
     diagnostic_reason: null,
     raw_ai_payload: rawClientScanId ? {clientScanId: rawClientScanId} : {},
-    image_url: previewDataUrl,
+    image_url: persistedImageUrl,
     created_at: nowIso,
     updated_at: nowIso,
   };
+
+  const idempotencyHeader = req.headers?.['idempotency-key'];
+  const idempotencyKey =
+    (typeof idempotencyHeader === 'string' && idempotencyHeader.trim()) ||
+    (typeof body.idempotencyKey === 'string' && body.idempotencyKey.trim()) ||
+    rawClientScanId ||
+    scanItemId;
+  const eventFingerprint = `${batchId}:${idempotencyKey}`;
 
   if (supabase) {
     const insertPayload = {
@@ -176,10 +213,21 @@ export default async function handler(req: Request, res: Response) {
       confidence: processingRow.confidence,
       estimated_price: processingRow.estimated_price,
       status: processingRow.status,
+      event_fingerprint: eventFingerprint,
       raw_ai_payload: processingRow.raw_ai_payload,
       image_url: processingRow.image_url,
     };
-    let {error: insertErr} = await supabase.from('scan_items').insert(insertPayload);
+    let {error: insertErr} = await supabase
+      .from('scan_items')
+      .upsert(insertPayload, {
+        onConflict: 'session_id,event_fingerprint',
+        ignoreDuplicates: true,
+      });
+    if (insertErr && /event_fingerprint|on conflict/i.test(insertErr.message)) {
+      const {event_fingerprint: _ef, ...withoutFingerprint} = insertPayload;
+      const retry = await supabase.from('scan_items').insert(withoutFingerprint);
+      insertErr = retry.error;
+    }
     if (insertErr && isUuid && /duplicate key|23505/i.test(insertErr.message)) {
       const retryUpdate = await supabase
         .from('scan_items')

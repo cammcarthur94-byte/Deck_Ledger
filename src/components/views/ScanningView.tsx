@@ -153,7 +153,12 @@ import {
   resolveBinChuteCode,
   type SorterScanHardwareResponse,
 } from '@/src/lib/sorter/bridge';
-import {getRuntimeMode, getSupabaseAuthHeaders, getSupabaseClient} from '@/src/lib/supabaseClient';
+import {
+  getRuntimeMode,
+  getSupabaseAuthHeaders,
+  getSupabaseClient,
+  uploadCardPhotoToStorage,
+} from '@/src/lib/supabaseClient';
 import {
   formatDefaultSessionName,
   formatSessionDisplayName,
@@ -188,6 +193,9 @@ export interface ScanQueueItem {
   rowError?: string | null;
   qualityWarning?: string | null;
   sourceFile?: File;
+  idempotencyKey?: string;
+  imageContentHash?: string;
+  duplicateImageWarning?: boolean;
 }
 
 const ESCALATION_REASON_LABELS: Record<ScanEscalationReason, string> = {
@@ -1171,6 +1179,7 @@ export function ScanningView({
     file: File,
     opts?: {
       rowId?: string;
+      idempotencyKey?: string;
       onPhaseChange?: (phase: ScanRowPhase) => void;
     },
   ): Promise<ScanQueueItem> => {
@@ -1185,6 +1194,7 @@ export function ScanningView({
     const {fullFrontPreview, compositePreview, bottomStripPreview, includedRegions} = prepared;
 
     const id = opts?.rowId ?? crypto.randomUUID();
+    const idempotencyKey = opts?.idempotencyKey ?? id;
     const activeBatchHints =
       hintGame || hintSet.trim() || hintLanguage
         ? {
@@ -1246,7 +1256,7 @@ export function ScanningView({
           signal: controller.signal,
           headers: {
             'Content-Type': 'application/json',
-            'Idempotency-Key': `${activeSession?.id ?? 'default'}:${file.name}:${file.size}:${file.lastModified}`,
+            'Idempotency-Key': `${activeSession?.id ?? 'default'}:${idempotencyKey}`,
             ...authHeaders,
           },
           body: requestBody,
@@ -1345,16 +1355,37 @@ export function ScanningView({
       aiPrediction,
       qualityWarning: clientPrepped.qualityWarning,
       destinationLocationId: defaultDestinationId || null,
+      idempotencyKey,
     };
   };
 
-  const buildPlaceholderRow = (file: File): {row: ScanQueueItem; objectUrl: string} => {
+  const computeFileSha256 = async (file: File): Promise<string | undefined> => {
+    if (typeof crypto === 'undefined' || !crypto.subtle) return undefined;
+    try {
+      const buf = await file.arrayBuffer();
+      const digest = await crypto.subtle.digest('SHA-256', buf);
+      return Array.from(new Uint8Array(digest))
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+    } catch {
+      return undefined;
+    }
+  };
+
+  const buildPlaceholderRow = (
+    file: File,
+    opts?: {imageContentHash?: string; duplicateImageWarning?: boolean},
+  ): {row: ScanQueueItem; objectUrl: string} => {
     const id = crypto.randomUUID();
+    const idempotencyKey = crypto.randomUUID();
     const objectUrl = URL.createObjectURL(file);
     const baseTitle = file.name.replace(/\.[^.]+$/, '') || 'Card photo';
     const row: ScanQueueItem = {
       id,
       scanItemId: id,
+      idempotencyKey,
+      imageContentHash: opts?.imageContentHash,
+      duplicateImageWarning: opts?.duplicateImageWarning,
       sessionId: activeSession?.id,
       fileName: file.name,
       selected: false,
@@ -1432,11 +1463,58 @@ export function ScanningView({
       existingDiagnosticReason: row.result.diagnosticReason,
       confidence: row.result.confidence,
     });
+    const scanItemId = row.scanItemId ?? row.id;
+    const localPreviewDataUrl =
+      (
+        row.cropPreviews.find((c) => c.region === 'full') ??
+        row.cropPreviews.find((c) => c.region !== 'composite') ??
+        row.cropPreviews[0]
+      )?.dataUrl ?? null;
+
+    let persistedImageUrl: string | null = localPreviewDataUrl;
+    if (getRuntimeMode() === 'supabase') {
+      persistedImageUrl = null;
+      if (localPreviewDataUrl && localPreviewDataUrl.startsWith('data:')) {
+        try {
+          const commaIdx = localPreviewDataUrl.indexOf(',');
+          const header = commaIdx > -1 ? localPreviewDataUrl.slice(5, commaIdx) : 'image/webp;base64';
+          const mimeType = header.split(';')[0] || 'image/webp';
+          const base64 = commaIdx > -1 ? localPreviewDataUrl.slice(commaIdx + 1) : '';
+          if (base64) {
+            const binaryStr = atob(base64);
+            const bytes = new Uint8Array(binaryStr.length);
+            for (let i = 0; i < binaryStr.length; i += 1) {
+              bytes[i] = binaryStr.charCodeAt(i);
+            }
+            const blob = new Blob([bytes], {type: mimeType});
+            const ext = mimeType === 'image/png' ? 'png' : mimeType === 'image/jpeg' ? 'jpg' : 'webp';
+            const uploaded = await uploadCardPhotoToStorage({
+              orgId: workspace.organization.id,
+              itemId: scanItemId,
+              file: blob,
+              extension: ext,
+              contentType: mimeType,
+            });
+            persistedImageUrl = uploaded?.signedUrl ?? uploaded?.path ?? null;
+          }
+        } catch (uploadErr) {
+          console.warn(
+            '[DeckLedger:ScanStorage] Failed to upload card photo to Storage; saving with image_url: null',
+            uploadErr,
+          );
+          persistedImageUrl = null;
+        }
+      } else if (localPreviewDataUrl && !localPreviewDataUrl.startsWith('data:')) {
+        persistedImageUrl = localPreviewDataUrl;
+      }
+    }
+
     const scanItem: ScanItem = {
-      id: row.scanItemId ?? row.id,
+      id: scanItemId,
       org_id: workspace.organization.id,
       session_id: activeSession.id,
       batch_id: activeSession.id,
+      event_fingerprint: `${activeSession.id}:${row.idempotencyKey ?? scanItemId}`,
       inventory_item_id: null,
       assigned_bin_id: null,
       category: row.result.game,
@@ -1474,12 +1552,7 @@ export function ScanningView({
         costBasis: row.costBasis ?? null,
         listPrice: row.listPrice ?? null,
       },
-      image_url:
-        (
-          row.cropPreviews.find((c) => c.region === 'full') ??
-          row.cropPreviews.find((c) => c.region !== 'composite') ??
-          row.cropPreviews[0]
-        )?.dataUrl ?? null,
+      image_url: persistedImageUrl,
       created_at: now,
       updated_at: now,
     };
@@ -1499,10 +1572,16 @@ export function ScanningView({
     rowId: string,
     file: File,
     objectUrlToRevoke?: string,
+    opts?: {
+      idempotencyKey?: string;
+      imageContentHash?: string;
+      duplicateImageWarning?: boolean;
+    },
   ): Promise<boolean> => {
     try {
       const scanned = await processSingleFile(file, {
         rowId,
+        idempotencyKey: opts?.idempotencyKey,
         onPhaseChange: (phase) => {
           setQueue((prev) =>
             prev.map((q) => (q.id === rowId ? {...q, rowPhase: phase, rowError: null} : q)),
@@ -1520,13 +1599,23 @@ export function ScanningView({
           : 'ready';
       const finalRow: ScanQueueItem = {
         ...scanned,
+        idempotencyKey: opts?.idempotencyKey ?? scanned.idempotencyKey,
+        imageContentHash: opts?.imageContentHash ?? scanned.imageContentHash,
+        duplicateImageWarning: opts?.duplicateImageWarning ?? scanned.duplicateImageWarning,
         rowPhase: resolvedPhase,
         rowError: null,
         sourceFile: file,
       };
       setQueue((prev) =>
         prev.map((q) =>
-          q.id === rowId ? {...finalRow, selected: q.selected} : q,
+          q.id === rowId
+            ? {
+                ...finalRow,
+                selected: q.selected,
+                imageContentHash: q.imageContentHash ?? finalRow.imageContentHash,
+                duplicateImageWarning: q.duplicateImageWarning ?? finalRow.duplicateImageWarning,
+              }
+            : q,
         ),
       );
       if (objectUrlToRevoke) {
@@ -1568,7 +1657,11 @@ export function ScanningView({
     setQueue((prev) =>
       prev.map((q) => (q.id === rowId ? {...q, rowPhase: 'retrying', rowError: null} : q)),
     );
-    const ok = await runSingleFileIntoRow(rowId, target.sourceFile);
+    const ok = await runSingleFileIntoRow(rowId, target.sourceFile, undefined, {
+      idempotencyKey: target.idempotencyKey,
+      imageContentHash: target.imageContentHash,
+      duplicateImageWarning: target.duplicateImageWarning,
+    });
     if (ok) {
       pushToast({
         tone: 'success',
@@ -1583,7 +1676,21 @@ export function ScanningView({
     }
     setBusy(true);
     setScanError(null);
-    const placeholders = files.map((file) => buildPlaceholderRow(file));
+    const hashes = await Promise.all(files.map((file) => computeFileSha256(file)));
+    const seenHashes = new Set(
+      queue.map((q) => q.imageContentHash).filter((h): h is string => Boolean(h)),
+    );
+    const placeholders = files.map((file, idx) => {
+      const hash = hashes[idx];
+      const duplicateImageWarning = Boolean(hash && seenHashes.has(hash));
+      if (hash) {
+        seenHashes.add(hash);
+      }
+      return buildPlaceholderRow(file, {
+        imageContentHash: hash,
+        duplicateImageWarning,
+      });
+    });
     setQueue((prev) => [...placeholders.map((p) => p.row), ...prev]);
 
     let completed = 0;
@@ -1593,7 +1700,11 @@ export function ScanningView({
 
     try {
       await runConcurrentQueue(placeholders, CLIENT_SCAN_CONCURRENCY, async ({row, objectUrl}) => {
-        const ok = await runSingleFileIntoRow(row.id, row.sourceFile!, objectUrl);
+        const ok = await runSingleFileIntoRow(row.id, row.sourceFile!, objectUrl, {
+          idempotencyKey: row.idempotencyKey,
+          imageContentHash: row.imageContentHash,
+          duplicateImageWarning: row.duplicateImageWarning,
+        });
         completed += 1;
         if (ok) {
           succeeded += 1;
@@ -2189,12 +2300,18 @@ export function ScanningView({
         listPrice: row.listPrice ?? null,
         ai_prediction: row.aiPrediction ?? null,
       },
-      image_url:
-        (
-          row.cropPreviews.find((c) => c.region === 'full') ??
-          row.cropPreviews.find((c) => c.region !== 'composite') ??
-          row.cropPreviews[0]
-        )?.dataUrl ?? null,
+      image_url: (() => {
+        const preview =
+          (
+            row.cropPreviews.find((c) => c.region === 'full') ??
+            row.cropPreviews.find((c) => c.region !== 'composite') ??
+            row.cropPreviews[0]
+          )?.dataUrl ?? null;
+        if (getRuntimeMode() === 'supabase' && preview?.startsWith('data:')) {
+          return null;
+        }
+        return preview;
+      })(),
       created_at: now,
       updated_at: now,
     }));
@@ -2640,6 +2757,23 @@ export function ScanningView({
               <div className="flex flex-wrap items-center gap-1.5 pt-0.5 px-1">
                 <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800">
                   {row.qualityWarning}
+                </span>
+              </div>
+            )}
+            {row.duplicateImageWarning && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-0.5 px-1">
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800">
+                  Possible duplicate image
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleRemoveRowWithUndo(row.id);
+                    }}
+                    className="underline hover:text-amber-950 font-semibold"
+                  >
+                    Remove
+                  </button>
                 </span>
               </div>
             )}

@@ -87,12 +87,15 @@ export default async function handler(req: Request, res: Response) {
     validation.data.crops.map((c) => c.base64Data),
   );
 
-  const dup = checkDuplicateScanInMemory<Record<string, unknown>>({
-    orgId,
-    sessionId,
-    imageHash,
-    idempotencyKey,
-  });
+  // Only deduplicate retries by per-capture idempotencyKey so 5+ physical copies
+  // of the same card in a single batch are never dropped.
+  const dup = idempotencyKey
+    ? checkDuplicateScanInMemory<Record<string, unknown>>({
+        orgId,
+        sessionId,
+        idempotencyKey,
+      })
+    : {duplicate: false, key: '', existingResult: undefined};
   if (dup.duplicate && dup.existingResult) {
     res.status(200).json({
       ...dup.existingResult,

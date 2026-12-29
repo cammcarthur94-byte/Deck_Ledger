@@ -1433,11 +1433,11 @@ async function runWithConcurrency(items, concurrency, worker) {
   await Promise.all(workers);
 }
 function createSupabaseServiceUpserter() {
-  const supabaseUrl = process.env.SUPABASE_URL?.trim();
-  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+  const supabaseUrl = process.env.SUPABASE_URL?.trim() || process.env.VITE_SUPABASE_URL?.trim();
+  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() || process.env.SUPABASE_SECRET_KEY?.trim();
   if (!supabaseUrl || !serviceRoleKey) {
     throw new Error(
-      "SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required on the server to write card_catalog_cache (or run with --dry-run)."
+      "SUPABASE_URL (or VITE_SUPABASE_URL) and SUPABASE_SERVICE_ROLE_KEY (or SUPABASE_SECRET_KEY) are required on the server to write card_catalog_cache (or run with --dry-run)."
     );
   }
   const client = createClient2(supabaseUrl, serviceRoleKey, {
@@ -1736,13 +1736,14 @@ var DEFAULT_FX_RATES = {
   CAD: 1.38,
   EUR: 0.92
 };
+var dailyDefaultFxRates = { ...DEFAULT_FX_RATES };
 function normalizeFxRates(rates) {
   const cad = Number(rates?.CAD);
   const eur = Number(rates?.EUR);
   return {
     USD: 1,
-    CAD: Number.isFinite(cad) && cad > 0 ? cad : DEFAULT_FX_RATES.CAD,
-    EUR: Number.isFinite(eur) && eur > 0 ? eur : DEFAULT_FX_RATES.EUR
+    CAD: Number.isFinite(cad) && cad > 0 ? cad : dailyDefaultFxRates.CAD,
+    EUR: Number.isFinite(eur) && eur > 0 ? eur : dailyDefaultFxRates.EUR
   };
 }
 function roundMoney(value) {
@@ -31829,12 +31830,11 @@ async function handler16(req, res) {
   const imageHash = computeImageContentHash(
     validation.data.crops.map((c) => c.base64Data)
   );
-  const dup = checkDuplicateScanInMemory({
+  const dup = idempotencyKey ? checkDuplicateScanInMemory({
     orgId,
     sessionId,
-    imageHash,
     idempotencyKey
-  });
+  }) : { duplicate: false, key: "", existingResult: void 0 };
   if (dup.duplicate && dup.existingResult) {
     res.status(200).json({
       ...dup.existingResult,
@@ -32256,18 +32256,26 @@ function upsertInMemoryBatchScanItem(batchId, item) {
   }
   inMemoryBatchItems.set(batchId, list.slice(0, 200));
 }
+var SCAN_ITEMS_LIST_COLUMNS = "id,org_id,session_id,batch_id,inventory_item_id,assigned_bin_id,category,title,set_name,card_number,condition,confidence,estimated_price,status,diagnostic_reason,raw_ai_payload,created_at,updated_at";
 async function listBatchScanItems(params) {
   if (params.supabase) {
-    let { data, error } = await params.supabase.from("scan_items").select("*").or(`batch_id.eq.${params.batchId},session_id.eq.${params.batchId}`).order("created_at", { ascending: false });
+    const primary = await params.supabase.from("scan_items").select(SCAN_ITEMS_LIST_COLUMNS).or(`batch_id.eq.${params.batchId},session_id.eq.${params.batchId}`).order("created_at", { ascending: false });
+    let rows = primary.data ?? [];
+    let error = primary.error;
     if (error && /batch_id/i.test(error.message)) {
-      const fallback = await params.supabase.from("scan_items").select("*").eq("session_id", params.batchId).order("created_at", { ascending: false });
-      data = fallback.data;
+      const fallback = await params.supabase.from("scan_items").select(
+        "id,org_id,session_id,inventory_item_id,assigned_bin_id,category,title,set_name,card_number,condition,confidence,estimated_price,status,raw_ai_payload,created_at,updated_at"
+      ).eq("session_id", params.batchId).order("created_at", { ascending: false });
+      rows = fallback.data ?? [];
       error = fallback.error;
     }
     if (error) {
       throw new Error(`Could not load batch scan items: ${error.message}`);
     }
-    return data ?? [];
+    return rows.map((row) => ({
+      ...row,
+      image_url: row.image_url ?? null
+    }));
   }
   return inMemoryBatchItems.get(params.batchId) ?? [];
 }
@@ -32537,6 +32545,30 @@ async function handler20(req, res) {
   const nowIso = (/* @__PURE__ */ new Date()).toISOString();
   const firstCrop = validation.data.crops[0];
   const previewDataUrl = typeof body.previewDataUrl === "string" && body.previewDataUrl.startsWith("data:") ? body.previewDataUrl : firstCrop ? `data:${firstCrop.mimeType};base64,${firstCrop.base64Data}` : null;
+  let persistedImageUrl = supabase ? null : previewDataUrl;
+  if (supabase && previewDataUrl && previewDataUrl.startsWith("data:")) {
+    try {
+      const commaIdx = previewDataUrl.indexOf(",");
+      const header = commaIdx > -1 ? previewDataUrl.slice(5, commaIdx) : "image/webp;base64";
+      const mimeType = header.split(";")[0] || "image/webp";
+      const base64 = commaIdx > -1 ? previewDataUrl.slice(commaIdx + 1) : "";
+      if (base64) {
+        const buf = Buffer.from(base64, "base64");
+        const ext = mimeType === "image/png" ? "png" : mimeType === "image/jpeg" ? "jpg" : "webp";
+        const storagePath = `${orgId}/${scanItemId}.${ext}`;
+        const { error: uploadErr } = await supabase.storage.from("card-photos").upload(storagePath, buf, { upsert: true, contentType: mimeType });
+        if (uploadErr) {
+          console.warn("[DeckLedger:MobileUploadStorage] Storage upload failed:", uploadErr.message);
+        } else {
+          const { data: signed } = await supabase.storage.from("card-photos").createSignedUrl(storagePath, 3600);
+          persistedImageUrl = signed?.signedUrl ?? storagePath;
+        }
+      }
+    } catch (uploadEx) {
+      console.warn("[DeckLedger:MobileUploadStorage] Failed to upload photo to Storage:", uploadEx);
+      persistedImageUrl = null;
+    }
+  }
   const processingRow = {
     id: scanItemId,
     org_id: orgId,
@@ -32554,10 +32586,13 @@ async function handler20(req, res) {
     status: "processing",
     diagnostic_reason: null,
     raw_ai_payload: rawClientScanId ? { clientScanId: rawClientScanId } : {},
-    image_url: previewDataUrl,
+    image_url: persistedImageUrl,
     created_at: nowIso,
     updated_at: nowIso
   };
+  const idempotencyHeader = req.headers?.["idempotency-key"];
+  const idempotencyKey = typeof idempotencyHeader === "string" && idempotencyHeader.trim() || typeof body.idempotencyKey === "string" && body.idempotencyKey.trim() || rawClientScanId || scanItemId;
+  const eventFingerprint = `${batchId}:${idempotencyKey}`;
   if (supabase) {
     const insertPayload = {
       id: processingRow.id,
@@ -32572,10 +32607,19 @@ async function handler20(req, res) {
       confidence: processingRow.confidence,
       estimated_price: processingRow.estimated_price,
       status: processingRow.status,
+      event_fingerprint: eventFingerprint,
       raw_ai_payload: processingRow.raw_ai_payload,
       image_url: processingRow.image_url
     };
-    let { error: insertErr } = await supabase.from("scan_items").insert(insertPayload);
+    let { error: insertErr } = await supabase.from("scan_items").upsert(insertPayload, {
+      onConflict: "session_id,event_fingerprint",
+      ignoreDuplicates: true
+    });
+    if (insertErr && /event_fingerprint|on conflict/i.test(insertErr.message)) {
+      const { event_fingerprint: _ef, ...withoutFingerprint } = insertPayload;
+      const retry = await supabase.from("scan_items").insert(withoutFingerprint);
+      insertErr = retry.error;
+    }
     if (insertErr && isUuid && /duplicate key|23505/i.test(insertErr.message)) {
       const retryUpdate = await supabase.from("scan_items").update({
         status: processingRow.status,

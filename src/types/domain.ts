@@ -593,6 +593,7 @@ export interface ScanItem {
     | 'needs_review'
     | 'failed';
   diagnostic_reason?: string | null;
+  event_fingerprint?: string | null;
   raw_ai_payload: Record<string, unknown>;
   image_url: string | null;
   created_at: string;

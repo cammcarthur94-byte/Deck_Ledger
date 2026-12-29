@@ -28,6 +28,8 @@ import type {
 } from '@/src/types/domain';
 
 const DEMO_STORAGE_KEY = 'deckledger_demo_workspace_v1';
+const SCAN_ITEMS_LIST_COLUMNS =
+  'id,org_id,session_id,batch_id,inventory_item_id,assigned_bin_id,category,title,set_name,card_number,condition,confidence,estimated_price,status,diagnostic_reason,event_fingerprint,raw_ai_payload,created_at,updated_at';
 const ALL_PLATFORMS: MarketplacePlatform[] = [
   'ebay',
   'shopify',
@@ -303,7 +305,7 @@ export async function loadTenantWorkspace(
     supabase.from('sift_bins').select('*').eq('org_id', orgId).order('sort_order', {ascending: true}),
     supabase.from('sift_rules').select('*').eq('org_id', orgId).order('priority', {ascending: true}),
     supabase.from('scan_sessions').select('*').eq('org_id', orgId).order('created_at', {ascending: false}),
-    supabase.from('scan_items').select('*').eq('org_id', orgId).order('created_at', {ascending: false}),
+    supabase.from('scan_items').select(SCAN_ITEMS_LIST_COLUMNS).eq('org_id', orgId).order('created_at', {ascending: false}),
     supabase.from('listing_templates').select('*').eq('org_id', orgId).order('platform', {ascending: true}),
     supabase.from('marketplace_sync_queue').select('*').eq('org_id', orgId).order('created_at', {ascending: false}).limit(100),
     supabase.from('sorter_devices').select('*').eq('org_id', orgId).order('created_at', {ascending: false}),
@@ -398,7 +400,10 @@ export async function loadTenantWorkspace(
     siftBins: (siftBinsRes.data ?? []) as TenantWorkspace['siftBins'],
     siftRules: (siftRulesRes.data ?? []) as TenantWorkspace['siftRules'],
     scanSessions: (scanSessionsRes.data ?? []) as TenantWorkspace['scanSessions'],
-    scanItems: (scanItemsRes.data ?? []) as TenantWorkspace['scanItems'],
+    scanItems: ((scanItemsRes.data ?? []) as Array<Omit<TenantWorkspace['scanItems'][number], 'image_url'> & {image_url?: string | null}>).map((item) => ({
+      ...item,
+      image_url: item.image_url ?? null,
+    })) as TenantWorkspace['scanItems'],
     listingTemplates: (listingTemplatesRes.data ?? []) as TenantWorkspace['listingTemplates'],
     syncQueue: (syncQueueRes.data ?? []) as TenantWorkspace['syncQueue'],
     sorterDevices: sorterDevicesRes.error ? [] : ((sorterDevicesRes.data ?? []) as TenantWorkspace['sorterDevices']),
@@ -789,12 +794,28 @@ function normalizeInventoryCondition(
   }
 
   if (diff.scanItems?.upserts?.length) {
-    const rows = diff.scanItems.upserts.map((r) => ({...r, org_id: orgId}));
+    const rows = diff.scanItems.upserts.map((r) => ({
+      ...r,
+      org_id: orgId,
+      // Hard guard: never persist inline base64 data URLs into scan_items.image_url
+      image_url:
+        typeof r.image_url === 'string' && r.image_url.startsWith('data:')
+          ? null
+          : r.image_url,
+    }));
+    const hasFingerprints = rows.every((r) => Boolean(r.event_fingerprint));
     let res = await supabase
       .from('scan_items')
-      .upsert(rows, {onConflict: 'id'});
-    if (res.error && /batch_id|diagnostic_reason/i.test(res.error.message)) {
-      const legacyRows = rows.map(({batch_id: _b, diagnostic_reason: _d, ...rest}) => rest);
+      .upsert(
+        rows,
+        hasFingerprints
+          ? {onConflict: 'session_id,event_fingerprint', ignoreDuplicates: true}
+          : {onConflict: 'id'},
+      );
+    if (res.error && /batch_id|diagnostic_reason|event_fingerprint|on conflict/i.test(res.error.message)) {
+      const legacyRows = rows.map(
+        ({batch_id: _b, diagnostic_reason: _d, event_fingerprint: _e, ...rest}) => rest,
+      );
       res = await supabase
         .from('scan_items')
         .upsert(legacyRows, {onConflict: 'id'});

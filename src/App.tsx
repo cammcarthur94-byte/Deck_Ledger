@@ -3047,7 +3047,14 @@ export default function App() {
     await persistWorkspaceDiff(workspace.organization.id, {
       scanItems: {upserts: items},
     });
-    await reloadCurrentOrg();
+    try {
+      await reloadCurrentOrg();
+    } catch (refreshErr) {
+      console.warn(
+        '[DeckLedger:ScanRefresh] Post-save workspace refresh failed; card was saved:',
+        refreshErr,
+      );
+    }
   };
 
   const handleDeleteScanItem = async (scanItemId: string) => {
@@ -3067,76 +3074,161 @@ export default function App() {
     const orgId = workspace.organization.id;
     const defaultLoc = workspace.storageLocations[0];
     const now = new Date().toISOString();
-    const newInventoryItems: InventoryItem[] = [];
+    const upsertedInventoryItems: InventoryItem[] = [];
     const committedScanItems: ScanItem[] = [];
 
+    const buildMatchKey = (params: {
+      game: string;
+      setName: string;
+      cardNumber: string;
+      finish: string;
+      condition: string;
+      language: string;
+    }) =>
+      [
+        params.game.trim().toLowerCase(),
+        params.setName.trim().toLowerCase(),
+        params.cardNumber.trim().toLowerCase(),
+        params.finish.trim().toLowerCase(),
+        params.condition.trim().toLowerCase(),
+        normalizeLanguage(params.language).toLowerCase(),
+      ].join('|');
+
+    // Index existing in-stock inventory + newly upserted items in this batch by card key
+    const matchByKey = new Map<string, InventoryItem>();
+    for (const inv of workspace.inventoryItems) {
+      if (inv.quantity > 0 && inv.status !== 'sold_out') {
+        const key = buildMatchKey({
+          game: inv.category,
+          setName: inv.set_name,
+          cardNumber: inv.card_number,
+          finish: inv.finish,
+          condition: inv.condition,
+          language: inv.language ?? 'EN',
+        });
+        if (!matchByKey.has(key)) {
+          matchByKey.set(key, inv);
+        }
+      }
+    }
+
+    let addedCopyCount = 0;
     for (const entry of items) {
-      const targetLocId = entry.destinationLocationId || defaultLoc?.id || null;
-      const alloc = targetLocId ? await allocateLocationSlot(orgId, targetLocId) : null;
       const res = entry.result;
-      const newInvId = crypto.randomUUID();
-      const resolvedMarket =
-        typeof res.marketPrice === 'number' && res.marketPrice > 0 ? res.marketPrice : null;
-      newInventoryItems.push({
-        id: newInvId,
-        org_id: orgId,
-        sku: generateSku({
-          setCode: res.setCode,
-          game: res.game,
-          collectorNumber: res.collectorNumber,
-          idSuffix: entry.id,
-        }),
-        category: res.game,
-        title: res.cardName,
-        set_name: res.setName ?? '',
-        card_number: res.collectorNumber ?? '',
-        condition: res.conditionEstimate || 'NM',
+      const cond = res.conditionEstimate || 'NM';
+      const lang = normalizeLanguage(res.language);
+      const matchKey = buildMatchKey({
+        game: res.game,
+        setName: res.setName ?? '',
+        cardNumber: res.collectorNumber ?? '',
         finish: res.finish,
-        language: normalizeLanguage(res.language),
-        grading_company: null,
-        grade_value: null,
-        quantity: 1,
-        is_bulk: false,
-        cost_basis:
-          typeof entry.costBasis === 'number' && Number.isFinite(entry.costBasis)
-            ? entry.costBasis
-            : 0,
-        market_price: resolvedMarket,
-        market_price_usd: resolvedMarket,
-        source_currency: 'USD',
-        list_price:
-          typeof entry.listPrice === 'number' && Number.isFinite(entry.listPrice)
-            ? entry.listPrice
-            : 0,
-        manual_price_override:
-          typeof entry.listPrice === 'number' && entry.listPrice > 0,
-        location_id: alloc?.locationId ?? null,
-        location_slot: alloc?.slotCode ?? null,
-        image_url:
+        condition: cond,
+        language: lang,
+      });
+
+      const existingMatch = matchByKey.get(matchKey);
+      let targetInvId: string;
+
+      if (existingMatch) {
+        const nextQty = existingMatch.quantity + 1;
+        const resolvedMarket =
+          typeof res.marketPrice === 'number' && res.marketPrice > 0
+            ? res.marketPrice
+            : existingMatch.market_price;
+        const updatedItem: InventoryItem = {
+          ...existingMatch,
+          quantity: nextQty,
+          market_price: resolvedMarket,
+          market_price_usd:
+            typeof res.marketPrice === 'number' && res.marketPrice > 0
+              ? res.marketPrice
+              : existingMatch.market_price_usd,
+          status: existingMatch.status === 'sold_out' ? 'in_stock' : existingMatch.status,
+          updated_at: now,
+        };
+        matchByKey.set(matchKey, updatedItem);
+        const existingIdx = upsertedInventoryItems.findIndex((i) => i.id === updatedItem.id);
+        if (existingIdx >= 0) {
+          upsertedInventoryItems[existingIdx] = updatedItem;
+        } else {
+          upsertedInventoryItems.push(updatedItem);
+        }
+        targetInvId = updatedItem.id;
+      } else {
+        const targetLocId = entry.destinationLocationId || defaultLoc?.id || null;
+        const alloc = targetLocId ? await allocateLocationSlot(orgId, targetLocId) : null;
+        const newInvId = crypto.randomUUID();
+        const resolvedMarket =
+          typeof res.marketPrice === 'number' && res.marketPrice > 0 ? res.marketPrice : null;
+        const rawPreview =
           (
             entry.cropPreviews.find((c) => c.region === 'full') ??
             entry.cropPreviews.find((c) => c.region !== 'composite') ??
             entry.cropPreviews[0]
-          )?.dataUrl ?? null,
-        status: 'in_stock',
-        notes: [
-          entry.sorterBinCode ? `Chute ${entry.sorterBinCode}` : null,
-          res.rarity,
-          res.year ? String(res.year) : null,
-          res.diagnosticReason,
-        ]
-          .filter(Boolean)
-          .join(' · '),
-        created_at: now,
-        updated_at: now,
-      });
+          )?.dataUrl ?? null;
+        const safeImageUrl =
+          runtimeMode === 'supabase' && rawPreview?.startsWith('data:') ? null : rawPreview;
 
+        const createdItem: InventoryItem = {
+          id: newInvId,
+          org_id: orgId,
+          sku: generateSku({
+            setCode: res.setCode,
+            game: res.game,
+            collectorNumber: res.collectorNumber,
+            idSuffix: entry.id,
+          }),
+          category: res.game,
+          title: res.cardName,
+          set_name: res.setName ?? '',
+          card_number: res.collectorNumber ?? '',
+          condition: cond,
+          finish: res.finish,
+          language: lang,
+          grading_company: null,
+          grade_value: null,
+          quantity: 1,
+          is_bulk: false,
+          cost_basis:
+            typeof entry.costBasis === 'number' && Number.isFinite(entry.costBasis)
+              ? entry.costBasis
+              : 0,
+          market_price: resolvedMarket,
+          market_price_usd: resolvedMarket,
+          source_currency: 'USD',
+          list_price:
+            typeof entry.listPrice === 'number' && Number.isFinite(entry.listPrice)
+              ? entry.listPrice
+              : 0,
+          manual_price_override:
+            typeof entry.listPrice === 'number' && entry.listPrice > 0,
+          location_id: alloc?.locationId ?? null,
+          location_slot: alloc?.slotCode ?? null,
+          image_url: safeImageUrl,
+          status: 'in_stock',
+          notes: [
+            entry.sorterBinCode ? `Chute ${entry.sorterBinCode}` : null,
+            res.rarity,
+            res.year ? String(res.year) : null,
+            res.diagnosticReason,
+          ]
+            .filter(Boolean)
+            .join(' · '),
+          created_at: now,
+          updated_at: now,
+        };
+        matchByKey.set(matchKey, createdItem);
+        upsertedInventoryItems.push(createdItem);
+        targetInvId = newInvId;
+      }
+
+      addedCopyCount += 1;
       if (entry.scanItemId) {
         const existingScan = workspace.scanItems.find((s) => s.id === entry.scanItemId);
         if (existingScan) {
           committedScanItems.push({
             ...existingScan,
-            inventory_item_id: newInvId,
+            inventory_item_id: targetInvId,
             status: 'committed',
             updated_at: now,
           });
@@ -3145,7 +3237,7 @@ export default function App() {
     }
 
     await persistWorkspaceDiff(orgId, {
-      inventoryItems: {upserts: newInventoryItems},
+      inventoryItems: {upserts: upsertedInventoryItems},
       scanItems: committedScanItems.length > 0 ? {upserts: committedScanItems} : undefined,
       activityLog: {
         inserts: [
@@ -3156,9 +3248,9 @@ export default function App() {
             actor_label: userEmail || 'Scanner',
             action: 'scanning.committed',
             entity_type: 'inventory_item',
-            entity_id: newInventoryItems[0]?.id ?? null,
-            summary: `Committed ${newInventoryItems.length} scanned card(s) to inventory.`,
-            metadata: {count: newInventoryItems.length},
+            entity_id: upsertedInventoryItems[0]?.id ?? null,
+            summary: `Committed ${addedCopyCount} scanned card(s) to inventory.`,
+            metadata: {count: addedCopyCount, uniqueRows: upsertedInventoryItems.length},
             created_at: now,
           },
         ],

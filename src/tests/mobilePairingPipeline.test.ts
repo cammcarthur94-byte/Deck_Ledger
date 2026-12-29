@@ -350,6 +350,9 @@ describe('Mobile QR Pairing & Scan Upload Pipeline', () => {
           insert: async () => ({
             error: {message: 'RLS or constraint violation'},
           }),
+          upsert: async () => ({
+            error: {message: 'RLS or constraint violation'},
+          }),
         };
       },
     };
