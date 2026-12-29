@@ -1214,7 +1214,7 @@ export default function App() {
     const newItem: InventoryItem = {
       id: newInvId,
       org_id: orgId,
-      sku: `SFT-${scanItem.card_number || scanItem.id.slice(0, 6).toUpperCase()}`,
+      sku: `SFT-${(scanItem.card_number || 'CARD').replace(/[^A-Za-z0-9-]/g, '')}-${newInvId.slice(0, 6).toUpperCase()}`,
       category: scanItem.category,
       title: scanItem.title,
       set_name: scanItem.set_name,
@@ -1469,7 +1469,7 @@ export default function App() {
           {
             id: newInvId,
             org_id: orgId,
-            sku: `SCN-${scanItem.card_number || scanItem.id.slice(0, 6).toUpperCase()}`,
+            sku: `SCN-${(scanItem.card_number || 'CARD').replace(/[^A-Za-z0-9-]/g, '')}-${newInvId.slice(0, 6).toUpperCase()}`,
             category: scanItem.category,
             title: scanItem.title,
             set_name: scanItem.set_name,

@@ -3938,6 +3938,44 @@ export function ScanningView({
   const confirmedCount = queue.filter((r) => !isRowNeedsReview(r)).length;
   const activeBillingRecord = resolveWorkspaceBillingRecord(workspace);
 
+  const viewModeToggle = (
+    <div
+      role="tablist"
+      aria-label="Review layout"
+      className="relative grid grid-cols-2 rounded-full bg-slate-100 p-1 shrink-0"
+    >
+      <span
+        aria-hidden="true"
+        className="pointer-events-none absolute top-1 bottom-1 left-1 w-[calc((100%-0.5rem)/2)] rounded-full bg-white shadow-xs motion-safe:transition-transform motion-safe:duration-200"
+        style={{transform: `translateX(${viewMode === 'table' ? 0 : 100}%)`}}
+      />
+      <button
+        type="button"
+        role="tab"
+        aria-selected={viewMode === 'table'}
+        onClick={() => setViewMode('table')}
+        className={`relative z-10 inline-flex min-h-[32px] items-center justify-center gap-1.5 px-3 py-1 text-xs font-semibold whitespace-nowrap ${
+          viewMode === 'table' ? 'text-slate-900' : 'text-slate-600'
+        }`}
+      >
+        <Table2 className="h-3.5 w-3.5" />
+        <span>Table</span>
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={viewMode === 'card'}
+        onClick={() => setViewMode('card')}
+        className={`relative z-10 inline-flex min-h-[32px] items-center justify-center gap-1.5 px-3 py-1 text-xs font-semibold whitespace-nowrap ${
+          viewMode === 'card' ? 'text-slate-900' : 'text-slate-600'
+        }`}
+      >
+        <LayoutGrid className="h-3.5 w-3.5" />
+        <span>Single Card</span>
+      </button>
+    </div>
+  );
+
   return (
     <div className="space-y-5 animate-page-enter">
       <ScanQuotaBanner
@@ -4093,42 +4131,6 @@ export function ScanningView({
           </div>
 
           <div className="relative flex flex-wrap items-center gap-2">
-            <div
-              role="tablist"
-              aria-label="Review layout"
-              className="relative grid grid-cols-2 rounded-full bg-slate-100 p-1"
-            >
-              <span
-                aria-hidden="true"
-                className="pointer-events-none absolute top-1 bottom-1 left-1 w-[calc((100%-0.5rem)/2)] rounded-full bg-white shadow-xs motion-safe:transition-transform motion-safe:duration-200"
-                style={{transform: `translateX(${viewMode === 'table' ? 0 : 100}%)`}}
-              />
-              <button
-                type="button"
-                role="tab"
-                aria-selected={viewMode === 'table'}
-                onClick={() => setViewMode('table')}
-                className={`relative z-10 inline-flex min-h-[32px] items-center justify-center gap-1.5 px-3 py-1 text-xs font-semibold whitespace-nowrap ${
-                  viewMode === 'table' ? 'text-slate-900' : 'text-slate-600'
-                }`}
-              >
-                <Table2 className="h-3.5 w-3.5" />
-                <span>Table</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={viewMode === 'card'}
-                onClick={() => setViewMode('card')}
-                className={`relative z-10 inline-flex min-h-[32px] items-center justify-center gap-1.5 px-3 py-1 text-xs font-semibold whitespace-nowrap ${
-                  viewMode === 'card' ? 'text-slate-900' : 'text-slate-600'
-                }`}
-              >
-                <LayoutGrid className="h-3.5 w-3.5" />
-                <span>Single Card</span>
-              </button>
-            </div>
-
             <button
               type="button"
               onClick={() => setBatchSetupOpen((v) => !v)}
@@ -4345,7 +4347,29 @@ export function ScanningView({
 
       {/* Card View vs Table View */}
       {viewMode === 'card' && queue.length > 0 ? (
-        <SingleCardReviewView
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-2.5 shadow-2xs">
+            <h2 className="text-sm font-semibold text-slate-900">
+              Session Queue ({queue.length})
+            </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              {viewModeToggle}
+              <button
+                type="button"
+                disabled={readyToCommitCount === 0}
+                onClick={openCommitModal}
+                className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap motion-safe:transition-colors ${
+                  readyToCommitCount > 0
+                    ? 'bg-emerald-600 text-white hover:bg-emerald-700 shadow-xs'
+                    : 'border border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed'
+                }`}
+              >
+                <Check className="h-3.5 w-3.5" />
+                <span>Confirm Ready ({readyToCommitCount})</span>
+              </button>
+            </div>
+          </div>
+          <SingleCardReviewView
           queue={queue}
           activeIndex={cardReviewIndex}
           confirmedCount={confirmedCount}
@@ -4365,6 +4389,7 @@ export function ScanningView({
           onDeleteRow={handleRemoveRowWithUndo}
           onOpenLightbox={setLightboxTarget}
         />
+        </div>
       ) : (
         <DataTable
           title={`Session Queue (${queue.length})`}
@@ -4387,19 +4412,22 @@ export function ScanningView({
           defaultSideFiltersCollapsed
           compactSidebarHeader
           toolbarRight={
-            <button
-              type="button"
-              disabled={readyToCommitCount === 0}
-              onClick={openCommitModal}
-              className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap motion-safe:transition-colors ${
-                readyToCommitCount > 0
-                  ? 'bg-emerald-600 text-white hover:bg-emerald-700 shadow-xs'
-                  : 'border border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed'
-              }`}
-            >
-              <Check className="h-3.5 w-3.5" />
-              <span>Confirm Ready ({readyToCommitCount})</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {viewModeToggle}
+              <button
+                type="button"
+                disabled={readyToCommitCount === 0}
+                onClick={openCommitModal}
+                className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap motion-safe:transition-colors ${
+                  readyToCommitCount > 0
+                    ? 'bg-emerald-600 text-white hover:bg-emerald-700 shadow-xs'
+                    : 'border border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed'
+                }`}
+              >
+                <Check className="h-3.5 w-3.5" />
+                <span>Confirm Ready ({readyToCommitCount})</span>
+              </button>
+            </div>
           }
           selection={{
             selectedIds: selectedQueueIds,

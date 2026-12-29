@@ -1401,15 +1401,15 @@ export function MobilePairPage({
       {/* Compact Light-Mode Top Bar */}
       <header className="shrink-0 bg-white border-b border-slate-200 px-3 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2 space-y-1.5 z-20">
         <div className="flex items-center justify-between gap-2">
-          <div className="min-w-0">
-            <div className="text-[11px] font-bold text-emerald-700 leading-tight">
-              DeckLedger Mobile
-            </div>
+          <div className="min-w-0 flex items-center gap-2">
+            <span className="inline-flex h-2 w-2 shrink-0 rounded-full bg-emerald-500" />
             <div
               data-testid="session-counter"
-              className="mt-0.5 text-[11px] font-semibold tabular-nums text-slate-700 truncate"
+              className="text-xs font-semibold tabular-nums text-slate-800 truncate"
             >
-              Scanned {scannedCount} · Pending {pendingCount} · Needs Review {needsReviewCount}
+              {scannedCount} scanned
+              {pendingCount > 0 ? ` · ${pendingCount} pending` : ''}
+              {needsReviewCount > 0 ? ` · ${needsReviewCount} review` : ''}
             </div>
           </div>
 
@@ -1417,7 +1417,7 @@ export function MobilePairPage({
             <button
               type="button"
               onClick={() => void handleTogglePause()}
-              className="inline-flex min-h-[44px] items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 active:bg-slate-100"
+              className="inline-flex min-h-[44px] items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 active:bg-slate-100"
             >
               {paused ? (
                 <>
@@ -1434,7 +1434,7 @@ export function MobilePairPage({
             <button
               type="button"
               onClick={() => void handleEndSession()}
-              className="inline-flex min-h-[44px] items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 active:bg-slate-100"
+              className="inline-flex min-h-[44px] items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 active:bg-slate-100"
             >
               <X className="h-3.5 w-3.5" />
               <span>End</span>
@@ -1563,14 +1563,14 @@ export function MobilePairPage({
               </div>
             </div>
 
-            {/* Top-Right Viewfinder Controls: Lens Switcher, Zoom Presets, Torch & Restart */}
+            {/* Top-Right Viewfinder Controls: Lens Switcher, Zoom Presets & Torch */}
             <div
-              className="absolute top-3 right-3 flex flex-wrap items-center justify-end gap-1.5 z-10 max-w-[65%]"
+              className="absolute top-3 right-3 flex flex-wrap items-center justify-end gap-1.5 z-10 max-w-[70%]"
               onClick={(e) => e.stopPropagation()}
             >
               {videoDevices.length > 1 && (
                 <div
-                  className="inline-flex items-center rounded-full border border-white/30 bg-slate-900/65 p-0.5 backdrop-blur-sm"
+                  className="inline-flex items-center rounded-full border border-white/25 bg-slate-900/60 p-0.5 backdrop-blur-sm"
                   role="group"
                   aria-label="Camera lens switcher"
                 >
@@ -1598,7 +1598,7 @@ export function MobilePairPage({
                 </div>
               )}
               {zoomRange && (
-                <div className="inline-flex items-center rounded-full border border-white/30 bg-slate-900/65 p-0.5 backdrop-blur-sm">
+                <div className="inline-flex items-center rounded-full border border-white/25 bg-slate-900/60 p-0.5 backdrop-blur-sm">
                   {[1, 1.5, 2]
                     .filter((z) => z >= zoomRange.min && z <= zoomRange.max)
                     .map((z) => (
@@ -1613,7 +1613,7 @@ export function MobilePairPage({
                             .catch(() => {});
                           setZoomLevel(z);
                         }}
-                        className={`min-h-[36px] min-w-[36px] rounded-full px-2 text-[11px] font-bold ${
+                        className={`min-h-[34px] min-w-[34px] rounded-full px-2 text-[11px] font-bold ${
                           Math.abs(zoomLevel - z) < 0.1
                             ? 'bg-emerald-500 text-white'
                             : 'text-white/85'
@@ -1638,40 +1638,15 @@ export function MobilePairPage({
                   }}
                   aria-label="Toggle flashlight"
                   aria-pressed={torchOn}
-                  className={`inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full border backdrop-blur-sm ${
+                  className={`inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-full border backdrop-blur-sm ${
                     torchOn
                       ? 'border-amber-300 bg-amber-500 text-white'
-                      : 'border-white/30 bg-slate-900/65 text-white'
+                      : 'border-white/25 bg-slate-900/60 text-white'
                   }`}
                 >
                   <Flashlight className="h-4 w-4" />
                 </button>
               )}
-              <button
-                type="button"
-                onClick={() => void startCamera()}
-                aria-label="Restart camera"
-                className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full border border-white/30 bg-slate-900/65 text-white backdrop-blur-sm"
-              >
-                <RefreshCw className="h-4 w-4" />
-              </button>
-              <button
-                type="button"
-                aria-label="Toggle camera debug info"
-                aria-pressed={showCaptureDebug}
-                onClick={() => {
-                  const next = !showCaptureDebug;
-                  setShowCaptureDebug(next);
-                  writeStoredBool(DEBUG_INFO_STORAGE_KEY, next);
-                }}
-                className={`inline-flex min-h-[44px] items-center justify-center rounded-full border px-2.5 text-[10px] font-bold backdrop-blur-sm ${
-                  showCaptureDebug
-                    ? 'border-emerald-400 bg-emerald-600/90 text-white'
-                    : 'border-white/30 bg-slate-900/65 text-white/85'
-                }`}
-              >
-                Debug
-              </button>
             </div>
           </div>
         ) : (
@@ -1707,16 +1682,11 @@ export function MobilePairPage({
                 {paused
                   ? 'Paused'
                   : autoState === 'waiting_for_swap'
-                    ? 'Captured — hold next card'
+                    ? 'Captured — swap card'
                     : qualityHint === 'too_blurry' || qualityHint === 'too_much_glare'
                       ? 'Hold steady / tilt slightly'
-                      : 'Scanning · Waiting for next card'}
+                      : 'Auto-scan active'}
               </span>
-              {(pendingCount > 0 || scannedCount > 0) && (
-                <span className="text-white/75 tabular-nums">
-                  · {pendingCount} uploading / {scannedCount} saved
-                </span>
-              )}
             </div>
           )}
 
@@ -1745,7 +1715,11 @@ export function MobilePairPage({
           {lastCaptureDebug && (
             <div
               data-testid="capture-debug-pill"
-              className="pointer-events-none max-w-[calc(100vw-2rem)] truncate rounded-full border border-white/20 bg-slate-900/85 px-2.5 py-1 text-[10px] font-medium tabular-nums text-white backdrop-blur-sm"
+              className={
+                showCaptureDebug
+                  ? 'pointer-events-none max-w-[calc(100vw-2rem)] truncate rounded-full border border-white/20 bg-slate-900/85 px-2.5 py-1 text-[10px] font-medium tabular-nums text-white backdrop-blur-sm'
+                  : 'sr-only'
+              }
             >
               method: {lastCaptureDebug.method} · {lastCaptureDebug.width}x{lastCaptureDebug.height} · {lastCaptureDebug.sizeKb} KB · {lastCaptureDebug.cameraLabel || 'default'}
             </div>
@@ -2050,12 +2024,12 @@ export function MobilePairPage({
             onChange={handleNativeCameraChange}
             className="hidden"
           />
-          {captureMode !== 'native' && cameraState === 'active' && (
+          {captureMode !== 'native' && cameraState === 'active' ? (
             <button
               type="button"
               disabled={paused}
               onClick={() => void captureFrameInternal(false, captureMode === 'manual')}
-              className="flex-1 min-h-[50px] inline-flex items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-5 text-sm font-bold text-white shadow-sm active:bg-emerald-700 disabled:opacity-50"
+              className="w-full min-h-[50px] inline-flex items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-5 text-sm font-bold text-white shadow-sm active:bg-emerald-700 disabled:opacity-50"
             >
               <Camera className="h-5 w-5" />
               <span>
@@ -2066,21 +2040,18 @@ export function MobilePairPage({
                     : 'Capture Card'}
               </span>
             </button>
+          ) : (
+            <button
+              type="button"
+              disabled={paused}
+              onClick={() => nativeInputRef.current?.click()}
+              aria-label="Native Camera"
+              className="w-full min-h-[50px] inline-flex items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-5 text-sm font-bold text-white shadow-sm active:bg-emerald-700 disabled:opacity-50"
+            >
+              <Upload className="h-5 w-5" />
+              <span>Take Photo</span>
+            </button>
           )}
-          <button
-            type="button"
-            disabled={paused}
-            onClick={() => nativeInputRef.current?.click()}
-            aria-label="Native Camera"
-            className={`min-h-[50px] inline-flex items-center justify-center gap-2 rounded-2xl px-3.5 text-xs font-semibold disabled:opacity-50 ${
-              captureMode === 'native' || cameraState === 'blocked'
-                ? 'w-full bg-emerald-600 text-white text-sm font-bold'
-                : 'border border-emerald-600 bg-emerald-50 text-emerald-800 active:bg-emerald-100'
-            }`}
-          >
-            <Upload className="h-4 w-4" />
-            <span>Native Camera</span>
-          </button>
         </div>
       </footer>
 
@@ -2193,6 +2164,20 @@ export function MobilePairPage({
                   className="h-5 w-5 accent-emerald-600"
                 />
               </label>
+
+              <div className="pt-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSettingsOpen(false);
+                    void startCamera();
+                  }}
+                  className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-4 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  <span>Restart Camera</span>
+                </button>
+              </div>
             </div>
           </div>
         </div>

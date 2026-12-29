@@ -790,9 +790,58 @@ function normalizeInventoryCondition(
         org_id: orgId,
       };
     });
-    const res = await supabase
+    const seenBatchSkus = new Set<string>();
+    const dedupedInventory = sanitizedInventory.map((row) => {
+      const rawSku = typeof row.sku === 'string' ? row.sku.trim() : '';
+      if (!rawSku) return row;
+      let candidate = rawSku;
+      if (seenBatchSkus.has(candidate.toUpperCase())) {
+        const suffix = (typeof row.id === 'string' ? row.id : crypto.randomUUID())
+          .slice(0, 6)
+          .toUpperCase();
+        candidate = `${rawSku}-${suffix}`;
+      }
+      seenBatchSkus.add(candidate.toUpperCase());
+      return candidate === row.sku ? row : {...row, sku: candidate};
+    });
+
+    let res = await supabase
       .from('inventory_items')
-      .upsert(sanitizedInventory, {onConflict: 'id'});
+      .upsert(dedupedInventory, {onConflict: 'id'});
+    if (
+      res.error &&
+      (res.error.code === '23505' || /idx_inventory_items_org_sku_unique/i.test(res.error.message))
+    ) {
+      const skus = dedupedInventory
+        .map((r) => (typeof r.sku === 'string' ? r.sku : ''))
+        .filter(Boolean);
+      const {data: existingRows} =
+        skus.length > 0
+          ? await supabase
+              .from('inventory_items')
+              .select('id, sku')
+              .eq('org_id', orgId)
+              .in('sku', skus)
+          : {data: [] as Array<{id: string; sku: string}>};
+      const ownerBySku = new Map<string, string>();
+      for (const existing of (existingRows ?? []) as Array<{id: string; sku: string}>) {
+        if (existing.sku) ownerBySku.set(existing.sku.toUpperCase(), existing.id);
+      }
+      const rekeyed = dedupedInventory.map((row) => {
+        const rawSku = typeof row.sku === 'string' ? row.sku : '';
+        const ownerId = rawSku ? ownerBySku.get(rawSku.toUpperCase()) : undefined;
+        if (ownerId && ownerId !== row.id) {
+          const suffix = (typeof row.id === 'string' ? row.id : crypto.randomUUID())
+            .slice(0, 6)
+            .toUpperCase();
+          return {...row, sku: `${rawSku}-${suffix}`};
+        }
+        return row;
+      });
+      res = await supabase
+        .from('inventory_items')
+        .upsert(rekeyed, {onConflict: 'id'});
+    }
     assertOk(res, 'Failed to upsert inventory_items');
   }
 
