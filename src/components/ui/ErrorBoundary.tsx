@@ -9,13 +9,17 @@ interface ErrorBoundaryProps {
 
 interface ErrorBoundaryState {
   hasError: boolean;
+  errorMessage?: string;
 }
 
 export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
-  state: ErrorBoundaryState = {hasError: false};
+  state: ErrorBoundaryState = {hasError: false, errorMessage: undefined};
 
-  static getDerivedStateFromError(): ErrorBoundaryState {
-    return {hasError: true};
+  static getDerivedStateFromError(error: Error): ErrorBoundaryState {
+    return {
+      hasError: true,
+      errorMessage: error instanceof Error ? error.message : String(error),
+    };
   }
 
   componentDidCatch(error: Error, info: ErrorInfo): void {
@@ -37,6 +41,11 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
           <p className="text-xs text-slate-500 max-w-md mx-auto">
             Your workspace data is safe. Reload this panel to continue working.
           </p>
+          {this.state.errorMessage && (
+            <p className="mx-auto max-w-lg rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 font-mono text-[11px] text-slate-600 break-words">
+              {this.state.errorMessage}
+            </p>
+          )}
           <div className="pt-1">
             <button
               type="button"
