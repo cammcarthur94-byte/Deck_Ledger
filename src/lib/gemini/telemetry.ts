@@ -1,7 +1,11 @@
+import {estimateGeminiCallCostUsd} from '../billing/geminiCost';
+
 export type ScanTelemetryPass = 'primary' | 'escalation';
 
 export interface ScanTelemetryEvent {
   pass?: ScanTelemetryPass;
+  passRole?: 'pass_1' | 'pass_2_escalation';
+  timestamp?: string;
   scanId?: string;
   model: string;
   pass1Model: string;
@@ -32,36 +36,22 @@ export interface BatchTelemetrySummary {
   avgCostPerScanUsd: number;
 }
 
-interface ModelPricingPerMillion {
-  inputUsd: number;
-  outputUsd: number;
-}
-
-const MODEL_RATES_PER_1M: Array<{match: RegExp; rates: ModelPricingPerMillion}> = [
-  {match: /flash-lite/i, rates: {inputUsd: 0.1, outputUsd: 0.4}},
-  {match: /flash/i, rates: {inputUsd: 0.3, outputUsd: 2.5}},
-  {match: /pro/i, rates: {inputUsd: 1.25, outputUsd: 10.0}},
-];
-
 export function estimateGeminiCostUsd(params: {
   model: string;
   promptTokens: number;
   candidateTokens: number;
   thoughtsTokens?: number;
 }): number {
-  const matched = MODEL_RATES_PER_1M.find((r) => r.match.test(params.model));
-  const rates = matched?.rates ?? {inputUsd: 0.3, outputUsd: 2.5};
-  const inputCost = (Math.max(0, params.promptTokens) / 1_000_000) * rates.inputUsd;
-  const billableOutputTokens =
-    Math.max(0, params.candidateTokens) + Math.max(0, params.thoughtsTokens ?? 0);
-  const outputCost = (billableOutputTokens / 1_000_000) * rates.outputUsd;
-  return Number((inputCost + outputCost).toFixed(6));
+  return estimateGeminiCallCostUsd(params);
 }
 
 export function logScanTelemetry(event: ScanTelemetryEvent): void {
   if (typeof console !== 'undefined' && typeof console.info === 'function') {
+    const pass = event.pass ?? (event.pass2Model ? 'escalation' : 'primary');
     console.info('[DeckLedger:ScanTelemetry]', {
-      pass: event.pass ?? (event.pass2Model ? 'escalation' : 'primary'),
+      timestamp: event.timestamp ?? new Date().toISOString(),
+      pass,
+      passRole: event.passRole ?? (pass === 'escalation' ? 'pass_2_escalation' : 'pass_1'),
       scanId: event.scanId,
       model: event.model,
       pass1Model: event.pass1Model,

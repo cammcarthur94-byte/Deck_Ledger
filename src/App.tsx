@@ -123,6 +123,7 @@ import {
   allocateLocationSlot,
   createOrganizationForCurrentUser,
   ensureOrganizationDefaults,
+  loadMoreInventoryItems,
   loadTenantWorkspace,
   persistWorkspaceDiff,
   processMarketplaceOrder,
@@ -354,6 +355,7 @@ export default function App() {
   const [isAuthenticated, setIsAuthenticated] = useState(runtimeMode === 'demo');
   const [userEmail, setUserEmail] = useState(runtimeMode === 'demo' ? 'demo-owner@cobaltcrowncards.com' : '');
   const [workspace, setWorkspace] = useState<TenantWorkspace | null>(null);
+  const [loadingMoreInventory, setLoadingMoreInventory] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [customCategories, setCustomCategories] = useState<string[]>([]);
@@ -758,6 +760,38 @@ export default function App() {
 
   const handleBuyScanPack = async () => {
     await handleStartBillingCheckout({purchaseType: 'scan_pack_250'});
+  };
+
+  const handleLoadMoreInventory = async () => {
+    if (!workspace || loadingMoreInventory) return;
+    const activeItems = workspace.inventoryItems.filter((i) => !i.deleted_at);
+    const last = activeItems[activeItems.length - 1];
+    if (!last) return;
+    setLoadingMoreInventory(true);
+    try {
+      const nextRows = await loadMoreInventoryItems({
+        orgId: workspace.organization.id,
+        cursorCreatedAt: last.created_at,
+        cursorId: last.id,
+      });
+      if (nextRows.length > 0) {
+        setWorkspace((prev) => {
+          if (!prev) return prev;
+          const byId = new Map(prev.inventoryItems.map((item) => [item.id, item]));
+          for (const row of nextRows) {
+            if (!byId.has(row.id)) {
+              byId.set(row.id, row);
+            }
+          }
+          return {
+            ...prev,
+            inventoryItems: Array.from(byId.values()),
+          };
+        });
+      }
+    } finally {
+      setLoadingMoreInventory(false);
+    }
   };
 
   const handleResetDemo = () => {
@@ -3686,7 +3720,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setAuthModalOpen(true)}
-                className="mt-4 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700"
+                className="mt-4 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
               >
                 Open Sign In &amp; Plans
               </button>
@@ -3793,6 +3827,8 @@ export default function App() {
                   onBulkUpdateInventoryItems={handleBulkUpdateInventoryItems}
                   onDeleteInventoryItem={handleDeleteInventoryItem}
                   onBulkDeleteInventoryItems={handleBulkDeleteInventoryItems}
+                  onLoadMoreInventory={handleLoadMoreInventory}
+                  loadingMoreInventory={loadingMoreInventory}
                   onAllocateNextSlot={handleAllocateNextSlot}
                   onCreateLocation={handleCreateLocation}
                   onUpdateLocation={handleUpdateLocation}
@@ -3964,6 +4000,10 @@ export default function App() {
                     setCustomCategories((prev) => (prev.includes(cat) ? prev : [...prev, cat]))
                   }
                   onOpenPricing={() => navigateToView('pricing')}
+                  runtimeMode={runtimeMode}
+                  onStartPlanCheckout={(planId) =>
+                    handleStartBillingCheckout({purchaseType: 'subscription', planId})
+                  }
                   onBuyScanPack={handleBuyScanPack}
                   onOpenBillingPortal={handleOpenBillingPortal}
                 />

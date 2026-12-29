@@ -289,7 +289,7 @@ export function MobilePairPage({
     readStoredBool(QUALITY_GATE_STORAGE_KEY, true),
   );
   const [showCaptureDebug, setShowCaptureDebug] = useState<boolean>(() =>
-    readStoredBool(DEBUG_INFO_STORAGE_KEY, true),
+    readStoredBool(DEBUG_INFO_STORAGE_KEY, false),
   );
   const [lastCaptureDebug, setLastCaptureDebug] = useState<CaptureDebugInfo | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -1519,7 +1519,7 @@ export function MobilePairPage({
             {focusIndicator && (
               <div
                 key={focusIndicator.key}
-                className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 h-14 w-14 rounded-full border-2 border-amber-300 shadow-[0_0_0_2px_rgba(15,23,42,0.45)] animate-ping"
+                className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 h-14 w-14 rounded-full border-2 border-amber-300 shadow-[0_0_0_2px_rgba(15,23,42,0.45)] motion-safe:animate-ping"
                 style={{left: `${focusIndicator.xPct}%`, top: `${focusIndicator.yPct}%`}}
               />
             )}
@@ -1655,6 +1655,23 @@ export function MobilePairPage({
               >
                 <RefreshCw className="h-4 w-4" />
               </button>
+              <button
+                type="button"
+                aria-label="Toggle camera debug info"
+                aria-pressed={showCaptureDebug}
+                onClick={() => {
+                  const next = !showCaptureDebug;
+                  setShowCaptureDebug(next);
+                  writeStoredBool(DEBUG_INFO_STORAGE_KEY, next);
+                }}
+                className={`inline-flex min-h-[44px] items-center justify-center rounded-full border px-2.5 text-[10px] font-bold backdrop-blur-sm ${
+                  showCaptureDebug
+                    ? 'border-emerald-400 bg-emerald-600/90 text-white'
+                    : 'border-white/30 bg-slate-900/65 text-white/85'
+                }`}
+              >
+                Debug
+              </button>
             </div>
           </div>
         ) : (
@@ -1683,7 +1700,7 @@ export function MobilePairPage({
                     ? 'bg-amber-400'
                     : autoState === 'waiting_for_swap'
                       ? 'bg-emerald-400'
-                      : 'bg-emerald-400 animate-pulse'
+                      : 'bg-emerald-400 motion-safe:animate-pulse'
                 }`}
               />
               <span>
@@ -1804,7 +1821,7 @@ export function MobilePairPage({
         )}
 
         {/* Temporary Pipeline Debug Overlay */}
-        {showCaptureDebug && lastCaptureDebug && (
+        {showCaptureDebug && lastCaptureDebug && !lastScannedExpanded && (
           <div className="absolute bottom-20 left-3 right-3 z-10 rounded-xl bg-slate-900/85 border border-white/20 px-3 py-1.5 text-[10px] leading-relaxed font-medium tabular-nums text-white backdrop-blur-sm">
             <div>
               Track: {lastCaptureDebug.trackWidth ?? '?'}×{lastCaptureDebug.trackHeight ?? '?'} ·

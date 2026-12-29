@@ -1,7 +1,12 @@
+import {act, createElement} from 'react';
+import {createRoot} from 'react-dom/client';
 import {renderToStaticMarkup} from 'react-dom/server';
-import {beforeEach, describe, expect, it} from 'vitest';
+import {beforeEach, describe, expect, it, vi} from 'vitest';
 import {InventoryQuotaBanner} from '@/src/components/billing/InventoryQuotaBanner';
 import {ScanQuotaBanner} from '@/src/components/billing/ScanQuotaBanner';
+import {ToastProvider} from '@/src/components/ui/ToastProvider';
+import {ScanAndWorkspaceViews} from '@/src/components/views/ScanAndWorkspaceViews';
+import {createDemoWorkspace} from '@/src/lib/demoData';
 import {
   checkMarketplaceSyncLimit,
   createDefaultOrgBilling,
@@ -587,5 +592,55 @@ describe('Billing Lifecycle, Pricing & Atomic Scan Quota', () => {
     expect(serverBlocked.allowed).toBe(false);
     expect(serverBlocked.status).toBe(403);
     expect(serverBlocked.code).toBe('MARKETPLACE_SYNC_LIMIT_REACHED');
+  });
+
+  it('11. Settings -> Billing routes live Supabase plan clicks through checkout/portal instead of direct onChangePlan', () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const onChangePlan = vi.fn(async () => {});
+    const onStartPlanCheckout = vi.fn(async () => {});
+    const workspace = createDemoWorkspace();
+    workspace.organization.plan_tier = 'starter';
+    workspace.billing = createDefaultOrgBilling(workspace.organization.id, 'starter', 0, 0);
+
+    act(() => {
+      root.render(
+        createElement(
+          ToastProvider,
+          null,
+          createElement(ScanAndWorkspaceViews, {
+            view: 'settings',
+            settingsTab: 'billing',
+            workspace,
+            categories: ['Pokémon'],
+            runtimeMode: 'supabase',
+            onCreateScanSession: async () => {},
+            onCommitScanItem: async () => {},
+            onUpdateOrgName: async () => {},
+            onUpdateOrgCurrency: async () => {},
+            onChangePlan,
+            onStartPlanCheckout,
+            onAddCustomCategory: () => {},
+          }),
+        ),
+      );
+    });
+
+    const upgradeProBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Upgrade to Pro'),
+    );
+    expect(upgradeProBtn).toBeDefined();
+    act(() => {
+      upgradeProBtn!.click();
+    });
+
+    expect(onStartPlanCheckout).toHaveBeenCalledWith('shop_pro');
+    expect(onChangePlan).not.toHaveBeenCalled();
+
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
   });
 });

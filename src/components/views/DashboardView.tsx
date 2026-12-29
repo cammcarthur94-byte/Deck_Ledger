@@ -289,9 +289,9 @@ export function DashboardView({
             <button
               type="button"
               onClick={() => onNavigate('buylist')}
-              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-700 hover:border-blue-300 hover:bg-blue-50/40 hover:text-blue-800 motion-safe:transition-colors"
+              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/40 hover:text-emerald-800 motion-safe:transition-colors"
             >
-              <HandCoins className="h-3.5 w-3.5 text-blue-600" />
+              <HandCoins className="h-3.5 w-3.5 text-emerald-600" />
               <span>Start Buylist</span>
             </button>
           )}
@@ -467,16 +467,16 @@ export function DashboardView({
         <button
           type="button"
           onClick={() => onNavigate('orders', {ordersStatus: 'open'})}
-          className="group text-left rounded-2xl border border-slate-200 bg-white p-5 hover:border-blue-300 hover:shadow-md motion-safe:hover:-translate-y-0.5 motion-safe:transition-all motion-safe:duration-200"
+          className="group text-left rounded-2xl border border-slate-200 bg-white p-5 hover:border-emerald-300 hover:shadow-md motion-safe:hover:-translate-y-0.5 motion-safe:transition-all motion-safe:duration-200"
         >
           <div className="flex items-start justify-between gap-2">
             <div className="flex items-center gap-2.5">
-              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-700">
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700">
                 <PackageCheck className="h-4 w-4" />
               </span>
               <span className="text-xs font-semibold text-slate-600">Open Orders to Pull</span>
             </div>
-            <ArrowUpRight className="h-4 w-4 shrink-0 text-slate-400 group-hover:text-blue-600 motion-safe:transition-colors motion-safe:duration-150" />
+            <ArrowUpRight className="h-4 w-4 shrink-0 text-slate-400 group-hover:text-emerald-600 motion-safe:transition-colors motion-safe:duration-150" />
           </div>
 
           <div className="mt-3 text-2xl font-bold tabular-nums text-slate-900">

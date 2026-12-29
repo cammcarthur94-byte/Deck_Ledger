@@ -28,6 +28,10 @@ export interface ScanMeta {
   escalationReason: ScanEscalationReason | null;
   inputTokens: number;
   outputTokens: number;
+  thoughtsTokens?: number;
+  totalTokens?: number;
+  estimatedCostUsd?: number;
+  mediaResolution?: string;
   latencyMs: number;
   catalogMatched: boolean;
   priceSource?: string;

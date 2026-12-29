@@ -638,6 +638,7 @@ export function DesktopUsbCameraPanel({
               </div>
               <input
                 type="range"
+                aria-label="Focus Distance"
                 min={capabilities.focusDistanceMin}
                 max={capabilities.focusDistanceMax}
                 step={capabilities.focusDistanceStep}
@@ -740,7 +741,45 @@ export function DesktopUsbCameraPanel({
         </div>
       )}
 
-      {/* Live Video Preview + Status Pills */}
+      {/* Compact Status Strip Above Video Preview (Unobstructed Card View) */}
+      {(resolution.width > 0 || (autoCaptureEnabled && stream)) && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] font-semibold tabular-nums">
+          <span className="text-slate-700">
+            {resolution.width > 0 && resolution.height > 0 ? (
+              <>
+                {resolution.width} × {resolution.height}
+                {activeTrackLabel ? ` · ${activeTrackLabel}` : ''}
+              </>
+            ) : (
+              'Connecting camera…'
+            )}
+          </span>
+          {autoCaptureEnabled && stream && (
+            <div className="inline-flex items-center gap-2 text-slate-800">
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  autoState === 'settling'
+                    ? 'bg-emerald-500 motion-safe:animate-pulse'
+                    : autoState === 'cooldown_wait_swap'
+                      ? 'bg-amber-500'
+                      : 'bg-slate-400'
+                }`}
+              />
+              <span>{autoStatusLabel}</span>
+              {autoState === 'settling' && (
+                <span className="w-14 h-1.5 rounded-full bg-slate-200 overflow-hidden">
+                  <span
+                    className="block h-full bg-emerald-600 transition-all duration-100"
+                    style={{width: `${Math.round(settleProgress * 100)}%`}}
+                  />
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Live Video Preview */}
       <div className="relative overflow-hidden rounded-xl border border-slate-200 bg-slate-950 aspect-video max-h-[380px] flex items-center justify-center">
         <video
           ref={videoRef}
@@ -754,38 +793,6 @@ export function DesktopUsbCameraPanel({
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-slate-400 text-xs">
             <VideoOff className="h-6 w-6" />
             <span>{switchingCamera ? 'Connecting camera…' : 'Camera paused'}</span>
-          </div>
-        )}
-
-        {/* Top-Left Live Resolution Readout Pill */}
-        {resolution.width > 0 && resolution.height > 0 && (
-          <div className="absolute top-3 left-3 rounded-full bg-slate-900/80 backdrop-blur-xs border border-white/15 px-3 py-1 text-[11px] font-semibold text-white tabular-nums">
-            {resolution.width} × {resolution.height}
-            {activeTrackLabel ? ` · ${activeTrackLabel}` : ''}
-          </div>
-        )}
-
-        {/* Top-Right Auto-Capture State Pill */}
-        {autoCaptureEnabled && stream && (
-          <div className="absolute top-3 right-3 rounded-full bg-slate-900/85 backdrop-blur-xs border border-emerald-400/40 px-3 py-1 text-[11px] font-semibold text-white flex items-center gap-2 tabular-nums">
-            <span
-              className={`h-2 w-2 rounded-full ${
-                autoState === 'settling'
-                  ? 'bg-emerald-400 animate-pulse'
-                  : autoState === 'cooldown_wait_swap'
-                    ? 'bg-amber-400'
-                    : 'bg-slate-300'
-              }`}
-            />
-            <span>{autoStatusLabel}</span>
-            {autoState === 'settling' && (
-              <span className="w-12 h-1.5 rounded-full bg-white/20 overflow-hidden">
-                <span
-                  className="block h-full bg-emerald-400 transition-all duration-100"
-                  style={{width: `${Math.round(settleProgress * 100)}%`}}
-                />
-              </span>
-            )}
           </div>
         )}
       </div>

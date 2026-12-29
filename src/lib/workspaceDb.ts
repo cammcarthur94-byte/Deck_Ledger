@@ -17,6 +17,7 @@ import {getSupabaseClient, isSupabaseConfigured} from '@/src/lib/supabaseClient'
 import {buildDefaultTemplateForPlatform} from '@/src/lib/templates/defaults';
 import type {
   ActivityLogEntry,
+  InventoryItem,
   MarketplaceConnectionSafe,
   MarketplacePlatform,
   Order,
@@ -305,7 +306,7 @@ export async function loadTenantWorkspace(
     supabase.from('storage_locations').select('*').eq('org_id', orgId).order('prefix', {ascending: true}),
     supabase
       .from('inventory_items')
-      .select(INVENTORY_ITEMS_LIST_COLUMNS)
+      .select(INVENTORY_ITEMS_LIST_COLUMNS, {count: 'exact'})
       .eq('org_id', orgId)
       .is('deleted_at', null)
       .order('created_at', {ascending: false})
@@ -388,11 +389,7 @@ export async function loadTenantWorkspace(
     setDailyFxRates(dailyMap);
   }
 
-  return {
-    organization: orgRes.data as Organization,
-    members: (membersRes.data ?? []) as TenantWorkspace['members'],
-    storageLocations: (locationsRes.data ?? []) as TenantWorkspace['storageLocations'],
-    inventoryItems: ((inventoryRes.data ?? []) as TenantWorkspace['inventoryItems']).map((item) => {
+  const mappedInventoryItems = ((inventoryRes.data ?? []) as TenantWorkspace['inventoryItems']).map((item) => {
       const match = item.notes?.match(/TCGPLAYER[:#\s-]*(\d+)/i);
       const meta = extractCardMetadata(item);
       const lock = resolveFinishLock({
@@ -416,7 +413,17 @@ export async function loadTenantWorkspace(
             ? {tcgplayer_id: match[1]}
             : {}),
       };
-    }),
+    });
+
+  return {
+    organization: orgRes.data as Organization,
+    members: (membersRes.data ?? []) as TenantWorkspace['members'],
+    storageLocations: (locationsRes.data ?? []) as TenantWorkspace['storageLocations'],
+    inventoryItems: mappedInventoryItems,
+    inventoryTotalCount:
+      typeof (inventoryRes as {count?: number | null}).count === 'number'
+        ? ((inventoryRes as {count: number}).count)
+        : mappedInventoryItems.length,
     marketplaceConnections: ((connectionsRes.data ?? []) as MarketplaceConnectionSafe[]).map((c) => ({
       ...c,
       settings:
@@ -493,6 +500,34 @@ function mergeById<T extends {id: string}>(
     }
   }
   return Array.from(map.values());
+}
+
+export async function loadMoreInventoryItems(params: {
+  orgId: string;
+  cursorCreatedAt: string;
+  cursorId: string;
+  limit?: number;
+  client?: SupabaseClient | null;
+}): Promise<InventoryItem[]> {
+  const supabase = resolveClient(params.client);
+  if (!supabase) {
+    return [];
+  }
+  const pageSize = Math.max(1, Math.min(1000, params.limit ?? WORKSPACE_INITIAL_PAGE_SIZE));
+  const res = await supabase
+    .from('inventory_items')
+    .select(INVENTORY_ITEMS_LIST_COLUMNS)
+    .eq('org_id', params.orgId)
+    .is('deleted_at', null)
+    .or(
+      `created_at.lt.${params.cursorCreatedAt},and(created_at.eq.${params.cursorCreatedAt},id.lt.${params.cursorId})`,
+    )
+    .order('created_at', {ascending: false})
+    .order('id', {ascending: false})
+    .limit(pageSize);
+
+  assertOk(res, 'Failed to load more inventory_items');
+  return (res.data ?? []) as InventoryItem[];
 }
 
 export function sanitizeInventoryImageUrl(url: string | null | undefined): string | null {

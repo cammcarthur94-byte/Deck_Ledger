@@ -346,7 +346,7 @@ export function ListingTemplatesTab({
               <button
                 type="submit"
                 disabled={saving}
-                className="rounded-lg bg-blue-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                className="rounded-lg bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
               >
                 {saving ? 'Saving...' : 'Save Template'}
               </button>
@@ -383,7 +383,7 @@ export function ListingTemplatesTab({
                     required
                     value={editing.name}
                     onChange={(e) => setEditing({...editing, name: e.target.value})}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-600 focus:outline-none"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
                   />
                 </div>
                 <div>

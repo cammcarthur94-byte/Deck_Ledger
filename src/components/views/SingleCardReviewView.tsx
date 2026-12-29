@@ -273,7 +273,7 @@ export function SingleCardReviewView({
                       subtitle: `${row.result.setName ?? 'Unknown Set'} · #${row.result.collectorNumber || '—'}`,
                     })
                   }
-                  className="group relative flex items-center justify-center focus:outline-none"
+                  className="group relative flex items-center justify-center rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
                   title="Click to zoom"
                 >
                   <img

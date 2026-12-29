@@ -19,7 +19,8 @@
     "sync:fab-sets": "node scripts/sync-fab-sets.mjs",
     "sync:lorcana-sets": "node scripts/sync-lorcana-sets.mjs",
     "sync:onepiece-sets": "node scripts/sync-onepiece-sets.mjs",
-    "benchmark:scans": "tsx scripts/benchmark-scans.ts"
+    "benchmark:scans": "tsx scripts/benchmark-scans.ts",
+    "report:scan-costs": "tsx scripts/summarize-scan-costs.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

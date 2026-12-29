@@ -2888,8 +2888,13 @@ export async function analyzeCardCropsWithGemini(
     thoughtsTokens: pass1Usage.thoughtsTokens,
   });
 
+  const pass1TotalTokens =
+    Number(pass1Response.usageMetadata?.totalTokenCount ?? 0) ||
+    pass1Usage.inputTokens + pass1Usage.outputTokens + pass1Usage.thoughtsTokens;
+
   logScanTelemetry({
     pass: 'primary',
+    passRole: 'pass_1',
     scanId,
     model: pass1Model,
     pass1Model,
@@ -2897,8 +2902,7 @@ export async function analyzeCardCropsWithGemini(
     promptTokens: pass1Usage.inputTokens,
     candidateTokens: pass1Usage.outputTokens,
     thoughtsTokens: pass1Usage.thoughtsTokens,
-    totalTokens:
-      pass1Usage.inputTokens + pass1Usage.outputTokens + pass1Usage.thoughtsTokens,
+    totalTokens: pass1TotalTokens,
     mediaResolution: pass1MediaResolution,
     latencyMs: pass1LatencyMs,
     estimatedCostUsd: pass1Cost,
@@ -2920,6 +2924,10 @@ export async function analyzeCardCropsWithGemini(
       escalationReason: params.skipPass2Escalation ? null : escalation.reason,
       inputTokens: totalInputTokens,
       outputTokens: totalOutputTokens,
+      thoughtsTokens: pass1Usage.thoughtsTokens,
+      totalTokens: pass1TotalTokens,
+      estimatedCostUsd: pass1Cost,
+      mediaResolution: pass1MediaResolution,
       latencyMs,
       catalogMatched: pass1Catalog.matched,
     };
@@ -3040,18 +3048,6 @@ export async function analyzeCardCropsWithGemini(
     pass2Catalog,
   );
 
-  const latencyMs = Math.max(0, Date.now() - startMs);
-  const scanMeta: ScanMeta = {
-    modelUsed: 'pass1+pass2',
-    pass1Model,
-    pass2Model,
-    escalationReason: escalation.reason,
-    inputTokens: totalInputTokens,
-    outputTokens: totalOutputTokens,
-    latencyMs,
-    catalogMatched: pass2Catalog.matched,
-  };
-
   const pass2Cost = estimateGeminiCostUsd({
     model: pass2Model,
     promptTokens: pass2Usage.inputTokens,
@@ -3060,9 +3056,30 @@ export async function analyzeCardCropsWithGemini(
   });
   const pass2MediaResolution =
     pass2Crops.length > 1 ? 'dual_crop_roi' : isComposite ? 'composite' : 'single_crop';
+  const pass2TotalTokens =
+    Number(pass2Response.usageMetadata?.totalTokenCount ?? 0) ||
+    pass2Usage.inputTokens + pass2Usage.outputTokens + pass2Usage.thoughtsTokens;
+  const blendedCostUsd = Number((pass1Cost + pass2Cost).toFixed(6));
+
+  const latencyMs = Math.max(0, Date.now() - startMs);
+  const scanMeta: ScanMeta = {
+    modelUsed: 'pass1+pass2',
+    pass1Model,
+    pass2Model,
+    escalationReason: escalation.reason,
+    inputTokens: totalInputTokens,
+    outputTokens: totalOutputTokens,
+    thoughtsTokens: pass1Usage.thoughtsTokens + pass2Usage.thoughtsTokens,
+    totalTokens: pass1TotalTokens + pass2TotalTokens,
+    estimatedCostUsd: blendedCostUsd,
+    mediaResolution: pass2MediaResolution,
+    latencyMs,
+    catalogMatched: pass2Catalog.matched,
+  };
 
   logScanTelemetry({
     pass: 'escalation',
+    passRole: 'pass_2_escalation',
     scanId,
     model: pass2Model,
     pass1Model,
@@ -3070,8 +3087,7 @@ export async function analyzeCardCropsWithGemini(
     promptTokens: pass2Usage.inputTokens,
     candidateTokens: pass2Usage.outputTokens,
     thoughtsTokens: pass2Usage.thoughtsTokens,
-    totalTokens:
-      pass2Usage.inputTokens + pass2Usage.outputTokens + pass2Usage.thoughtsTokens,
+    totalTokens: pass2TotalTokens,
     mediaResolution: pass2MediaResolution,
     latencyMs: pass2LatencyMs,
     estimatedCostUsd: pass2Cost,

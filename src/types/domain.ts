@@ -747,6 +747,7 @@ export interface TenantWorkspace {
   members: OrgMember[];
   storageLocations: StorageLocation[];
   inventoryItems: InventoryItem[];
+  inventoryTotalCount?: number;
   marketplaceConnections: MarketplaceConnectionSafe[];
   marketplaceListings: MarketplaceListing[];
   orders: Order[];

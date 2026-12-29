@@ -8,6 +8,7 @@ import {
 import {
   allocateLocationSlot,
   ensureOrganizationDefaults,
+  loadMoreInventoryItems,
   loadTenantWorkspace,
   persistWorkspaceDiff,
   processMarketplaceOrder,
@@ -215,5 +216,98 @@ describe('DeckLedger Stage 1 workspaceDb Persistence', () => {
     await loadTenantWorkspace('org-live', mockClient);
     expect(queriedTables).toContain('marketplace_connections_safe');
     expect(queriedTables).not.toContain('marketplace_connections');
+  });
+
+  it('returns inventoryTotalCount from loadTenantWorkspace and keyset-paginates loadMoreInventoryItems without duplicates', async () => {
+    const orFiltersSeen: string[] = [];
+    const makeRow = (id: string, createdAt: string) => ({
+      id,
+      org_id: 'org-paged',
+      sku: `SKU-${id}`,
+      category: 'Pokémon',
+      title: `Card ${id}`,
+      set_name: 'Base',
+      card_number: '1',
+      condition: 'NM',
+      finish: 'Regular',
+      grading_company: null,
+      grade_value: null,
+      quantity: 1,
+      is_bulk: false,
+      cost_basis: 1,
+      market_price: 2,
+      list_price: 2,
+      location_id: null,
+      location_slot: null,
+      image_url: null,
+      status: 'in_stock',
+      notes: '',
+      created_at: createdAt,
+      updated_at: createdAt,
+    });
+
+    const page1 = [makeRow('id-3', '2026-12-29T03:00:00Z'), makeRow('id-2', '2026-12-29T02:00:00Z')];
+    const page2 = [makeRow('id-1', '2026-12-29T01:00:00Z')];
+
+    let currentTable = '';
+    const chain = {
+      select: () => chain,
+      eq: () => chain,
+      is: () => chain,
+      or: (expr: string) => {
+        orFiltersSeen.push(expr);
+        return chain;
+      },
+      order: () => chain,
+      limit: () => {
+        if (currentTable === 'inventory_items' && orFiltersSeen.length > 0) {
+          return Promise.resolve({data: page2, error: null});
+        }
+        if (currentTable === 'inventory_items') {
+          return Promise.resolve({data: page1, count: 1248, error: null});
+        }
+        return Promise.resolve({data: [], error: null});
+      },
+      single: () =>
+        Promise.resolve({
+          data: {
+            id: 'org-paged',
+            name: 'Paged Shop',
+            slug: 'paged-shop',
+            plan_tier: 'pro',
+            billing_status: 'active',
+            currency: 'USD',
+            created_by: 'user-1',
+            created_at: '',
+            updated_at: '',
+          },
+          error: null,
+        }),
+      then: (resolve: (val: {data: unknown[]; error: null}) => void) =>
+        Promise.resolve({data: [], error: null}).then(resolve),
+    };
+
+    const mockClient = {
+      from: (table: string) => {
+        currentTable = table;
+        return chain;
+      },
+    } as unknown as SupabaseClient;
+
+    const ws = await loadTenantWorkspace('org-paged', mockClient);
+    expect(ws.inventoryTotalCount).toBe(1248);
+    expect(ws.inventoryItems.map((i) => i.id)).toEqual(['id-3', 'id-2']);
+
+    const more = await loadMoreInventoryItems({
+      orgId: 'org-paged',
+      cursorCreatedAt: '2026-12-29T02:00:00Z',
+      cursorId: 'id-2',
+      limit: 2,
+      client: mockClient,
+    });
+    expect(orFiltersSeen[0]).toBe(
+      'created_at.lt.2026-12-29T02:00:00Z,and(created_at.eq.2026-12-29T02:00:00Z,id.lt.id-2)',
+    );
+    expect(more.map((i) => i.id)).toEqual(['id-1']);
   });
 });

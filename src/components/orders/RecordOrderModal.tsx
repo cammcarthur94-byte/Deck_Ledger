@@ -471,7 +471,7 @@ export function RecordOrderModal({
                               )
                             }
                             aria-label={`Quantity for ${inv?.title ?? 'card'}`}
-                            className="w-11 bg-transparent text-center text-xs font-semibold tabular-nums text-slate-900 focus:outline-none"
+                            className="w-11 bg-transparent text-center text-xs font-semibold tabular-nums text-slate-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 rounded"
                           />
                           <button
                             type="button"

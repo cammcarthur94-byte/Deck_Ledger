@@ -23,6 +23,7 @@ import {
   resolveWorkspaceBillingRecord,
   SCAN_PACK_ADDON,
   toBillingPlanId,
+  type BillingPlanId,
 } from '@/src/lib/billing/plans';
 import {
   buildWorkspaceCsvArchive,
@@ -78,6 +79,8 @@ interface ScanAndWorkspaceViewsProps {
   }) => Promise<void>;
   onChangePlan: (planTier: PlanTier) => Promise<void>;
   onAddCustomCategory: (category: string) => void;
+  runtimeMode?: 'demo' | 'supabase';
+  onStartPlanCheckout?: (planId: BillingPlanId) => Promise<void>;
   onOpenPricing?: () => void;
   onBuyScanPack?: () => Promise<void>;
   onOpenBillingPortal?: () => Promise<void>;
@@ -130,6 +133,8 @@ export function ScanAndWorkspaceViews({
   onUpdateOrgCurrency,
   onChangePlan,
   onAddCustomCategory,
+  runtimeMode = 'demo',
+  onStartPlanCheckout,
   onOpenPricing,
   onBuyScanPack,
   onOpenBillingPortal,
@@ -671,7 +676,7 @@ export function ScanAndWorkspaceViews({
                     <button
                       type="button"
                       onClick={() => void onOpenBillingPortal()}
-                      className="inline-flex min-h-[38px] items-center rounded-xl border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                      className="inline-flex min-h-[44px] sm:min-h-[38px] items-center rounded-xl border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                     >
                       Manage Subscription
                     </button>
@@ -680,7 +685,7 @@ export function ScanAndWorkspaceViews({
                     <button
                       type="button"
                       onClick={onOpenPricing}
-                      className="inline-flex min-h-[38px] items-center rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                      className="inline-flex min-h-[44px] sm:min-h-[38px] items-center rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
                     >
                       View Plans &amp; Annual Savings
                     </button>
@@ -720,17 +725,40 @@ export function ScanAndWorkspaceViews({
                         type="button"
                         disabled={active}
                         onClick={() => {
+                          if (runtimeMode === 'supabase') {
+                            const hasStripeCustomer = Boolean(
+                              workspace.billing?.stripe_subscription_id ||
+                                workspace.billing?.stripe_customer_id,
+                            );
+                            if (hasStripeCustomer && onOpenBillingPortal) {
+                              void onOpenBillingPortal();
+                            } else if (onStartPlanCheckout) {
+                              void onStartPlanCheckout(plan.id).catch((err) => {
+                                showToast(
+                                  err instanceof Error ? err.message : 'Could not start checkout.',
+                                  'error',
+                                );
+                              });
+                            } else if (onOpenPricing) {
+                              onOpenPricing();
+                            }
+                            return;
+                          }
                           void onChangePlan(plan.legacyTier).then(() => {
                             showToast(`Switched shop plan to ${plan.name}.`, 'success');
                           });
                         }}
-                        className={`mt-4 w-full min-h-[38px] rounded-xl px-3 py-2 text-xs font-semibold ${
+                        className={`mt-4 w-full min-h-[44px] sm:min-h-[38px] rounded-xl px-3 py-2 text-xs font-semibold ${
                           active
                             ? 'bg-emerald-600 text-white'
                             : 'border border-slate-200 text-slate-700 hover:bg-slate-50'
                         }`}
                       >
-                        {active ? 'Current Plan' : `Switch to ${plan.name}`}
+                        {active
+                          ? 'Current Plan'
+                          : runtimeMode === 'supabase'
+                            ? `Upgrade to ${plan.name}`
+                            : `Switch to ${plan.name}`}
                       </button>
                     </div>
                   );
@@ -745,7 +773,7 @@ export function ScanAndWorkspaceViews({
                   <button
                     type="button"
                     onClick={() => void onBuyScanPack()}
-                    className="inline-flex min-h-[36px] items-center rounded-xl border border-emerald-200 bg-white px-3 py-1.5 font-semibold text-emerald-700 hover:bg-emerald-50 whitespace-nowrap"
+                    className="inline-flex min-h-[44px] sm:min-h-[36px] items-center rounded-xl border border-emerald-200 bg-white px-3 py-1.5 font-semibold text-emerald-700 hover:bg-emerald-50 whitespace-nowrap"
                   >
                     Buy {SCAN_PACK_ADDON.bonusScans} Scans (US${SCAN_PACK_ADDON.priceUsd})
                   </button>

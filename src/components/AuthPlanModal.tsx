@@ -513,12 +513,12 @@ export function AuthPlanModal({
                         billingAnnual ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
                       }`}
                     >
-                      Annual (Save 17%)
+                      Annual (Save ~20%)
                     </button>
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
                   {PAID_SAAS_PLANS.map((plan) => {
                     const price = billingAnnual ? plan.annualMonthlyPrice : plan.monthlyPrice;
                     const isCurrent = (organization?.plan_tier ?? selectedPlan) === plan.tier;
@@ -527,7 +527,7 @@ export function AuthPlanModal({
                         key={plan.tier}
                         className={`flex flex-col justify-between rounded-xl border p-4 transition-colors ${
                           isCurrent
-                            ? 'border-blue-600 bg-blue-50/40'
+                            ? 'border-emerald-600 bg-emerald-50/40'
                             : 'border-slate-200 bg-white'
                         }`}
                       >
@@ -535,7 +535,7 @@ export function AuthPlanModal({
                           <div className="flex items-center justify-between">
                             <span className="text-sm font-bold text-slate-900">{plan.name}</span>
                             {isCurrent && (
-                              <span className="inline-flex items-center gap-1 text-xs font-semibold text-blue-700">
+                              <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700">
                                 <ShieldCheck className="h-3.5 w-3.5" />
                                 Active
                               </span>
@@ -557,7 +557,7 @@ export function AuthPlanModal({
                           <ul className="mt-3 space-y-1.5">
                             {plan.highlights.map((h) => (
                               <li key={h} className="flex items-start gap-1.5 text-xs text-slate-700">
-                                <Check className="h-3.5 w-3.5 text-blue-600 shrink-0 mt-0.5" />
+                                <Check className="h-3.5 w-3.5 text-emerald-600 shrink-0 mt-0.5" />
                                 <span>{h}</span>
                               </li>
                             ))}
@@ -570,9 +570,9 @@ export function AuthPlanModal({
                           onClick={() =>
                             needsOrgOnboarding ? setSelectedPlan(plan.tier) : handlePlanApply(plan.tier)
                           }
-                          className={`mt-4 w-full rounded-lg px-3 py-2 text-xs font-semibold transition-colors ${
+                          className={`mt-4 w-full min-h-[44px] sm:min-h-[38px] rounded-xl px-3 py-2 text-xs font-semibold transition-colors ${
                             isCurrent
-                              ? 'bg-blue-600 text-white'
+                              ? 'bg-emerald-600 text-white'
                               : 'border border-slate-300 bg-white text-slate-800 hover:bg-slate-50'
                           } disabled:opacity-60`}
                         >

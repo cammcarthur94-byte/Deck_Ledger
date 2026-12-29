@@ -176,6 +176,8 @@ interface InventoryViewsProps {
   ) => Promise<void>;
   onMergeDuplicateGroup: (items: InventoryItem[]) => Promise<void>;
   onImportCsvRows: (rows: ParsedCsvImportRow[], locationId: string | null) => Promise<void>;
+  onLoadMoreInventory?: () => Promise<void>;
+  loadingMoreInventory?: boolean;
   mode?: 'demo' | 'supabase';
   actorLabel?: string;
   onRefreshWorkspace?: () => Promise<void>;
@@ -229,6 +231,8 @@ export function InventoryViews({
   onDeleteLocation,
   onMergeDuplicateGroup,
   onImportCsvRows: _onImportCsvRows,
+  onLoadMoreInventory,
+  loadingMoreInventory = false,
   mode = 'demo',
   actorLabel,
   onRefreshWorkspace,
@@ -1018,7 +1022,7 @@ export function InventoryViews({
                         setEditingInvCell(null);
                       }
                     }}
-                    className="w-full rounded-lg border border-emerald-500 bg-white px-2 py-1 text-xs font-semibold text-slate-900 focus:outline-none"
+                    className="w-full rounded-lg border border-emerald-500 bg-white px-2 py-1 text-xs font-semibold text-slate-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
                   />
                   <div className="flex items-center gap-1.5">
                     <input
@@ -1138,7 +1142,7 @@ export function InventoryViews({
                         );
                       }
                     }}
-                    className="w-40 rounded-lg border border-emerald-500 bg-white px-2 py-0.5 text-xs font-medium text-slate-900 focus:outline-none"
+                    className="w-40 rounded-lg border border-emerald-500 bg-white px-2 py-0.5 text-xs font-medium text-slate-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
                   />
                 </div>
               ) : (
@@ -1211,7 +1215,7 @@ export function InventoryViews({
                       );
                     }
                   }}
-                  className="w-24 rounded-lg border border-emerald-500 bg-white px-2 py-1 text-xs tabular-nums font-medium text-slate-900 focus:outline-none"
+                  className="w-24 rounded-lg border border-emerald-500 bg-white px-2 py-1 text-xs tabular-nums font-medium text-slate-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
                 />
               </div>
             );
@@ -1939,14 +1943,36 @@ export function InventoryViews({
       },
     ];
 
+    const activeItemsCount = workspace.inventoryItems.filter((i) => !i.deleted_at).length;
+    const totalInventoryCount = workspace.inventoryTotalCount ?? activeItemsCount;
+    const hasMoreInventory = totalInventoryCount > activeItemsCount;
+
     return (
       <div className="space-y-4">
         <InventoryQuotaBanner
           billing={resolveWorkspaceBillingRecord(workspace)}
-          currentInventoryCount={workspace.inventoryItems.filter((i) => !i.deleted_at).length}
+          currentInventoryCount={totalInventoryCount}
           compact
           onUpgradePlan={onNavigate ? () => onNavigate('pricing') : undefined}
         />
+        {hasMoreInventory && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white px-4 py-3 text-xs shadow-[0_2px_12px_-4px_rgba(15,23,42,0.04)]">
+            <span className="font-medium text-slate-700 tabular-nums">
+              Showing <strong className="font-bold text-slate-900">{activeItemsCount.toLocaleString()}</strong> of{' '}
+              <strong className="font-bold text-slate-900">{totalInventoryCount.toLocaleString()}</strong> items
+            </span>
+            {onLoadMoreInventory && (
+              <button
+                type="button"
+                disabled={loadingMoreInventory}
+                onClick={() => void onLoadMoreInventory()}
+                className="inline-flex min-h-[44px] sm:min-h-[34px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 whitespace-nowrap"
+              >
+                {loadingMoreInventory ? 'Loading more…' : 'Load More'}
+              </button>
+            )}
+          </div>
+        )}
         {/* Compact KPI Strip above Inventory Table */}
         <div className="grid grid-cols-2 xl:grid-cols-4 gap-3.5">
           <button
@@ -2436,7 +2462,7 @@ export function InventoryViews({
                     onChange={(e) =>
                       setExportFormat(e.target.value as MarketplaceCsvExportFormat)
                     }
-                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-blue-600 focus:outline-none"
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
                   >
                     <option value="tcgplayer_mass_update">TCGplayer Mass Update</option>
                     <option value="mana_pool_portal">Mana Pool (TCGplayer Portal · MTG Only)</option>
@@ -2498,7 +2524,7 @@ export function InventoryViews({
                     type="button"
                     disabled={exportPreview.rowCount === 0}
                     onClick={handleDownloadCsv}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
                   >
                     <Download className="h-3.5 w-3.5" />
                     <span>Download CSV ({exportPreview.rowCount})</span>
@@ -2840,7 +2866,7 @@ export function InventoryViews({
               onChange={(e) =>
                 setLocationChoices((prev) => ({...prev, [item.id]: e.target.value}))
               }
-              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-blue-600 focus:outline-none"
+              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-emerald-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
             >
               {workspace.storageLocations.map((loc) => (
                 <option key={loc.id} value={loc.id}>
@@ -2862,7 +2888,7 @@ export function InventoryViews({
                   description: `${item.title} placed in ${chosenLoc.name}.`,
                 });
               }}
-              className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 whitespace-nowrap"
+              className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 whitespace-nowrap"
             >
               Assign Slot
             </button>
@@ -2907,7 +2933,7 @@ export function InventoryViews({
               value={draft}
               onChange={(e) => setPriceDrafts((prev) => ({...prev, [item.id]: e.target.value}))}
               placeholder="0.00"
-              className="w-28 rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-mono-tabular text-right focus:border-blue-600 focus:outline-none"
+              className="w-28 rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-mono-tabular text-right focus:border-emerald-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
             />
             <button
               type="button"
@@ -2923,7 +2949,7 @@ export function InventoryViews({
                   description: `${item.title} priced at ${formatMoney(parsed, currency)}.`,
                 });
               }}
-              className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 whitespace-nowrap"
+              className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 whitespace-nowrap"
             >
               Save Price
             </button>
@@ -3146,7 +3172,7 @@ export function InventoryViews({
                           description: `Combined ${group.items.length} copies of ${group.items[0].title} (Qty ${group.totalQuantity}).`,
                         });
                       }}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-700 whitespace-nowrap"
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 whitespace-nowrap"
                     >
                       <GitMerge className="h-3.5 w-3.5" />
                       <span>Merge Group</span>

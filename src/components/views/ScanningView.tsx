@@ -2763,12 +2763,12 @@ export function ScanningView({
                     }))
                   }
                   onBlur={() => setEditingCell(null)}
-                  className="w-full rounded-lg border border-emerald-500 bg-white px-2 py-0.5 text-sm font-semibold text-slate-900 focus:outline-none"
+                  className="w-full rounded-lg border border-emerald-500 bg-white px-2 py-0.5 text-sm font-semibold text-slate-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
                 />
               ) : isRowPhasePending(row.rowPhase) &&
                 (row.rowPhase === 'queued' || row.rowPhase === 'scanning') ? (
                 <div className="space-y-1">
-                  <div className="h-4 w-36 rounded bg-slate-200/80 animate-pulse" />
+                  <div className="h-4 w-36 rounded bg-slate-200/80 motion-safe:animate-pulse" />
                   <div className="text-xs text-slate-500 truncate max-w-[180px]">
                     {row.fileName}
                   </div>
@@ -3010,7 +3010,7 @@ export function ScanningView({
                 }
                 onBlur={() => setEditingCell(null)}
                 placeholder="Set name"
-                className="w-full rounded-lg border border-emerald-500 bg-white px-2 py-0.5 text-xs font-medium text-slate-900 focus:outline-none"
+                className="w-full rounded-lg border border-emerald-500 bg-white px-2 py-0.5 text-xs font-medium text-slate-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
               />
             ) : (
               <div className="flex items-center gap-1.5 text-xs font-medium text-slate-800">
@@ -3069,7 +3069,7 @@ export function ScanningView({
                   }))
                 }
                 onBlur={() => setEditingCell(null)}
-                className="w-24 rounded-lg border border-emerald-500 bg-white px-2 py-1 text-xs tabular-nums font-medium text-slate-900 focus:outline-none"
+                className="w-24 rounded-lg border border-emerald-500 bg-white px-2 py-1 text-xs tabular-nums font-medium text-slate-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
               />
             ) : (
               <span className="text-xs font-medium tabular-nums text-slate-700 whitespace-nowrap">
@@ -3088,7 +3088,7 @@ export function ScanningView({
       render: (row) =>
         isRowPhasePending(row.rowPhase) && !row.result.rarity ? (
           <div className="min-w-[120px] p-1.5">
-            <div className="h-4 w-20 rounded bg-slate-200/80 animate-pulse" />
+            <div className="h-4 w-20 rounded bg-slate-200/80 motion-safe:animate-pulse" />
           </div>
         ) : (
           <div
@@ -3216,7 +3216,7 @@ export function ScanningView({
         isRowPhasePending(row.rowPhase) &&
         (row.rowPhase === 'queued' || row.rowPhase === 'scanning') ? (
           <div className="min-w-[170px] p-1.5">
-            <div className="h-4 w-24 rounded bg-slate-200/80 animate-pulse" />
+            <div className="h-4 w-24 rounded bg-slate-200/80 motion-safe:animate-pulse" />
           </div>
         ) : (
           <div
@@ -3301,7 +3301,7 @@ export function ScanningView({
                   setEditingCell(null);
                 }}
                 onBlur={() => setEditingCell(null)}
-                className="w-16 rounded-lg border border-emerald-500 bg-white px-2 py-1 text-right text-xs tabular-nums font-medium text-slate-900 focus:outline-none"
+                className="w-16 rounded-lg border border-emerald-500 bg-white px-2 py-1 text-right text-xs tabular-nums font-medium text-slate-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
               />
             ) : (
               <span className="text-xs font-medium tabular-nums text-slate-700 whitespace-nowrap">
@@ -3384,7 +3384,7 @@ export function ScanningView({
         if (isRowPhasePending(row.rowPhase) && rawUsd === null) {
           return (
             <div className="min-w-[115px] flex flex-col items-end justify-center gap-1 py-1">
-              <div className="h-4 w-16 rounded bg-slate-200/80 animate-pulse" />
+              <div className="h-4 w-16 rounded bg-slate-200/80 motion-safe:animate-pulse" />
               {row.rowPhase === 'verifying' && (
                 <span className="text-[10px] font-medium text-slate-500">Fetching price…</span>
               )}
@@ -3634,7 +3634,7 @@ export function ScanningView({
                       }
                     }}
                     aria-label="Rename scan session"
-                    className="min-w-[200px] rounded-lg border border-emerald-500 bg-white px-2.5 py-1 text-sm font-bold text-slate-900 focus:outline-none"
+                    className="min-w-[200px] rounded-lg border border-emerald-500 bg-white px-2.5 py-1 text-sm font-bold text-slate-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
                   />
                 ) : (
                   <div className="flex items-center gap-1.5 min-w-0">
@@ -3999,7 +3999,7 @@ export function ScanningView({
             >
               <span
                 className={`h-1.5 w-1.5 rounded-full ${
-                  realtimeStatus === 'live' ? 'bg-emerald-500' : 'bg-amber-500 animate-pulse'
+                  realtimeStatus === 'live' ? 'bg-emerald-500' : 'bg-amber-500 motion-safe:animate-pulse'
                 }`}
               />
               <span>{realtimeStatus === 'live' ? 'Live' : 'Reconnecting...'}</span>
