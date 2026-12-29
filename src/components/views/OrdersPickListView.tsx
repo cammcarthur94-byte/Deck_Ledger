@@ -167,6 +167,7 @@ export function OrdersPickListView({
 
   // Pick List Generator controls (defaulting to Paid + Pending across all channels)
   const [sortMode, setSortMode] = useState<PickListSortMode>('by_location');
+  const [verifyPullInput, setVerifyPullInput] = useState('');
   const [channelFilter, setChannelFilter] = useState<'all' | OrderPlatform>('all');
   const [includePaid, setIncludePaid] = useState(true);
   const [includePending, setIncludePending] = useState(true);
@@ -1232,18 +1233,18 @@ export function OrdersPickListView({
                       sortMode === 'by_location' ? 'text-slate-900' : 'text-slate-600'
                     }`}
                   >
-                    Sort by Location
+                    Walk Order (Pick)
                   </button>
                   <button
                     type="button"
                     role="tab"
-                    aria-selected={sortMode === 'by_order'}
-                    onClick={() => setSortMode('by_order')}
+                    aria-selected={sortMode === 'alphabetical'}
+                    onClick={() => setSortMode('alphabetical')}
                     className={`relative z-10 min-h-[36px] sm:min-h-[32px] px-3 py-1 text-xs font-semibold whitespace-nowrap ${
-                      sortMode === 'by_order' ? 'text-slate-900' : 'text-slate-600'
+                      sortMode === 'alphabetical' ? 'text-slate-900' : 'text-slate-600'
                     }`}
                   >
-                    Group by Order
+                    Alphabetical (Pack)
                   </button>
                 </div>
 
@@ -1327,9 +1328,58 @@ export function OrdersPickListView({
                     {pulledCount} of {pickListRows.length} {pickListRows.length === 1 ? 'item' : 'items'} pulled
                   </span>
                 </div>
-                <span className="text-xs text-slate-500">
-                  Sorted {sortMode === 'by_location' ? 'by shelf slot' : 'by order number'}
-                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const code = verifyPullInput.trim().toUpperCase();
+                      if (!code) return;
+                      const match = pickListRows.find(
+                        (r) =>
+                          !pulledRowIds[r.rowId] &&
+                          ((r.internalSku && r.internalSku.toUpperCase() === code) ||
+                            r.sku.toUpperCase() === code),
+                      );
+                      if (match) {
+                        setPulledRowIds((prev) => ({...prev, [match.rowId]: true}));
+                        setVerifyPullInput('');
+                        showToast(
+                          `Verified pull: ${match.title} (${match.internalSku ?? match.sku})`,
+                          'success',
+                        );
+                      } else {
+                        showToast(
+                          `No unpulled item matches "${code}". Check for lookalike foil/reprint.`,
+                          'error',
+                        );
+                      }
+                    }}
+                    className="flex items-center gap-1.5"
+                  >
+                    <input
+                      type="text"
+                      value={verifyPullInput}
+                      onChange={(e) => setVerifyPullInput(e.target.value)}
+                      placeholder="Scan/type internal SKU..."
+                      aria-label="Verify pull by internal SKU"
+                      className="min-h-[34px] w-44 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-800 placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      className="min-h-[34px] rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                    >
+                      Verify Pull
+                    </button>
+                  </form>
+                  <span className="text-xs text-slate-500">
+                    Sorted{' '}
+                    {sortMode === 'by_location'
+                      ? 'by walk order'
+                      : sortMode === 'alphabetical'
+                        ? 'alphabetically'
+                        : 'by order number'}
+                  </span>
+                </div>
               </div>
 
               <div className="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
@@ -1387,9 +1437,17 @@ export function OrdersPickListView({
                             </label>
                           </td>
                           <td className="px-4 py-3 tabular-nums text-xs font-bold text-slate-900 whitespace-nowrap">
-                            <div>{row.locationSlot}</div>
+                            <div>
+                              {row.locationSlot}
+                              {row.slotPosition !== null && (
+                                <span className="ml-1.5 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">
+                                  #{row.slotPosition}
+                                </span>
+                              )}
+                            </div>
                             <div className="font-normal text-[11px] text-slate-500">
                               {row.locationName}
+                              {row.internalSku ? ` · ${row.internalSku}` : ''}
                             </div>
                           </td>
                           <td className="px-4 py-3">

@@ -99,6 +99,7 @@ import {
   selectWinningRuleForListing,
 } from '@/src/lib/repricing/engine';
 import type {NavigationPresetFilter} from '@/src/components/views/AnalyticsView';
+import {isLowValueBulkItem} from '@/src/lib/locations/chaosInventory';
 import {LocationsView} from '@/src/components/views/LocationsView';
 import {useRowFlash} from '@/src/hooks/useHotkeys';
 import {
@@ -250,7 +251,7 @@ export function InventoryViews({
   const [tableDensity, setTableDensity] = useState<TableDensity>('comfortable');
   const [lightboxTarget, setLightboxTarget] = useState<LightboxImageTarget | null>(null);
   const [quickFilter, setQuickFilter] = useState<
-    'all' | 'listed' | 'unlisted' | 'needs_price' | 'aging_90' | 'price_alert'
+    'all' | 'listed' | 'unlisted' | 'needs_price' | 'aging_90' | 'low_value_bulk' | 'price_alert'
   >('all');
   const [splitPriceCost, setSplitPriceCost] = useState<boolean>(() => {
     if (typeof window !== 'undefined' && window.localStorage) {
@@ -534,6 +535,9 @@ export function InventoryViews({
       return workspace.inventoryItems.filter(
         (i) => getDaysInInventory(i) >= DEFAULT_AGING_DAYS_THRESHOLD && i.quantity > 0,
       );
+    }
+    if (quickFilter === 'low_value_bulk') {
+      return workspace.inventoryItems.filter((i) => isLowValueBulkItem(i, 1));
     }
     return workspace.inventoryItems.filter((i) => Boolean(priceOutliers[i.id]));
   }, [workspace.inventoryItems, quickFilter, activeListingsByItemId, currencyCtx, priceOutliers]);
@@ -2095,6 +2099,7 @@ export function InventoryViews({
                     {id: 'unlisted', label: 'Unlisted'},
                     {id: 'needs_price', label: 'Needs Price'},
                     {id: 'aging_90', label: 'Aging 90d+'},
+                    {id: 'low_value_bulk', label: 'Low-value bulk (<$1)'},
                     {id: 'price_alert', label: 'Price Alerts'},
                   ] as const
                 ).map((chip) => (

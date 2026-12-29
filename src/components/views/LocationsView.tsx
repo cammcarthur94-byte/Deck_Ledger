@@ -8,6 +8,10 @@ import {
 import {DataTable, type DataTableColumn} from '@/src/components/ui/DataTable';
 import {useToast} from '@/src/components/ui/ToastProvider';
 import {
+  autoSpacePickSequences,
+  sortLocationsByPickSequence,
+} from '@/src/lib/locations/chaosInventory';
+import {
   computeLocationsSummary,
   getLocationStatus,
   getNextOpenSlotDisplay,
@@ -27,6 +31,8 @@ export interface LocationsViewProps {
     zone: string;
     maxCapacity: number;
     nextPrefix: string | null;
+    pickSequence?: number;
+    slotCapacity?: number | null;
   }) => Promise<void>;
   onUpdateLocation: (location: StorageLocation) => Promise<void>;
   onDeleteLocation: (
@@ -73,6 +79,7 @@ export function LocationsView({
   const [editingLocation, setEditingLocation] = useState<StorageLocation | null>(null);
   const [deletingLocation, setDeletingLocation] = useState<StorageLocation | null>(null);
   const [allocatingId, setAllocatingId] = useState<string | null>(null);
+  const [autoSpacing, setAutoSpacing] = useState(false);
 
   useEffect(() => {
     if (initialOpenCreateDrawer) {
@@ -88,13 +95,37 @@ export function LocationsView({
   );
 
   const filteredLocations = useMemo(() => {
+    const sorted = sortLocationsByPickSequence(workspace.storageLocations);
     if (summaryFilter === 'full') {
-      return workspace.storageLocations.filter(
-        (loc) => getLocationStatus(loc).status === 'full',
-      );
+      return sorted.filter((loc) => getLocationStatus(loc).status === 'full');
     }
-    return workspace.storageLocations;
+    return sorted;
   }, [workspace.storageLocations, summaryFilter]);
+
+  const handleAutoSpacePickOrder = async () => {
+    if (workspace.storageLocations.length === 0) return;
+    setAutoSpacing(true);
+    try {
+      const spaced = autoSpacePickSequences(workspace.storageLocations, 10, 1000);
+      const changed = spaced.filter((loc) => {
+        const prev = workspace.storageLocations.find((o) => o.id === loc.id);
+        return (prev?.pick_sequence ?? 1000) !== loc.pick_sequence;
+      });
+      for (const loc of changed) {
+        await onUpdateLocation({
+          ...loc,
+          updated_at: new Date().toISOString(),
+        });
+      }
+      pushToast({
+        tone: 'success',
+        title: 'Pick order auto-spaced by 10s',
+        description: `Updated ${changed.length} storage location(s) starting at 1000.`,
+      });
+    } finally {
+      setAutoSpacing(false);
+    }
+  };
 
   const openCreateDrawer = () => {
     setEditingLocation(null);
@@ -117,6 +148,8 @@ export function LocationsView({
         prefix: payload.prefix,
         zone: payload.zone,
         max_capacity: payload.maxCapacity,
+        slot_capacity: payload.slotCapacity ?? payload.maxCapacity,
+        pick_sequence: payload.pickSequence ?? target.pick_sequence ?? 1000,
         next_prefix: payload.nextPrefix,
         updated_at: new Date().toISOString(),
       });
@@ -176,6 +209,18 @@ export function LocationsView({
   };
 
   const columns: DataTableColumn<StorageLocation>[] = [
+    {
+      id: 'pick_sequence',
+      header: 'Pick Order',
+      accessor: (loc) => String(loc.pick_sequence ?? 1000),
+      sortValue: (loc) => loc.pick_sequence ?? 1000,
+      sortType: 'number',
+      render: (loc) => (
+        <span className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono-tabular text-xs font-semibold tabular-nums text-slate-700">
+          {loc.pick_sequence ?? 1000}
+        </span>
+      ),
+    },
     {
       id: 'name',
       header: 'Box / Binder',
@@ -502,7 +547,7 @@ export function LocationsView({
         columns={columns}
         getRowId={(loc) => loc.id}
         searchPlaceholder="Search box name, room, or slot label..."
-        initialSort={{columnId: 'prefix', direction: 'asc'}}
+        initialSort={{columnId: 'pick_sequence', direction: 'asc'}}
         defaultDensity="comfortable"
         defaultPageSize={25}
         renderMobileCard={(loc) => renderMobileLocationCard(loc)}
@@ -531,6 +576,15 @@ export function LocationsView({
         }
         toolbarRight={
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={autoSpacing || workspace.storageLocations.length === 0}
+              onClick={() => void handleAutoSpacePickOrder()}
+              title="Re-number pick_sequence by 10s (1000, 1010, 1020...)"
+              className="inline-flex min-h-[44px] md:min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 motion-safe:transition-colors whitespace-nowrap"
+            >
+              <span>{autoSpacing ? 'Spacing...' : 'Auto-space by 10s'}</span>
+            </button>
             {onOpenLocationTransfer && (
               <button
                 type="button"

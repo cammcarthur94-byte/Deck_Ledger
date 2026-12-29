@@ -19,6 +19,7 @@ import {PhotoWatermarkStudioModal} from '@/src/components/growth/PhotoWatermarkS
 import {PublicBinderModal, PublicBinderView} from '@/src/components/growth/PublicBinderModal';
 import {Sidebar} from '@/src/components/Sidebar';
 import {TopBar} from '@/src/components/TopBar';
+import {assignNextChaosSlot} from '@/src/lib/locations/chaosInventory';
 import {generateSku} from '@/src/lib/scanning/catalogVerifier';
 import {ErrorBoundary} from '@/src/components/ui/ErrorBoundary';
 import {useToast} from '@/src/components/ui/ToastProvider';
@@ -948,6 +949,8 @@ export default function App() {
     zone: string;
     maxCapacity: number;
     nextPrefix: string | null;
+    pickSequence?: number;
+    slotCapacity?: number | null;
   }): Promise<string | undefined> => {
     if (!workspace) {
       return undefined;
@@ -963,6 +966,9 @@ export default function App() {
             name: payload.name,
             prefix: payload.prefix,
             zone: payload.zone,
+            pick_sequence: payload.pickSequence ?? 1000,
+            slot_capacity: payload.slotCapacity ?? payload.maxCapacity,
+            current_slot_count: 0,
             max_capacity: payload.maxCapacity,
             last_sequence_num: 0,
             next_prefix: payload.nextPrefix,
@@ -983,6 +989,8 @@ export default function App() {
     zone: string;
     maxCapacity: number;
     nextPrefix: string | null;
+    pickSequence?: number;
+    slotCapacity?: number | null;
   }): Promise<void> => {
     await handleCreateLocationWithId(payload);
   };
@@ -1459,6 +1467,8 @@ export default function App() {
     }
     const orgId = workspace.organization.id;
     const defaultLoc = workspace.storageLocations[0];
+    const workingLocations = workspace.storageLocations.map((l) => ({...l}));
+    const updatedLocationIds = new Set<string>();
     const alloc = defaultLoc ? await allocateLocationSlot(orgId, defaultLoc.id) : null;
     const now = new Date().toISOString();
     const newInvId = crypto.randomUUID();
@@ -3386,6 +3396,8 @@ export default function App() {
     }
     const orgId = workspace.organization.id;
     const defaultLoc = workspace.storageLocations[0];
+    const workingLocations = workspace.storageLocations.map((l) => ({...l}));
+    const updatedLocationIds = new Set<string>();
     const now = new Date().toISOString();
     const upsertedInventoryItems: InventoryItem[] = [];
     const committedScanItems: ScanItem[] = [];
@@ -3469,7 +3481,25 @@ export default function App() {
         targetInvId = updatedItem.id;
       } else {
         const targetLocId = entry.destinationLocationId || defaultLoc?.id || null;
-        const alloc = targetLocId ? await allocateLocationSlot(orgId, targetLocId) : null;
+        const targetLoc = targetLocId
+          ? workingLocations.find((l) => l.id === targetLocId) ?? null
+          : null;
+        const chaosAssign = targetLoc
+          ? assignNextChaosSlot({targetLocation: targetLoc, allLocations: workingLocations})
+          : null;
+        const resolvedLocId = chaosAssign?.location.id ?? targetLocId;
+        if (chaosAssign) {
+          const locIdx = workingLocations.findIndex((l) => l.id === chaosAssign.location.id);
+          if (locIdx >= 0) {
+            workingLocations[locIdx] = {
+              ...workingLocations[locIdx],
+              current_slot_count: chaosAssign.slotPosition,
+              updated_at: now,
+            };
+            updatedLocationIds.add(chaosAssign.location.id);
+          }
+        }
+        const alloc = resolvedLocId ? await allocateLocationSlot(orgId, resolvedLocId) : null;
         const newInvId = crypto.randomUUID();
         const resolvedMarket =
           typeof res.marketPrice === 'number' && res.marketPrice > 0 ? res.marketPrice : null;
@@ -3491,6 +3521,8 @@ export default function App() {
             collectorNumber: res.collectorNumber,
             idSuffix: entry.id,
           }),
+          internal_sku: chaosAssign?.internalSku ?? null,
+          slot_position: chaosAssign?.slotPosition ?? null,
           category: res.game,
           title: res.cardName,
           set_name: res.setName ?? '',
@@ -3549,8 +3581,10 @@ export default function App() {
       }
     }
 
+    const changedLocations = workingLocations.filter((l) => updatedLocationIds.has(l.id));
     await persistWorkspaceDiff(orgId, {
       inventoryItems: {upserts: upsertedInventoryItems},
+      storageLocations: changedLocations.length > 0 ? {upserts: changedLocations} : undefined,
       scanItems: committedScanItems.length > 0 ? {upserts: committedScanItems} : undefined,
       activityLog: {
         inserts: [

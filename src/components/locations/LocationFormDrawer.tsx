@@ -1,6 +1,7 @@
 import {AlertCircle, HelpCircle, Info, Layers, X} from 'lucide-react';
 import {useEffect, useMemo, useRef, useState, type FormEvent} from 'react';
 import {createPortal} from 'react-dom';
+import {WAREHOUSE_ZONES} from '@/src/lib/locations/chaosInventory';
 import {
   buildSlotPreview,
   CAPACITY_PRESETS,
@@ -20,6 +21,8 @@ export interface LocationSavePayload {
   zone: string;
   maxCapacity: number;
   nextPrefix: string | null;
+  pickSequence?: number;
+  slotCapacity?: number | null;
 }
 
 interface LocationFormDrawerProps {
@@ -43,7 +46,8 @@ export function LocationFormDrawer({
 }: LocationFormDrawerProps) {
   const [name, setName] = useState('');
   const [selectedType, setSelectedType] = useState<LocationContainerType | null>(null);
-  const [zone, setZone] = useState('Floor Vault');
+  const [zone, setZone] = useState('pick_face');
+  const [pickSequenceInput, setPickSequenceInput] = useState('1000');
   const [prefix, setPrefix] = useState('');
   const [capacityInput, setCapacityInput] = useState('50');
   const [customCapacityMode, setCustomCapacityMode] = useState(false);
@@ -76,7 +80,8 @@ export function LocationFormDrawer({
     if (editingLocation) {
       setName(editingLocation.name);
       setSelectedType(inferContainerTypeFromName(editingLocation.name));
-      setZone(editingLocation.zone || 'Floor Vault');
+      setZone(editingLocation.zone || 'pick_face');
+      setPickSequenceInput(String(editingLocation.pick_sequence ?? 1000));
       setPrefix(sanitizeSlotPrefix(editingLocation.prefix));
       setCapacityInput(String(editingLocation.max_capacity));
       const matchesPreset = CAPACITY_PRESETS.some(
@@ -234,9 +239,13 @@ export function LocationFormDrawer({
         {
           name: name.trim(),
           prefix: sanitizeSlotPrefix(prefix),
-          zone: zone.trim() || 'Floor Vault',
+          zone: zone.trim() || 'pick_face',
           maxCapacity: Math.floor(parsedCapacity),
           nextPrefix: resolvedRolloverPrefix || null,
+          pickSequence: Number.isFinite(Number(pickSequenceInput))
+            ? Math.max(0, Math.round(Number(pickSequenceInput)))
+            : 1000,
+          slotCapacity: Math.floor(parsedCapacity),
         },
         editingLocation,
       );
@@ -501,15 +510,34 @@ export function LocationFormDrawer({
                 htmlFor="loc-form-zone"
                 className="block text-xs font-semibold text-slate-800"
               >
-                Room / Area
+                Warehouse Zone
               </label>
+              <div className="mt-1.5 flex flex-wrap gap-1.5">
+                {WAREHOUSE_ZONES.map((z) => {
+                  const active = zone.trim().toLowerCase() === z.id;
+                  return (
+                    <button
+                      key={z.id}
+                      type="button"
+                      onClick={() => setZone(z.id)}
+                      className={`rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
+                        active
+                          ? 'border-emerald-600 bg-emerald-50 text-emerald-800'
+                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      {z.label}
+                    </button>
+                  );
+                })}
+              </div>
               <input
                 id="loc-form-zone"
                 type="text"
                 list="deckledger-room-suggestions"
                 value={zone}
                 onChange={(e) => setZone(e.target.value)}
-                placeholder="e.g., Floor Vault, Show Kit"
+                placeholder="pick_face, overstock, buylist, bulk"
                 className="mt-1.5 w-full min-h-[40px] rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 focus:outline-none transition-colors"
               />
               <datalist id="deckledger-room-suggestions">
@@ -517,6 +545,23 @@ export function LocationFormDrawer({
                   <option key={room} value={room} />
                 ))}
               </datalist>
+              <div className="mt-2.5">
+                <label
+                  htmlFor="loc-form-pick-seq"
+                  className="block text-xs font-semibold text-slate-800"
+                >
+                  Pick Sequence <span className="font-normal text-slate-400">(walk order, e.g. 1000, 1010)</span>
+                </label>
+                <input
+                  id="loc-form-pick-seq"
+                  type="number"
+                  min={0}
+                  step={10}
+                  value={pickSequenceInput}
+                  onChange={(e) => setPickSequenceInput(e.target.value)}
+                  className="mt-1 w-full min-h-[38px] rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-sm font-semibold tabular-nums text-slate-900 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 focus:outline-none transition-colors"
+                />
+              </div>
             </div>
 
             <div>

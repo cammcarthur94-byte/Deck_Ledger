@@ -1,3 +1,6 @@
+import {
+  getZonePriority,
+} from '@/src/lib/locations/chaosInventory';
 import type {
   InventoryItem,
   Order,
@@ -6,7 +9,7 @@ import type {
   StorageLocation,
 } from '@/src/types/domain';
 
-export type PickListSortMode = 'by_location' | 'by_order';
+export type PickListSortMode = 'by_location' | 'alphabetical' | 'by_order';
 
 export interface PickListRow {
   rowId: string;
@@ -18,6 +21,10 @@ export interface PickListRow {
   orderedAt: string;
   inventoryItemId: string | null;
   sku: string;
+  internalSku?: string | null;
+  slotPosition?: number | null;
+  pickSequence?: number;
+  zone?: string;
   title: string;
   category: string;
   setName: string;
@@ -102,6 +109,10 @@ export function buildPickListRows(params: {
       orderedAt: order.ordered_at,
       inventoryItemId: line.inventory_item_id,
       sku: line.sku,
+      internalSku: inv?.internal_sku ?? null,
+      slotPosition: typeof inv?.slot_position === 'number' ? inv.slot_position : null,
+      pickSequence: typeof loc?.pick_sequence === 'number' ? loc.pick_sequence : 1000,
+      zone: loc?.zone ?? 'pick_face',
       title: line.title,
       category: inv?.category ?? '',
       setName: inv?.set_name ?? '',
@@ -116,7 +127,28 @@ export function buildPickListRows(params: {
   }
 
   return rows.sort((a, b) => {
+    if (sortMode === 'alphabetical') {
+      const titleCmp = a.title.localeCompare(b.title);
+      if (titleCmp !== 0) return titleCmp;
+      return a.setName.localeCompare(b.setName);
+    }
     if (sortMode === 'by_location') {
+      const zoneCmp = getZonePriority(a.zone) - getZonePriority(b.zone);
+      if (zoneCmp !== 0) return zoneCmp;
+      const seqA = a.pickSequence ?? 1000;
+      const seqB = b.pickSequence ?? 1000;
+      if (seqA !== seqB) {
+        return seqA - seqB;
+      }
+      const locCmp = a.locationName.localeCompare(b.locationName);
+      if (locCmp !== 0) return locCmp;
+      if (
+        a.slotPosition != null &&
+        b.slotPosition != null &&
+        a.slotPosition !== b.slotPosition
+      ) {
+        return a.slotPosition - b.slotPosition;
+      }
       const slotCmp = compareLocationSlots(a.locationSlot, b.locationSlot);
       if (slotCmp !== 0) {
         return slotCmp;

@@ -251,6 +251,9 @@ export interface StorageLocation {
   name: string;
   prefix: string;
   zone: string;
+  pick_sequence?: number;
+  slot_capacity?: number | null;
+  current_slot_count?: number;
   max_capacity: number;
   last_sequence_num: number;
   next_prefix: string | null;
@@ -265,6 +268,8 @@ export interface InventoryItem {
   id: string;
   org_id: string;
   sku: string;
+  internal_sku?: string | null;
+  slot_position?: number | null;
   category: string;
   title: string;
   set_name: string;

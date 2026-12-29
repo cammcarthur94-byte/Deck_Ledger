@@ -81,9 +81,9 @@ function inDateRange(iso: string | null | undefined, from?: string, to?: string)
 }
 
 export const CSV_INVENTORY_COLUMNS =
-  'id,org_id,sku,category,title,set_name,card_number,condition,finish,language,grading_company,grade_value,quantity,is_bulk,cost_basis,purchase_cost,market_price,market_price_usd,source_currency,list_price,location_id,location_slot,status,notes,tcgplayer_id,created_at,updated_at';
+  'id,org_id,sku,internal_sku,slot_position,category,title,set_name,card_number,condition,finish,language,grading_company,grade_value,quantity,is_bulk,cost_basis,purchase_cost,market_price,market_price_usd,source_currency,list_price,location_id,location_slot,status,notes,tcgplayer_id,created_at,updated_at';
 export const CSV_STORAGE_LOCATION_COLUMNS =
-  'id,org_id,name,zone,prefix,last_sequence_num,max_capacity,next_prefix,is_active,created_at,updated_at';
+  'id,org_id,name,zone,pick_sequence,slot_capacity,current_slot_count,prefix,last_sequence_num,max_capacity,next_prefix,is_active,created_at,updated_at';
 export const CSV_SCAN_ITEMS_COLUMNS =
   'id,org_id,session_id,batch_id,inventory_item_id,assigned_bin_id,category,title,set_name,card_number,condition,confidence,estimated_price,status,diagnostic_reason,event_fingerprint,raw_ai_payload,created_at,updated_at';
 export const CSV_SCAN_SESSIONS_COLUMNS =

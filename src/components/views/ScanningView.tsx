@@ -69,6 +69,7 @@ import {
   useHotkeysEnabled,
   useRowFlash,
 } from '@/src/hooks/useHotkeys';
+import {assignNextChaosSlot} from '@/src/lib/locations/chaosInventory';
 import {
   getBillingUsageSummary,
   resolveWorkspaceBillingRecord,
@@ -636,6 +637,8 @@ interface ScanningViewProps {
     zone: string;
     maxCapacity: number;
     nextPrefix: string | null;
+    pickSequence?: number;
+    slotCapacity?: number | null;
   }) => Promise<string | undefined>;
   onSaveScanItems?: (items: ScanItem[]) => Promise<void>;
   onDeleteScanItem?: (scanItemId: string) => Promise<void>;
@@ -4173,7 +4176,7 @@ export function ScanningView({
                 </div>
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-                    Inventory Location
+                    Target Batch / Location (Auto-Roll)
                   </label>
                   <PortalSelect
                     value={defaultDestinationId}
@@ -4183,6 +4186,55 @@ export function ScanningView({
                     onChange={setDefaultDestinationId}
                     className="w-full"
                   />
+                  {(() => {
+                    const activeLoc = workspace.storageLocations.find(
+                      (l) => l.id === defaultDestinationId,
+                    );
+                    if (!activeLoc) return null;
+                    const assign = assignNextChaosSlot({
+                      targetLocation: activeLoc,
+                      allLocations: workspace.storageLocations,
+                    });
+                    const cap = activeLoc.slot_capacity ?? activeLoc.max_capacity;
+                    const used = activeLoc.current_slot_count ?? activeLoc.last_sequence_num ?? 0;
+                    return (
+                      <div className="mt-2 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-[11px] space-y-1.5">
+                        <div className="flex items-center justify-between gap-2 tabular-nums">
+                          <span className="font-semibold text-slate-700 truncate">
+                            {assign.rolledOverFromId
+                              ? `Auto-roll → ${assign.location.name}`
+                              : activeLoc.name}
+                          </span>
+                          <span className="font-semibold text-emerald-700">
+                            {used}/{cap || '∞'} · Next {assign.internalSku}
+                          </span>
+                        </div>
+                        {assign.needsNewBatchPrompt && assign.suggestedNextBatch && onCreateLocation && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const next = assign.suggestedNextBatch!;
+                              const createdId = await onCreateLocation({
+                                name: next.nextName,
+                                prefix: next.nextPrefix,
+                                zone: activeLoc.zone || 'pick_face',
+                                maxCapacity: cap > 0 ? cap : 120,
+                                slotCapacity: cap > 0 ? cap : 120,
+                                pickSequence: next.nextPickSequence,
+                                nextPrefix: null,
+                              });
+                              if (createdId) {
+                                setDefaultDestinationId(createdId);
+                              }
+                            }}
+                            className="w-full min-h-[32px] rounded-lg bg-emerald-600 px-2.5 text-[11px] font-semibold text-white hover:bg-emerald-700"
+                          >
+                            Create {assign.suggestedNextBatch.nextName} (+10 seq)
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
                 <div className="space-y-1.5">
                   <label className="block text-[11px] font-semibold text-slate-500">
