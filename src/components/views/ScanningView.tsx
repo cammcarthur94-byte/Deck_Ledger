@@ -462,7 +462,8 @@ function scanItemToQueueItem(item: ScanItem): ScanQueueItem {
     : (['normal', 'holo', 'reverse_holo'] as NormalizedFinish[]);
   const confVal = Number(item.confidence ?? 0);
   const confUnit = confVal > 1 ? confVal / 100 : confVal;
-  const imageUrl = item.image_url;
+  const rawImageUrl = typeof item.image_url === 'string' ? item.image_url.trim() : '';
+  const imageUrl = rawImageUrl && !/^data:/i.test(rawImageUrl) ? rawImageUrl : null;
   const needsFinishRev = item.status === 'manual_review' || finishRaw === 'unknown';
   const langNorm = normalizeLanguage(typeof raw.language === 'string' ? raw.language : 'EN');
   const langConf = typeof raw.languageConfidence === 'number' ? raw.languageConfidence : undefined;
@@ -1078,7 +1079,8 @@ export function ScanningView({
               next[idx].result.finish !== item.result.finish ||
               next[idx].result.marketPrice !== item.result.marketPrice ||
               next[idx].result.confidence !== item.result.confidence ||
-              next[idx].result.diagnosticReason !== item.result.diagnosticReason
+              next[idx].result.diagnosticReason !== item.result.diagnosticReason ||
+              next[idx].cropPreviews[0]?.dataUrl !== item.cropPreviews[0]?.dataUrl
             ) {
               next[idx] = {
                 ...next[idx],

@@ -40,8 +40,21 @@ export const MARKETPLACE_LISTINGS_LIST_COLUMNS =
   'id,org_id,inventory_item_id,connection_id,platform,external_listing_id,status,currency,listed_price,listed_quantity,estimated_fees,estimated_earnings,template_id,rendered_title,rendered_description,rendered_payload,manual_price_override,last_synced_at,created_at,updated_at';
 export const REPRICING_PROPOSALS_LIST_COLUMNS =
   'id,org_id,rule_id,listing_id,inventory_item_id,platform,current_price,proposed_price,estimated_fees,estimated_earnings,status,reason,created_at,updated_at';
-const SCAN_ITEMS_LIST_COLUMNS =
-  'id,org_id,session_id,batch_id,inventory_item_id,assigned_bin_id,category,title,set_name,card_number,condition,confidence,estimated_price,status,diagnostic_reason,event_fingerprint,raw_ai_payload,created_at,updated_at';
+export const SCAN_ITEMS_LIST_COLUMNS =
+  'id,org_id,session_id,batch_id,inventory_item_id,assigned_bin_id,category,title,set_name,card_number,condition,confidence,estimated_price,status,diagnostic_reason,event_fingerprint,raw_ai_payload,image_url,created_at,updated_at';
+
+/**
+ * Defensive guard: never allow inline base64 `data:image/` payloads in list hydration.
+ * Only `https://` Storage URLs or relative Storage paths are permitted.
+ */
+export function sanitizeRemoteImageUrl(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed || /^data:image\//i.test(trimmed) || /^data:/i.test(trimmed)) {
+    return null;
+  }
+  return trimmed;
+}
 const ALL_PLATFORMS: MarketplacePlatform[] = [
   'ebay',
   'shopify',
@@ -449,10 +462,10 @@ export async function loadTenantWorkspace(
     siftBins: (siftBinsRes.data ?? []) as TenantWorkspace['siftBins'],
     siftRules: (siftRulesRes.data ?? []) as TenantWorkspace['siftRules'],
     scanSessions: (scanSessionsRes.data ?? []) as TenantWorkspace['scanSessions'],
-    scanItems: ((scanItemsRes.data ?? []) as Array<Omit<TenantWorkspace['scanItems'][number], 'image_url'> & {image_url?: string | null}>).map((item) => ({
+    scanItems: ((scanItemsRes.data ?? []) as TenantWorkspace['scanItems']).map((item) => ({
       ...item,
-      image_url: item.image_url ?? null,
-    })) as TenantWorkspace['scanItems'],
+      image_url: sanitizeRemoteImageUrl(item.image_url),
+    })),
     listingTemplates: (listingTemplatesRes.data ?? []) as TenantWorkspace['listingTemplates'],
     syncQueue: (syncQueueRes.data ?? []) as TenantWorkspace['syncQueue'],
     sorterDevices: sorterDevicesRes.error ? [] : ((sorterDevicesRes.data ?? []) as TenantWorkspace['sorterDevices']),

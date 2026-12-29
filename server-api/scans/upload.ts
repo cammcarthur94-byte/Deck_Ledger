@@ -161,7 +161,7 @@ export default async function handler(req: Request, res: Response) {
         } else {
           const {data: signed} = await supabase.storage
             .from('card-photos')
-            .createSignedUrl(storagePath, 3600);
+            .createSignedUrl(storagePath, 60 * 60 * 24 * 7);
           persistedImageUrl = signed?.signedUrl ?? storagePath;
         }
       }

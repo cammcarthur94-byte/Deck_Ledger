@@ -25,16 +25,41 @@ function parseArgs(argv: string[]): CliOptions {
       filePath = arg.slice('--file='.length).trim() || null;
     } else if (arg === '--sample') {
       sample = true;
+    } else if (/^\d+$/.test(arg)) {
+      const n = Number(arg);
+      if (Number.isFinite(n) && n > 0) limit = Math.floor(n);
     }
   }
   return {limit, filePath, sample};
 }
 
 function parseTelemetryLine(line: string): ScanTelemetryCostSample | null {
+  let text = line.trim();
+  if (!text) return null;
+
+  // Unwrap Vercel CLI JSON log envelope: {"type":"log","data":{"message":"[DeckLedger:ScanTelemetry] ..."}}
+  if (text.startsWith('{') && text.includes('"data"')) {
+    try {
+      const envelope = JSON.parse(text) as {data?: {message?: string}};
+      if (typeof envelope?.data?.message === 'string') {
+        text = envelope.data.message;
+      }
+    } catch {
+      // fall through
+    }
+  }
+
   const marker = '[DeckLedger:ScanTelemetry]';
-  const idx = line.indexOf(marker);
-  const candidate = idx >= 0 ? line.slice(idx + marker.length).trim() : line.trim();
+  const idx = text.indexOf(marker);
+  let candidate = idx >= 0 ? text.slice(idx + marker.length).trim() : text;
   if (!candidate.startsWith('{')) return null;
+
+  // Normalize Node console.info object literal format (unquoted keys / single-quoted strings) to JSON
+  if (!candidate.includes('"model"')) {
+    candidate = candidate
+      .replace(/([{,]\s*)([a-zA-Z0-9_]+)\s*:/g, '$1"$2":')
+      .replace(/'([^']*)'/g, '"$1"');
+  }
 
   try {
     const parsed = JSON.parse(candidate) as Record<string, unknown>;
@@ -128,7 +153,11 @@ async function main() {
   if (opts.sample) {
     events = buildSampleEvents(opts.limit);
   } else if (opts.filePath) {
-    const raw = await fs.readFile(path.resolve(process.cwd(), opts.filePath), 'utf8');
+    const buf = await fs.readFile(path.resolve(process.cwd(), opts.filePath));
+    const raw =
+      buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe
+        ? buf.slice(2).toString('utf16le')
+        : buf.toString('utf8');
     events = raw
       .split(/\r?\n/)
       .map(parseTelemetryLine)

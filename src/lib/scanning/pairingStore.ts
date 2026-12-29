@@ -157,8 +157,8 @@ export function upsertInMemoryBatchScanItem(batchId: string, item: ScanItem): vo
   inMemoryBatchItems.set(batchId, list.slice(0, 200));
 }
 
-const SCAN_ITEMS_LIST_COLUMNS =
-  'id,org_id,session_id,batch_id,inventory_item_id,assigned_bin_id,category,title,set_name,card_number,condition,confidence,estimated_price,status,diagnostic_reason,raw_ai_payload,created_at,updated_at';
+export const PAIRING_SCAN_ITEMS_LIST_COLUMNS =
+  'id,org_id,session_id,batch_id,inventory_item_id,assigned_bin_id,category,title,set_name,card_number,condition,confidence,estimated_price,status,diagnostic_reason,raw_ai_payload,image_url,created_at,updated_at';
 
 export async function listBatchScanItems(params: {
   batchId: string;
@@ -167,7 +167,7 @@ export async function listBatchScanItems(params: {
   if (params.supabase) {
     const primary = await params.supabase
       .from('scan_items')
-      .select(SCAN_ITEMS_LIST_COLUMNS)
+      .select(PAIRING_SCAN_ITEMS_LIST_COLUMNS)
       .or(`batch_id.eq.${params.batchId},session_id.eq.${params.batchId}`)
       .order('created_at', {ascending: false});
     let rows = (primary.data ?? []) as Array<Record<string, unknown>>;
@@ -176,7 +176,7 @@ export async function listBatchScanItems(params: {
       const fallback = await params.supabase
         .from('scan_items')
         .select(
-          'id,org_id,session_id,inventory_item_id,assigned_bin_id,category,title,set_name,card_number,condition,confidence,estimated_price,status,raw_ai_payload,created_at,updated_at',
+          'id,org_id,session_id,inventory_item_id,assigned_bin_id,category,title,set_name,card_number,condition,confidence,estimated_price,status,raw_ai_payload,image_url,created_at,updated_at',
         )
         .eq('session_id', params.batchId)
         .order('created_at', {ascending: false});
@@ -186,10 +186,14 @@ export async function listBatchScanItems(params: {
     if (error) {
       throw new Error(`Could not load batch scan items: ${error.message}`);
     }
-    return rows.map((row) => ({
-      ...row,
-      image_url: (row.image_url as string | null | undefined) ?? null,
-    })) as ScanItem[];
+    return rows.map((row) => {
+      const rawUrl = typeof row.image_url === 'string' ? row.image_url.trim() : '';
+      const safeUrl = rawUrl && !/^data:/i.test(rawUrl) ? rawUrl : null;
+      return {
+        ...row,
+        image_url: safeUrl,
+      };
+    }) as ScanItem[];
   }
   return inMemoryBatchItems.get(params.batchId) ?? [];
 }
