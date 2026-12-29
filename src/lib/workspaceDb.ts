@@ -31,9 +31,9 @@ import type {
 const DEMO_STORAGE_KEY = 'deckledger_demo_workspace_v1';
 export const WORKSPACE_INITIAL_PAGE_SIZE = 500;
 export const INVENTORY_ITEMS_LIST_COLUMNS =
-  'id,org_id,sku,category,title,set_name,card_number,condition,finish,language,grading_company,grade_value,quantity,is_bulk,cost_basis,purchase_cost,market_price,market_price_usd,price_updated_at,source_currency,list_price,location_id,location_slot,image_url,status,notes,tcgplayer_id,tcgplayer_match_meta,manual_price_override,deleted_at,created_at,updated_at';
+  'id,org_id,sku,category,title,set_name,card_number,condition,finish,language,grading_company,grade_value,quantity,is_bulk,cost_basis,purchase_cost,market_price,market_price_usd,source_currency,list_price,location_id,location_slot,image_url,status,notes,tcgplayer_id,tcgplayer_match_meta,manual_price_override,deleted_at,created_at,updated_at';
 export const ORDERS_LIST_COLUMNS =
-  'id,org_id,platform,external_order_id,buyer_name,status,subtotal,shipping_amount,shipping_collected,shipping_label_cost,packaging_cost,sales_tax,fee_amount,total_amount,currency,fx_rate_snapshot,product_weight_oz,value_of_products,tracking_number,carrier,shipping_address,tracking_exported_at,confirmed_shipped_at,tracking_export_batch_id,fulfillment_note,import_meta,ordered_at,created_at,updated_at';
+  'id,org_id,platform,external_order_id,buyer_name,buyer_email,status,subtotal,shipping_amount,shipping_cost,platform_fees,net_payout,fee_amount,total_amount,product_weight_oz,value_of_products,tracking_number,carrier,shipping_address,tracking_exported_at,confirmed_shipped_at,tracking_export_batch_id,fulfillment_note,import_meta,ordered_at,created_at,updated_at';
 export const ORDER_ITEMS_LIST_COLUMNS =
   'id,org_id,order_id,inventory_item_id,sku,title,quantity,unit_price,created_at';
 export const MARKETPLACE_LISTINGS_LIST_COLUMNS =
