@@ -1,3 +1,59 @@
+// server-api/_vercelRawWebhook.ts
+function createRawPostWebhookHandler(expressHandler) {
+  return async function POST2(request) {
+    const rawBody = Buffer.from(await request.arrayBuffer());
+    const headers = {};
+    request.headers.forEach((value, key) => {
+      headers[key.toLowerCase()] = value;
+    });
+    const mockReq = {
+      method: request.method || "POST",
+      url: request.url,
+      headers,
+      body: rawBody,
+      rawBody
+    };
+    let statusCode = 200;
+    const responseHeaders = {};
+    let responseBody = null;
+    const mockRes = {
+      status(code) {
+        statusCode = code;
+        return mockRes;
+      },
+      setHeader(name, value) {
+        responseHeaders[name] = String(value);
+        return mockRes;
+      },
+      json(payload) {
+        if (!responseHeaders["Content-Type"] && !responseHeaders["content-type"]) {
+          responseHeaders["Content-Type"] = "application/json; charset=utf-8";
+        }
+        responseBody = JSON.stringify(payload);
+        return mockRes;
+      },
+      send(payload) {
+        if (typeof payload === "string") {
+          responseBody = payload;
+        } else if (Buffer.isBuffer(payload)) {
+          responseBody = payload.toString("utf8");
+        } else {
+          if (!responseHeaders["Content-Type"] && !responseHeaders["content-type"]) {
+            responseHeaders["Content-Type"] = "application/json; charset=utf-8";
+          }
+          responseBody = JSON.stringify(payload ?? "");
+        }
+        return mockRes;
+      }
+    };
+    await expressHandler(mockReq, mockRes);
+    return new globalThis.Response(responseBody ?? "", {
+      status: statusCode,
+      headers: responseHeaders
+    });
+  };
+}
+
 // src/lib/billing/plans.ts
 var MONTHLY_SCAN_CAPS = {
   trial: 50,
@@ -570,7 +626,9 @@ async function handler(req, res) {
     });
   }
 }
+var POST = createRawPostWebhookHandler(handler);
 export {
+  POST,
   config,
   handler as default
 };

@@ -1,3 +1,59 @@
+// server-api/_vercelRawWebhook.ts
+function createRawPostWebhookHandler(expressHandler) {
+  return async function POST2(request) {
+    const rawBody = Buffer.from(await request.arrayBuffer());
+    const headers = {};
+    request.headers.forEach((value, key) => {
+      headers[key.toLowerCase()] = value;
+    });
+    const mockReq = {
+      method: request.method || "POST",
+      url: request.url,
+      headers,
+      body: rawBody,
+      rawBody
+    };
+    let statusCode = 200;
+    const responseHeaders = {};
+    let responseBody = null;
+    const mockRes = {
+      status(code) {
+        statusCode = code;
+        return mockRes;
+      },
+      setHeader(name, value) {
+        responseHeaders[name] = String(value);
+        return mockRes;
+      },
+      json(payload) {
+        if (!responseHeaders["Content-Type"] && !responseHeaders["content-type"]) {
+          responseHeaders["Content-Type"] = "application/json; charset=utf-8";
+        }
+        responseBody = JSON.stringify(payload);
+        return mockRes;
+      },
+      send(payload) {
+        if (typeof payload === "string") {
+          responseBody = payload;
+        } else if (Buffer.isBuffer(payload)) {
+          responseBody = payload.toString("utf8");
+        } else {
+          if (!responseHeaders["Content-Type"] && !responseHeaders["content-type"]) {
+            responseHeaders["Content-Type"] = "application/json; charset=utf-8";
+          }
+          responseBody = JSON.stringify(payload ?? "");
+        }
+        return mockRes;
+      }
+    };
+    await expressHandler(mockReq, mockRes);
+    return new globalThis.Response(responseBody ?? "", {
+      status: statusCode,
+      headers: responseHeaders
+    });
+  };
+}
+
 // src/lib/marketplaces/crypto.ts
 import crypto3 from "crypto";
 
@@ -1844,7 +1900,15 @@ async function handleMarketplaceOrderWebhook(platform, req, res) {
     res.status(405).json({ error: "Method not allowed" });
     return;
   }
-  const rawBody = await readExactRawBody(req);
+  let rawBody;
+  try {
+    rawBody = await readExactRawBody(req);
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : "Raw request body unavailable."
+    });
+    return;
+  }
   if (rawBody.length === 0) {
     res.status(400).json({ error: "Empty webhook body." });
     return;
@@ -2033,7 +2097,9 @@ var config = {
 async function handler(req, res) {
   await handleMarketplaceOrderWebhook("ebay", req, res);
 }
+var POST = createRawPostWebhookHandler(handler);
 export {
+  POST,
   config,
   handler as default
 };

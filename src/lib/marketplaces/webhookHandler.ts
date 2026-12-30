@@ -161,7 +161,15 @@ export async function handleMarketplaceOrderWebhook(
     return;
   }
 
-  const rawBody = await readExactRawBody(req);
+  let rawBody: Buffer;
+  try {
+    rawBody = await readExactRawBody(req);
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : 'Raw request body unavailable.',
+    });
+    return;
+  }
   if (rawBody.length === 0) {
     res.status(400).json({error: 'Empty webhook body.'});
     return;

@@ -1,4 +1,5 @@
 import type {Request, Response} from 'express';
+import {createRawPostWebhookHandler} from '../_vercelRawWebhook';
 import {
   processStripeWebhookEvent,
   type StripeWebhookEventLike,
@@ -77,3 +78,5 @@ export default async function handler(req: Request, res: Response) {
     });
   }
 }
+
+export const POST = createRawPostWebhookHandler(handler);
