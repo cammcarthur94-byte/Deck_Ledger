@@ -106,6 +106,12 @@ export class SimulatedAdapter implements MarketplaceAdapter {
       buyerName: String(payload.buyerName ?? 'Marketplace Buyer'),
       subtotal: asNumber(payload.subtotal),
       shippingAmount: asNumber(payload.shippingAmount),
+      shippingCost:
+        payload.shippingCost !== undefined && payload.shippingCost !== null
+          ? asNumber(payload.shippingCost)
+          : payload.shipping_cost !== undefined && payload.shipping_cost !== null
+            ? asNumber(payload.shipping_cost)
+            : null,
       feeAmount: asNumber(payload.feeAmount),
       totalAmount: asNumber(payload.totalAmount, asNumber(payload.subtotal)),
       items: itemsRaw.map((raw) => {
@@ -424,6 +430,19 @@ export class ShopifyAdapter implements MarketplaceAdapter {
       buyerName,
       subtotal,
       shippingAmount,
+      shippingCost: (() => {
+        const fulfillments = Array.isArray(payload.fulfillments) ? payload.fulfillments : [];
+        const labelCost = fulfillments.reduce((sum, f) => {
+          const rec = (f ?? {}) as Record<string, unknown>;
+          return sum + asNumber(rec.label_cost ?? rec.shipping_cost);
+        }, 0);
+        return fulfillments.some((f) => {
+          const rec = (f ?? {}) as Record<string, unknown>;
+          return rec.label_cost !== undefined || rec.shipping_cost !== undefined;
+        })
+          ? labelCost
+          : null;
+      })(),
       feeAmount: Math.round((subtotal * 0.029 + 0.3) * 100) / 100,
       totalAmount,
       items: lineItemsRaw.map((raw) => {

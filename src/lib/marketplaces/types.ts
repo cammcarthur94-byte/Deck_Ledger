@@ -1,4 +1,4 @@
-import type {ConnectionHealthLabel, MarketplacePlatform} from '@/src/types/domain';
+import type {ConnectionHealthLabel, MarketplacePlatform, SupportedCurrency} from '@/src/types/domain';
 
 export interface ConnectionHealthCheck {
   platform: MarketplacePlatform;
@@ -73,6 +73,8 @@ export interface WebhookParsedOrder {
   buyerName: string;
   subtotal: number;
   shippingAmount: number;
+  shippingCost?: number | null;
+  currency?: SupportedCurrency;
   feeAmount: number;
   totalAmount: number;
   items: WebhookOrderLineItem[];

@@ -1,4 +1,6 @@
 import type {Request, Response} from 'express';
+import {getOrgCurrencyContext} from '../../src/lib/currency';
+import {verifyCronAuthorization} from '../cron/sync-tcgcsv';
 import {
   authorizeOrgAdminRequest,
   getServiceSupabase,
@@ -7,7 +9,7 @@ import {
   evaluateRepricingRules,
   type RepricingCandidate,
 } from '../../src/lib/repricingEngine';
-import type {InventoryItem, PriceRule} from '../../src/types/domain';
+import type {InventoryItem, Organization, PriceRule} from '../../src/types/domain';
 
 export interface EvaluateOrgRepricingResult {
   orgId: string;
@@ -29,28 +31,47 @@ export async function evaluateOrgRepricingRules(params: {
 }): Promise<EvaluateOrgRepricingResult> {
   const {supabase, orgId, dryRun = false} = params;
 
-  const [{data: rulesData, error: rulesErr}, {data: itemsData, error: itemsErr}] =
-    await Promise.all([
-      supabase
-        .from('price_rules')
-        .select('*')
-        .eq('org_id', orgId)
-        .eq('is_active', true)
-        .order('priority', {ascending: true}),
-      supabase
-        .from('inventory_items')
-        .select('*')
-        .eq('org_id', orgId)
-        .is('deleted_at', null),
-    ]);
+  const REPRICE_ITEM_COLUMNS =
+    'id, org_id, category, set_name, condition, is_bulk, exclude_from_listing, manual_price_override, cost_basis, purchase_cost, market_price, market_price_usd, list_price, status, created_at, updated_at, last_repriced_at, listed_at, deleted_at';
+  const PAGE_SIZE = 1000;
+
+  const [{data: rulesData, error: rulesErr}, {data: orgData}] = await Promise.all([
+    supabase
+      .from('price_rules')
+      .select('*')
+      .eq('org_id', orgId)
+      .eq('is_active', true)
+      .order('priority', {ascending: true}),
+    supabase
+      .from('organizations')
+      .select('*')
+      .eq('id', orgId)
+      .maybeSingle(),
+  ]);
 
   if (rulesErr) throw rulesErr;
-  if (itemsErr) throw itemsErr;
+
+  const items: InventoryItem[] = [];
+  for (let offset = 0; ; offset += PAGE_SIZE) {
+    const {data: pageData, error: pageErr} = await supabase
+      .from('inventory_items')
+      .select(REPRICE_ITEM_COLUMNS)
+      .eq('org_id', orgId)
+      .is('deleted_at', null)
+      .order('id', {ascending: true})
+      .range(offset, offset + PAGE_SIZE - 1);
+    if (pageErr) throw pageErr;
+    const rows = (pageData ?? []) as InventoryItem[];
+    items.push(...rows);
+    if (rows.length < PAGE_SIZE) break;
+  }
 
   const rules = (rulesData ?? []) as PriceRule[];
-  const items = (itemsData ?? []) as InventoryItem[];
+  const currencyCtx = orgData
+    ? getOrgCurrencyContext(orgData as Organization)
+    : undefined;
 
-  const evalSummary = evaluateRepricingRules({items, rules});
+  const evalSummary = evaluateRepricingRules({items, rules, currencyCtx});
 
   let queuedCount = 0;
   let autoAppliedCount = 0;
@@ -64,41 +85,62 @@ export async function evaluateOrgRepricingRules(params: {
     );
 
     if (queueCandidates.length > 0) {
-      for (const c of queueCandidates) {
-        const {data: existingPending} = await supabase
-          .from('pending_price_changes')
-          .select('id')
-          .eq('inventory_item_id', c.inventoryItemId)
-          .eq('status', 'pending')
-          .maybeSingle();
+      const candidateItemIds = queueCandidates.map((c) => c.inventoryItemId);
+      const {data: existingPendingRows} = await supabase
+        .from('pending_price_changes')
+        .select('id, inventory_item_id')
+        .eq('org_id', orgId)
+        .eq('status', 'pending')
+        .in('inventory_item_id', candidateItemIds);
 
-        if (existingPending?.id) {
-          const {error: updErr} = await supabase
-            .from('pending_price_changes')
-            .update({
-              rule_id: c.ruleId,
-              old_price: c.oldPrice,
-              proposed_price: c.proposedPrice,
-              market_price_at_eval: c.marketPriceAtEval,
-              reason: c.reason,
-            })
-            .eq('id', existingPending.id);
-          if (!updErr) queuedCount += 1;
+      const existingByItemId = new Map<string, string>();
+      for (const row of (existingPendingRows ?? []) as Array<{id: string; inventory_item_id: string}>) {
+        existingByItemId.set(row.inventory_item_id, row.id);
+      }
+
+      const toInsert: Array<Record<string, unknown>> = [];
+      const toUpdate: Array<{id: string; candidate: RepricingCandidate}> = [];
+      for (const c of queueCandidates) {
+        const existingId = existingByItemId.get(c.inventoryItemId);
+        if (existingId) {
+          toUpdate.push({id: existingId, candidate: c});
         } else {
-          const {error: insErr} = await supabase
-            .from('pending_price_changes')
-            .insert({
-              org_id: orgId,
-              inventory_item_id: c.inventoryItemId,
-              rule_id: c.ruleId,
-              old_price: c.oldPrice,
-              proposed_price: c.proposedPrice,
-              market_price_at_eval: c.marketPriceAtEval,
-              reason: c.reason,
-              status: 'pending',
-            });
-          if (!insErr) queuedCount += 1;
+          toInsert.push({
+            org_id: orgId,
+            inventory_item_id: c.inventoryItemId,
+            rule_id: c.ruleId,
+            old_price: c.oldPrice,
+            proposed_price: c.proposedPrice,
+            market_price_at_eval: c.marketPriceAtEval,
+            reason: c.reason,
+            status: 'pending',
+          });
         }
+      }
+
+      if (toInsert.length > 0) {
+        const {error: insErr} = await supabase
+          .from('pending_price_changes')
+          .insert(toInsert);
+        if (!insErr) queuedCount += toInsert.length;
+      }
+
+      if (toUpdate.length > 0) {
+        const results = await Promise.all(
+          toUpdate.map(({id, candidate: c}) =>
+            supabase
+              .from('pending_price_changes')
+              .update({
+                rule_id: c.ruleId,
+                old_price: c.oldPrice,
+                proposed_price: c.proposedPrice,
+                market_price_at_eval: c.marketPriceAtEval,
+                reason: c.reason,
+              })
+              .eq('id', id),
+          ),
+        );
+        queuedCount += results.filter((r) => !r.error).length;
       }
     }
 
@@ -188,10 +230,8 @@ export default async function handler(req: Request, res: Response) {
     (typeof req.query?.orgId === 'string' && req.query.orgId.trim()) ||
     '';
 
-  const cronSecret = process.env.CRON_SECRET?.trim();
   const authHeader = req.headers.authorization;
-  const bearerToken = authHeader?.replace(/^Bearer\s+/i, '').trim() || '';
-  const isCronAuthorized = Boolean(cronSecret && bearerToken && bearerToken === cronSecret);
+  const isCronAuthorized = verifyCronAuthorization(authHeader, process.env.CRON_SECRET);
 
   const supabase = getServiceSupabase();
   if (!supabase) {

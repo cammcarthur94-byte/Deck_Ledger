@@ -14,11 +14,18 @@ export const config = {
 };
 
 async function readRawBody(req: Request): Promise<Buffer> {
+  const rawProp = (req as {rawBody?: unknown}).rawBody;
+  if (Buffer.isBuffer(rawProp)) {
+    return rawProp;
+  }
   if (Buffer.isBuffer(req.body)) {
     return req.body;
   }
   if (typeof req.body === 'string') {
     return Buffer.from(req.body, 'utf8');
+  }
+  if (req.body && typeof req.body === 'object') {
+    throw new Error('Raw request body unavailable; ensure bodyParser is disabled.');
   }
   const chunks: Buffer[] = [];
   for await (const chunk of req as AsyncIterable<Buffer | string>) {
@@ -26,9 +33,6 @@ async function readRawBody(req: Request): Promise<Buffer> {
   }
   if (chunks.length > 0) {
     return Buffer.concat(chunks);
-  }
-  if (req.body && typeof req.body === 'object') {
-    return Buffer.from(JSON.stringify(req.body), 'utf8');
   }
   return Buffer.alloc(0);
 }

@@ -25,6 +25,7 @@ import {
 import {FinishBadge, MarketplaceChannelBadge} from '@/src/components/ui/CardTableCells';
 import {DataTable, type DataTableColumn, type DataTableFilterDef} from '@/src/components/ui/DataTable';
 import {InlineSavedCheck, useToast} from '@/src/components/ui/ToastProvider';
+import {computeOrderAccounting} from '@/src/lib/analytics/metrics';
 import {formatMoneyOrDash, getOrgCurrencyContext} from '@/src/lib/currency';
 import {downloadCsvFile} from '@/src/lib/marketplaces/csvExport';
 import {
@@ -59,6 +60,7 @@ interface OrdersPickListViewProps {
   onUpdateOrderStatus: (order: Order, nextStatus: Order['status']) => Promise<void>;
   onBulkUpdateOrders?: (orders: Order[]) => Promise<void>;
   onUpdateOrderTracking?: (order: Order, trackingNumber: string, carrier: string) => Promise<void>;
+  onUpdateOrderShippingCost?: (order: Order, shippingCost: number) => Promise<void>;
   onImportTcgplayerOrders?: (payload: {
     newOrders: Order[];
     newOrderItems: OrderItem[];
@@ -123,6 +125,7 @@ export function OrdersPickListView({
   onUpdateOrderStatus,
   onBulkUpdateOrders,
   onUpdateOrderTracking,
+  onUpdateOrderShippingCost,
   onImportTcgplayerOrders,
   onLinkTcgplayerSku,
   onReassignItemLocation,
@@ -663,28 +666,146 @@ export function OrdersPickListView({
       ),
     },
     {
-      id: 'fees',
-      header: 'Fees',
-      accessor: (o) => o.fee_amount,
+      id: 'shipping_charged',
+      header: 'Shipping Charged',
+      accessor: (o) => {
+        const fx = o.fx_rate_snapshot && o.fx_rate_snapshot > 0 ? o.fx_rate_snapshot : 1;
+        return (o.shipping_charged ?? o.shipping_amount) * fx;
+      },
       sortable: true,
       align: 'right',
-      render: (o) => (
-        <span className="tabular-nums text-xs text-slate-600 whitespace-nowrap">
-          {formatMoneyOrDash(o.fee_amount, currencyCtx.baseCurrency)}
-        </span>
-      ),
+      render: (o) => {
+        const fx = o.fx_rate_snapshot && o.fx_rate_snapshot > 0 ? o.fx_rate_snapshot : 1;
+        return (
+          <span className="tabular-nums text-xs text-slate-600 whitespace-nowrap">
+            {formatMoneyOrDash((o.shipping_charged ?? o.shipping_amount) * fx, currencyCtx.baseCurrency)}
+          </span>
+        );
+      },
+    },
+    {
+      id: 'shipping_cost',
+      header: 'Shipping Cost',
+      accessor: (o) => {
+        const fx = o.fx_rate_snapshot && o.fx_rate_snapshot > 0 ? o.fx_rate_snapshot : 1;
+        return (o.shipping_cost ?? 0) * fx;
+      },
+      sortable: true,
+      align: 'right',
+      render: (o) => {
+        const fx = o.fx_rate_snapshot && o.fx_rate_snapshot > 0 ? o.fx_rate_snapshot : 1;
+        const currentCost = (o.shipping_cost ?? 0) * fx;
+        const isEstimate = o.shipping_cost_source === 'rule_estimate';
+        const commitShipping = (raw: string) => {
+          const parsed = Number.parseFloat(raw);
+          if (!Number.isFinite(parsed) || parsed < 0) return;
+          const rounded = Math.round(parsed * 100) / 100;
+          if (Math.abs(rounded - currentCost) < 0.005 && o.shipping_cost_source === 'manual') {
+            return;
+          }
+          if (onUpdateOrderShippingCost) {
+            void onUpdateOrderShippingCost(o, rounded).then(() => setSavedOrderId(o.id));
+          }
+        };
+        return (
+          <div className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap">
+            {isEstimate && (
+              <span
+                title="Estimated by default shipping rule — edit to set actual label cost"
+                className="rounded-full border border-slate-200 bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600"
+              >
+                Est.
+              </span>
+            )}
+            <input
+              type="number"
+              step="0.01"
+              min={0}
+              defaultValue={currentCost.toFixed(2)}
+              key={`${o.id}-${currentCost}-${o.shipping_cost_source ?? ''}`}
+              aria-label={`Shipping cost for order ${o.external_order_id}`}
+              onBlur={(e) => commitShipping(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.currentTarget.blur();
+                }
+              }}
+              className="w-20 rounded-lg border border-transparent bg-transparent px-1.5 py-1 text-right text-xs tabular-nums text-slate-800 hover:border-slate-200 hover:bg-white focus:border-emerald-600 focus:bg-white focus:outline-none motion-safe:transition-colors"
+            />
+          </div>
+        );
+      },
+    },
+    {
+      id: 'fees',
+      header: 'Fees',
+      accessor: (o) => {
+        const fx = o.fx_rate_snapshot && o.fx_rate_snapshot > 0 ? o.fx_rate_snapshot : 1;
+        return o.fee_amount * fx;
+      },
+      sortable: true,
+      align: 'right',
+      render: (o) => {
+        const fx = o.fx_rate_snapshot && o.fx_rate_snapshot > 0 ? o.fx_rate_snapshot : 1;
+        return (
+          <span className="tabular-nums text-xs text-slate-600 whitespace-nowrap">
+            {formatMoneyOrDash(o.fee_amount * fx, currencyCtx.baseCurrency)}
+          </span>
+        );
+      },
     },
     {
       id: 'total',
       header: 'Order Total',
-      accessor: (o) => o.total_amount,
+      accessor: (o) => {
+        const fx = o.fx_rate_snapshot && o.fx_rate_snapshot > 0 ? o.fx_rate_snapshot : 1;
+        return o.total_amount * fx;
+      },
       sortable: true,
       align: 'right',
-      render: (o) => (
-        <span className="tabular-nums text-sm font-semibold text-slate-900 whitespace-nowrap">
-          {formatMoneyOrDash(o.total_amount, currencyCtx.baseCurrency)}
-        </span>
-      ),
+      render: (o) => {
+        const fx = o.fx_rate_snapshot && o.fx_rate_snapshot > 0 ? o.fx_rate_snapshot : 1;
+        return (
+          <span className="tabular-nums text-sm font-semibold text-slate-900 whitespace-nowrap">
+            {formatMoneyOrDash(o.total_amount * fx, currencyCtx.baseCurrency)}
+          </span>
+        );
+      },
+    },
+    {
+      id: 'net_profit',
+      header: 'Net Profit',
+      accessor: (o) => {
+        const orderItemsForOrder = workspace.orderItems.filter((li) => li.order_id === o.id);
+        const cogs = orderItemsForOrder.reduce((sum, li) => {
+          const inv = li.inventory_item_id
+            ? workspace.inventoryItems.find((i) => i.id === li.inventory_item_id)
+            : undefined;
+          return sum + (inv?.cost_basis ?? 0) * li.quantity;
+        }, 0);
+        return computeOrderAccounting(o, cogs).netProfit;
+      },
+      sortable: true,
+      align: 'right',
+      render: (o) => {
+        const orderItemsForOrder = workspace.orderItems.filter((li) => li.order_id === o.id);
+        const cogs = orderItemsForOrder.reduce((sum, li) => {
+          const inv = li.inventory_item_id
+            ? workspace.inventoryItems.find((i) => i.id === li.inventory_item_id)
+            : undefined;
+          return sum + (inv?.cost_basis ?? 0) * li.quantity;
+        }, 0);
+        const net = computeOrderAccounting(o, cogs).netProfit;
+        return (
+          <span
+            className={`tabular-nums text-xs font-semibold whitespace-nowrap ${
+              net >= 0 ? 'text-emerald-700' : 'text-rose-600'
+            }`}
+          >
+            {formatMoneyOrDash(net, currencyCtx.baseCurrency)}
+          </span>
+        );
+      },
     },
     {
       id: 'ordered_at',

@@ -784,7 +784,10 @@ export function postProcessGeminiScanResult(
     catalogFinishes: mergedCatalogFinishes,
   });
 
-  const finalRarity = matchedRecord?.rarity ?? decoded.canonicalRarity ?? resolvedRarity;
+  const finalRarity = sanitizeRarityValue(
+    matchedRecord?.rarity,
+    decoded.canonicalRarity ?? resolvedRarity,
+  );
   const inferredExRarity =
     !finalRarity &&
     game === 'Pokémon' &&
@@ -1620,22 +1623,29 @@ export async function runSideBySideVisualChoicePass2(params: {
           inlineData: {mimeType: p.mimeType, data: p.base64Data},
         });
       }
-      const response = await withAbortTimeout(
-        (signal) =>
-          ai.models.generateContent({
-            model: req.model,
-            contents: [{role: 'user', parts: contentParts}],
-            config: {
-              systemInstruction: req.systemInstruction,
-              temperature: req.temperature,
-              responseMimeType: 'application/json',
-              responseJsonSchema: req.schema,
-              abortSignal: signal,
-            },
-          }),
-        Math.max(1_000, pass2TimeoutMs - imageDownloadElapsedMs),
-        'Pass 2 visual verification timed out.',
-        504,
+      const response = await runWithConcurrencyAndBackoff(
+        () =>
+          withAbortTimeout(
+            (signal) =>
+              ai.models.generateContent({
+                model: req.model,
+                contents: [{role: 'user', parts: contentParts}],
+                config: {
+                  systemInstruction: req.systemInstruction,
+                  temperature: req.temperature,
+                  responseMimeType: 'application/json',
+                  responseJsonSchema: req.schema,
+                  abortSignal: signal,
+                },
+              }),
+            Math.max(1_000, pass2TimeoutMs - imageDownloadElapsedMs),
+            'Pass 2 visual verification timed out.',
+            504,
+          ),
+        {
+          maxConcurrency: MAX_CONCURRENT_GEMINI_SCANS,
+          maxRetries: 1,
+        },
       );
       const parsed = JSON.parse(response.text || '{}') as MultipleChoicePass2Response;
       return {
@@ -2396,9 +2406,10 @@ export async function resolveCatalogAndVisualVerification(params: {
           collectorNumber: parsedNum.collector_number,
           year: chosen.year ?? current.year,
         });
+        const resolvedChosenRarity = sanitizeRarityValue(chosen.rarity, current.rarity);
         const finishLock = resolveFinishLock({
           game: current.game,
-          rarity: chosen.rarity ?? current.rarity,
+          rarity: resolvedChosenRarity,
           cardName: chosen.cardName || current.cardName,
           rawFinish: current.finish,
           imageQuality: current.imageQuality,
@@ -2412,7 +2423,7 @@ export async function resolveCatalogAndVisualVerification(params: {
           collectorNumber: parsedNum.collector_number,
           cardNumberNumerator: parsedNum.card_number_numerator,
           cardNumberDenominator: parsedNum.card_number_denominator,
-          rarity: chosen.rarity ?? current.rarity,
+          rarity: resolvedChosenRarity,
           year: chosen.year ?? current.year,
           language: chosen.language ? normalizeLanguage(chosen.language) : current.language,
           finish: finishLock.finish,

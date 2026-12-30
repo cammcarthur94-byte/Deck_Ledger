@@ -7,6 +7,65 @@ import {
 import {reportError} from '../../src/lib/observability/reportError';
 import {getStripeClient, resolveStripePriceId, type CheckoutPurchaseType} from './_stripe';
 
+export function getAllowedAppOrigins(): Set<string> {
+  const origins = new Set<string>([
+    'http://localhost:3000',
+    'http://localhost:5173',
+  ]);
+  for (const raw of [
+    process.env.APP_URL,
+    process.env.VITE_APP_URL,
+    'https://deckledger.vercel.app',
+  ]) {
+    if (!raw) continue;
+    try {
+      origins.add(new URL(raw.trim()).origin);
+    } catch {
+      // ignore invalid env URL
+    }
+  }
+  return origins;
+}
+
+export function resolveSafeRedirectUrl(
+  candidate: unknown,
+  originHeader: unknown,
+  defaultPath: string,
+): string {
+  const allowed = getAllowedAppOrigins();
+  let safeBase = 'http://localhost:3000';
+  const appUrl = (process.env.APP_URL || process.env.VITE_APP_URL || '').trim();
+  if (appUrl) {
+    try {
+      safeBase = new URL(appUrl).origin;
+    } catch {
+      // keep fallback
+    }
+  }
+  if (typeof originHeader === 'string' && originHeader.startsWith('http')) {
+    try {
+      const parsedOrigin = new URL(originHeader).origin;
+      if (allowed.has(parsedOrigin)) {
+        safeBase = parsedOrigin;
+      }
+    } catch {
+      // keep safeBase
+    }
+  }
+
+  if (typeof candidate === 'string' && candidate.startsWith('http')) {
+    try {
+      const parsed = new URL(candidate);
+      if (allowed.has(parsed.origin)) {
+        return parsed.toString();
+      }
+    } catch {
+      // fall back to safeBase
+    }
+  }
+  return `${safeBase}${defaultPath}`;
+}
+
 export default async function handler(req: Request, res: Response) {
   if (req.method !== 'POST') {
     res.status(405).json({error: 'Method not allowed'});
@@ -30,18 +89,16 @@ export default async function handler(req: Request, res: Response) {
     : 1;
   const planId = (typeof body.planId === 'string' ? body.planId : 'shop_pro') as BillingPlanId;
   const interval: BillingInterval = body.interval === 'annual' ? 'annual' : 'monthly';
-  const origin =
-    typeof req.headers?.origin === 'string' && req.headers.origin.startsWith('http')
-      ? req.headers.origin
-      : 'http://localhost:3000';
-  const successUrl =
-    typeof body.successUrl === 'string' && body.successUrl.startsWith('http')
-      ? body.successUrl
-      : `${origin}/settings?tab=billing&checkout=success`;
-  const cancelUrl =
-    typeof body.cancelUrl === 'string' && body.cancelUrl.startsWith('http')
-      ? body.cancelUrl
-      : `${origin}/pricing?checkout=canceled`;
+  const successUrl = resolveSafeRedirectUrl(
+    body.successUrl,
+    req.headers?.origin,
+    '/settings?tab=billing&checkout=success',
+  );
+  const cancelUrl = resolveSafeRedirectUrl(
+    body.cancelUrl,
+    req.headers?.origin,
+    '/pricing?checkout=canceled',
+  );
 
   if (!orgId) {
     res.status(400).json({error: 'orgId is required.'});
@@ -49,16 +106,19 @@ export default async function handler(req: Request, res: Response) {
   }
 
   const supabase = getServiceSupabase();
-  if (supabase) {
-    const auth = await authorizeOrgAdminRequest({
-      supabase,
-      authHeader: req.headers?.authorization,
-      orgId,
-    });
-    if (!auth.ok) {
-      res.status(auth.status).json({error: auth.error});
-      return;
-    }
+  if (!supabase) {
+    res.status(503).json({error: 'Billing checkout requires server Supabase configuration.'});
+    return;
+  }
+
+  const auth = await authorizeOrgAdminRequest({
+    supabase,
+    authHeader: req.headers?.authorization,
+    orgId,
+  });
+  if (!auth.ok) {
+    res.status(auth.status).json({error: auth.error});
+    return;
   }
 
   try {

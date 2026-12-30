@@ -51,6 +51,7 @@ import {
   roundMoney,
 } from '@/src/lib/currency';
 import {getBillingUsageSummary, resolveWorkspaceBillingRecord} from '@/src/lib/billing/plans';
+import {findReadyToListItems} from '@/src/lib/dashboard/metrics';
 import {serializeCsv} from '@/src/lib/exports/marketplaceCsv';
 import {getLanguageShortBadge, normalizeLanguage} from '@/src/lib/scanning/language';
 import type {
@@ -116,12 +117,10 @@ function readInitialTabFromUrl(): AnalyticsTab {
 
 const TIMEFRAME_OPTIONS: Array<{id: AnalyticsTimeframe; label: string}> = [
   {id: '7d', label: '7D'},
-  {id: '14d', label: '14D'},
   {id: '30d', label: '30D'},
-  {id: '60d', label: '60D'},
   {id: '90d', label: '90D'},
   {id: 'ytd', label: 'YTD'},
-  {id: 'all', label: 'All Time'},
+  {id: 'all', label: 'All'},
 ];
 
 const VALID_TIMEFRAME_IDS = new Set<string>(TIMEFRAME_OPTIONS.map((t) => t.id));
@@ -632,6 +631,28 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
     TIMEFRAME_OPTIONS.find((t) => t.id === timeframe)?.label ?? '30D';
   const timeframeIndex = TIMEFRAME_OPTIONS.findIndex((t) => t.id === timeframe);
 
+  const hasSalesInPeriod = salesMetrics.orderCount > 0;
+  const readyToListCount = useMemo(
+    () => findReadyToListItems(workspace).length,
+    [workspace],
+  );
+  const exportRowCount = useMemo(() => {
+    if (activeTab === 'overview') return hasSalesInPeriod ? salesByGameData.length : 0;
+    if (activeTab === 'sales_profit') {
+      return salesAndProfitReport.orderCount > 0 ? salesAndProfitReport.timeline.length : 0;
+    }
+    if (activeTab === 'inventory') return categoryValuationData.length;
+    return workspace.scanSessions.length;
+  }, [
+    activeTab,
+    hasSalesInPeriod,
+    salesByGameData.length,
+    salesAndProfitReport.orderCount,
+    salesAndProfitReport.timeline.length,
+    categoryValuationData.length,
+    workspace.scanSessions.length,
+  ]);
+
   const handleExportTabCsv = () => {
     let headers: string[] = [];
     let rows: Array<Array<string | number>> = [];
@@ -721,13 +742,13 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <div
-              className="relative grid grid-cols-7 rounded-xl bg-slate-100 p-1 overflow-x-auto"
+              className="relative grid grid-cols-5 rounded-xl bg-slate-100 p-1 overflow-x-auto"
               role="tablist"
               aria-label="Analytics timeframe"
             >
               <span
                 aria-hidden="true"
-                className="pointer-events-none absolute top-1 bottom-1 left-1 w-[calc((100%-0.5rem)/7)] rounded-lg border border-slate-300 bg-white shadow-sm motion-safe:transition-transform motion-safe:duration-200"
+                className="pointer-events-none absolute top-1 bottom-1 left-1 w-[calc((100%-0.5rem)/5)] rounded-lg border border-slate-300 bg-white shadow-sm motion-safe:transition-transform motion-safe:duration-200"
                 style={{transform: `translateX(${Math.max(0, timeframeIndex) * 100}%)`}}
               />
               {TIMEFRAME_OPTIONS.map((tf) => (
@@ -750,8 +771,14 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
 
             <button
               type="button"
+              disabled={exportRowCount === 0}
+              title={
+                exportRowCount === 0
+                  ? 'No rows to export in this view'
+                  : 'Export current tab to CSV'
+              }
               onClick={handleExportTabCsv}
-              className="print:hidden inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/40 hover:text-emerald-800 motion-safe:transition-colors motion-safe:duration-150 whitespace-nowrap"
+              className="print:hidden inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/40 hover:text-emerald-800 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:border-slate-200 disabled:hover:bg-white disabled:hover:text-slate-700 motion-safe:transition-colors motion-safe:duration-150 whitespace-nowrap"
             >
               <Download className="h-3.5 w-3.5 text-emerald-600" />
               <span>Export CSV</span>
@@ -843,15 +870,22 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
             {formatMoney(salesMetrics.netProfit, currency)}
           </div>
           <div className="mt-2 text-xs text-slate-500 tabular-nums">
-            {salesMetrics.marginPct}% net margin after fees &amp; card cost
+            {salesMetrics.marginPct}% net margin after fees, shipping &amp; card cost
           </div>
         </button>
 
-        {/* KPI 3: Catalog Retail Value (Live total) */}
-        <button
-          type="button"
+        {/* KPI 3: Catalog Retail Value (Priced only / Live total) */}
+        <div
+          role="button"
+          tabIndex={0}
           onClick={() => onNavigate?.('inventory')}
-          className="group text-left rounded-2xl border border-slate-200 bg-white p-5 hover:border-indigo-300 hover:shadow-md motion-safe:hover:-translate-y-0.5 motion-safe:transition-all motion-safe:duration-200"
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              onNavigate?.('inventory');
+            }
+          }}
+          className="group cursor-pointer text-left rounded-2xl border border-slate-200 bg-white p-5 hover:border-indigo-300 hover:shadow-md motion-safe:hover:-translate-y-0.5 motion-safe:transition-all motion-safe:duration-200"
         >
           <div className="flex items-start justify-between gap-2">
             <div className="flex items-center gap-2.5">
@@ -863,7 +897,7 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
                   {totalCatalogValue > 0 ? 'Catalog Retail Value' : 'Est. Market Value'}
                 </span>
                 <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
-                  Live total
+                  {unpricedItemsCount > 0 ? 'Priced only' : 'Live total'}
                 </span>
               </div>
             </div>
@@ -877,11 +911,24 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
           </div>
           <div className="mt-2 text-xs text-slate-500 tabular-nums">
             {workspace.inventoryItems.length} cards tracked ·{' '}
-            {unpricedItemsCount > 0 ? `${unpricedItemsCount} unpriced` : 'Current stock'}
+            {unpricedItemsCount > 0 ? (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onNavigate?.('inventory', {inventoryStatus: 'unpriced'});
+                }}
+                className="font-semibold text-amber-700 underline decoration-amber-300 underline-offset-2 hover:text-amber-800"
+              >
+                {unpricedItemsCount} unpriced
+              </button>
+            ) : (
+              'Current stock'
+            )}
           </div>
-        </button>
+        </div>
 
-        {/* KPI 4: Scanner Accuracy (Live total, — when 0 scans) */}
+        {/* KPI 4: Scanner Accuracy (Intake scans, — when 0 scans) */}
         <button
           type="button"
           onClick={() => onNavigate?.('scanning', {scanningNeedsReview: true})}
@@ -901,7 +948,7 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-xs font-semibold text-slate-600">Scanner Accuracy</span>
                 <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
-                  Current stock
+                  Intake scans
                 </span>
               </div>
             </div>
@@ -921,42 +968,86 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
 
       {/* 3. Balanced Overview Tab */}
       {activeTab === 'overview' && (
-        <div className="animate-page-enter space-y-6">
+        <div className="animate-page-enter space-y-5">
+          {!hasSalesInPeriod && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-slate-50/80 px-4 py-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-white border border-slate-200 text-slate-600">
+                  <BarChart3 className="h-4 w-4" />
+                </span>
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-slate-900">
+                    No sales recorded in this period ({timeframeLabel})
+                  </p>
+                  <p className="text-xs text-slate-500">
+                    Orders synced from your storefronts or counter checkout will populate these charts.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {timeframe !== 'all' && (
+                  <button
+                    type="button"
+                    onClick={() => setTimeframe('all')}
+                    className="inline-flex min-h-[34px] items-center rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 motion-safe:transition-colors whitespace-nowrap"
+                  >
+                    View All Time
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onNavigate?.('inventory')}
+                  className="inline-flex min-h-[34px] items-center rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 motion-safe:transition-colors whitespace-nowrap"
+                >
+                  View Inventory
+                </button>
+                {readyToListCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigate?.('listings')}
+                    className="inline-flex min-h-[34px] items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 motion-safe:transition-colors whitespace-nowrap"
+                  >
+                    <span>Publish Ready Listings ({readyToListCount})</span>
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* Row 1: 65% Sales & Profit Trend / 35% Sales by Channel */}
           <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,65fr)_minmax(0,35fr)] gap-6">
-            <div className="rounded-2xl border border-slate-200 bg-white p-5 flex flex-col justify-between gap-4">
+            <div className="rounded-2xl border border-slate-200 bg-white p-5 flex flex-col justify-between gap-3">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
                   <h3 className="text-sm font-semibold text-slate-900">
                     Sales &amp; Profit Trend ({timeframeLabel})
                   </h3>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Gross sales versus take-home profit after channel fees and card cost.
+                    Gross sales versus take-home profit after channel fees, shipping, and card cost.
                   </p>
                 </div>
-                <div className="flex items-center gap-3 text-xs text-slate-600">
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="h-2.5 w-2.5 rounded-sm bg-blue-600" />
-                    <span>Gross Sales</span>
-                  </span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="h-2.5 w-2.5 rounded-sm bg-emerald-600" />
-                    <span>Take-Home Profit</span>
-                  </span>
-                </div>
+                {hasSalesInPeriod && (
+                  <div className="flex items-center gap-3 text-xs text-slate-600">
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="h-2.5 w-2.5 rounded-sm bg-blue-600" />
+                      <span>Gross Sales</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="h-2.5 w-2.5 rounded-sm bg-emerald-600" />
+                      <span>Take-Home Profit</span>
+                    </span>
+                  </div>
+                )}
               </div>
 
               {salesTimelineData.length === 0 ||
               salesTimelineData.every(
                 (d) => d.grossSales === 0 && d.takeHomeProfit === 0,
               ) ? (
-                <AnalyticsEmptyCard
-                  icon={BarChart3}
-                  title="No sales recorded in this period"
-                  description="Once orders come in from your connected stores or counter checkout, daily sales and profit will chart here."
-                  actionLabel="Connect Store"
-                  onAction={() => onNavigate?.('marketplaces')}
-                />
+                <div className="flex items-center justify-center rounded-xl border border-dashed border-slate-200 bg-slate-50/50 px-4 py-6 text-center text-xs text-slate-500">
+                  Daily sales and take-home profit will chart here once orders arrive.
+                </div>
               ) : (
                 <div className="h-64 w-full">
                   <ResponsiveContainer width="100%" height="100%">
@@ -1015,7 +1106,7 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
               )}
             </div>
 
-            <div className="rounded-2xl border border-slate-200 bg-white p-5 flex flex-col justify-between gap-4">
+            <div className="rounded-2xl border border-slate-200 bg-white p-5 flex flex-col justify-between gap-3">
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div>
                   <h3 className="text-sm font-semibold text-slate-900">
@@ -1025,49 +1116,47 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
                     Revenue split across online storefronts and in-store orders.
                   </p>
                 </div>
-                <div
-                  role="tablist"
-                  aria-label="Channel chart type"
-                  className="relative grid grid-cols-2 rounded-full bg-slate-100 p-1 shrink-0"
-                >
-                  <span
-                    aria-hidden="true"
-                    className="pointer-events-none absolute top-1 bottom-1 left-1 w-[calc((100%-0.5rem)/2)] rounded-full bg-white shadow-xs motion-safe:transition-transform motion-safe:duration-200"
-                    style={{transform: `translateX(${channelChartType === 'donut' ? 0 : 100}%)`}}
-                  />
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={channelChartType === 'donut'}
-                    onClick={() => setChannelChartType('donut')}
-                    className={`relative z-10 min-h-[28px] px-2.5 py-1 text-xs font-semibold whitespace-nowrap ${
-                      channelChartType === 'donut' ? 'text-slate-900' : 'text-slate-600'
-                    }`}
+                {activeRevenueChannels.length > 0 && (
+                  <div
+                    role="tablist"
+                    aria-label="Channel chart type"
+                    className="relative grid grid-cols-2 rounded-full bg-slate-100 p-1 shrink-0"
                   >
-                    Donut
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={channelChartType === 'line'}
-                    onClick={() => setChannelChartType('line')}
-                    className={`relative z-10 min-h-[28px] px-2.5 py-1 text-xs font-semibold whitespace-nowrap ${
-                      channelChartType === 'line' ? 'text-slate-900' : 'text-slate-600'
-                    }`}
-                  >
-                    Line
-                  </button>
-                </div>
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute top-1 bottom-1 left-1 w-[calc((100%-0.5rem)/2)] rounded-full bg-white shadow-xs motion-safe:transition-transform motion-safe:duration-200"
+                      style={{transform: `translateX(${channelChartType === 'donut' ? 0 : 100}%)`}}
+                    />
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={channelChartType === 'donut'}
+                      onClick={() => setChannelChartType('donut')}
+                      className={`relative z-10 min-h-[28px] px-2.5 py-1 text-xs font-semibold whitespace-nowrap ${
+                        channelChartType === 'donut' ? 'text-slate-900' : 'text-slate-600'
+                      }`}
+                    >
+                      Donut
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={channelChartType === 'line'}
+                      onClick={() => setChannelChartType('line')}
+                      className={`relative z-10 min-h-[28px] px-2.5 py-1 text-xs font-semibold whitespace-nowrap ${
+                        channelChartType === 'line' ? 'text-slate-900' : 'text-slate-600'
+                      }`}
+                    >
+                      Line
+                    </button>
+                  </div>
+                )}
               </div>
 
               {activeRevenueChannels.length === 0 ? (
-                <AnalyticsEmptyCard
-                  icon={Store}
-                  title="No channel sales yet"
-                  description="Connect Shopify, eBay, Square, or Wix to see which storefront drives the most revenue."
-                  actionLabel="Connect Store"
-                  onAction={() => onNavigate?.('marketplaces')}
-                />
+                <div className="flex items-center justify-center rounded-xl border border-dashed border-slate-200 bg-slate-50/50 px-4 py-6 text-center text-xs text-slate-500">
+                  Channel revenue breakdown will appear after your first order.
+                </div>
               ) : (
                 <div className="flex flex-col gap-3">
                   <div className="h-44 w-full">
@@ -1209,19 +1298,20 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
             </div>
 
             {salesByGameData.length === 0 ? (
-              <AnalyticsEmptyCard
-                icon={BarChart3}
-                title={`No game sales recorded (${timeframeLabel})`}
-                description="Once paid orders come in for this date range, you will see which card games drive your highest revenue and net profit."
-                actionLabel={timeframe !== 'all' ? 'View All Time' : 'Start Scanning'}
-                onAction={() => {
-                  if (timeframe !== 'all') {
-                    setTimeframe('all');
-                  } else {
-                    onNavigate?.('scanning');
-                  }
-                }}
-              />
+              <div className="flex flex-wrap items-center justify-center gap-2 rounded-xl border border-dashed border-slate-200 bg-slate-50/50 px-4 py-5 text-center text-xs text-slate-500">
+                <span>
+                  Game-level sales and take-home profit will appear once paid orders are recorded.
+                </span>
+                {timeframe !== 'all' && (
+                  <button
+                    type="button"
+                    onClick={() => setTimeframe('all')}
+                    className="font-semibold text-emerald-700 hover:text-emerald-800 underline underline-offset-2"
+                  >
+                    View All Time
+                  </button>
+                )}
+              </div>
             ) : (
               <div className="h-72 w-full">
                 <ResponsiveContainer width="100%" height="100%">

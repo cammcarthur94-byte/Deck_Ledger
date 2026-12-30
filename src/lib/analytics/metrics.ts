@@ -15,10 +15,10 @@ export function computeOrderAccounting(order: Order, cogs: number) {
   const grossExclTax = roundMoney(order.total_amount * fx - salesTax);
   const fees = roundMoney(order.fee_amount * fx);
   const shippingCollected = roundMoney(
-    Math.max(0, order.shipping_collected ?? order.shipping_amount) * fx,
+    Math.max(0, order.shipping_charged ?? order.shipping_collected ?? order.shipping_amount) * fx,
   );
   const shippingLabelCost = roundMoney(
-    Math.max(0, order.shipping_label_cost ?? order.shipping_amount) * fx,
+    Math.max(0, order.shipping_cost ?? order.shipping_label_cost ?? 0) * fx,
   );
   const packagingCost = roundMoney(Math.max(0, order.packaging_cost ?? 0) * fx);
   const shippingAndPackaging = roundMoney(shippingLabelCost + packagingCost);
@@ -485,8 +485,20 @@ export function computeChannelBreakdown(
         : workspace.marketplaceListings.filter(
             (l) => l.platform === key && l.status === 'active',
           );
-    const revenue = roundMoney(channelOrders.reduce((s, o) => s + o.total_amount, 0));
-    const fees = roundMoney(channelOrders.reduce((s, o) => s + o.fee_amount, 0));
+    const revenue = roundMoney(
+      channelOrders.reduce(
+        (s, o) =>
+          s + o.total_amount * (o.fx_rate_snapshot && o.fx_rate_snapshot > 0 ? o.fx_rate_snapshot : 1),
+        0,
+      ),
+    );
+    const fees = roundMoney(
+      channelOrders.reduce(
+        (s, o) =>
+          s + o.fee_amount * (o.fx_rate_snapshot && o.fx_rate_snapshot > 0 ? o.fx_rate_snapshot : 1),
+        0,
+      ),
+    );
     const activeValue = roundMoney(
       channelListings.reduce((s, l) => s + l.listed_price * l.listed_quantity, 0),
     );
@@ -520,6 +532,13 @@ export function computeTopMovers(
 } {
   const itemMap = new Map(workspace.inventoryItems.map((i) => [i.id, i]));
   const orderIdSet = new Set(filteredOrders.map((o) => o.id));
+  const orderFxById = new Map<string, number>();
+  for (const o of filteredOrders) {
+    orderFxById.set(
+      o.id,
+      o.fx_rate_snapshot && o.fx_rate_snapshot > 0 ? o.fx_rate_snapshot : 1,
+    );
+  }
   const soldLines = workspace.orderItems.filter((line) => orderIdSet.has(line.order_id));
 
   if (soldLines.length > 0) {
@@ -527,7 +546,8 @@ export function computeTopMovers(
     for (const line of soldLines) {
       const inv = line.inventory_item_id ? itemMap.get(line.inventory_item_id) : undefined;
       const unitCost = inv?.cost_basis ?? 0;
-      const lineProfit = roundMoney((line.unit_price - unitCost) * line.quantity);
+      const fx = orderFxById.get(line.order_id) ?? 1;
+      const lineProfit = roundMoney((line.unit_price * fx - unitCost) * line.quantity);
       const mapKey = inv?.id ?? line.sku ?? line.title;
       const existing = byCard.get(mapKey) ?? {
         id: mapKey,
@@ -606,7 +626,7 @@ export function computeSalesByGame(
     const totalLineRevenue = lineSubtotals.reduce((s, v) => s + v, 0);
     const orderCogs = lines.reduce((s, l) => {
       const inv = l.inventory_item_id ? itemMap.get(l.inventory_item_id) : undefined;
-      return s + (inv?.cost_basis ?? 0) * l.quantity * fx;
+      return s + (inv?.cost_basis ?? 0) * l.quantity;
     }, 0);
     const acct = computeOrderAccounting(order, orderCogs);
 
@@ -615,7 +635,7 @@ export function computeSalesByGame(
       const category = inv?.category ?? 'Trading Cards';
       const lineSales = lineSubtotals[idx];
       const share = totalLineRevenue > 0 ? lineSales / totalLineRevenue : 1 / lines.length;
-      const lineCogs = (inv?.cost_basis ?? 0) * line.quantity * fx;
+      const lineCogs = (inv?.cost_basis ?? 0) * line.quantity;
       const allocatedFees = acct.fees * share;
       const allocatedShipping = acct.shippingAndPackaging * share;
       const lineProfit = lineSales - lineCogs - allocatedFees - allocatedShipping;

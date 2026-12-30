@@ -4247,6 +4247,9 @@ export default function App() {
                     const unpriced = findUnpricedItems(workspace.inventoryItems);
                     const updatedItems: InventoryItem[] = [];
                     for (const item of unpriced) {
+                      if (item.manual_price_override || item.is_bulk || item.exclude_from_listing) {
+                        continue;
+                      }
                       const nextPrice = computeDefaultIntakeListPrice({
                         item,
                         rules: workspace.repricingRules,
@@ -4405,6 +4408,23 @@ export default function App() {
                   onUpdateOrderStatus={handleUpdateOrderStatus}
                   onBulkUpdateOrders={handleBulkUpdateOrders}
                   onUpdateOrderTracking={handleUpdateOrderTracking}
+                  onUpdateOrderShippingCost={async (order, shippingCost) => {
+                    if (!workspace) return;
+                    const nowIso = new Date().toISOString();
+                    await persistWorkspaceDiff(workspace.organization.id, {
+                      orders: {
+                        upserts: [
+                          {
+                            ...order,
+                            shipping_cost: Math.max(0, Math.round(shippingCost * 100) / 100),
+                            shipping_cost_source: 'manual',
+                            updated_at: nowIso,
+                          },
+                        ],
+                      },
+                    });
+                    await reloadCurrentOrg();
+                  }}
                   onImportTcgplayerOrders={handleImportTcgplayerOrders}
                   onLinkTcgplayerSku={handleLinkTcgplayerSku}
                   onReassignItemLocation={async (inventoryItemId, nextLocationId) => {
@@ -4431,6 +4451,7 @@ export default function App() {
                   onSaveConnectionSettings={handleSaveConnectionSettings}
                   onOpenPriceRules={() => setActiveView('price_rules')}
                   onOpenMarketplaces={() => setActiveView('marketplaces')}
+                  onOpenActionCenterPricing={() => navigateToView('action_center', {tab: 'pricing'})}
                   onConnectOAuth={handleConnectOAuth}
                   onConnectCredentials={handleConnectCredentials}
                   onVerifyConnections={handleVerifyConnections}

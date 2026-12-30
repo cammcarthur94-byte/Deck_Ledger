@@ -7,6 +7,11 @@ import {
 } from '../../src/lib/marketplaces/serverClient';
 import {reportError} from '../../src/lib/observability/reportError';
 
+export function normalizeOrgMemberRole(raw: unknown): 'admin' | 'member' {
+  if (raw === 'admin') return 'admin';
+  return 'member';
+}
+
 export default async function handler(req: Request, res: Response) {
   if (req.method !== 'POST') {
     res.status(405).json({error: 'Method not allowed'});
@@ -17,8 +22,7 @@ export default async function handler(req: Request, res: Response) {
   const orgId = typeof body.orgId === 'string' ? body.orgId.trim() : '';
   const userId = typeof body.userId === 'string' ? body.userId.trim() : '';
   const email = typeof body.email === 'string' ? body.email.trim() : '';
-  const role =
-    body.role === 'admin' || body.role === 'staff' ? body.role : 'staff';
+  const role = normalizeOrgMemberRole(body.role);
 
   if (!orgId || (!userId && !email)) {
     res.status(400).json({error: 'orgId and either userId or email are required.'});

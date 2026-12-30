@@ -28,6 +28,7 @@ import {
   resolveSetFromRawExtraction,
 } from '../../src/lib/scanning/printingDisplay';
 import {validateScanPayload} from '../../src/lib/scanning/requestValidation';
+import {computeImageContentHash} from '../../src/lib/scanning/scanGuardrails';
 import {
   isSportsFrontOnlyGame,
   type RoiRegionSpec,
@@ -198,7 +199,7 @@ export default async function handler(req: Request, res: Response) {
     (typeof idempotencyHeader === 'string' && idempotencyHeader.trim()) ||
     (typeof body.idempotencyKey === 'string' && body.idempotencyKey.trim()) ||
     rawClientScanId ||
-    scanItemId;
+    `hash:${computeImageContentHash(validation.data.crops.map((c) => c.base64Data))}`;
   const eventFingerprint = `${batchId}:${idempotencyKey}`;
 
   if (supabase) {
@@ -219,8 +220,18 @@ export default async function handler(req: Request, res: Response) {
           .eq('session_id', batchId)
           .eq('event_fingerprint', eventFingerprint)
           .maybeSingle();
-        if (existingItem && (existingItem as ScanItem).status !== 'processing') {
+        if (existingItem) {
           await refundOrgScanQuota({orgId, source: quota.source, supabase});
+          if ((existingItem as ScanItem).status === 'processing') {
+            res.status(409).json({
+              ok: false,
+              inProgress: true,
+              duplicate: true,
+              item: existingItem,
+              error: 'Scan is already processing.',
+            });
+            return;
+          }
           res.status(200).json({
             ok: true,
             duplicate: true,
@@ -354,7 +365,7 @@ export default async function handler(req: Request, res: Response) {
         batchHints: validation.data.batchHints,
       }),
       GEMINI_TIMEOUT_MS,
-      `Gemini Vision request timed out after ${Math.round(PASS1_TIMEOUT_MS / 1000)} seconds.`,
+      `Gemini Vision request timed out after ${Math.round(GEMINI_TIMEOUT_MS / 1000)} seconds.`,
     );
 
     const pass1Ms = Date.now() - pass1StartMs;

@@ -42,6 +42,51 @@ async function authorizeOrgAdminRequest(params) {
   }
   return { ok: true, userId: memberAuth.userId };
 }
+async function resolveAuthenticatedOrg(req, supabase) {
+  const rawAuth = req.headers?.authorization;
+  const authHeader = typeof rawAuth === "string" ? rawAuth : void 0;
+  const token = authHeader?.replace(/^Bearer\s+/i, "").trim();
+  if (!token) {
+    return { ok: false, status: 401, error: "Missing Authorization Bearer token." };
+  }
+  const bodyOrgId = req.body && typeof req.body === "object" && typeof req.body.orgId === "string" ? req.body.orgId.trim() : "";
+  const queryOrgId = req.query && typeof req.query.orgId === "string" ? req.query.orgId.trim() : "";
+  const requestedOrgId = bodyOrgId || queryOrgId;
+  const { data: userData, error: userErr } = await supabase.auth.getUser(token);
+  if (userErr || !userData.user) {
+    return { ok: false, status: 401, error: "Invalid or expired session token." };
+  }
+  if (requestedOrgId) {
+    const memberAuth = await authorizeOrgMemberRequest({
+      supabase,
+      authHeader,
+      orgId: requestedOrgId
+    });
+    if (!memberAuth.ok) {
+      return memberAuth;
+    }
+    return {
+      ok: true,
+      orgId: requestedOrgId,
+      userId: userData.user.id,
+      email: userData.user.email ?? null
+    };
+  }
+  const { data: members, error: memberErr } = await supabase.from("org_members").select("org_id").eq("user_id", userData.user.id).limit(2);
+  const list = members ?? [];
+  if (memberErr || list.length === 0) {
+    return { ok: false, status: 403, error: "User does not belong to an organization." };
+  }
+  if (list.length > 1) {
+    return { ok: false, status: 400, error: "orgId is required for multi-organization accounts." };
+  }
+  return {
+    ok: true,
+    orgId: list[0].org_id,
+    userId: userData.user.id,
+    email: userData.user.email ?? null
+  };
+}
 
 // src/lib/observability/reportError.ts
 var SECRET_PATTERNS = [
@@ -405,6 +450,54 @@ function resolveStripePriceId(params) {
 }
 
 // server-api/billing/checkout.ts
+function getAllowedAppOrigins() {
+  const origins = /* @__PURE__ */ new Set([
+    "http://localhost:3000",
+    "http://localhost:5173"
+  ]);
+  for (const raw of [
+    process.env.APP_URL,
+    process.env.VITE_APP_URL,
+    "https://deckledger.vercel.app"
+  ]) {
+    if (!raw) continue;
+    try {
+      origins.add(new URL(raw.trim()).origin);
+    } catch {
+    }
+  }
+  return origins;
+}
+function resolveSafeRedirectUrl(candidate, originHeader, defaultPath) {
+  const allowed = getAllowedAppOrigins();
+  let safeBase = "http://localhost:3000";
+  const appUrl = (process.env.APP_URL || process.env.VITE_APP_URL || "").trim();
+  if (appUrl) {
+    try {
+      safeBase = new URL(appUrl).origin;
+    } catch {
+    }
+  }
+  if (typeof originHeader === "string" && originHeader.startsWith("http")) {
+    try {
+      const parsedOrigin = new URL(originHeader).origin;
+      if (allowed.has(parsedOrigin)) {
+        safeBase = parsedOrigin;
+      }
+    } catch {
+    }
+  }
+  if (typeof candidate === "string" && candidate.startsWith("http")) {
+    try {
+      const parsed = new URL(candidate);
+      if (allowed.has(parsed.origin)) {
+        return parsed.toString();
+      }
+    } catch {
+    }
+  }
+  return `${safeBase}${defaultPath}`;
+}
 async function handler(req, res) {
   if (req.method !== "POST") {
     res.status(405).json({ error: "Method not allowed" });
@@ -418,24 +511,33 @@ async function handler(req, res) {
   const quantity = isInventoryPack ? Math.max(1, Math.min(20, Math.floor(Number(body.quantity) || 1))) : 1;
   const planId = typeof body.planId === "string" ? body.planId : "shop_pro";
   const interval = body.interval === "annual" ? "annual" : "monthly";
-  const origin = typeof req.headers?.origin === "string" && req.headers.origin.startsWith("http") ? req.headers.origin : "http://localhost:3000";
-  const successUrl = typeof body.successUrl === "string" && body.successUrl.startsWith("http") ? body.successUrl : `${origin}/settings?tab=billing&checkout=success`;
-  const cancelUrl = typeof body.cancelUrl === "string" && body.cancelUrl.startsWith("http") ? body.cancelUrl : `${origin}/pricing?checkout=canceled`;
+  const successUrl = resolveSafeRedirectUrl(
+    body.successUrl,
+    req.headers?.origin,
+    "/settings?tab=billing&checkout=success"
+  );
+  const cancelUrl = resolveSafeRedirectUrl(
+    body.cancelUrl,
+    req.headers?.origin,
+    "/pricing?checkout=canceled"
+  );
   if (!orgId) {
     res.status(400).json({ error: "orgId is required." });
     return;
   }
   const supabase = getServiceSupabase();
-  if (supabase) {
-    const auth = await authorizeOrgAdminRequest({
-      supabase,
-      authHeader: req.headers?.authorization,
-      orgId
-    });
-    if (!auth.ok) {
-      res.status(auth.status).json({ error: auth.error });
-      return;
-    }
+  if (!supabase) {
+    res.status(503).json({ error: "Billing checkout requires server Supabase configuration." });
+    return;
+  }
+  const auth = await authorizeOrgAdminRequest({
+    supabase,
+    authHeader: req.headers?.authorization,
+    orgId
+  });
+  if (!auth.ok) {
+    res.status(auth.status).json({ error: auth.error });
+    return;
   }
   try {
     const stripe = getStripeClient();
@@ -488,8 +590,11 @@ async function handler2(req, res) {
   }
   const body = req.body ?? {};
   const orgId = typeof body.orgId === "string" ? body.orgId.trim() : "";
-  const origin = typeof req.headers?.origin === "string" && req.headers.origin.startsWith("http") ? req.headers.origin : "http://localhost:3000";
-  const returnUrl = typeof body.returnUrl === "string" && body.returnUrl.startsWith("http") ? body.returnUrl : `${origin}/settings?tab=billing`;
+  const returnUrl = resolveSafeRedirectUrl(
+    body.returnUrl,
+    req.headers?.origin,
+    "/settings?tab=billing"
+  );
   if (!orgId) {
     res.status(400).json({ error: "orgId is required." });
     return;
@@ -576,29 +681,37 @@ async function consumeOrgScanQuota(params) {
       p_org_id: params.orgId,
       p_monthly_cap: null
     });
-    if (!error && data && typeof data === "object") {
-      let row = data;
-      if (!row.allowed) {
-        const synced = await syncNonStripeTrialFromOrgPlan(params.supabase, params.orgId);
-        if (synced) {
-          const retry = await params.supabase.rpc("consume_scan_quota", {
-            p_org_id: params.orgId,
-            p_monthly_cap: null
-          });
-          if (!retry.error && retry.data && typeof retry.data === "object") {
-            row = retry.data;
-          }
-        }
-      }
+    if (error || !data || typeof data !== "object") {
       return {
-        allowed: Boolean(row.allowed),
-        source: row.source === "monthly" || row.source === "bonus" ? row.source : "none",
-        scans_used: Number(row.scans_used ?? 0),
-        monthly_cap: Number(row.monthly_cap ?? defaultCap),
-        bonus_balance: Number(row.bonus_balance ?? 0),
-        usage_pct: Number(row.usage_pct ?? 0)
+        allowed: false,
+        source: "none",
+        scans_used: 0,
+        monthly_cap: defaultCap,
+        bonus_balance: 0,
+        usage_pct: 100
       };
     }
+    let row = data;
+    if (!row.allowed) {
+      const synced = await syncNonStripeTrialFromOrgPlan(params.supabase, params.orgId);
+      if (synced) {
+        const retry = await params.supabase.rpc("consume_scan_quota", {
+          p_org_id: params.orgId,
+          p_monthly_cap: null
+        });
+        if (!retry.error && retry.data && typeof retry.data === "object") {
+          row = retry.data;
+        }
+      }
+    }
+    return {
+      allowed: Boolean(row.allowed),
+      source: row.source === "monthly" || row.source === "bonus" ? row.source : "none",
+      scans_used: Number(row.scans_used ?? 0),
+      monthly_cap: Number(row.monthly_cap ?? defaultCap),
+      bonus_balance: Number(row.bonus_balance ?? 0),
+      usage_pct: Number(row.usage_pct ?? 0)
+    };
   }
   let record = inMemoryBillingStore.get(params.orgId);
   if (!record) {
@@ -721,167 +834,206 @@ async function processStripeWebhookEvent(params) {
   const obj = event.data.object ?? {};
   const metadata = obj.metadata ?? {};
   const orgId = typeof metadata.org_id === "string" ? metadata.org_id.trim() : "";
-  if (event.type === "checkout.session.completed") {
-    const mode = String(obj.mode ?? "");
-    const purchaseType = String(metadata.purchase_type ?? "");
-    const bonusScans = purchaseType === "scan_pack_1000" ? SCAN_PACK_1000_ADDON.bonusScans : purchaseType === "scan_pack_250" ? SCAN_PACK_ADDON.bonusScans : 0;
-    if (mode === "payment" && bonusScans > 0 && orgId) {
-      if (supabase) {
-        await supabase.rpc("credit_bonus_scans", {
-          p_org_id: orgId,
-          p_scans: bonusScans
-        });
-      } else {
-        const cur = inMemoryBillingStore.get(orgId) ?? createDefaultOrgBilling(orgId, "trial", 0, 0);
-        cur.bonus_scans_balance += bonusScans;
-        cur.updated_at = (/* @__PURE__ */ new Date()).toISOString();
-        inMemoryBillingStore.set(orgId, cur);
+  try {
+    if (event.type === "checkout.session.completed") {
+      const mode = String(obj.mode ?? "");
+      const purchaseType = String(metadata.purchase_type ?? "");
+      const bonusScans = purchaseType === "scan_pack_1000" ? SCAN_PACK_1000_ADDON.bonusScans : purchaseType === "scan_pack_250" ? SCAN_PACK_ADDON.bonusScans : 0;
+      if (mode === "payment" && bonusScans > 0 && orgId) {
+        if (supabase) {
+          const { error } = await supabase.rpc("credit_bonus_scans", {
+            p_org_id: orgId,
+            p_scans: bonusScans
+          });
+          if (error) {
+            throw new Error(`credit_bonus_scans failed: ${error.message}`);
+          }
+        } else {
+          const cur = inMemoryBillingStore.get(orgId) ?? createDefaultOrgBilling(orgId, "trial", 0, 0);
+          cur.bonus_scans_balance += bonusScans;
+          cur.updated_at = (/* @__PURE__ */ new Date()).toISOString();
+          inMemoryBillingStore.set(orgId, cur);
+        }
+        return { duplicate: false, handled: true };
       }
-      return { duplicate: false, handled: true };
+      return { duplicate: false, handled: false };
     }
-    return { duplicate: false, handled: false };
-  }
-  if (event.type === "customer.subscription.created" || event.type === "customer.subscription.updated") {
-    const stripeSubId = typeof obj.id === "string" ? obj.id : null;
-    const stripeCustId = typeof obj.customer === "string" ? obj.customer : null;
-    const purchaseType = String(metadata.purchase_type ?? "");
-    if (purchaseType === "inventory_pack_50k") {
-      const itemsObj = obj.items;
-      const itemQty = itemsObj?.data?.[0]?.quantity;
-      const metaQty = Number(metadata.inventory_pack_qty ?? 0);
-      const packQty = Math.max(0, Math.floor(typeof itemQty === "number" ? itemQty : metaQty || 1));
-      if (supabase && orgId) {
-        await supabase.from("org_billing").update({
-          inventory_pack_qty: packQty,
+    if (event.type === "customer.subscription.created" || event.type === "customer.subscription.updated") {
+      const stripeSubId = typeof obj.id === "string" ? obj.id : null;
+      const stripeCustId = typeof obj.customer === "string" ? obj.customer : null;
+      const purchaseType = String(metadata.purchase_type ?? "");
+      if (purchaseType === "inventory_pack_50k") {
+        const itemsObj = obj.items;
+        const itemQty = itemsObj?.data?.[0]?.quantity;
+        const metaQty = Number(metadata.inventory_pack_qty ?? 0);
+        const packQty = Math.max(0, Math.floor(typeof itemQty === "number" ? itemQty : metaQty || 1));
+        if (supabase && orgId) {
+          const { error } = await supabase.from("org_billing").update({
+            inventory_pack_qty: packQty,
+            updated_at: (/* @__PURE__ */ new Date()).toISOString()
+          }).eq("org_id", orgId);
+          if (error) {
+            throw new Error(`org_billing inventory pack update failed: ${error.message}`);
+          }
+          return { duplicate: false, handled: true };
+        }
+        if (orgId) {
+          const existing = inMemoryBillingStore.get(orgId) ?? createDefaultOrgBilling(orgId, "store", 0, 0);
+          existing.inventory_pack_qty = packQty;
+          existing.updated_at = (/* @__PURE__ */ new Date()).toISOString();
+          inMemoryBillingStore.set(orgId, existing);
+          return { duplicate: false, handled: true };
+        }
+        return { duplicate: false, handled: false };
+      }
+      const planId = toBillingPlanId(
+        typeof metadata.plan_id === "string" ? metadata.plan_id : "shop_pro"
+      );
+      const status = mapStripeSubscriptionStatus(obj.status);
+      const periodStart = unixSecToIso(obj.current_period_start);
+      const periodEnd = unixSecToIso(obj.current_period_end);
+      const cancelAtPeriodEnd = Boolean(obj.cancel_at_period_end);
+      if (supabase) {
+        let existingRow = null;
+        if (orgId) {
+          const { data, error } = await supabase.from("org_billing").select("org_id, current_period_start").eq("org_id", orgId).maybeSingle();
+          if (error) {
+            throw new Error(`org_billing lookup failed: ${error.message}`);
+          }
+          existingRow = data ?? null;
+        } else if (stripeSubId) {
+          const { data, error } = await supabase.from("org_billing").select("org_id, current_period_start").eq("stripe_subscription_id", stripeSubId).maybeSingle();
+          if (error) {
+            throw new Error(`org_billing subscription lookup failed: ${error.message}`);
+          }
+          existingRow = data ?? null;
+        }
+        const targetOrgId = orgId || existingRow?.org_id || "";
+        if (!targetOrgId) return { duplicate: false, handled: false };
+        const isNewPeriod = Boolean(periodStart) && existingRow?.current_period_start !== periodStart;
+        const updatePayload = {
+          org_id: targetOrgId,
+          plan_id: planId,
+          status,
+          stripe_customer_id: stripeCustId,
+          stripe_subscription_id: stripeSubId,
+          current_period_start: periodStart,
+          current_period_end: periodEnd,
+          cancel_at_period_end: cancelAtPeriodEnd,
           updated_at: (/* @__PURE__ */ new Date()).toISOString()
-        }).eq("org_id", orgId);
+        };
+        if (isNewPeriod) {
+          updatePayload.scans_used_this_period = 0;
+        }
+        const { error: upsertErr } = await supabase.from("org_billing").upsert(updatePayload, { onConflict: "org_id" });
+        if (upsertErr) {
+          throw new Error(`org_billing upsert failed: ${upsertErr.message}`);
+        }
         return { duplicate: false, handled: true };
       }
       if (orgId) {
-        const existing = inMemoryBillingStore.get(orgId) ?? createDefaultOrgBilling(orgId, "store", 0, 0);
-        existing.inventory_pack_qty = packQty;
+        const existing = inMemoryBillingStore.get(orgId) ?? createDefaultOrgBilling(orgId, planId, 0, 0);
+        const isNewPeriod = Boolean(periodStart) && existing.current_period_start !== periodStart;
+        existing.plan_id = planId;
+        existing.status = status;
+        existing.stripe_customer_id = stripeCustId ?? existing.stripe_customer_id;
+        existing.stripe_subscription_id = stripeSubId ?? existing.stripe_subscription_id;
+        existing.current_period_start = periodStart ?? existing.current_period_start;
+        existing.current_period_end = periodEnd ?? existing.current_period_end;
+        existing.cancel_at_period_end = cancelAtPeriodEnd;
+        if (isNewPeriod) {
+          existing.scans_used_this_period = 0;
+        }
         existing.updated_at = (/* @__PURE__ */ new Date()).toISOString();
         inMemoryBillingStore.set(orgId, existing);
         return { duplicate: false, handled: true };
       }
       return { duplicate: false, handled: false };
     }
-    const planId = toBillingPlanId(
-      typeof metadata.plan_id === "string" ? metadata.plan_id : "shop_pro"
-    );
-    const status = mapStripeSubscriptionStatus(obj.status);
-    const periodStart = unixSecToIso(obj.current_period_start);
-    const periodEnd = unixSecToIso(obj.current_period_end);
-    const cancelAtPeriodEnd = Boolean(obj.cancel_at_period_end);
-    if (supabase) {
-      let existingRow = null;
-      if (orgId) {
-        const { data } = await supabase.from("org_billing").select("org_id, current_period_start").eq("org_id", orgId).maybeSingle();
-        existingRow = data ?? null;
-      } else if (stripeSubId) {
-        const { data } = await supabase.from("org_billing").select("org_id, current_period_start").eq("stripe_subscription_id", stripeSubId).maybeSingle();
-        existingRow = data ?? null;
+    if (event.type === "customer.subscription.deleted") {
+      const stripeSubId = typeof obj.id === "string" ? obj.id : null;
+      const purchaseType = String(metadata.purchase_type ?? "");
+      if (purchaseType === "inventory_pack_50k") {
+        if (supabase && orgId) {
+          const { error } = await supabase.from("org_billing").update({
+            inventory_pack_qty: 0,
+            updated_at: (/* @__PURE__ */ new Date()).toISOString()
+          }).eq("org_id", orgId);
+          if (error) {
+            throw new Error(`org_billing inventory pack cancel failed: ${error.message}`);
+          }
+          return { duplicate: false, handled: true };
+        }
+        if (orgId && inMemoryBillingStore.has(orgId)) {
+          const existing = inMemoryBillingStore.get(orgId);
+          existing.inventory_pack_qty = 0;
+          existing.updated_at = (/* @__PURE__ */ new Date()).toISOString();
+          return { duplicate: false, handled: true };
+        }
+        return { duplicate: false, handled: false };
       }
-      const targetOrgId = orgId || existingRow?.org_id || "";
-      if (!targetOrgId) return { duplicate: false, handled: false };
-      const isNewPeriod = Boolean(periodStart) && existingRow?.current_period_start !== periodStart;
-      const updatePayload = {
-        org_id: targetOrgId,
-        plan_id: planId,
-        status,
-        stripe_customer_id: stripeCustId,
-        stripe_subscription_id: stripeSubId,
-        current_period_start: periodStart,
-        current_period_end: periodEnd,
-        cancel_at_period_end: cancelAtPeriodEnd,
-        updated_at: (/* @__PURE__ */ new Date()).toISOString()
-      };
-      if (isNewPeriod) {
-        updatePayload.scans_used_this_period = 0;
-      }
-      await supabase.from("org_billing").upsert(updatePayload, { onConflict: "org_id" });
-      return { duplicate: false, handled: true };
-    }
-    if (orgId) {
-      const existing = inMemoryBillingStore.get(orgId) ?? createDefaultOrgBilling(orgId, planId, 0, 0);
-      const isNewPeriod = Boolean(periodStart) && existing.current_period_start !== periodStart;
-      existing.plan_id = planId;
-      existing.status = status;
-      existing.stripe_customer_id = stripeCustId ?? existing.stripe_customer_id;
-      existing.stripe_subscription_id = stripeSubId ?? existing.stripe_subscription_id;
-      existing.current_period_start = periodStart ?? existing.current_period_start;
-      existing.current_period_end = periodEnd ?? existing.current_period_end;
-      existing.cancel_at_period_end = cancelAtPeriodEnd;
-      if (isNewPeriod) {
-        existing.scans_used_this_period = 0;
-      }
-      existing.updated_at = (/* @__PURE__ */ new Date()).toISOString();
-      inMemoryBillingStore.set(orgId, existing);
-      return { duplicate: false, handled: true };
-    }
-    return { duplicate: false, handled: false };
-  }
-  if (event.type === "customer.subscription.deleted") {
-    const stripeSubId = typeof obj.id === "string" ? obj.id : null;
-    const purchaseType = String(metadata.purchase_type ?? "");
-    if (purchaseType === "inventory_pack_50k") {
-      if (supabase && orgId) {
-        await supabase.from("org_billing").update({
-          inventory_pack_qty: 0,
+      if (supabase) {
+        const query = supabase.from("org_billing").update({
+          status: "canceled",
+          cancel_at_period_end: false,
           updated_at: (/* @__PURE__ */ new Date()).toISOString()
-        }).eq("org_id", orgId);
+        });
+        if (orgId) {
+          const { error } = await query.eq("org_id", orgId);
+          if (error) {
+            throw new Error(`org_billing cancel failed: ${error.message}`);
+          }
+        } else if (stripeSubId) {
+          const { error } = await query.eq("stripe_subscription_id", stripeSubId);
+          if (error) {
+            throw new Error(`org_billing subscription cancel failed: ${error.message}`);
+          }
+        }
         return { duplicate: false, handled: true };
       }
       if (orgId && inMemoryBillingStore.has(orgId)) {
         const existing = inMemoryBillingStore.get(orgId);
-        existing.inventory_pack_qty = 0;
+        existing.status = "canceled";
+        existing.cancel_at_period_end = false;
         existing.updated_at = (/* @__PURE__ */ new Date()).toISOString();
         return { duplicate: false, handled: true };
       }
       return { duplicate: false, handled: false };
     }
-    if (supabase) {
-      const query = supabase.from("org_billing").update({
-        status: "canceled",
-        cancel_at_period_end: false,
-        updated_at: (/* @__PURE__ */ new Date()).toISOString()
-      });
-      if (orgId) {
-        await query.eq("org_id", orgId);
-      } else if (stripeSubId) {
-        await query.eq("stripe_subscription_id", stripeSubId);
+    if (event.type === "invoice.payment_failed") {
+      const stripeCustId = typeof obj.customer === "string" ? obj.customer : null;
+      if (supabase) {
+        const query = supabase.from("org_billing").update({ status: "past_due", updated_at: (/* @__PURE__ */ new Date()).toISOString() });
+        if (orgId) {
+          const { error } = await query.eq("org_id", orgId);
+          if (error) {
+            throw new Error(`org_billing past_due update failed: ${error.message}`);
+          }
+        } else if (stripeCustId) {
+          const { error } = await query.eq("stripe_customer_id", stripeCustId);
+          if (error) {
+            throw new Error(`org_billing customer past_due update failed: ${error.message}`);
+          }
+        }
+        return { duplicate: false, handled: true };
       }
-      return { duplicate: false, handled: true };
-    }
-    if (orgId && inMemoryBillingStore.has(orgId)) {
-      const existing = inMemoryBillingStore.get(orgId);
-      existing.status = "canceled";
-      existing.cancel_at_period_end = false;
-      existing.updated_at = (/* @__PURE__ */ new Date()).toISOString();
-      return { duplicate: false, handled: true };
+      if (orgId && inMemoryBillingStore.has(orgId)) {
+        const existing = inMemoryBillingStore.get(orgId);
+        existing.status = "past_due";
+        existing.updated_at = (/* @__PURE__ */ new Date()).toISOString();
+        return { duplicate: false, handled: true };
+      }
+      return { duplicate: false, handled: false };
     }
     return { duplicate: false, handled: false };
-  }
-  if (event.type === "invoice.payment_failed") {
-    const stripeCustId = typeof obj.customer === "string" ? obj.customer : null;
+  } catch (err) {
     if (supabase) {
-      const query = supabase.from("org_billing").update({ status: "past_due", updated_at: (/* @__PURE__ */ new Date()).toISOString() });
-      if (orgId) {
-        await query.eq("org_id", orgId);
-      } else if (stripeCustId) {
-        await query.eq("stripe_customer_id", stripeCustId);
-      }
-      return { duplicate: false, handled: true };
+      await supabase.from("billing_webhook_events").delete().eq("stripe_event_id", event.id);
+    } else {
+      inMemoryWebhookEventIds.delete(event.id);
     }
-    if (orgId && inMemoryBillingStore.has(orgId)) {
-      const existing = inMemoryBillingStore.get(orgId);
-      existing.status = "past_due";
-      existing.updated_at = (/* @__PURE__ */ new Date()).toISOString();
-      return { duplicate: false, handled: true };
-    }
-    return { duplicate: false, handled: false };
+    throw err;
   }
-  return { duplicate: false, handled: false };
 }
 async function checkOrgSeatLimit(params) {
   let planId = params.planId;
@@ -1048,11 +1200,18 @@ async function checkOrgMarketplaceSyncLimit(params) {
 
 // server-api/billing/webhook.ts
 async function readRawBody(req) {
+  const rawProp = req.rawBody;
+  if (Buffer.isBuffer(rawProp)) {
+    return rawProp;
+  }
   if (Buffer.isBuffer(req.body)) {
     return req.body;
   }
   if (typeof req.body === "string") {
     return Buffer.from(req.body, "utf8");
+  }
+  if (req.body && typeof req.body === "object") {
+    throw new Error("Raw request body unavailable; ensure bodyParser is disabled.");
   }
   const chunks = [];
   for await (const chunk of req) {
@@ -1060,9 +1219,6 @@ async function readRawBody(req) {
   }
   if (chunks.length > 0) {
     return Buffer.concat(chunks);
-  }
-  if (req.body && typeof req.body === "object") {
-    return Buffer.from(JSON.stringify(req.body), "utf8");
   }
   return Buffer.alloc(0);
 }
@@ -1628,7 +1784,8 @@ async function fetchTcgcsvResults(url, options) {
         headers: {
           Accept: "application/json",
           "User-Agent": "DeckLedger-CatalogSync/1.0"
-        }
+        },
+        signal: AbortSignal.timeout(15e3)
       });
       if (response.status === 404) {
         return { notFound: true, results: [] };
@@ -1980,27 +2137,6 @@ async function handler4(req, res) {
 }
 
 // server-api/csv/import-locations.ts
-async function resolveAuthenticatedOrg(req, supabase) {
-  const authHeader = typeof req.headers.authorization === "string" ? req.headers.authorization : void 0;
-  const token = authHeader?.replace(/^Bearer\s+/i, "").trim();
-  if (!token) {
-    return { ok: false, status: 401, error: "Missing Authorization Bearer token." };
-  }
-  const { data: userData, error: userErr } = await supabase.auth.getUser(token);
-  if (userErr || !userData.user) {
-    return { ok: false, status: 401, error: "Invalid or expired session token." };
-  }
-  const { data: member, error: memberErr } = await supabase.from("org_members").select("org_id").eq("user_id", userData.user.id).limit(1).maybeSingle();
-  if (memberErr || !member) {
-    return { ok: false, status: 403, error: "User does not belong to an organization." };
-  }
-  return {
-    ok: true,
-    orgId: member.org_id,
-    userId: userData.user.id,
-    email: userData.user.email ?? null
-  };
-}
 async function handler5(req, res) {
   if (req.method !== "POST") {
     res.status(405).json({ error: "Method not allowed" });
@@ -2128,28 +2264,59 @@ async function handler5(req, res) {
   }
 }
 
-// server-api/csv/import-sales.ts
-async function resolveAuthenticatedOrg2(req, supabase) {
-  const authHeader = typeof req.headers.authorization === "string" ? req.headers.authorization : void 0;
-  const token = authHeader?.replace(/^Bearer\s+/i, "").trim();
-  if (!token) {
-    return { ok: false, status: 401, error: "Missing Authorization Bearer token." };
+// src/lib/orders/shippingCost.ts
+var DEFAULT_SHIPPING_ESTIMATE_CONFIG = {
+  envelopeCost: 1.25,
+  parcelCost: 4.75,
+  trackedThreshold: 20,
+  trackedItemThreshold: 4
+};
+function round2(n) {
+  return Math.round(n * 100) / 100;
+}
+function estimateDefaultShippingCost(params) {
+  if (params.platform === "manual") {
+    return 0;
   }
-  const { data: userData, error: userErr } = await supabase.auth.getUser(token);
-  if (userErr || !userData.user) {
-    return { ok: false, status: 401, error: "Invalid or expired session token." };
+  const cfg = { ...DEFAULT_SHIPPING_ESTIMATE_CONFIG, ...params.config ?? {} };
+  if (params.subtotal >= cfg.trackedThreshold || params.itemCount >= cfg.trackedItemThreshold) {
+    return round2(cfg.parcelCost);
   }
-  const { data: member, error: memberErr } = await supabase.from("org_members").select("org_id").eq("user_id", userData.user.id).limit(1).maybeSingle();
-  if (memberErr || !member) {
-    return { ok: false, status: 403, error: "User does not belong to an organization." };
+  return round2(cfg.envelopeCost);
+}
+function resolveOrderShippingFields(params) {
+  const shipping_charged = round2(Math.max(0, params.shippingCharged || 0));
+  const shipping_currency = params.currency ?? "USD";
+  if (typeof params.apiActualShippingCost === "number" && Number.isFinite(params.apiActualShippingCost) && params.apiActualShippingCost >= 0) {
+    return {
+      shipping_charged,
+      shipping_cost: round2(params.apiActualShippingCost),
+      shipping_currency,
+      shipping_cost_source: "api_actual"
+    };
+  }
+  if (typeof params.csvShippingCost === "number" && Number.isFinite(params.csvShippingCost) && params.csvShippingCost >= 0) {
+    return {
+      shipping_charged,
+      shipping_cost: round2(params.csvShippingCost),
+      shipping_currency,
+      shipping_cost_source: "csv"
+    };
   }
   return {
-    ok: true,
-    orgId: member.org_id,
-    userId: userData.user.id,
-    email: userData.user.email ?? null
+    shipping_charged,
+    shipping_cost: estimateDefaultShippingCost({
+      platform: params.platform,
+      subtotal: params.subtotal,
+      itemCount: params.itemCount,
+      config: params.config
+    }),
+    shipping_currency,
+    shipping_cost_source: "rule_estimate"
   };
 }
+
+// server-api/csv/import-sales.ts
 async function handler6(req, res) {
   if (req.method !== "POST") {
     res.status(405).json({ error: "Method not allowed" });
@@ -2160,7 +2327,7 @@ async function handler6(req, res) {
     res.status(503).json({ error: "Database service unavailable" });
     return;
   }
-  const auth = await resolveAuthenticatedOrg2(req, supabase);
+  const auth = await resolveAuthenticatedOrg(req, supabase);
   if (!auth.ok) {
     res.status(auth.status).json({ error: auth.error });
     return;
@@ -2196,8 +2363,8 @@ async function handler6(req, res) {
       );
       const [{ data: existingOrders }, { data: matchedInvByTcg }, { data: matchedInvBySku }] = await Promise.all([
         supabase.from("orders").select("id, platform, external_order_id").eq("org_id", auth.orgId).in("external_order_id", extIds),
-        skusToMatch.length > 0 ? supabase.from("inventory_items").select("id, tcgplayer_id, sku").eq("org_id", auth.orgId).in("tcgplayer_id", skusToMatch) : Promise.resolve({ data: [] }),
-        skusToMatch.length > 0 ? supabase.from("inventory_items").select("id, tcgplayer_id, sku").eq("org_id", auth.orgId).in("sku", skusToMatch) : Promise.resolve({ data: [] })
+        skusToMatch.length > 0 ? supabase.from("inventory_items").select("id, tcgplayer_id, sku").eq("org_id", auth.orgId).is("deleted_at", null).in("tcgplayer_id", skusToMatch) : Promise.resolve({ data: [] }),
+        skusToMatch.length > 0 ? supabase.from("inventory_items").select("id, tcgplayer_id, sku").eq("org_id", auth.orgId).is("deleted_at", null).in("sku", skusToMatch) : Promise.resolve({ data: [] })
       ]);
       const invIdBySku = /* @__PURE__ */ new Map();
       for (const inv of [...matchedInvByTcg ?? [], ...matchedInvBySku ?? []]) {
@@ -2224,6 +2391,17 @@ async function handler6(req, res) {
         const subtotal = groupRows.reduce((sum, r) => sum + r.gross_price, 0);
         const feeAmount = groupRows.reduce((sum, r) => sum + (r.fee_amount ?? 0), 0);
         const shippingAmount = groupRows.reduce((sum, r) => sum + r.shipping_amount, 0);
+        const csvShippingCosts = groupRows.map((r) => r.shipping_cost).filter((v) => typeof v === "number" && Number.isFinite(v) && v >= 0);
+        const csvShippingCost = csvShippingCosts.length > 0 ? csvShippingCosts.reduce((sum, v) => sum + v, 0) : null;
+        const itemCount = groupRows.reduce((sum, r) => sum + Math.max(1, Math.floor(r.quantity)), 0);
+        const shippingFields = resolveOrderShippingFields({
+          platform: first.platform,
+          shippingCharged: shippingAmount,
+          csvShippingCost,
+          subtotal,
+          itemCount,
+          currency: first.currency
+        });
         const weightOz = groupRows.reduce((sum, r) => sum + (r.weight_oz ?? 0), 0);
         const totalAmount = subtotal + shippingAmount;
         orderUpserts.push({
@@ -2236,6 +2414,10 @@ async function handler6(req, res) {
           subtotal,
           value_of_products: subtotal,
           shipping_amount: shippingAmount,
+          shipping_charged: shippingFields.shipping_charged,
+          shipping_cost: shippingFields.shipping_cost,
+          shipping_currency: shippingFields.shipping_currency,
+          shipping_cost_source: shippingFields.shipping_cost_source,
           shipping_collected: shippingAmount,
           fee_amount: feeAmount,
           total_amount: totalAmount,
@@ -2310,26 +2492,6 @@ async function handler6(req, res) {
 }
 
 // server-api/csv/rollback-import.ts
-async function resolveAuthenticatedOrg3(req, supabase) {
-  const authHeader = typeof req.headers.authorization === "string" ? req.headers.authorization : void 0;
-  const token = authHeader?.replace(/^Bearer\s+/i, "").trim();
-  if (!token) {
-    return { ok: false, status: 401, error: "Missing Authorization Bearer token." };
-  }
-  const { data: userData, error: userErr } = await supabase.auth.getUser(token);
-  if (userErr || !userData.user) {
-    return { ok: false, status: 401, error: "Invalid or expired session token." };
-  }
-  const { data: member, error: memberErr } = await supabase.from("org_members").select("org_id").eq("user_id", userData.user.id).limit(1).maybeSingle();
-  if (memberErr || !member) {
-    return { ok: false, status: 403, error: "User does not belong to an organization." };
-  }
-  return {
-    ok: true,
-    orgId: member.org_id,
-    userId: userData.user.id
-  };
-}
 async function handler7(req, res) {
   if (req.method !== "POST") {
     res.status(405).json({ error: "Method not allowed" });
@@ -2340,7 +2502,7 @@ async function handler7(req, res) {
     res.status(503).json({ error: "Database service unavailable" });
     return;
   }
-  const auth = await resolveAuthenticatedOrg3(req, supabase);
+  const auth = await resolveAuthenticatedOrg(req, supabase);
   if (!auth.ok) {
     res.status(auth.status).json({ error: auth.error });
     return;
@@ -3081,12 +3243,382 @@ var DECKLEDGER_TEMPLATE_CSV = [
   ].map((c) => sanitizeCsvExportCell(c)).join(",")
 ].join("\r\n");
 
-// src/components/ui/CardTableCells.tsx
-import { Image as ImageIcon, Sparkles, Store, X } from "lucide-react";
-import { useEffect, useState } from "react";
-
-// src/components/ui/MarketplaceLogo.tsx
-import { jsx, jsxs } from "react/jsx-runtime";
+// src/lib/scanning/card-identifiers-cheat-sheet.ts
+var CARD_IDENTIFIERS_CHEAT_SHEET = {
+  version: "2026.12",
+  global_rules: {
+    preserve_collector_slash: true,
+    ignore_copyright_years_for_number: true,
+    ignore_gameplay_stats: [
+      "HP",
+      "ATK",
+      "DEF",
+      "Power",
+      "Cost",
+      "Mana",
+      "CP",
+      "DP",
+      "Level",
+      "Jersey Number"
+    ],
+    default_language: "EN",
+    raw_transcription_only: true,
+    rules: [
+      "Transcribe raw printed characters and visual symbol facts (shape, color, count, edition stamp, star next to rarity) \u2014 never guess marketing rarity names.",
+      'Preserve "/" in collector numbers (e.g., "232/091", never "232091").',
+      "Save copyright years separately as printed_copyright_year / release_year; never confuse copyright years with collector numbers.",
+      "Ignore gameplay stats (HP, ATK, DEF, Power, Cost, Mana, CP, DP, Level, jersey numbers).",
+      'Default language to "EN" unless non-Latin script or clearly non-English printed rules/title text appears on the card.'
+    ]
+  },
+  games: {
+    pokemon: {
+      key: "pokemon",
+      canonical_name: "Pok\xE9mon",
+      identifier_zones: [
+        "Bottom-left (SVI+ 3-letter set code, regulation mark, collector number XXX/YYY, rarity symbol)",
+        "Bottom-right (EX/DP/Platinum/HGSS/BW/XY set symbol & collector number; modern copyright year)",
+        "Below right corner of art box (WotC Base\u2013Neo / e-Card set symbol)"
+      ],
+      collector_number_format: "XXX/YYY (e.g. 232/091, 054/165, TG01/TG30, SV001/SV122)",
+      era_zones: [
+        {
+          era: "Wizards of the Coast (Base\u2013Neo, e-Card)",
+          set_symbol_location: "Below right corner of art box (Base Set has no symbol)",
+          notes: "Check 1st Edition stamp (left below art box) and art box drop shadow (shadow vs no_shadow)."
+        },
+        {
+          era: "EX / DP / Platinum / HGSS / BW / XY",
+          set_symbol_location: "Bottom-right corner next to collector number",
+          notes: "Set symbol sits directly beside XXX/YYY in bottom-right."
+        },
+        {
+          era: "Sun & Moon / Sword & Shield",
+          set_symbol_location: "Bottom-left corner next to collector number",
+          notes: "SWSH adds regulation mark letter (D, E, F) next to set symbol."
+        },
+        {
+          era: "Scarlet & Violet onward",
+          set_symbol_location: "Printed 3-letter set code in bottom-left (e.g., MEW, PAF, TWM, SSP)",
+          notes: "Regulation mark (G, H, I) + 3-letter set code + language + XXX/YYY + color/count rarity stars."
+        }
+      ],
+      reprint_tie_breakers: ["first_edition_stamp", "art_box_shadow", "copyright_years"],
+      rarity_decoder: {
+        "circle": "Common",
+        "black circle": "Common",
+        "diamond": "Uncommon",
+        "black diamond": "Uncommon",
+        "1 black star": "Rare",
+        "black star": "Rare",
+        "1 silver star": "Double Rare",
+        "2 black stars": "Double Rare",
+        "double black star": "Double Rare",
+        "2 silver stars": "Ultra Rare",
+        "double silver star": "Ultra Rare",
+        "1 gold star": "Illustration Rare",
+        "gold star": "Illustration Rare",
+        "single gold star": "Illustration Rare",
+        "2 gold stars": "Special Illustration Rare",
+        "double gold star": "Special Illustration Rare",
+        "two gold stars": "Special Illustration Rare",
+        "3 gold stars": "Hyper Rare",
+        "triple gold star": "Hyper Rare",
+        "three gold stars": "Hyper Rare",
+        "1 pink star": "ACE SPEC Rare",
+        "2 white stars": "Shiny Rare",
+        "shiny star": "Shiny Ultra Rare"
+      },
+      always_foil_rarities: [
+        "Special Illustration Rare",
+        "Illustration Rare",
+        "Ultra Rare",
+        "Hyper Rare",
+        "Full Art",
+        "Double Rare",
+        "ACE SPEC Rare",
+        "Shiny Ultra Rare",
+        "Holo Rare"
+      ],
+      transcription_rules: [
+        'Report exact rarity symbol shape, color, and count (e.g., "2 gold stars", "1 silver star", "black diamond").',
+        'For WotC vintage cards, report first_edition_stamp, art_box_shadow ("shadow" | "no_shadow"), and exact copyright_years.'
+      ]
+    },
+    magic_the_gathering: {
+      key: "magic_the_gathering",
+      canonical_name: "Magic: The Gathering",
+      identifier_zones: [
+        "Mid-right type line (expansion symbol + fill color)",
+        "Bottom-left (3-4 letter set code, collector number, foil star vs non-foil dot, language)",
+        "Bottom-right (Wizards of the Coast copyright year)"
+      ],
+      collector_number_format: "NNNN or NNN/MMM (e.g., 0214, 145/281)",
+      rarity_decoder: {
+        "black": "Common",
+        "c": "Common",
+        "silver": "Uncommon",
+        "u": "Uncommon",
+        "gold": "Rare",
+        "r": "Rare",
+        "orange-red": "Mythic Rare",
+        "orange": "Mythic Rare",
+        "red-orange": "Mythic Rare",
+        "m": "Mythic Rare",
+        "purple": "Special",
+        "s": "Special"
+      },
+      always_foil_rarities: ["Mythic Foil Etched"],
+      transcription_rules: [
+        "Classify Universes Beyond crossovers as Magic: The Gathering.",
+        "Check bottom-left dot (non-foil) vs star (foil) between set code and language."
+      ]
+    },
+    yugioh: {
+      key: "yugioh",
+      canonical_name: "Yu-Gi-Oh!",
+      identifier_zones: [
+        "Mid-right below artwork box (alphanumeric set code e.g. LOB-EN001)",
+        "Bottom-left (8-digit passcode)",
+        "Bottom-right (Konami / Kazuki Takahashi copyright)"
+      ],
+      collector_number_format: "XXXX-LLNNN (e.g., LOB-EN001, BLCR-EN015)",
+      rarity_decoder: {
+        "plain title": "Common",
+        "silver lettering": "Rare",
+        "foil art only": "Super Rare",
+        "gold lettering + foil art": "Ultra Rare",
+        "diagonal sparkle + silver lettering": "Secret Rare",
+        "25th stamp + sparkle": "Quarter Century Secret Rare",
+        "textured border": "Collector Rare"
+      },
+      always_foil_rarities: [
+        "Super Rare",
+        "Ultra Rare",
+        "Secret Rare",
+        "Quarter Century Secret Rare",
+        "Collector Rare",
+        "Ultimate Rare",
+        "Starlight Rare"
+      ],
+      transcription_rules: [
+        "Read the mid-right set code beneath the artwork box verbatim.",
+        "Language tag is embedded in the set code (EN, JP, FR, DE, IT, SP, PT)."
+      ]
+    },
+    one_piece: {
+      key: "one_piece",
+      canonical_name: "One Piece",
+      identifier_zones: [
+        "Bottom-right (card number e.g. OP05-119, rarity code C/UC/R/SR/SEC/L/SP, block icon)"
+      ],
+      collector_number_format: "SET-NNN (e.g., OP05-119, ST01-001, EB01-012)",
+      rarity_decoder: {
+        "c": "Common",
+        "uc": "Uncommon",
+        "r": "Rare",
+        "sr": "Super Rare",
+        "sec": "Secret Rare",
+        "l": "Leader",
+        "sp": "Special Rare",
+        "p": "Promo"
+      },
+      always_foil_rarities: ["Super Rare", "Secret Rare", "Special Rare", "Leader", "Manga Rare"],
+      transcription_rules: [
+        "Note any star (*) printed above/beside the rarity code (indicates Parallel / Alt Art)."
+      ]
+    },
+    disney_lorcana: {
+      key: "disney_lorcana",
+      canonical_name: "Disney Lorcana",
+      identifier_zones: [
+        "Bottom-left (collector number XXX/204 \xB7 language \xB7 set number)",
+        "Bottom-center (rarity icon shape)",
+        "Bottom-right (Disney / Ravensburger copyright)"
+      ],
+      collector_number_format: "NNN/MMM (e.g., 207/204, 042/204)",
+      rarity_decoder: {
+        "circle": "Common",
+        "open book": "Uncommon",
+        "triangle": "Rare",
+        "diamond": "Super Rare",
+        "pentagon": "Legendary",
+        "hexagon": "Enchanted",
+        "rainbow hexagon": "Enchanted"
+      },
+      always_foil_rarities: ["Enchanted"],
+      transcription_rules: [
+        "Report exact bottom-center geometric icon shape (circle, open book, triangle, diamond, pentagon, hexagon)."
+      ]
+    },
+    riftbound: {
+      key: "riftbound",
+      canonical_name: "Riftbound",
+      identifier_zones: [
+        "Bottom-left / Bottom-center (set code + collector number + rarity gem)"
+      ],
+      collector_number_format: "SET-NNN or NNN/MMM",
+      rarity_decoder: {
+        "grey_circle": "Common",
+        "green_diamond": "Uncommon",
+        "blue_triangle": "Rare",
+        "gold_or_orange_pentagon_gem": "Epic",
+        "orange pentagon": "Epic",
+        "gold pentagon": "Epic",
+        "showcase_star": "Showcase",
+        "overnumbered": "Overnumbered"
+      },
+      always_foil_rarities: ["Epic", "Showcase", "Overnumbered", "Alternate Art"],
+      transcription_rules: [
+        'Report the exact bottom rarity gem color and shape (e.g., "gold_or_orange_pentagon_gem").'
+      ]
+    },
+    flesh_and_blood: {
+      key: "flesh_and_blood",
+      canonical_name: "Flesh and Blood",
+      identifier_zones: ["Bottom-left / Bottom-center (SETNNN + rarity circle letter C/R/S/M/L/F/V)"],
+      collector_number_format: "SETNNN (e.g., WTR001, HVY101)",
+      rarity_decoder: {
+        "c": "Common",
+        "r": "Rare",
+        "s": "Super Rare",
+        "m": "Majestic",
+        "l": "Legendary",
+        "f": "Fabled",
+        "v": "Marvel",
+        "p": "Promo"
+      },
+      always_foil_rarities: ["Fabled", "Marvel"],
+      transcription_rules: ["Read the 3-letter set + 3-digit collector number and single-letter rarity code."]
+    },
+    digimon: {
+      key: "digimon",
+      canonical_name: "Digimon",
+      identifier_zones: ["Bottom-right / Mid-right (BT/EX/ST code + rarity C/U/R/SR/SEC/P)"],
+      collector_number_format: "BTNN-NNN or EXNN-NNN (e.g., BT14-001)",
+      rarity_decoder: {
+        "c": "Common",
+        "u": "Uncommon",
+        "r": "Rare",
+        "sr": "Super Rare",
+        "sec": "Secret Rare",
+        "p": "Promo"
+      },
+      always_foil_rarities: ["Super Rare", "Secret Rare"],
+      transcription_rules: ["Ignore Digimon Level (Lv.) and DP values when reading collector numbers."]
+    },
+    dragon_ball_super: {
+      key: "dragon_ball_super",
+      canonical_name: "Dragon Ball Super",
+      identifier_zones: ["Bottom-right (BT/FB/SD card code + rarity C/UC/R/SR/SPR/SCR)"],
+      collector_number_format: "BTNN-NNN or FBNN-NNN",
+      rarity_decoder: {
+        "c": "Common",
+        "uc": "Uncommon",
+        "r": "Rare",
+        "sr": "Super Rare",
+        "spr": "Special Rare",
+        "scr": "Secret Rare"
+      },
+      always_foil_rarities: ["Super Rare", "Special Rare", "Secret Rare", "God Rare"],
+      transcription_rules: ["Ignore Power and Combo Power (CP) numbers."]
+    },
+    star_wars_unlimited: {
+      key: "star_wars_unlimited",
+      canonical_name: "Star Wars: Unlimited",
+      identifier_zones: ["Bottom strip (3-letter set code, NNN/MMM, rarity C/U/R/L/S)"],
+      collector_number_format: "SET NNN/MMM (e.g., SOR 014/252)",
+      rarity_decoder: {
+        "c": "Common",
+        "u": "Uncommon",
+        "r": "Rare",
+        "l": "Legendary",
+        "s": "Special"
+      },
+      always_foil_rarities: ["Showcase"],
+      transcription_rules: ["Ignore Cost, Power, and HP values."]
+    },
+    naruto: {
+      key: "naruto",
+      canonical_name: "Naruto",
+      identifier_zones: ["Bottom strip (card code e.g. N-001 and rarity dot/star)"],
+      collector_number_format: "N-NNN or PR-NNN",
+      rarity_decoder: {
+        "c": "Common",
+        "u": "Uncommon",
+        "r": "Rare",
+        "sr": "Super Rare"
+      },
+      always_foil_rarities: ["Super Rare"],
+      transcription_rules: ["Read bottom collector code verbatim without ATK/DEF stats."]
+    },
+    sports: {
+      key: "sports",
+      canonical_name: "Sports Cards",
+      identifier_zones: [
+        "Front (player, team, brand/subset, RC badge, autograph/parallel cue)",
+        "Back (printed card number, copyright year, serial number e.g. 12/99)"
+      ],
+      collector_number_format: "Alphanumeric or #NNN (nullable on front-only)",
+      rarity_decoder: {
+        "prizm": "Prizm",
+        "refractor": "Refractor",
+        "holo": "Holo",
+        "chrome": "Chrome"
+      },
+      always_foil_rarities: ["Prizm", "Refractor", "Holo"],
+      transcription_rules: [
+        "Never confuse jersey numbers with the printed card number.",
+        "Return null for back-only fields when only the front is visible."
+      ]
+    }
+  }
+};
+function resolveCheatSheetGameKey(game) {
+  const g2 = (game ?? "").trim().toLowerCase().replace(/é/g, "e");
+  if (!g2) return null;
+  if (g2.includes("pokemon")) return "pokemon";
+  if (g2.includes("magic") || g2 === "mtg") return "magic_the_gathering";
+  if (g2.includes("yu-gi-oh") || g2.includes("yugioh")) return "yugioh";
+  if (g2.includes("one piece")) return "one_piece";
+  if (g2.includes("lorcana")) return "disney_lorcana";
+  if (g2.includes("riftbound")) return "riftbound";
+  if (g2.includes("flesh and blood") || g2 === "fab") return "flesh_and_blood";
+  if (g2.includes("digimon")) return "digimon";
+  if (g2.includes("dragon ball")) return "dragon_ball_super";
+  if (g2.includes("star wars") || g2 === "swu") return "star_wars_unlimited";
+  if (g2.includes("naruto")) return "naruto";
+  if (g2.includes("sport")) return "sports";
+  return null;
+}
+function buildGameCheatSheetPromptSection(game) {
+  const key = resolveCheatSheetGameKey(game);
+  const lines = [
+    "GLOBAL TRANSCRIPTION RULES:",
+    ...CARD_IDENTIFIERS_CHEAT_SHEET.global_rules.rules.map((r) => `- ${r}`)
+  ];
+  if (!key) {
+    return lines.join("\n");
+  }
+  const spec = CARD_IDENTIFIERS_CHEAT_SHEET.games[key];
+  lines.push(
+    "",
+    `GAME IDENTIFIER GUIDE (${spec.canonical_name}):`,
+    `- Identifier zones: ${spec.identifier_zones.join("; ")}`,
+    `- Collector number format: ${spec.collector_number_format}`,
+    ...spec.transcription_rules.map((r) => `- ${r}`)
+  );
+  if (spec.era_zones?.length) {
+    lines.push("- Era-based set symbol zones:");
+    for (const era of spec.era_zones) {
+      lines.push(`  * ${era.era}: ${era.set_symbol_location} (${era.notes})`);
+    }
+  }
+  if (spec.reprint_tie_breakers?.length) {
+    lines.push(`- Classic reprint tie-breakers: ${spec.reprint_tie_breakers.join(", ")}`);
+  }
+  return lines.join("\n");
+}
 
 // src/lib/scanning/catalogVerifier.ts
 import { createClient as createClient3 } from "@supabase/supabase-js";
@@ -3685,6 +4217,39 @@ var LOCAL_REFERENCE_CATALOG = [
     allowedFinishes: ["holo"]
   },
   {
+    game: "Pok\xE9mon",
+    setCode: "30C",
+    setName: "30th Celebration",
+    collectorNumber: "143/128",
+    cardName: "Kommo-o",
+    rarity: "Illustration Rare",
+    year: 2026,
+    marketPrice: null,
+    allowedFinishes: ["holo"]
+  },
+  {
+    game: "Pok\xE9mon",
+    setCode: "30C",
+    setName: "30th Celebration",
+    collectorNumber: "024/128",
+    cardName: "Pikachu",
+    rarity: "Common",
+    year: 2026,
+    marketPrice: null,
+    allowedFinishes: ["normal", "reverse_holo"]
+  },
+  {
+    game: "Pok\xE9mon",
+    setCode: "POR",
+    setName: "Perfect Order",
+    collectorNumber: "096/088",
+    cardName: "Probopass",
+    rarity: "Illustration Rare",
+    year: 2026,
+    marketPrice: null,
+    allowedFinishes: ["holo"]
+  },
+  {
     game: "Magic: The Gathering",
     setCode: "MH3",
     setName: "Modern Horizons 3",
@@ -4076,8 +4641,8 @@ function validateEraAndReprintCrossCheck(params) {
   return { passed: true, reason: "ok" };
 }
 async function findUniqueCatalogMatchByNameAndNumber(params) {
-  const targetName = (params.cardName ?? "").trim();
-  const targetNum = normalizeCollectorNumber(params.collectorNumber);
+  const targetName = stripTrailingCollectorNumber(params.cardName);
+  const targetNum = normalizeCollectorNumber(cleanCollectorNumber(params.collectorNumber));
   if (!targetName || !targetNum) return null;
   const targetGame = normalizeGameToken(params.game);
   const matches = [];
@@ -4333,10 +4898,15 @@ function isFresh(isoTimestamp, ttlMs, nowMs) {
   }
   return nowMs - ts <= ttlMs;
 }
+function canonicalizeSetCodeForLookup(rawSetCode) {
+  const token = normalizeCodeToken(rawSetCode);
+  if (token === "C864") return "30C";
+  return token;
+}
 function lookupLocalCatalog(query) {
   const targetGame = normalizeGameToken(query.game);
-  const targetSet = normalizeCodeToken(query.setCode);
-  const targetNum = normalizeCollectorNumber(query.collectorNumber);
+  const targetSet = canonicalizeSetCodeForLookup(query.setCode);
+  const targetNum = normalizeCollectorNumber(cleanCollectorNumber(query.collectorNumber));
   const queryLang = query.language ? normalizeLanguage(query.language) : null;
   if (!targetSet || !targetNum) {
     return null;
@@ -4363,8 +4933,10 @@ async function lookupSupabaseCatalogCache(query, nowMs) {
   const supabaseUrl = process.env.SUPABASE_URL?.trim();
   const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
   const targetGame = query.game?.trim();
-  const targetSet = normalizeCodeToken(query.setCode);
-  const targetNum = normalizeCollectorNumber(query.collectorNumber);
+  const targetSet = canonicalizeSetCodeForLookup(query.setCode);
+  const targetNum = normalizeCollectorNumber(cleanCollectorNumber(query.collectorNumber));
+  const _cleanedSetName = stripTrailingSetCode(query.setName);
+  void _cleanedSetName;
   const queryLang = query.language ? normalizeLanguage(query.language) : null;
   if (!supabaseUrl || !serviceRoleKey || !targetGame || !targetSet || !targetNum) {
     return { record: null, priceStale: false };
@@ -4956,6 +5528,256 @@ function evaluateCatalogCrossCheck(params) {
   };
 }
 
+// src/lib/scanning/decode-card-identifiers.ts
+var RAW_SYMBOL_WORDS = /* @__PURE__ */ new Set([
+  "white",
+  "black",
+  "silver",
+  "gold",
+  "orange",
+  "purple",
+  "red",
+  "blue",
+  "green",
+  "yellow",
+  "grey",
+  "gray",
+  "circle",
+  "diamond",
+  "star",
+  "stars",
+  "unknown",
+  "none",
+  "n/a"
+]);
+var UPPERCASE_RARITY_ACRONYMS = /* @__PURE__ */ new Set([
+  "GX",
+  "EX",
+  "V",
+  "VMAX",
+  "VSTAR",
+  "LV",
+  "SR",
+  "SSR",
+  "UR",
+  "HR",
+  "IR",
+  "SIR",
+  "SAR",
+  "AR",
+  "CHR",
+  "CSR",
+  "CSR",
+  "SEC",
+  "SP",
+  "L",
+  "PR",
+  "QCR",
+  "SPR",
+  "SCR",
+  "UC",
+  "C",
+  "R",
+  "M",
+  "P",
+  "AA"
+]);
+var RARITY_ALIAS_MAP = {
+  c: "Common",
+  common: "Common",
+  u: "Uncommon",
+  uncommon: "Uncommon",
+  r: "Rare",
+  rare: "Rare",
+  "rare holo": "Rare Holo",
+  mythic: "Mythic",
+  "mythic rare": "Mythic",
+  "super rare": "Super Rare",
+  ir: "Illustration Rare",
+  ar: "Illustration Rare",
+  "1 gold star": "Illustration Rare",
+  "1 gold stars": "Illustration Rare",
+  "single gold star": "Illustration Rare",
+  "illustration rare": "Illustration Rare",
+  "art rare": "Illustration Rare",
+  sir: "Special Illustration Rare",
+  sar: "Special Illustration Rare",
+  "2 gold stars": "Special Illustration Rare",
+  "2 gold star": "Special Illustration Rare",
+  "two gold stars": "Special Illustration Rare",
+  "special illustration rare": "Special Illustration Rare",
+  "special art rare": "Special Illustration Rare",
+  hr: "Hyper Rare",
+  "3 gold stars": "Hyper Rare",
+  "3 gold star": "Hyper Rare",
+  "three gold stars": "Hyper Rare",
+  "hyper rare": "Hyper Rare",
+  ur: "Ultra Rare",
+  "ultra rare": "Ultra Rare",
+  rr: "Double Rare",
+  "double rare": "Double Rare",
+  "ace spec rare": "ACE SPEC Rare",
+  "ace spec": "ACE SPEC Rare",
+  acespec: "ACE SPEC Rare",
+  "futuristic rare": "Futuristic Rare",
+  sr: "Secret Rare",
+  "secret rare": "Secret Rare",
+  sec: "Secret Rare",
+  promo: "Promo",
+  "black star promo": "Promo",
+  pr: "Promo",
+  p: "Promo"
+};
+function normalizeRarityLookupKey(raw) {
+  return raw.trim().toLowerCase().replace(/[-_]+/g, " ").replace(/\s+/g, " ");
+}
+function formatRarityDisplayLabel(raw) {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed) return null;
+  const lower = trimmed.toLowerCase();
+  if (lower === "rarity" || lower === "unknown" || lower === "n/a" || lower === "none" || lower === "\u2014") {
+    return null;
+  }
+  if (trimmed.includes("_") || trimmed.includes("-") || /^[a-z0-9]+(?:[_-][a-z0-9]+)+$/.test(trimmed)) {
+    return trimmed.split(/[-_\s]+/).filter(Boolean).map((part) => {
+      const upper = part.toUpperCase();
+      if (UPPERCASE_RARITY_ACRONYMS.has(upper)) return upper;
+      return part.charAt(0).toUpperCase() + part.slice(1).toLowerCase();
+    }).join(" ");
+  }
+  if (trimmed === lower) {
+    return trimmed.split(/\s+/).filter(Boolean).map((part) => {
+      const upper = part.toUpperCase();
+      if (UPPERCASE_RARITY_ACRONYMS.has(upper)) return upper;
+      return part.charAt(0).toUpperCase() + part.slice(1).toLowerCase();
+    }).join(" ");
+  }
+  return trimmed.replace(/\s+/g, " ");
+}
+function resolveSingleRarity(raw) {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed) return null;
+  const normalizedKey = normalizeRarityLookupKey(trimmed);
+  const aliased = RARITY_ALIAS_MAP[normalizedKey];
+  if (aliased) {
+    return aliased;
+  }
+  if (RAW_SYMBOL_WORDS.has(normalizedKey)) return null;
+  if (/^\d*\s*(black|white|silver|gold|orange|purple)\s*(circle|diamond|star|stars|pentagon|gem)s?$/i.test(normalizedKey)) {
+    return null;
+  }
+  const cleaned = formatRarityDisplayLabel(trimmed);
+  if (cleaned) {
+    console.info("[DeckLedger:RarityReview] Unmapped rarity label:", {
+      raw: trimmed,
+      cleaned
+    });
+  }
+  return cleaned;
+}
+function sanitizeRarityValue(raw, catalogRarity) {
+  return resolveSingleRarity(raw) ?? resolveSingleRarity(catalogRarity);
+}
+function normalizeDecoderToken(raw) {
+  return (raw ?? "").trim().toLowerCase().replace(/\s+/g, " ");
+}
+function decodeCardIdentifiers(input) {
+  const gameKey = resolveCheatSheetGameKey(input.game);
+  const spec = gameKey ? CARD_IDENTIFIERS_CHEAT_SHEET.games[gameKey] : null;
+  const parsedNum = parseCollectorNumber(input.rawCollectorNumber);
+  let canonicalRarity = sanitizeRarityValue(input.rawRarity);
+  let rarityDecodedFromSymbol = false;
+  if (spec) {
+    const candidates = [
+      normalizeDecoderToken(input.rarityIndicatorDescription),
+      normalizeDecoderToken(input.rawRarity)
+    ].filter(Boolean);
+    for (const candidate of candidates) {
+      if (spec.rarity_decoder[candidate]) {
+        canonicalRarity = spec.rarity_decoder[candidate];
+        rarityDecodedFromSymbol = true;
+        break;
+      }
+      const matchedEntry = Object.entries(spec.rarity_decoder).sort((a, b) => b[0].length - a[0].length).find(([pattern]) => candidate.includes(pattern));
+      if (matchedEntry) {
+        canonicalRarity = matchedEntry[1];
+        rarityDecodedFromSymbol = true;
+        break;
+      }
+    }
+  }
+  const isAlwaysFoilRarity = Boolean(
+    spec && canonicalRarity && spec.always_foil_rarities.some(
+      (r) => r.toLowerCase() === canonicalRarity.toLowerCase()
+    )
+  );
+  const finishResolution = resolveFinishLock({
+    game: input.game,
+    rarity: canonicalRarity,
+    cardName: input.cardName,
+    rawFinish: input.rawFinish,
+    imageQuality: input.imageQuality,
+    catalogFinishes: input.catalogFinishes
+  });
+  let safeFinish = finishResolution.finish;
+  let safeAllowed = finishResolution.allowedFinishes;
+  if (isAlwaysFoilRarity) {
+    safeAllowed = safeAllowed.filter((f) => f !== "normal");
+    if (safeAllowed.length === 0) {
+      safeAllowed = ["holo"];
+    }
+    if (safeFinish === "normal") {
+      safeFinish = safeAllowed.includes("holo") ? "holo" : safeAllowed[0];
+    }
+  }
+  return {
+    canonicalRarity,
+    rarityDecodedFromSymbol,
+    collectorNumber: parsedNum.collector_number,
+    cardNumberNumerator: parsedNum.card_number_numerator,
+    cardNumberDenominator: parsedNum.card_number_denominator,
+    isAlwaysFoilRarity,
+    finishResolution: {
+      ...finishResolution,
+      finish: safeFinish,
+      allowedFinishes: safeAllowed
+    },
+    finish: safeFinish,
+    allowedFinishes: safeAllowed
+  };
+}
+
+// src/lib/inventory/normalize.ts
+function stripTrailingCollectorNumber(name) {
+  return (name ?? "").replace(/\s*[-–]\s*\d+\/\d+\s*$/, "").trim();
+}
+function cleanCollectorNumber(num) {
+  return (num ?? "").trim().replace(/^#+/, "").trim();
+}
+function stripTrailingSetCode(setName) {
+  return (setName ?? "").replace(/\s*\([^)]+\)\s*$/, "").trim();
+}
+function normalizeInventoryItemForWrite(item) {
+  const cleanedName = stripTrailingCollectorNumber(item.card_name ?? item.title) || (item.card_name ?? item.title ?? "").trim();
+  const cleanedNum = cleanCollectorNumber(item.collector_number ?? item.card_number);
+  const cleanedRarity = item.rarity !== void 0 ? sanitizeRarityValue(item.rarity) : void 0;
+  return {
+    ...item,
+    card_name: cleanedName,
+    title: cleanedName,
+    collector_number: cleanedNum,
+    card_number: cleanedNum,
+    ...cleanedRarity !== void 0 ? { rarity: cleanedRarity } : {}
+  };
+}
+
+// src/components/ui/CardTableCells.tsx
+import { Image as ImageIcon, Sparkles, Store, X } from "lucide-react";
+import { useEffect, useState } from "react";
+
+// src/components/ui/MarketplaceLogo.tsx
+import { jsx, jsxs } from "react/jsx-runtime";
+
 // src/components/ui/CardTableCells.tsx
 import { Fragment, jsx as jsx2, jsxs as jsxs2 } from "react/jsx-runtime";
 
@@ -5099,27 +5921,6 @@ function sanitizeInventoryImageUrl(url) {
 }
 
 // server-api/inventory/import-commit.ts
-async function resolveAuthenticatedOrg4(req, supabase) {
-  const authHeader = typeof req.headers.authorization === "string" ? req.headers.authorization : void 0;
-  const token = authHeader?.replace(/^Bearer\s+/i, "").trim();
-  if (!token) {
-    return { ok: false, status: 401, error: "Missing Authorization Bearer token." };
-  }
-  const { data: userData, error: userErr } = await supabase.auth.getUser(token);
-  if (userErr || !userData.user) {
-    return { ok: false, status: 401, error: "Invalid or expired session token." };
-  }
-  const { data: member, error: memberErr } = await supabase.from("org_members").select("org_id").eq("user_id", userData.user.id).limit(1).maybeSingle();
-  if (memberErr || !member) {
-    return { ok: false, status: 403, error: "User does not belong to an organization." };
-  }
-  return {
-    ok: true,
-    orgId: member.org_id,
-    userId: userData.user.id,
-    email: userData.user.email ?? null
-  };
-}
 async function handler10(req, res) {
   if (req.method !== "POST") {
     res.status(405).json({ error: "Method not allowed" });
@@ -5130,7 +5931,7 @@ async function handler10(req, res) {
     res.status(503).json({ error: "Database service unavailable" });
     return;
   }
-  const auth = await resolveAuthenticatedOrg4(req, supabase);
+  const auth = await resolveAuthenticatedOrg(req, supabase);
   if (!auth.ok) {
     res.status(auth.status).json({ error: auth.error });
     return;
@@ -5144,12 +5945,42 @@ async function handler10(req, res) {
     (r) => r && typeof r.title === "string" && r.title.trim().length > 0 && Number.isFinite(r.quantity) && r.quantity >= 1 && Number.isFinite(r.purchase_cost) && r.purchase_cost >= 0 && (r.market_price === null || Number.isFinite(r.market_price) && r.market_price >= 0)
   );
   try {
+    const needsExistingLookup = (duplicateMode === "merge" || quantityMode !== "add" || sanitizedRows.some((r) => Boolean(r.deckledger_id))) && sanitizedRows.length > 0;
+    let existingItemsQuery = needsExistingLookup ? supabase.from("inventory_items").select(
+      "id, org_id, sku, category, title, set_name, card_number, condition, finish, language, grading_company, grade_value, quantity, is_bulk, cost_basis, purchase_cost, market_price, market_price_usd, list_price, location_id, location_slot, image_url, status, notes, tcgplayer_id, deleted_at, created_at, updated_at"
+    ).eq("org_id", auth.orgId).is("deleted_at", null) : null;
+    if (existingItemsQuery && quantityMode !== "full_sync") {
+      const batchIds = Array.from(
+        new Set(sanitizedRows.map((r) => r.deckledger_id?.trim()).filter(Boolean))
+      );
+      const batchTcgIds = Array.from(
+        new Set(sanitizedRows.map((r) => r.tcgplayer_id?.trim()).filter(Boolean))
+      );
+      const batchTitles = Array.from(
+        new Set(sanitizedRows.map((r) => r.title.trim()).filter(Boolean))
+      );
+      const orClauses = [];
+      if (batchIds.length > 0) {
+        orClauses.push(`id.in.(${batchIds.map((v) => `"${v.replace(/"/g, "")}"`).join(",")})`);
+      }
+      if (batchTcgIds.length > 0) {
+        orClauses.push(
+          `tcgplayer_id.in.(${batchTcgIds.map((v) => `"${v.replace(/"/g, "")}"`).join(",")})`
+        );
+      }
+      if (batchTitles.length > 0) {
+        orClauses.push(
+          `title.in.(${batchTitles.map((v) => `"${v.replace(/"/g, '\\"')}"`).join(",")})`
+        );
+      }
+      if (orClauses.length > 0) {
+        existingItemsQuery = existingItemsQuery.or(orClauses.join(","));
+      }
+    }
     const [orgRes, locRes, existingRes] = await Promise.all([
       supabase.from("organizations").select("*").eq("id", auth.orgId).single(),
       supabase.from("storage_locations").select("*").eq("org_id", auth.orgId),
-      (duplicateMode === "merge" || quantityMode !== "add" || sanitizedRows.some((r) => Boolean(r.deckledger_id))) && sanitizedRows.length > 0 ? supabase.from("inventory_items").select(
-        "id, org_id, sku, category, title, set_name, card_number, condition, finish, language, grading_company, grade_value, quantity, is_bulk, cost_basis, purchase_cost, market_price, market_price_usd, list_price, location_id, location_slot, image_url, status, notes, tcgplayer_id, deleted_at, created_at, updated_at"
-      ).eq("org_id", auth.orgId).is("deleted_at", null) : Promise.resolve({ data: [], error: null })
+      existingItemsQuery ?? Promise.resolve({ data: [], error: null })
     ]);
     if (orgRes.error || !orgRes.data) {
       res.status(404).json({ error: "Organization not found" });
@@ -5195,21 +6026,24 @@ async function handler10(req, res) {
     if (plan.updates.length > 0) {
       await Promise.all(
         plan.updates.map(async (item) => {
+          const normalized = normalizeInventoryItemForWrite(item);
           const { error: updErr } = await supabase.from("inventory_items").update({
-            title: item.title,
-            set_name: item.set_name,
-            card_number: item.card_number,
-            condition: item.condition,
-            finish: item.finish,
-            language: item.language,
-            quantity: item.quantity,
-            list_price: item.list_price,
-            market_price: item.market_price,
-            location_id: item.location_id,
-            location_slot: item.location_slot,
-            status: item.status,
-            notes: item.notes,
-            updated_at: item.updated_at
+            title: normalized.title,
+            card_name: normalized.card_name,
+            set_name: normalized.set_name,
+            card_number: normalized.card_number,
+            collector_number: normalized.collector_number,
+            condition: normalized.condition,
+            finish: normalized.finish,
+            language: normalized.language,
+            quantity: normalized.quantity,
+            list_price: normalized.list_price,
+            market_price: normalized.market_price,
+            location_id: normalized.location_id,
+            location_slot: normalized.location_slot,
+            status: normalized.status,
+            notes: normalized.notes,
+            updated_at: normalized.updated_at
           }).eq("id", item.id).eq("org_id", auth.orgId);
           if (updErr) {
             throw new Error(`Failed to merge quantity for ${item.title}: ${updErr.message}`);
@@ -5265,26 +6099,6 @@ async function handler10(req, res) {
 }
 
 // server-api/inventory/import-match.ts
-async function resolveAuthenticatedOrg5(req, supabase) {
-  const authHeader = typeof req.headers.authorization === "string" ? req.headers.authorization : void 0;
-  const token = authHeader?.replace(/^Bearer\s+/i, "").trim();
-  if (!token) {
-    return { ok: false, status: 401, error: "Missing Authorization Bearer token." };
-  }
-  const { data: userData, error: userErr } = await supabase.auth.getUser(token);
-  if (userErr || !userData.user) {
-    return { ok: false, status: 401, error: "Invalid or expired session token." };
-  }
-  const { data: member, error: memberErr } = await supabase.from("org_members").select("org_id").eq("user_id", userData.user.id).limit(1).maybeSingle();
-  if (memberErr || !member) {
-    return { ok: false, status: 403, error: "User does not belong to an organization." };
-  }
-  return {
-    ok: true,
-    orgId: member.org_id,
-    userId: userData.user.id
-  };
-}
 function norm(v) {
   return (v ?? "").trim().toLowerCase();
 }
@@ -5323,7 +6137,7 @@ async function handler11(req, res) {
     res.status(503).json({ error: "Database service unavailable" });
     return;
   }
-  const auth = await resolveAuthenticatedOrg5(req, supabase);
+  const auth = await resolveAuthenticatedOrg(req, supabase);
   if (!auth.ok) {
     res.status(auth.status).json({ error: auth.error });
     return;
@@ -6009,6 +6823,7 @@ async function handler13(req, res) {
 
 // server-api/marketplaces/oauth/connect.ts
 import crypto3 from "crypto";
+var SHOPIFY_DOMAIN_RE = /^[a-z0-9][a-z0-9-]*\.myshopify\.com$/i;
 var g = globalThis;
 function getOAuthStateStore() {
   if (!g.__deckledgerOAuthStates) {
@@ -6076,12 +6891,35 @@ async function handler14(req, res) {
     return;
   }
   const platform = platformRaw;
+  if (!orgId) {
+    res.status(400).json({ error: "orgId is required." });
+    return;
+  }
+  const supabase = getServiceSupabase();
+  if (!supabase) {
+    res.status(503).json({ error: "OAuth initiation requires server Supabase configuration." });
+    return;
+  }
+  const auth = await authorizeOrgAdminRequest({
+    supabase,
+    authHeader: req.headers?.authorization,
+    orgId
+  });
+  if (!auth.ok) {
+    res.status(auth.status).json({ error: auth.error });
+    return;
+  }
+  const cleanShop = shopDomain.replace(/^https?:\/\//i, "").replace(/\/+$/, "");
+  if (platform === "shopify" && cleanShop && !SHOPIFY_DOMAIN_RE.test(cleanShop)) {
+    res.status(400).json({ error: "Invalid Shopify store domain." });
+    return;
+  }
   const nonce = crypto3.randomBytes(16).toString("hex");
   const entry = {
-    orgId: orgId || "demo-org",
+    orgId,
     platform,
     nonce,
-    shopDomain: shopDomain || void 0,
+    shopDomain: cleanShop || void 0,
     expiresAt: Date.now() + 10 * 60 * 1e3
   };
   const state = signOAuthState(entry);
@@ -6092,10 +6930,8 @@ async function handler14(req, res) {
     `dl_oauth_nonce=${nonce}; Path=/; HttpOnly; Secure; SameSite=None; Max-Age=600`
   );
   const redirectUri = `${getBaseAppUrl()}/api/marketplaces/oauth/callback`;
-  const supabase = getServiceSupabase();
   let authorizeUrl = "";
-  if (platform === "shopify" && process.env.SHOPIFY_CLIENT_ID && shopDomain) {
-    const cleanShop = shopDomain.replace(/^https?:\/\//i, "").replace(/\/+$/, "");
+  if (platform === "shopify" && process.env.SHOPIFY_CLIENT_ID && cleanShop) {
     const scopes = "read_products,write_products,read_inventory,write_inventory,read_orders";
     authorizeUrl = `https://${cleanShop}/admin/oauth/authorize?client_id=${encodeURIComponent(
       process.env.SHOPIFY_CLIENT_ID
@@ -6152,8 +6988,17 @@ function parseCookies(cookieHeader) {
   }
   return result;
 }
+function resolveTargetOrigin() {
+  const raw = (process.env.APP_URL || process.env.VITE_APP_URL || "https://deckledger.vercel.app").trim();
+  try {
+    return new URL(raw).origin;
+  } catch {
+    return "https://deckledger.vercel.app";
+  }
+}
 function renderPopupHtml(payload) {
   const safeJson = JSON.stringify(payload).replace(/</g, "\\u003c");
+  const safeTargetOrigin = JSON.stringify(resolveTargetOrigin()).replace(/</g, "\\u003c");
   return `<!doctype html>
 <html>
 <head><meta charset="utf-8"><title>DeckLedger Channel Authorization</title></head>
@@ -6172,7 +7017,7 @@ function renderPopupHtml(payload) {
       } catch (e) {}
       try {
         if (window.opener && !window.opener.closed) {
-          window.opener.postMessage(data, '*');
+          window.opener.postMessage(data, ${safeTargetOrigin});
         }
       } catch (e) {}
       window.close();
@@ -6208,7 +7053,9 @@ async function handler15(req, res) {
     );
     return;
   }
-  const cookieNonceValid = !cookies.dl_oauth_nonce || cookies.dl_oauth_nonce === entry?.nonce;
+  const cookieNonceValid = Boolean(
+    cookies.dl_oauth_nonce && entry?.nonce && cookies.dl_oauth_nonce === entry.nonce
+  );
   if (!entry || entry.expiresAt <= Date.now() || !cookieNonceValid) {
     res.status(400).send(
       renderPopupHtml({
@@ -6229,38 +7076,42 @@ async function handler15(req, res) {
   if (supabase && (code || instanceId) && code !== "stub_sandbox_code" && process.env.MARKETPLACE_ENCRYPTION_KEY) {
     if (entry.platform === "shopify" && entry.shopDomain && process.env.SHOPIFY_CLIENT_ID && process.env.SHOPIFY_CLIENT_SECRET) {
       const cleanShop = entry.shopDomain.replace(/^https?:\/\//i, "").replace(/\/+$/, "");
-      const tokenRes = await fetch(`https://${cleanShop}/admin/oauth/access_token`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          client_id: process.env.SHOPIFY_CLIENT_ID,
-          client_secret: process.env.SHOPIFY_CLIENT_SECRET,
-          code
-        })
-      });
-      if (tokenRes.ok) {
-        const tokenJson = await tokenRes.json();
-        if (tokenJson.access_token) {
-          const { error: upsertErr } = await supabase.from("marketplace_connections").upsert(
-            {
-              org_id: entry.orgId,
-              platform: "shopify",
-              account_label: cleanShop,
-              external_store_id: cleanShop,
-              status: "connected",
-              mode: "live",
-              encrypted_access_token: encryptToken(tokenJson.access_token),
-              last_synced_at: (/* @__PURE__ */ new Date()).toISOString()
-            },
-            { onConflict: "org_id,platform" }
-          );
-          if (upsertErr) oauthError = `Supabase save failed: ${upsertErr.message}`;
-          else storedLive = true;
-        } else {
-          oauthError = "Shopify token response missing access_token.";
-        }
+      if (!SHOPIFY_DOMAIN_RE.test(cleanShop)) {
+        oauthError = "Invalid Shopify store domain.";
       } else {
-        oauthError = `Shopify token exchange failed (${tokenRes.status}): ${(await tokenRes.text()).slice(0, 220)}`;
+        const tokenRes = await fetch(`https://${cleanShop}/admin/oauth/access_token`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            client_id: process.env.SHOPIFY_CLIENT_ID,
+            client_secret: process.env.SHOPIFY_CLIENT_SECRET,
+            code
+          })
+        });
+        if (tokenRes.ok) {
+          const tokenJson = await tokenRes.json();
+          if (tokenJson.access_token) {
+            const { error: upsertErr } = await supabase.from("marketplace_connections").upsert(
+              {
+                org_id: entry.orgId,
+                platform: "shopify",
+                account_label: cleanShop,
+                external_store_id: cleanShop,
+                status: "connected",
+                mode: "live",
+                encrypted_access_token: encryptToken(tokenJson.access_token),
+                last_synced_at: (/* @__PURE__ */ new Date()).toISOString()
+              },
+              { onConflict: "org_id,platform" }
+            );
+            if (upsertErr) oauthError = `Supabase save failed: ${upsertErr.message}`;
+            else storedLive = true;
+          } else {
+            oauthError = "Shopify token response missing access_token.";
+          }
+        } else {
+          oauthError = `Shopify token exchange failed (${tokenRes.status}): ${(await tokenRes.text()).slice(0, 220)}`;
+        }
       }
     } else if (entry.platform === "ebay" && process.env.EBAY_CLIENT_ID && process.env.EBAY_CLIENT_SECRET) {
       const basicAuth = Buffer.from(
@@ -6494,6 +7345,7 @@ var SimulatedAdapter = class {
       buyerName: String(payload.buyerName ?? "Marketplace Buyer"),
       subtotal: asNumber(payload.subtotal),
       shippingAmount: asNumber(payload.shippingAmount),
+      shippingCost: payload.shippingCost !== void 0 && payload.shippingCost !== null ? asNumber(payload.shippingCost) : payload.shipping_cost !== void 0 && payload.shipping_cost !== null ? asNumber(payload.shipping_cost) : null,
       feeAmount: asNumber(payload.feeAmount),
       totalAmount: asNumber(payload.totalAmount, asNumber(payload.subtotal)),
       items: itemsRaw.map((raw) => {
@@ -6753,6 +7605,17 @@ var ShopifyAdapter = class {
       buyerName,
       subtotal,
       shippingAmount,
+      shippingCost: (() => {
+        const fulfillments = Array.isArray(payload.fulfillments) ? payload.fulfillments : [];
+        const labelCost = fulfillments.reduce((sum, f) => {
+          const rec = f ?? {};
+          return sum + asNumber(rec.label_cost ?? rec.shipping_cost);
+        }, 0);
+        return fulfillments.some((f) => {
+          const rec = f ?? {};
+          return rec.label_cost !== void 0 || rec.shipping_cost !== void 0;
+        }) ? labelCost : null;
+      })(),
       feeAmount: Math.round((subtotal * 0.029 + 0.3) * 100) / 100,
       totalAmount,
       items: lineItemsRaw.map((raw) => {
@@ -8024,10 +8887,8 @@ async function handler16(req, res) {
   const body = req.body ?? {};
   const orgId = typeof body.orgId === "string" ? body.orgId.trim() : "";
   const retryJobId = typeof body.retryJobId === "string" ? body.retryJobId.trim() : "";
-  const cronSecret = process.env.CRON_SECRET?.trim();
   const authHeader = req.headers.authorization;
-  const bearerToken = authHeader?.replace(/^Bearer\s+/i, "").trim() || "";
-  const isCronAuthorized = Boolean(cronSecret && bearerToken && bearerToken === cronSecret);
+  const isCronAuthorized = verifyCronAuthorization(authHeader, process.env.CRON_SECRET);
   const supabase = getServiceSupabase();
   if (!supabase) {
     res.status(200).json({
@@ -8236,24 +9097,64 @@ import { createClient as createClient5 } from "@supabase/supabase-js";
 // src/lib/gemini/server.ts
 import { GoogleGenAI } from "@google/genai";
 
-// src/lib/gemini/telemetry.ts
-var MODEL_RATES_PER_1M = [
-  { match: /flash-lite/i, rates: { inputUsd: 0.1, outputUsd: 0.4 } },
-  { match: /flash/i, rates: { inputUsd: 0.3, outputUsd: 2.5 } },
-  { match: /pro/i, rates: { inputUsd: 1.25, outputUsd: 10 } }
+// src/lib/billing/geminiCost.ts
+var GEMINI_MODEL_RATES_PER_1M = [
+  {
+    match: /flash-lite/i,
+    rates: {
+      inputUsd: 0.25,
+      outputUsd: 1.5,
+      label: "gemini-3.1-flash-lite (Pass 1)"
+    }
+  },
+  {
+    match: /flash/i,
+    // Configurable Pass 2 rate — adjust to match your exact Google AI invoice rate
+    rates: {
+      inputUsd: 0.3,
+      outputUsd: 2.5,
+      label: "gemini-3-flash-preview (Pass 2)"
+    }
+  },
+  {
+    match: /pro/i,
+    rates: {
+      inputUsd: 1.25,
+      outputUsd: 10,
+      label: "gemini-pro (Fallback)"
+    }
+  }
 ];
-function estimateGeminiCostUsd(params) {
-  const matched = MODEL_RATES_PER_1M.find((r) => r.match.test(params.model));
-  const rates = matched?.rates ?? { inputUsd: 0.3, outputUsd: 2.5 };
-  const inputCost = Math.max(0, params.promptTokens) / 1e6 * rates.inputUsd;
-  const billableOutputTokens = Math.max(0, params.candidateTokens) + Math.max(0, params.thoughtsTokens ?? 0);
-  const outputCost = billableOutputTokens / 1e6 * rates.outputUsd;
+var DEFAULT_GEMINI_FALLBACK_RATE = {
+  inputUsd: 0.3,
+  outputUsd: 2.5,
+  label: "default-flash"
+};
+function getGeminiModelRate(model) {
+  const matched = GEMINI_MODEL_RATES_PER_1M.find((entry) => entry.match.test(model));
+  return matched?.rates ?? DEFAULT_GEMINI_FALLBACK_RATE;
+}
+function estimateGeminiCallCostUsd(params) {
+  const rates = getGeminiModelRate(params.model);
+  const promptTokens = Number.isFinite(params.promptTokens) && params.promptTokens > 0 ? params.promptTokens : 0;
+  const candidateTokens = Number.isFinite(params.candidateTokens) && params.candidateTokens > 0 ? params.candidateTokens : 0;
+  const thoughtsTokens = Number.isFinite(params.thoughtsTokens ?? 0) && (params.thoughtsTokens ?? 0) > 0 ? params.thoughtsTokens ?? 0 : 0;
+  const inputCost = promptTokens / 1e6 * rates.inputUsd;
+  const outputCost = (candidateTokens + thoughtsTokens) / 1e6 * rates.outputUsd;
   return Number((inputCost + outputCost).toFixed(6));
+}
+
+// src/lib/gemini/telemetry.ts
+function estimateGeminiCostUsd(params) {
+  return estimateGeminiCallCostUsd(params);
 }
 function logScanTelemetry(event) {
   if (typeof console !== "undefined" && typeof console.info === "function") {
+    const pass = event.pass ?? (event.pass2Model ? "escalation" : "primary");
     console.info("[DeckLedger:ScanTelemetry]", {
-      pass: event.pass ?? (event.pass2Model ? "escalation" : "primary"),
+      timestamp: event.timestamp ?? (/* @__PURE__ */ new Date()).toISOString(),
+      pass,
+      passRole: event.passRole ?? (pass === "escalation" ? "pass_2_escalation" : "pass_1"),
       scanId: event.scanId,
       model: event.model,
       pass1Model: event.pass1Model,
@@ -8671,539 +9572,6 @@ function shouldAttachDbsReferencesInPass2(params) {
     return false;
   }
   return confidence < 0.85 || !hasClearRarity || !hasClearFinish;
-}
-
-// src/lib/scanning/card-identifiers-cheat-sheet.ts
-var CARD_IDENTIFIERS_CHEAT_SHEET = {
-  version: "2026.12",
-  global_rules: {
-    preserve_collector_slash: true,
-    ignore_copyright_years_for_number: true,
-    ignore_gameplay_stats: [
-      "HP",
-      "ATK",
-      "DEF",
-      "Power",
-      "Cost",
-      "Mana",
-      "CP",
-      "DP",
-      "Level",
-      "Jersey Number"
-    ],
-    default_language: "EN",
-    raw_transcription_only: true,
-    rules: [
-      "Transcribe raw printed characters and visual symbol facts (shape, color, count, edition stamp, star next to rarity) \u2014 never guess marketing rarity names.",
-      'Preserve "/" in collector numbers (e.g., "232/091", never "232091").',
-      "Save copyright years separately as printed_copyright_year / release_year; never confuse copyright years with collector numbers.",
-      "Ignore gameplay stats (HP, ATK, DEF, Power, Cost, Mana, CP, DP, Level, jersey numbers).",
-      'Default language to "EN" unless non-Latin script or clearly non-English printed rules/title text appears on the card.'
-    ]
-  },
-  games: {
-    pokemon: {
-      key: "pokemon",
-      canonical_name: "Pok\xE9mon",
-      identifier_zones: [
-        "Bottom-left (SVI+ 3-letter set code, regulation mark, collector number XXX/YYY, rarity symbol)",
-        "Bottom-right (EX/DP/Platinum/HGSS/BW/XY set symbol & collector number; modern copyright year)",
-        "Below right corner of art box (WotC Base\u2013Neo / e-Card set symbol)"
-      ],
-      collector_number_format: "XXX/YYY (e.g. 232/091, 054/165, TG01/TG30, SV001/SV122)",
-      era_zones: [
-        {
-          era: "Wizards of the Coast (Base\u2013Neo, e-Card)",
-          set_symbol_location: "Below right corner of art box (Base Set has no symbol)",
-          notes: "Check 1st Edition stamp (left below art box) and art box drop shadow (shadow vs no_shadow)."
-        },
-        {
-          era: "EX / DP / Platinum / HGSS / BW / XY",
-          set_symbol_location: "Bottom-right corner next to collector number",
-          notes: "Set symbol sits directly beside XXX/YYY in bottom-right."
-        },
-        {
-          era: "Sun & Moon / Sword & Shield",
-          set_symbol_location: "Bottom-left corner next to collector number",
-          notes: "SWSH adds regulation mark letter (D, E, F) next to set symbol."
-        },
-        {
-          era: "Scarlet & Violet onward",
-          set_symbol_location: "Printed 3-letter set code in bottom-left (e.g., MEW, PAF, TWM, SSP)",
-          notes: "Regulation mark (G, H, I) + 3-letter set code + language + XXX/YYY + color/count rarity stars."
-        }
-      ],
-      reprint_tie_breakers: ["first_edition_stamp", "art_box_shadow", "copyright_years"],
-      rarity_decoder: {
-        "circle": "Common",
-        "black circle": "Common",
-        "diamond": "Uncommon",
-        "black diamond": "Uncommon",
-        "1 black star": "Rare",
-        "black star": "Rare",
-        "1 silver star": "Double Rare",
-        "2 black stars": "Double Rare",
-        "double black star": "Double Rare",
-        "2 silver stars": "Ultra Rare",
-        "double silver star": "Ultra Rare",
-        "1 gold star": "Illustration Rare",
-        "gold star": "Illustration Rare",
-        "single gold star": "Illustration Rare",
-        "2 gold stars": "Special Illustration Rare",
-        "double gold star": "Special Illustration Rare",
-        "two gold stars": "Special Illustration Rare",
-        "3 gold stars": "Hyper Rare",
-        "triple gold star": "Hyper Rare",
-        "three gold stars": "Hyper Rare",
-        "1 pink star": "ACE SPEC Rare",
-        "2 white stars": "Shiny Rare",
-        "shiny star": "Shiny Ultra Rare"
-      },
-      always_foil_rarities: [
-        "Special Illustration Rare",
-        "Illustration Rare",
-        "Ultra Rare",
-        "Hyper Rare",
-        "Full Art",
-        "Double Rare",
-        "ACE SPEC Rare",
-        "Shiny Ultra Rare",
-        "Holo Rare"
-      ],
-      transcription_rules: [
-        'Report exact rarity symbol shape, color, and count (e.g., "2 gold stars", "1 silver star", "black diamond").',
-        'For WotC vintage cards, report first_edition_stamp, art_box_shadow ("shadow" | "no_shadow"), and exact copyright_years.'
-      ]
-    },
-    magic_the_gathering: {
-      key: "magic_the_gathering",
-      canonical_name: "Magic: The Gathering",
-      identifier_zones: [
-        "Mid-right type line (expansion symbol + fill color)",
-        "Bottom-left (3-4 letter set code, collector number, foil star vs non-foil dot, language)",
-        "Bottom-right (Wizards of the Coast copyright year)"
-      ],
-      collector_number_format: "NNNN or NNN/MMM (e.g., 0214, 145/281)",
-      rarity_decoder: {
-        "black": "Common",
-        "c": "Common",
-        "silver": "Uncommon",
-        "u": "Uncommon",
-        "gold": "Rare",
-        "r": "Rare",
-        "orange-red": "Mythic Rare",
-        "orange": "Mythic Rare",
-        "red-orange": "Mythic Rare",
-        "m": "Mythic Rare",
-        "purple": "Special",
-        "s": "Special"
-      },
-      always_foil_rarities: ["Mythic Foil Etched"],
-      transcription_rules: [
-        "Classify Universes Beyond crossovers as Magic: The Gathering.",
-        "Check bottom-left dot (non-foil) vs star (foil) between set code and language."
-      ]
-    },
-    yugioh: {
-      key: "yugioh",
-      canonical_name: "Yu-Gi-Oh!",
-      identifier_zones: [
-        "Mid-right below artwork box (alphanumeric set code e.g. LOB-EN001)",
-        "Bottom-left (8-digit passcode)",
-        "Bottom-right (Konami / Kazuki Takahashi copyright)"
-      ],
-      collector_number_format: "XXXX-LLNNN (e.g., LOB-EN001, BLCR-EN015)",
-      rarity_decoder: {
-        "plain title": "Common",
-        "silver lettering": "Rare",
-        "foil art only": "Super Rare",
-        "gold lettering + foil art": "Ultra Rare",
-        "diagonal sparkle + silver lettering": "Secret Rare",
-        "25th stamp + sparkle": "Quarter Century Secret Rare",
-        "textured border": "Collector Rare"
-      },
-      always_foil_rarities: [
-        "Super Rare",
-        "Ultra Rare",
-        "Secret Rare",
-        "Quarter Century Secret Rare",
-        "Collector Rare",
-        "Ultimate Rare",
-        "Starlight Rare"
-      ],
-      transcription_rules: [
-        "Read the mid-right set code beneath the artwork box verbatim.",
-        "Language tag is embedded in the set code (EN, JP, FR, DE, IT, SP, PT)."
-      ]
-    },
-    one_piece: {
-      key: "one_piece",
-      canonical_name: "One Piece",
-      identifier_zones: [
-        "Bottom-right (card number e.g. OP05-119, rarity code C/UC/R/SR/SEC/L/SP, block icon)"
-      ],
-      collector_number_format: "SET-NNN (e.g., OP05-119, ST01-001, EB01-012)",
-      rarity_decoder: {
-        "c": "Common",
-        "uc": "Uncommon",
-        "r": "Rare",
-        "sr": "Super Rare",
-        "sec": "Secret Rare",
-        "l": "Leader",
-        "sp": "Special Rare",
-        "p": "Promo"
-      },
-      always_foil_rarities: ["Super Rare", "Secret Rare", "Special Rare", "Leader", "Manga Rare"],
-      transcription_rules: [
-        "Note any star (*) printed above/beside the rarity code (indicates Parallel / Alt Art)."
-      ]
-    },
-    disney_lorcana: {
-      key: "disney_lorcana",
-      canonical_name: "Disney Lorcana",
-      identifier_zones: [
-        "Bottom-left (collector number XXX/204 \xB7 language \xB7 set number)",
-        "Bottom-center (rarity icon shape)",
-        "Bottom-right (Disney / Ravensburger copyright)"
-      ],
-      collector_number_format: "NNN/MMM (e.g., 207/204, 042/204)",
-      rarity_decoder: {
-        "circle": "Common",
-        "open book": "Uncommon",
-        "triangle": "Rare",
-        "diamond": "Super Rare",
-        "pentagon": "Legendary",
-        "hexagon": "Enchanted",
-        "rainbow hexagon": "Enchanted"
-      },
-      always_foil_rarities: ["Enchanted"],
-      transcription_rules: [
-        "Report exact bottom-center geometric icon shape (circle, open book, triangle, diamond, pentagon, hexagon)."
-      ]
-    },
-    riftbound: {
-      key: "riftbound",
-      canonical_name: "Riftbound",
-      identifier_zones: [
-        "Bottom-left / Bottom-center (set code + collector number + rarity gem)"
-      ],
-      collector_number_format: "SET-NNN or NNN/MMM",
-      rarity_decoder: {
-        "grey_circle": "Common",
-        "green_diamond": "Uncommon",
-        "blue_triangle": "Rare",
-        "gold_or_orange_pentagon_gem": "Epic",
-        "orange pentagon": "Epic",
-        "gold pentagon": "Epic",
-        "showcase_star": "Showcase",
-        "overnumbered": "Overnumbered"
-      },
-      always_foil_rarities: ["Epic", "Showcase", "Overnumbered", "Alternate Art"],
-      transcription_rules: [
-        'Report the exact bottom rarity gem color and shape (e.g., "gold_or_orange_pentagon_gem").'
-      ]
-    },
-    flesh_and_blood: {
-      key: "flesh_and_blood",
-      canonical_name: "Flesh and Blood",
-      identifier_zones: ["Bottom-left / Bottom-center (SETNNN + rarity circle letter C/R/S/M/L/F/V)"],
-      collector_number_format: "SETNNN (e.g., WTR001, HVY101)",
-      rarity_decoder: {
-        "c": "Common",
-        "r": "Rare",
-        "s": "Super Rare",
-        "m": "Majestic",
-        "l": "Legendary",
-        "f": "Fabled",
-        "v": "Marvel",
-        "p": "Promo"
-      },
-      always_foil_rarities: ["Fabled", "Marvel"],
-      transcription_rules: ["Read the 3-letter set + 3-digit collector number and single-letter rarity code."]
-    },
-    digimon: {
-      key: "digimon",
-      canonical_name: "Digimon",
-      identifier_zones: ["Bottom-right / Mid-right (BT/EX/ST code + rarity C/U/R/SR/SEC/P)"],
-      collector_number_format: "BTNN-NNN or EXNN-NNN (e.g., BT14-001)",
-      rarity_decoder: {
-        "c": "Common",
-        "u": "Uncommon",
-        "r": "Rare",
-        "sr": "Super Rare",
-        "sec": "Secret Rare",
-        "p": "Promo"
-      },
-      always_foil_rarities: ["Super Rare", "Secret Rare"],
-      transcription_rules: ["Ignore Digimon Level (Lv.) and DP values when reading collector numbers."]
-    },
-    dragon_ball_super: {
-      key: "dragon_ball_super",
-      canonical_name: "Dragon Ball Super",
-      identifier_zones: ["Bottom-right (BT/FB/SD card code + rarity C/UC/R/SR/SPR/SCR)"],
-      collector_number_format: "BTNN-NNN or FBNN-NNN",
-      rarity_decoder: {
-        "c": "Common",
-        "uc": "Uncommon",
-        "r": "Rare",
-        "sr": "Super Rare",
-        "spr": "Special Rare",
-        "scr": "Secret Rare"
-      },
-      always_foil_rarities: ["Super Rare", "Special Rare", "Secret Rare", "God Rare"],
-      transcription_rules: ["Ignore Power and Combo Power (CP) numbers."]
-    },
-    star_wars_unlimited: {
-      key: "star_wars_unlimited",
-      canonical_name: "Star Wars: Unlimited",
-      identifier_zones: ["Bottom strip (3-letter set code, NNN/MMM, rarity C/U/R/L/S)"],
-      collector_number_format: "SET NNN/MMM (e.g., SOR 014/252)",
-      rarity_decoder: {
-        "c": "Common",
-        "u": "Uncommon",
-        "r": "Rare",
-        "l": "Legendary",
-        "s": "Special"
-      },
-      always_foil_rarities: ["Showcase"],
-      transcription_rules: ["Ignore Cost, Power, and HP values."]
-    },
-    naruto: {
-      key: "naruto",
-      canonical_name: "Naruto",
-      identifier_zones: ["Bottom strip (card code e.g. N-001 and rarity dot/star)"],
-      collector_number_format: "N-NNN or PR-NNN",
-      rarity_decoder: {
-        "c": "Common",
-        "u": "Uncommon",
-        "r": "Rare",
-        "sr": "Super Rare"
-      },
-      always_foil_rarities: ["Super Rare"],
-      transcription_rules: ["Read bottom collector code verbatim without ATK/DEF stats."]
-    },
-    sports: {
-      key: "sports",
-      canonical_name: "Sports Cards",
-      identifier_zones: [
-        "Front (player, team, brand/subset, RC badge, autograph/parallel cue)",
-        "Back (printed card number, copyright year, serial number e.g. 12/99)"
-      ],
-      collector_number_format: "Alphanumeric or #NNN (nullable on front-only)",
-      rarity_decoder: {
-        "prizm": "Prizm",
-        "refractor": "Refractor",
-        "holo": "Holo",
-        "chrome": "Chrome"
-      },
-      always_foil_rarities: ["Prizm", "Refractor", "Holo"],
-      transcription_rules: [
-        "Never confuse jersey numbers with the printed card number.",
-        "Return null for back-only fields when only the front is visible."
-      ]
-    }
-  }
-};
-function resolveCheatSheetGameKey(game) {
-  const g2 = (game ?? "").trim().toLowerCase().replace(/é/g, "e");
-  if (!g2) return null;
-  if (g2.includes("pokemon")) return "pokemon";
-  if (g2.includes("magic") || g2 === "mtg") return "magic_the_gathering";
-  if (g2.includes("yu-gi-oh") || g2.includes("yugioh")) return "yugioh";
-  if (g2.includes("one piece")) return "one_piece";
-  if (g2.includes("lorcana")) return "disney_lorcana";
-  if (g2.includes("riftbound")) return "riftbound";
-  if (g2.includes("flesh and blood") || g2 === "fab") return "flesh_and_blood";
-  if (g2.includes("digimon")) return "digimon";
-  if (g2.includes("dragon ball")) return "dragon_ball_super";
-  if (g2.includes("star wars") || g2 === "swu") return "star_wars_unlimited";
-  if (g2.includes("naruto")) return "naruto";
-  if (g2.includes("sport")) return "sports";
-  return null;
-}
-function buildGameCheatSheetPromptSection(game) {
-  const key = resolveCheatSheetGameKey(game);
-  const lines = [
-    "GLOBAL TRANSCRIPTION RULES:",
-    ...CARD_IDENTIFIERS_CHEAT_SHEET.global_rules.rules.map((r) => `- ${r}`)
-  ];
-  if (!key) {
-    return lines.join("\n");
-  }
-  const spec = CARD_IDENTIFIERS_CHEAT_SHEET.games[key];
-  lines.push(
-    "",
-    `GAME IDENTIFIER GUIDE (${spec.canonical_name}):`,
-    `- Identifier zones: ${spec.identifier_zones.join("; ")}`,
-    `- Collector number format: ${spec.collector_number_format}`,
-    ...spec.transcription_rules.map((r) => `- ${r}`)
-  );
-  if (spec.era_zones?.length) {
-    lines.push("- Era-based set symbol zones:");
-    for (const era of spec.era_zones) {
-      lines.push(`  * ${era.era}: ${era.set_symbol_location} (${era.notes})`);
-    }
-  }
-  if (spec.reprint_tie_breakers?.length) {
-    lines.push(`- Classic reprint tie-breakers: ${spec.reprint_tie_breakers.join(", ")}`);
-  }
-  return lines.join("\n");
-}
-
-// src/lib/scanning/decode-card-identifiers.ts
-var RAW_SYMBOL_WORDS = /* @__PURE__ */ new Set([
-  "white",
-  "black",
-  "silver",
-  "gold",
-  "orange",
-  "purple",
-  "red",
-  "blue",
-  "green",
-  "yellow",
-  "grey",
-  "gray",
-  "circle",
-  "diamond",
-  "star",
-  "stars",
-  "unknown",
-  "none",
-  "n/a"
-]);
-var UPPERCASE_RARITY_ACRONYMS = /* @__PURE__ */ new Set([
-  "GX",
-  "EX",
-  "V",
-  "VMAX",
-  "VSTAR",
-  "LV",
-  "SR",
-  "SSR",
-  "UR",
-  "HR",
-  "IR",
-  "SIR",
-  "SAR",
-  "AR",
-  "CHR",
-  "CSR",
-  "CSR",
-  "SEC",
-  "SP",
-  "L",
-  "PR",
-  "QCR",
-  "SPR",
-  "SCR",
-  "UC",
-  "C",
-  "R",
-  "M",
-  "P",
-  "AA"
-]);
-function formatRarityDisplayLabel(raw) {
-  const trimmed = (raw ?? "").trim();
-  if (!trimmed) return null;
-  const lower = trimmed.toLowerCase();
-  if (lower === "rarity" || lower === "unknown" || lower === "n/a" || lower === "none" || lower === "\u2014") {
-    return null;
-  }
-  if (trimmed.includes("_") || /^[a-z0-9]+(?:_[a-z0-9]+)+$/.test(trimmed)) {
-    return trimmed.split("_").filter(Boolean).map((part) => {
-      const upper = part.toUpperCase();
-      if (UPPERCASE_RARITY_ACRONYMS.has(upper)) return upper;
-      return part.charAt(0).toUpperCase() + part.slice(1).toLowerCase();
-    }).join(" ");
-  }
-  if (trimmed === lower) {
-    return trimmed.split(/\s+/).filter(Boolean).map((part) => {
-      const upper = part.toUpperCase();
-      if (UPPERCASE_RARITY_ACRONYMS.has(upper)) return upper;
-      return part.charAt(0).toUpperCase() + part.slice(1).toLowerCase();
-    }).join(" ");
-  }
-  return trimmed;
-}
-function sanitizeRarityValue(raw) {
-  const trimmed = (raw ?? "").trim();
-  if (!trimmed) return null;
-  const lower = trimmed.toLowerCase();
-  if (RAW_SYMBOL_WORDS.has(lower)) return null;
-  if (/^\d*\s*(black|white|silver|gold|orange|purple)\s*(circle|diamond|star|stars|pentagon|gem)s?$/i.test(lower)) {
-    return null;
-  }
-  return formatRarityDisplayLabel(trimmed);
-}
-function normalizeDecoderToken(raw) {
-  return (raw ?? "").trim().toLowerCase().replace(/\s+/g, " ");
-}
-function decodeCardIdentifiers(input) {
-  const gameKey = resolveCheatSheetGameKey(input.game);
-  const spec = gameKey ? CARD_IDENTIFIERS_CHEAT_SHEET.games[gameKey] : null;
-  const parsedNum = parseCollectorNumber(input.rawCollectorNumber);
-  let canonicalRarity = sanitizeRarityValue(input.rawRarity);
-  let rarityDecodedFromSymbol = false;
-  if (spec) {
-    const candidates = [
-      normalizeDecoderToken(input.rarityIndicatorDescription),
-      normalizeDecoderToken(input.rawRarity)
-    ].filter(Boolean);
-    for (const candidate of candidates) {
-      if (spec.rarity_decoder[candidate]) {
-        canonicalRarity = spec.rarity_decoder[candidate];
-        rarityDecodedFromSymbol = true;
-        break;
-      }
-      const matchedEntry = Object.entries(spec.rarity_decoder).sort((a, b) => b[0].length - a[0].length).find(([pattern]) => candidate.includes(pattern));
-      if (matchedEntry) {
-        canonicalRarity = matchedEntry[1];
-        rarityDecodedFromSymbol = true;
-        break;
-      }
-    }
-  }
-  const isAlwaysFoilRarity = Boolean(
-    spec && canonicalRarity && spec.always_foil_rarities.some(
-      (r) => r.toLowerCase() === canonicalRarity.toLowerCase()
-    )
-  );
-  const finishResolution = resolveFinishLock({
-    game: input.game,
-    rarity: canonicalRarity,
-    cardName: input.cardName,
-    rawFinish: input.rawFinish,
-    imageQuality: input.imageQuality,
-    catalogFinishes: input.catalogFinishes
-  });
-  let safeFinish = finishResolution.finish;
-  let safeAllowed = finishResolution.allowedFinishes;
-  if (isAlwaysFoilRarity) {
-    safeAllowed = safeAllowed.filter((f) => f !== "normal");
-    if (safeAllowed.length === 0) {
-      safeAllowed = ["holo"];
-    }
-    if (safeFinish === "normal") {
-      safeFinish = safeAllowed.includes("holo") ? "holo" : safeAllowed[0];
-    }
-  }
-  return {
-    canonicalRarity,
-    rarityDecodedFromSymbol,
-    collectorNumber: parsedNum.collector_number,
-    cardNumberNumerator: parsedNum.card_number_numerator,
-    cardNumberDenominator: parsedNum.card_number_denominator,
-    isAlwaysFoilRarity,
-    finishResolution: {
-      ...finishResolution,
-      finish: safeFinish,
-      allowedFinishes: safeAllowed
-    },
-    finish: safeFinish,
-    allowedFinishes: safeAllowed
-  };
 }
 
 // src/lib/scanning/scanCorrections.ts
@@ -29076,6 +29444,8 @@ var POKEMON_RAW_SET_CODE_NAMES = {
   XY1: "XY",
   XY2: "Flashfire",
   XY3: "Furious Fists",
+  "30C": "30th Celebration",
+  C864: "30th Celebration",
   XY4: "Phantom Forces",
   XY5: "Primal Clash",
   XY6: "Roaring Skies",
@@ -29209,7 +29579,8 @@ function resolveReadableSetInfo(params) {
   const rawName = (params.setName ?? "").trim();
   const colNum = (params.collectorNumber ?? "").trim();
   if (gameLower.includes("pok")) {
-    const cleanedCode = rawCode ? rawCode.replace(/^([A-Z0-9]{2,5})EN$/, "$1") : null;
+    const rawUpper = rawCode ? rawCode.replace(/^([A-Z0-9]{2,5})EN$/, "$1") : null;
+    const cleanedCode = rawUpper === "C864" ? "30C" : rawUpper;
     const denom = colNum.includes("/") ? colNum.split("/")[1]?.trim().replace(/^0+(?=\d)/, "") ?? "" : "";
     const POKEMON_DENOM_TO_SET = {
       "91": { name: "Paldean Fates", code: "PAF" },
@@ -30430,7 +30801,10 @@ function postProcessGeminiScanResult(raw, catalogFinishes, catalogMatch) {
     cardName: matchedRecord?.cardName || raw.cardName || raw.player || null,
     catalogFinishes: mergedCatalogFinishes
   });
-  const finalRarity = matchedRecord?.rarity ?? decoded.canonicalRarity ?? resolvedRarity;
+  const finalRarity = sanitizeRarityValue(
+    matchedRecord?.rarity,
+    decoded.canonicalRarity ?? resolvedRarity
+  );
   const inferredExRarity = !finalRarity && game === "Pok\xE9mon" && /\bex\b/.test((matchedRecord?.cardName || raw.cardName || "").trim()) ? "Double Rare" : finalRarity;
   const finishResolution = decoded.finishResolution;
   const confidence = normalizeConfidenceValue(raw.confidence);
@@ -31050,21 +31424,27 @@ async function runSideBySideVisualChoicePass2(params) {
         inlineData: { mimeType: p.mimeType, data: p.base64Data }
       });
     }
-    const response = await withAbortTimeout(
-      (signal) => ai.models.generateContent({
-        model: req.model,
-        contents: [{ role: "user", parts: contentParts }],
-        config: {
-          systemInstruction: req.systemInstruction,
-          temperature: req.temperature,
-          responseMimeType: "application/json",
-          responseJsonSchema: req.schema,
-          abortSignal: signal
-        }
-      }),
-      Math.max(1e3, pass2TimeoutMs - imageDownloadElapsedMs),
-      "Pass 2 visual verification timed out.",
-      504
+    const response = await runWithConcurrencyAndBackoff(
+      () => withAbortTimeout(
+        (signal) => ai.models.generateContent({
+          model: req.model,
+          contents: [{ role: "user", parts: contentParts }],
+          config: {
+            systemInstruction: req.systemInstruction,
+            temperature: req.temperature,
+            responseMimeType: "application/json",
+            responseJsonSchema: req.schema,
+            abortSignal: signal
+          }
+        }),
+        Math.max(1e3, pass2TimeoutMs - imageDownloadElapsedMs),
+        "Pass 2 visual verification timed out.",
+        504
+      ),
+      {
+        maxConcurrency: MAX_CONCURRENT_GEMINI_SCANS,
+        maxRetries: 1
+      }
     );
     const parsed = JSON.parse(response.text || "{}");
     return {
@@ -31123,9 +31503,17 @@ async function resolveCatalogAndVisualVerification(params) {
   const catalogStartMs = Date.now();
   let pass2VisualChoiceMs = 0;
   const normalizedOcrCollector = params.result.collectorNumber ? normalizeGameCodeOcrLookalikes(params.result.game, params.result.collectorNumber) : null;
+  const rawColNum = normalizedOcrCollector || params.result.collectorNumber;
+  const cleanedColNum = rawColNum ? cleanCollectorNumber(rawColNum) || null : null;
+  const cleanedCardName = stripTrailingCollectorNumber(params.result.cardName) || params.result.cardName;
+  const rawSetCodeUpper = params.result.setCode?.trim().toUpperCase() || null;
+  const canonicalSetCode = rawSetCodeUpper === "C864" ? "30C" : params.result.setCode;
   let current = {
     ...params.result,
-    collectorNumber: normalizedOcrCollector || params.result.collectorNumber,
+    cardName: cleanedCardName,
+    setCode: canonicalSetCode,
+    setName: params.result.setName ? stripTrailingSetCode(params.result.setName) : null,
+    collectorNumber: cleanedColNum,
     rarity: sanitizeRarityValue(params.result.rarity)
   };
   if (current.game.toLowerCase().includes("magic")) {
@@ -31261,9 +31649,10 @@ async function resolveCatalogAndVisualVerification(params) {
   if (catalogVerification.matched && catalogVerification.record && sanityCheck.passed) {
     const rec = catalogVerification.record;
     const parsedNum = parseCollectorNumber(rec.collectorNumber || current.collectorNumber);
+    const resolvedRarity = sanitizeRarityValue(current.rarity, rec.rarity);
     const finishLock = resolveFinishLock({
       game: rec.game || current.game,
-      rarity: rec.rarity ?? current.rarity,
+      rarity: resolvedRarity,
       cardName: rec.cardName || current.cardName,
       rawFinish: current.finish,
       imageQuality: current.imageQuality,
@@ -31278,7 +31667,7 @@ async function resolveCatalogAndVisualVerification(params) {
       collectorNumber: parsedNum.collector_number,
       cardNumberNumerator: parsedNum.card_number_numerator,
       cardNumberDenominator: parsedNum.card_number_denominator,
-      rarity: rec.rarity ?? current.rarity,
+      rarity: resolvedRarity,
       year: rec.year ?? current.year,
       language: rec.language ? normalizeLanguage(rec.language) : sanityCheck.sanitizedLanguage,
       finish: finishLock.finish,
@@ -31371,7 +31760,7 @@ async function resolveCatalogAndVisualVerification(params) {
     const rawCurCol = (current.collectorNumber ?? "").trim();
     const preferredCollectorStr = !rawCandCol.includes("/") && rawCurCol.includes("/") ? rawCurCol : rawCandCol || rawCurCol;
     const parsedNum = parseCollectorNumber(preferredCollectorStr);
-    const sanitizedCandRarity = sanitizeRarityValue(autoResolvedCandidate.rarity) ?? current.rarity;
+    const sanitizedCandRarity = sanitizeRarityValue(current.rarity, autoResolvedCandidate.rarity);
     const resolvedSet = resolveReadableSetInfo({
       game: current.game,
       setCode: autoResolvedCandidate.setCode || current.setCode,
@@ -31662,9 +32051,10 @@ async function resolveCatalogAndVisualVerification(params) {
           collectorNumber: parsedNum.collector_number,
           year: chosen.year ?? current.year
         });
+        const resolvedChosenRarity = sanitizeRarityValue(chosen.rarity, current.rarity);
         const finishLock = resolveFinishLock({
           game: current.game,
-          rarity: chosen.rarity ?? current.rarity,
+          rarity: resolvedChosenRarity,
           cardName: chosen.cardName || current.cardName,
           rawFinish: current.finish,
           imageQuality: current.imageQuality,
@@ -31678,7 +32068,7 @@ async function resolveCatalogAndVisualVerification(params) {
           collectorNumber: parsedNum.collector_number,
           cardNumberNumerator: parsedNum.card_number_numerator,
           cardNumberDenominator: parsedNum.card_number_denominator,
-          rarity: chosen.rarity ?? current.rarity,
+          rarity: resolvedChosenRarity,
           year: chosen.year ?? current.year,
           language: chosen.language ? normalizeLanguage(chosen.language) : current.language,
           finish: finishLock.finish,
@@ -32045,8 +32435,10 @@ async function analyzeCardCropsWithGemini(params) {
     candidateTokens: pass1Usage.outputTokens,
     thoughtsTokens: pass1Usage.thoughtsTokens
   });
+  const pass1TotalTokens = Number(pass1Response.usageMetadata?.totalTokenCount ?? 0) || pass1Usage.inputTokens + pass1Usage.outputTokens + pass1Usage.thoughtsTokens;
   logScanTelemetry({
     pass: "primary",
+    passRole: "pass_1",
     scanId,
     model: pass1Model,
     pass1Model,
@@ -32054,7 +32446,7 @@ async function analyzeCardCropsWithGemini(params) {
     promptTokens: pass1Usage.inputTokens,
     candidateTokens: pass1Usage.outputTokens,
     thoughtsTokens: pass1Usage.thoughtsTokens,
-    totalTokens: pass1Usage.inputTokens + pass1Usage.outputTokens + pass1Usage.thoughtsTokens,
+    totalTokens: pass1TotalTokens,
     mediaResolution: pass1MediaResolution,
     latencyMs: pass1LatencyMs,
     estimatedCostUsd: pass1Cost,
@@ -32074,6 +32466,10 @@ async function analyzeCardCropsWithGemini(params) {
       escalationReason: params.skipPass2Escalation ? null : escalation.reason,
       inputTokens: totalInputTokens,
       outputTokens: totalOutputTokens,
+      thoughtsTokens: pass1Usage.thoughtsTokens,
+      totalTokens: pass1TotalTokens,
+      estimatedCostUsd: pass1Cost,
+      mediaResolution: pass1MediaResolution,
       latencyMs: latencyMs2,
       catalogMatched: pass1Catalog.matched
     };
@@ -32173,6 +32569,15 @@ async function analyzeCardCropsWithGemini(params) {
     params.catalogFinishes,
     pass2Catalog
   );
+  const pass2Cost = estimateGeminiCostUsd({
+    model: pass2Model,
+    promptTokens: pass2Usage.inputTokens,
+    candidateTokens: pass2Usage.outputTokens,
+    thoughtsTokens: pass2Usage.thoughtsTokens
+  });
+  const pass2MediaResolution = pass2Crops.length > 1 ? "dual_crop_roi" : isComposite ? "composite" : "single_crop";
+  const pass2TotalTokens = Number(pass2Response.usageMetadata?.totalTokenCount ?? 0) || pass2Usage.inputTokens + pass2Usage.outputTokens + pass2Usage.thoughtsTokens;
+  const blendedCostUsd = Number((pass1Cost + pass2Cost).toFixed(6));
   const latencyMs = Math.max(0, Date.now() - startMs);
   const scanMeta = {
     modelUsed: "pass1+pass2",
@@ -32181,18 +32586,16 @@ async function analyzeCardCropsWithGemini(params) {
     escalationReason: escalation.reason,
     inputTokens: totalInputTokens,
     outputTokens: totalOutputTokens,
+    thoughtsTokens: pass1Usage.thoughtsTokens + pass2Usage.thoughtsTokens,
+    totalTokens: pass1TotalTokens + pass2TotalTokens,
+    estimatedCostUsd: blendedCostUsd,
+    mediaResolution: pass2MediaResolution,
     latencyMs,
     catalogMatched: pass2Catalog.matched
   };
-  const pass2Cost = estimateGeminiCostUsd({
-    model: pass2Model,
-    promptTokens: pass2Usage.inputTokens,
-    candidateTokens: pass2Usage.outputTokens,
-    thoughtsTokens: pass2Usage.thoughtsTokens
-  });
-  const pass2MediaResolution = pass2Crops.length > 1 ? "dual_crop_roi" : isComposite ? "composite" : "single_crop";
   logScanTelemetry({
     pass: "escalation",
+    passRole: "pass_2_escalation",
     scanId,
     model: pass2Model,
     pass1Model,
@@ -32200,7 +32603,7 @@ async function analyzeCardCropsWithGemini(params) {
     promptTokens: pass2Usage.inputTokens,
     candidateTokens: pass2Usage.outputTokens,
     thoughtsTokens: pass2Usage.thoughtsTokens,
-    totalTokens: pass2Usage.inputTokens + pass2Usage.outputTokens + pass2Usage.thoughtsTokens,
+    totalTokens: pass2TotalTokens,
     mediaResolution: pass2MediaResolution,
     latencyMs: pass2LatencyMs,
     estimatedCostUsd: pass2Cost,
@@ -32426,24 +32829,7 @@ function validateScanPayload(body) {
 
 // src/lib/scanning/scanGuardrails.ts
 import { createHash } from "crypto";
-var PLAN_MONTHLY_SCAN_LIMITS = {
-  starter: 3e3,
-  pro: 8e3,
-  business: 2e4,
-  scale: 5e4
-};
-function getMonthlyScanLimit(planTier) {
-  if (planTier === "scale") return PLAN_MONTHLY_SCAN_LIMITS.scale;
-  if (planTier === "pro") return PLAN_MONTHLY_SCAN_LIMITS.pro;
-  if (planTier === "business") return PLAN_MONTHLY_SCAN_LIMITS.business;
-  return PLAN_MONTHLY_SCAN_LIMITS.starter;
-}
-var monthlyUsageStore = /* @__PURE__ */ new Map();
 var sessionDedupeStore = /* @__PURE__ */ new Map();
-function getMonthBucketKey(orgId, now = /* @__PURE__ */ new Date()) {
-  const ym = now.toISOString().slice(0, 7);
-  return `${orgId}:${ym}`;
-}
 function computeImageContentHash(parts) {
   const hash = createHash("sha256");
   for (const part of parts) {
@@ -32479,6 +32865,41 @@ function checkDuplicateScanInMemory(params) {
     key: params.idempotencyKey?.trim() ? `idem:${params.orgId}:${scope}:${params.idempotencyKey.trim()}` : ""
   };
 }
+function deriveDeterministicScanKey(params) {
+  if (params.idempotencyKey?.trim()) return params.idempotencyKey.trim();
+  if (params.clientScanId?.trim()) return params.clientScanId.trim();
+  if (params.imageHash?.trim()) return `hash:${params.imageHash.trim()}`;
+  return null;
+}
+async function checkDuplicateScanPersistent(params) {
+  const effectiveKey = deriveDeterministicScanKey({
+    idempotencyKey: params.idempotencyKey,
+    imageHash: params.imageHash
+  });
+  if (params.supabase && params.sessionId?.trim() && effectiveKey) {
+    try {
+      const fingerprint = `${params.sessionId.trim()}:${effectiveKey}`;
+      const { data } = await params.supabase.from("scan_items").select("*").eq("org_id", params.orgId).eq("session_id", params.sessionId.trim()).eq("event_fingerprint", fingerprint).maybeSingle();
+      if (data && typeof data === "object") {
+        const row = data;
+        const existingResult = row.raw_ai_payload ?? row;
+        return {
+          duplicate: true,
+          key: fingerprint,
+          existingResult
+        };
+      }
+      return { duplicate: false, key: fingerprint };
+    } catch {
+    }
+  }
+  return checkDuplicateScanInMemory({
+    orgId: params.orgId,
+    sessionId: params.sessionId,
+    imageHash: params.imageHash,
+    idempotencyKey: effectiveKey
+  });
+}
 function recordCompletedScanInMemory(params) {
   const scope = params.sessionId?.trim() || "default";
   if (params.idempotencyKey?.trim()) {
@@ -32493,40 +32914,6 @@ function recordCompletedScanInMemory(params) {
       params.result
     );
   }
-}
-function consumeMonthlyScanQuota(params) {
-  const limit = getMonthlyScanLimit(params.planTier);
-  const bucketKey = getMonthBucketKey(params.orgId, params.now);
-  if (typeof params.explicitRemaining === "number" && params.explicitRemaining <= 0) {
-    return {
-      allowed: false,
-      status: 429,
-      remaining: 0,
-      limit,
-      used: limit,
-      message: "You've reached this month's scan limit. Existing inventory is still available \u2014 upgrade your plan or add a scan pack to keep scanning."
-    };
-  }
-  const currentUsed = monthlyUsageStore.get(bucketKey) ?? 0;
-  if (currentUsed >= limit) {
-    return {
-      allowed: false,
-      status: 429,
-      remaining: 0,
-      limit,
-      used: currentUsed,
-      message: "You've reached this month's scan limit. Existing inventory is still available \u2014 upgrade your plan or add a scan pack to keep scanning."
-    };
-  }
-  const nextUsed = currentUsed + 1;
-  monthlyUsageStore.set(bucketKey, nextUsed);
-  return {
-    allowed: true,
-    status: 200,
-    remaining: Math.max(0, limit - nextUsed),
-    limit,
-    used: nextUsed
-  };
 }
 
 // server-api/mobile-scan/submit.ts
@@ -32593,19 +32980,19 @@ async function handler18(req, res) {
     });
     return;
   }
-  const quota = consumeMonthlyScanQuota({
+  const quota = await consumeOrgScanQuota({
     orgId: effectiveOrgId,
-    planTier: typeof body.planTier === "string" ? body.planTier : "starter",
-    explicitRemaining: typeof body.remainingScans === "number" ? body.remainingScans : null
+    supabase: adminClient
   });
   if (!quota.allowed) {
     res.status(429).json({
-      error: quota.message,
+      error: "Monthly scan quota reached. Upgrade your plan or purchase a scan pack to continue.",
       remaining: 0,
-      limit: quota.limit
+      limit: quota.monthly_cap
     });
     return;
   }
+  const quotaRemaining = Math.max(0, quota.monthly_cap - quota.scans_used) + quota.bonus_balance;
   try {
     const result = await runCardScan({
       crops: validation.data.crops,
@@ -32635,7 +33022,7 @@ async function handler18(req, res) {
       cropsSent: validation.data.isComposite ? validation.data.includedRegions ?? ["composite"] : validation.data.crops.map((c) => c.region),
       result,
       scanMeta: result.scanMeta,
-      quotaRemaining: quota.remaining
+      quotaRemaining
     };
     recordCompletedScanInMemory({
       orgId: effectiveOrgId,
@@ -32646,6 +33033,11 @@ async function handler18(req, res) {
     });
     res.status(200).json(responsePayload);
   } catch (err) {
+    await refundOrgScanQuota({
+      orgId: effectiveOrgId,
+      source: quota.source,
+      supabase: adminClient
+    }).catch(() => false);
     reportError(err, "api/mobile-scan/submit", { orgId: effectiveOrgId, sessionId });
     if (err instanceof GeminiScannerError) {
       res.status(err.status).json({ error: err.message });
@@ -32658,6 +33050,10 @@ async function handler18(req, res) {
 }
 
 // server-api/org/members.ts
+function normalizeOrgMemberRole(raw) {
+  if (raw === "admin") return "admin";
+  return "member";
+}
 async function handler19(req, res) {
   if (req.method !== "POST") {
     res.status(405).json({ error: "Method not allowed" });
@@ -32667,7 +33063,7 @@ async function handler19(req, res) {
   const orgId = typeof body.orgId === "string" ? body.orgId.trim() : "";
   const userId = typeof body.userId === "string" ? body.userId.trim() : "";
   const email = typeof body.email === "string" ? body.email.trim() : "";
-  const role = body.role === "admin" || body.role === "staff" ? body.role : "staff";
+  const role = normalizeOrgMemberRole(body.role);
   if (!orgId || !userId && !email) {
     res.status(400).json({ error: "orgId and either userId or email are required." });
     return;
@@ -33288,10 +33684,96 @@ async function resolveMarketPriceQuote(input, deps = {}) {
   };
 }
 
+// src/lib/security/rateLimiter.ts
+var windowStore = /* @__PURE__ */ new Map();
+function getClientIp(req) {
+  const forwarded = req.headers?.["x-forwarded-for"];
+  if (typeof forwarded === "string" && forwarded.trim()) {
+    return forwarded.split(",")[0].trim();
+  }
+  if (Array.isArray(forwarded) && forwarded[0]) {
+    return String(forwarded[0]).split(",")[0].trim();
+  }
+  const realIp = req.headers?.["x-real-ip"];
+  if (typeof realIp === "string" && realIp.trim()) {
+    return realIp.trim();
+  }
+  return req.ip || "unknown-ip";
+}
+function getScanUploadRateLimitPerMinute() {
+  const raw = Number(process.env.RATE_LIMIT_SCAN_UPLOADS_PER_MINUTE);
+  if (Number.isFinite(raw) && raw > 0) {
+    return Math.floor(raw);
+  }
+  return 60;
+}
+function getShortCodeRateLimitPerMinute() {
+  const raw = Number(process.env.RATE_LIMIT_SHORT_CODE_ATTEMPTS_PER_MINUTE);
+  if (Number.isFinite(raw) && raw > 0) {
+    return Math.floor(raw);
+  }
+  return 8;
+}
+function checkSlidingWindowRateLimit(params) {
+  const windowMs = params.windowMs ?? 6e4;
+  const nowMs = params.nowMs ?? Date.now();
+  const maxRequests = Math.max(1, Math.floor(params.maxRequests));
+  const cutoff = nowMs - windowMs;
+  const existing = windowStore.get(params.key) ?? [];
+  const active = existing.filter((ts) => ts > cutoff);
+  if (active.length >= maxRequests) {
+    windowStore.set(params.key, active);
+    const oldest = active[0] ?? nowMs;
+    const retryAfterSeconds = Math.max(
+      1,
+      Math.ceil((oldest + windowMs - nowMs) / 1e3)
+    );
+    return {
+      allowed: false,
+      remaining: 0,
+      retryAfterSeconds
+    };
+  }
+  active.push(nowMs);
+  windowStore.set(params.key, active);
+  return {
+    allowed: true,
+    remaining: Math.max(0, maxRequests - active.length),
+    retryAfterSeconds: 0
+  };
+}
+
 // server-api/pricing/lookup.ts
 async function handler20(req, res) {
   if (req.method !== "POST") {
     res.status(405).json({ error: "Method not allowed" });
+    return;
+  }
+  const supabase = getServiceSupabase();
+  if (!supabase) {
+    res.status(503).json({ error: "Pricing lookup requires server Supabase configuration." });
+    return;
+  }
+  const authHeader = req.headers?.authorization;
+  const token = typeof authHeader === "string" && authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+  if (!token) {
+    res.status(401).json({ error: "Missing Authorization Bearer token." });
+    return;
+  }
+  const { data: userData, error: userErr } = await supabase.auth.getUser(token);
+  if (userErr || !userData?.user) {
+    res.status(401).json({ error: "Invalid or expired authentication token." });
+    return;
+  }
+  const rl = checkSlidingWindowRateLimit({
+    key: `pricing-lookup:${userData.user.id}:${getClientIp(req)}`,
+    maxRequests: 30
+  });
+  if (!rl.allowed) {
+    if (typeof res.setHeader === "function") {
+      res.setHeader("Retry-After", String(rl.retryAfterSeconds));
+    }
+    res.status(429).json({ error: "Too many pricing lookup requests. Please slow down." });
     return;
   }
   const body = req.body ?? {};
@@ -33301,7 +33783,6 @@ async function handler20(req, res) {
     return;
   }
   try {
-    const supabase = getServiceSupabase();
     const results = await Promise.all(
       inputs.map((input) => resolveMarketPriceQuote(input, { supabase }))
     );
@@ -33314,8 +33795,414 @@ async function handler20(req, res) {
   }
 }
 
-// server-api/scan.ts
+// src/lib/repricingEngine.ts
+var MS_PER_DAY = 864e5;
+function roundRepriceAmount(price, mode = "nickel") {
+  const safe = Math.max(0.01, price);
+  if (mode === "exact") {
+    return Number((Math.round(safe * 100) / 100).toFixed(2));
+  }
+  if (mode === "charm") {
+    const roundedCents = Math.round(safe * 100) / 100;
+    const whole = Math.floor(roundedCents);
+    const cents = roundedCents - whole;
+    if (whole >= 1 && cents <= 0.55) {
+      return Number((whole + 0.49).toFixed(2));
+    }
+    return Number((whole + 0.99).toFixed(2));
+  }
+  return Number(Math.max(0.05, Math.round(safe * 20) / 20).toFixed(2));
+}
+function isItemEligibleForRepricing(item, scope = {}) {
+  if (item.deleted_at) return false;
+  if (item.manual_price_override) return false;
+  if (item.exclude_from_listing) return false;
+  const statusStr = String(item.status);
+  if (statusStr === "sold" || statusStr === "sold_out" || statusStr === "archived") {
+    return false;
+  }
+  const excludeBulk = scope.exclude_bulk !== false;
+  if (excludeBulk && item.is_bulk) return false;
+  return true;
+}
+function itemMatchesScope(item, scope, currentMarket) {
+  if (!isItemEligibleForRepricing(item, scope)) {
+    return false;
+  }
+  if (scope.games && scope.games.length > 0) {
+    const itemGame = (item.category ?? "").trim().toLowerCase();
+    if (!scope.games.some((g2) => g2.trim().toLowerCase() === itemGame)) {
+      return false;
+    }
+  }
+  if (scope.set_names && scope.set_names.length > 0) {
+    const itemSet = (item.set_name ?? "").trim().toLowerCase();
+    if (!scope.set_names.some((s) => itemSet.includes(s.trim().toLowerCase()))) {
+      return false;
+    }
+  }
+  if (scope.rarities && scope.rarities.length > 0) {
+    const itemRarity = (item.rarity ?? "").trim().toLowerCase();
+    if (!scope.rarities.some((r) => r.trim().toLowerCase() === itemRarity)) {
+      return false;
+    }
+  }
+  if (scope.conditions && scope.conditions.length > 0) {
+    const itemCond = (item.condition ?? "").trim().toUpperCase();
+    if (!scope.conditions.some((c) => c.trim().toUpperCase() === itemCond)) {
+      return false;
+    }
+  }
+  if (typeof scope.min_market_price === "number" && Number.isFinite(scope.min_market_price) && (currentMarket === null || currentMarket < scope.min_market_price)) {
+    return false;
+  }
+  if (typeof scope.max_market_price === "number" && Number.isFinite(scope.max_market_price) && (currentMarket === null || currentMarket > scope.max_market_price)) {
+    return false;
+  }
+  return true;
+}
+function computeDaysUnsold(item, now) {
+  const anchorIso = item.listed_at ?? item.created_at;
+  const anchorMs = new Date(anchorIso).getTime();
+  if (!Number.isFinite(anchorMs)) return 0;
+  return Math.max(0, Math.floor((now.getTime() - anchorMs) / MS_PER_DAY));
+}
+function evaluateRuleTrigger(params) {
+  const { rule, item, currentMarket, previousMarket, initialListPrice, now } = params;
+  if (rule.trigger_type === "aging_unsold") {
+    const cfg = rule.trigger_config;
+    const tiers = Array.isArray(cfg?.tiers) ? cfg.tiers : [];
+    if (tiers.length === 0) return null;
+    const daysUnsold = computeDaysUnsold(item, now);
+    const matchingTiers = tiers.filter((t) => typeof t.days === "number" && t.days <= daysUnsold).sort((a, b) => b.days - a.days);
+    const winningTier = matchingTiers[0];
+    if (!winningTier) return null;
+    const baseMode = cfg.base ?? "market_price";
+    const fixedBase = baseMode === "initial_list_price" ? initialListPrice ?? (item.list_price > 0 ? item.list_price : null) : currentMarket;
+    if (fixedBase === null || !Number.isFinite(fixedBase) || fixedBase <= 0) {
+      return null;
+    }
+    const rawProposed = winningTier.adjustment_type === "flat_vs_market" ? fixedBase + winningTier.value : fixedBase * (1 + winningTier.value / 100);
+    const adjLabel = winningTier.adjustment_type === "flat_vs_market" ? `${winningTier.value >= 0 ? "+" : ""}$${winningTier.value.toFixed(2)}` : `${winningTier.value >= 0 ? "+" : ""}${winningTier.value}%`;
+    return {
+      rawProposed,
+      reason: `Aging ${daysUnsold}d (matched ${winningTier.days}d+ tier: ${adjLabel} vs ${baseMode === "initial_list_price" ? "initial price" : "market"})`
+    };
+  }
+  if (rule.trigger_type === "market_delta_pct") {
+    const cfg = rule.trigger_config;
+    if (currentMarket === null || previousMarket === null || currentMarket <= 0 || previousMarket <= 0) {
+      return null;
+    }
+    const deltaPct = (currentMarket - previousMarket) / previousMarket * 100;
+    const threshold = Math.abs(cfg.threshold_pct ?? 10);
+    const directionMatch = cfg.direction === "down" ? deltaPct <= -threshold : cfg.direction === "up" ? deltaPct >= threshold : Math.abs(deltaPct) >= threshold;
+    if (!directionMatch) return null;
+    const rawProposed = cfg.action === "pct_vs_market" ? currentMarket * (1 + (cfg.value ?? 0) / 100) : currentMarket;
+    const dirWord = deltaPct < 0 ? "dropped" : "rose";
+    return {
+      rawProposed,
+      reason: `Market ${dirWord} ${Math.abs(deltaPct).toFixed(1)}% ($${previousMarket.toFixed(2)} \u2192 $${currentMarket.toFixed(2)})`
+    };
+  }
+  if (rule.trigger_type === "market_drift") {
+    const cfg = rule.trigger_config;
+    if (currentMarket === null || currentMarket <= 0 || item.list_price <= 0) {
+      return null;
+    }
+    const driftPct = Math.abs(currentMarket - item.list_price) / currentMarket * 100;
+    const threshold = Math.abs(cfg.threshold_pct ?? 10);
+    if (driftPct < threshold) return null;
+    const rawProposed = cfg.action === "pct_vs_market" ? currentMarket * (1 + (cfg.value ?? 0) / 100) : currentMarket;
+    return {
+      rawProposed,
+      reason: `List price drifted ${driftPct.toFixed(1)}% from market ($${currentMarket.toFixed(2)})`
+    };
+  }
+  return null;
+}
+function evaluateRepricingRules(ctx) {
+  const now = ctx.now ?? /* @__PURE__ */ new Date();
+  const sortedRules = [...ctx.rules].filter((r) => r.is_active).sort((a, b) => {
+    const prioDiff = (a.priority ?? 100) - (b.priority ?? 100);
+    if (prioDiff !== 0) return prioDiff;
+    return new Date(a.created_at).getTime() - new Date(b.created_at).getTime();
+  });
+  const candidates = [];
+  let skippedIneligible = 0;
+  let skippedCooldown = 0;
+  let skippedNoMatch = 0;
+  let skippedMinDelta = 0;
+  for (const item of ctx.items) {
+    if (!isItemEligibleForRepricing(item, { exclude_bulk: false })) {
+      skippedIneligible += 1;
+      continue;
+    }
+    const overrideOrUsdMarket = ctx.currentMarketByItemId?.[item.id] ?? item.market_price_usd;
+    let currentMarket = null;
+    if (typeof overrideOrUsdMarket === "number" && Number.isFinite(overrideOrUsdMarket) && overrideOrUsdMarket > 0) {
+      if (ctx.currencyCtx && ctx.currencyCtx.baseCurrency !== "USD") {
+        currentMarket = convertAmount(
+          overrideOrUsdMarket,
+          "USD",
+          ctx.currencyCtx.baseCurrency,
+          ctx.currencyCtx.fxRates ?? DEFAULT_FX_RATES
+        ) ?? overrideOrUsdMarket;
+      } else {
+        currentMarket = overrideOrUsdMarket;
+      }
+    } else if (typeof item.market_price === "number" && Number.isFinite(item.market_price) && item.market_price > 0) {
+      currentMarket = item.market_price;
+    }
+    const prevMarketRaw = ctx.previousMarketByItemId?.[item.id];
+    let previousMarket = typeof prevMarketRaw === "number" && Number.isFinite(prevMarketRaw) && prevMarketRaw > 0 ? prevMarketRaw : null;
+    if (previousMarket !== null && ctx.currencyCtx && ctx.currencyCtx.baseCurrency !== "USD") {
+      previousMarket = convertAmount(
+        previousMarket,
+        "USD",
+        ctx.currencyCtx.baseCurrency,
+        ctx.currencyCtx.fxRates ?? DEFAULT_FX_RATES
+      ) ?? previousMarket;
+    }
+    const initialRaw = ctx.initialListPriceByItemId?.[item.id];
+    const initialListPrice = typeof initialRaw === "number" && Number.isFinite(initialRaw) && initialRaw > 0 ? initialRaw : null;
+    let matchedAnyRule = false;
+    let blockedByCooldown = false;
+    let blockedByMinDelta = false;
+    for (const rule of sortedRules) {
+      if (!itemMatchesScope(item, rule.scope ?? {}, currentMarket)) {
+        continue;
+      }
+      const guardrails = rule.guardrails ?? {};
+      const cooldownDays = typeof guardrails.cooldown_days === "number" && guardrails.cooldown_days >= 0 ? guardrails.cooldown_days : 7;
+      if (cooldownDays > 0 && item.last_repriced_at) {
+        const lastMs = new Date(item.last_repriced_at).getTime();
+        if (Number.isFinite(lastMs) && now.getTime() - lastMs < cooldownDays * MS_PER_DAY) {
+          blockedByCooldown = true;
+          continue;
+        }
+      }
+      const triggerOut = evaluateRuleTrigger({
+        rule,
+        item,
+        currentMarket,
+        previousMarket,
+        initialListPrice,
+        now
+      });
+      if (!triggerOut) {
+        continue;
+      }
+      matchedAnyRule = true;
+      let clamped = triggerOut.rawProposed;
+      const floor = typeof guardrails.min_price_floor === "number" && guardrails.min_price_floor > 0 ? guardrails.min_price_floor : 0.01;
+      const effectiveCost = typeof item.purchase_cost === "number" && item.purchase_cost > 0 ? item.purchase_cost : item.cost_basis > 0 ? item.cost_basis : 0;
+      const minMarginPct = typeof guardrails.min_margin_over_cost_pct === "number" && Number.isFinite(guardrails.min_margin_over_cost_pct) ? guardrails.min_margin_over_cost_pct : null;
+      const costFloor = effectiveCost > 0 && minMarginPct !== null ? effectiveCost * (1 + minMarginPct / 100) : 0;
+      clamped = Math.max(clamped, floor, costFloor);
+      const proposedPrice = roundRepriceAmount(clamped, guardrails.rounding_mode ?? "nickel");
+      const oldPrice = Number((item.list_price ?? 0).toFixed(2));
+      const minDeltaAmount = typeof guardrails.min_delta_amount === "number" ? guardrails.min_delta_amount : 0.1;
+      const minDeltaPct = typeof guardrails.min_delta_pct === "number" ? guardrails.min_delta_pct : 2;
+      const absDelta = Math.abs(proposedPrice - oldPrice);
+      const absDeltaPct = oldPrice > 0 ? absDelta / oldPrice * 100 : 100;
+      if (absDelta < 0.01 || absDelta < minDeltaAmount && absDeltaPct < minDeltaPct) {
+        blockedByMinDelta = true;
+        continue;
+      }
+      const maxDropPct = typeof guardrails.max_single_drop_pct === "number" && guardrails.max_single_drop_pct > 0 ? guardrails.max_single_drop_pct : 25;
+      const dropPct = oldPrice > 0 && proposedPrice < oldPrice ? (oldPrice - proposedPrice) / oldPrice * 100 : 0;
+      const circuitBreakerTriggered = dropPct > maxDropPct;
+      const effectiveApprovalMode = circuitBreakerTriggered ? "queue" : rule.approval_mode ?? "queue";
+      const reason = circuitBreakerTriggered ? `${triggerOut.reason} \xB7 Circuit breaker: ${dropPct.toFixed(1)}% drop exceeds ${maxDropPct}% limit (forced to queue)` : triggerOut.reason;
+      candidates.push({
+        inventoryItemId: item.id,
+        ruleId: rule.id,
+        ruleName: rule.name,
+        oldPrice,
+        proposedPrice,
+        marketPriceAtEval: currentMarket,
+        reason,
+        effectiveApprovalMode,
+        circuitBreakerTriggered
+      });
+      break;
+    }
+    if (!matchedAnyRule) {
+      if (blockedByCooldown) skippedCooldown += 1;
+      else skippedNoMatch += 1;
+    } else if (candidates.length === 0 || candidates[candidates.length - 1].inventoryItemId !== item.id) {
+      if (blockedByMinDelta) skippedMinDelta += 1;
+      else skippedNoMatch += 1;
+    }
+  }
+  return {
+    candidates,
+    skippedIneligible,
+    skippedCooldown,
+    skippedNoMatch,
+    skippedMinDelta
+  };
+}
+
+// server-api/repricing/evaluate.ts
+async function evaluateOrgRepricingRules(params) {
+  const { supabase, orgId, dryRun = false } = params;
+  const REPRICE_ITEM_COLUMNS = "id, org_id, category, set_name, condition, is_bulk, exclude_from_listing, manual_price_override, cost_basis, purchase_cost, market_price, market_price_usd, list_price, status, created_at, updated_at, last_repriced_at, listed_at, deleted_at";
+  const PAGE_SIZE = 1e3;
+  const [{ data: rulesData, error: rulesErr }, { data: orgData }] = await Promise.all([
+    supabase.from("price_rules").select("*").eq("org_id", orgId).eq("is_active", true).order("priority", { ascending: true }),
+    supabase.from("organizations").select("*").eq("id", orgId).maybeSingle()
+  ]);
+  if (rulesErr) throw rulesErr;
+  const items = [];
+  for (let offset = 0; ; offset += PAGE_SIZE) {
+    const { data: pageData, error: pageErr } = await supabase.from("inventory_items").select(REPRICE_ITEM_COLUMNS).eq("org_id", orgId).is("deleted_at", null).order("id", { ascending: true }).range(offset, offset + PAGE_SIZE - 1);
+    if (pageErr) throw pageErr;
+    const rows = pageData ?? [];
+    items.push(...rows);
+    if (rows.length < PAGE_SIZE) break;
+  }
+  const rules = rulesData ?? [];
+  const currencyCtx = orgData ? getOrgCurrencyContext(orgData) : void 0;
+  const evalSummary = evaluateRepricingRules({ items, rules, currencyCtx });
+  let queuedCount = 0;
+  let autoAppliedCount = 0;
+  if (!dryRun && evalSummary.candidates.length > 0) {
+    const queueCandidates = evalSummary.candidates.filter(
+      (c) => c.effectiveApprovalMode === "queue"
+    );
+    const autoCandidates = evalSummary.candidates.filter(
+      (c) => c.effectiveApprovalMode === "auto"
+    );
+    if (queueCandidates.length > 0) {
+      const candidateItemIds = queueCandidates.map((c) => c.inventoryItemId);
+      const { data: existingPendingRows } = await supabase.from("pending_price_changes").select("id, inventory_item_id").eq("org_id", orgId).eq("status", "pending").in("inventory_item_id", candidateItemIds);
+      const existingByItemId = /* @__PURE__ */ new Map();
+      for (const row of existingPendingRows ?? []) {
+        existingByItemId.set(row.inventory_item_id, row.id);
+      }
+      const toInsert = [];
+      const toUpdate = [];
+      for (const c of queueCandidates) {
+        const existingId = existingByItemId.get(c.inventoryItemId);
+        if (existingId) {
+          toUpdate.push({ id: existingId, candidate: c });
+        } else {
+          toInsert.push({
+            org_id: orgId,
+            inventory_item_id: c.inventoryItemId,
+            rule_id: c.ruleId,
+            old_price: c.oldPrice,
+            proposed_price: c.proposedPrice,
+            market_price_at_eval: c.marketPriceAtEval,
+            reason: c.reason,
+            status: "pending"
+          });
+        }
+      }
+      if (toInsert.length > 0) {
+        const { error: insErr } = await supabase.from("pending_price_changes").insert(toInsert);
+        if (!insErr) queuedCount += toInsert.length;
+      }
+      if (toUpdate.length > 0) {
+        const results = await Promise.all(
+          toUpdate.map(
+            ({ id, candidate: c }) => supabase.from("pending_price_changes").update({
+              rule_id: c.ruleId,
+              old_price: c.oldPrice,
+              proposed_price: c.proposedPrice,
+              market_price_at_eval: c.marketPriceAtEval,
+              reason: c.reason
+            }).eq("id", id)
+          )
+        );
+        queuedCount += results.filter((r) => !r.error).length;
+      }
+    }
+    for (const c of autoCandidates) {
+      const { error: rpcErr } = await supabase.rpc("apply_inventory_price_change", {
+        p_org_id: orgId,
+        p_inventory_item_id: c.inventoryItemId,
+        p_rule_id: c.ruleId,
+        p_new_price: c.proposedPrice,
+        p_reason: c.reason,
+        p_applied_by: "rule_auto"
+      });
+      if (!rpcErr) {
+        autoAppliedCount += 1;
+      }
+    }
+  } else if (dryRun) {
+    queuedCount = evalSummary.candidates.filter(
+      (c) => c.effectiveApprovalMode === "queue"
+    ).length;
+    autoAppliedCount = evalSummary.candidates.filter(
+      (c) => c.effectiveApprovalMode === "auto"
+    ).length;
+  }
+  return {
+    orgId,
+    dryRun,
+    evaluatedItems: items.length,
+    activeRules: rules.length,
+    queuedCount,
+    autoAppliedCount,
+    skippedIneligible: evalSummary.skippedIneligible,
+    skippedCooldown: evalSummary.skippedCooldown,
+    skippedMinDelta: evalSummary.skippedMinDelta,
+    candidates: evalSummary.candidates
+  };
+}
 async function handler21(req, res) {
+  if (req.method !== "POST") {
+    res.status(405).json({ error: "Method not allowed" });
+    return;
+  }
+  const body = req.body ?? {};
+  const queryDryRun = req.query?.dryRun === "true" || req.query?.dryRun === "1" || body.dryRun === true;
+  const orgId = typeof body.orgId === "string" && body.orgId.trim() || typeof req.query?.orgId === "string" && req.query.orgId.trim() || "";
+  const authHeader = req.headers.authorization;
+  const isCronAuthorized = verifyCronAuthorization(authHeader, process.env.CRON_SECRET);
+  const supabase = getServiceSupabase();
+  if (!supabase) {
+    res.status(200).json({
+      ok: true,
+      mode: "simulated",
+      dryRun: queryDryRun,
+      queuedCount: 0,
+      autoAppliedCount: 0,
+      candidates: []
+    });
+    return;
+  }
+  if (!orgId) {
+    res.status(400).json({ error: "orgId is required" });
+    return;
+  }
+  if (!isCronAuthorized) {
+    const auth = await authorizeOrgAdminRequest({ supabase, authHeader, orgId });
+    if (!auth.ok) {
+      res.status(auth.status).json({ error: auth.error });
+      return;
+    }
+  }
+  try {
+    const result = await evaluateOrgRepricingRules({
+      supabase,
+      orgId,
+      dryRun: queryDryRun
+    });
+    res.status(200).json({ ok: true, ...result });
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : "Failed to evaluate repricing rules"
+    });
+  }
+}
+
+// server-api/scan.ts
+async function handler22(req, res) {
   if (req.method !== "POST") {
     res.status(405).json({ error: "Method not allowed" });
     return;
@@ -33349,10 +34236,17 @@ async function handler21(req, res) {
   const imageHash = computeImageContentHash(
     validation.data.crops.map((c) => c.base64Data)
   );
-  const dup = idempotencyKey ? checkDuplicateScanInMemory({
+  const effectiveIdempotencyKey = deriveDeterministicScanKey({
+    idempotencyKey,
+    clientScanId: validation.data.clientScanId,
+    imageHash
+  });
+  const dup = effectiveIdempotencyKey ? await checkDuplicateScanPersistent({
+    supabase,
     orgId,
     sessionId,
-    idempotencyKey
+    imageHash,
+    idempotencyKey: effectiveIdempotencyKey
   }) : { duplicate: false, key: "", existingResult: void 0 };
   if (dup.duplicate && dup.existingResult) {
     res.status(200).json({
@@ -33540,7 +34434,7 @@ async function handler21(req, res) {
       orgId,
       sessionId,
       imageHash,
-      idempotencyKey,
+      idempotencyKey: effectiveIdempotencyKey,
       result: payload
     });
     res.status(200).json(payload);
@@ -33573,7 +34467,7 @@ function escapeCsv(val) {
   }
   return s;
 }
-async function handler22(req, res) {
+async function handler23(req, res) {
   if (req.method !== "GET") {
     res.status(405).json({ error: "Method not allowed" });
     return;
@@ -33764,15 +34658,15 @@ function upsertInMemoryBatchScanItem(batchId, item) {
   }
   inMemoryBatchItems.set(batchId, list.slice(0, 200));
 }
-var SCAN_ITEMS_LIST_COLUMNS = "id,org_id,session_id,batch_id,inventory_item_id,assigned_bin_id,category,title,set_name,card_number,condition,confidence,estimated_price,status,diagnostic_reason,raw_ai_payload,created_at,updated_at";
+var PAIRING_SCAN_ITEMS_LIST_COLUMNS = "id,org_id,session_id,batch_id,inventory_item_id,assigned_bin_id,category,title,set_name,card_number,condition,confidence,estimated_price,status,diagnostic_reason,raw_ai_payload,image_url,created_at,updated_at";
 async function listBatchScanItems(params) {
   if (params.supabase) {
-    const primary = await params.supabase.from("scan_items").select(SCAN_ITEMS_LIST_COLUMNS).or(`batch_id.eq.${params.batchId},session_id.eq.${params.batchId}`).order("created_at", { ascending: false });
+    const primary = await params.supabase.from("scan_items").select(PAIRING_SCAN_ITEMS_LIST_COLUMNS).or(`batch_id.eq.${params.batchId},session_id.eq.${params.batchId}`).order("created_at", { ascending: false });
     let rows = primary.data ?? [];
     let error = primary.error;
     if (error && /batch_id/i.test(error.message)) {
       const fallback = await params.supabase.from("scan_items").select(
-        "id,org_id,session_id,inventory_item_id,assigned_bin_id,category,title,set_name,card_number,condition,confidence,estimated_price,status,raw_ai_payload,created_at,updated_at"
+        "id,org_id,session_id,inventory_item_id,assigned_bin_id,category,title,set_name,card_number,condition,confidence,estimated_price,status,raw_ai_payload,image_url,created_at,updated_at"
       ).eq("session_id", params.batchId).order("created_at", { ascending: false });
       rows = fallback.data ?? [];
       error = fallback.error;
@@ -33780,16 +34674,20 @@ async function listBatchScanItems(params) {
     if (error) {
       throw new Error(`Could not load batch scan items: ${error.message}`);
     }
-    return rows.map((row) => ({
-      ...row,
-      image_url: row.image_url ?? null
-    }));
+    return rows.map((row) => {
+      const rawUrl = typeof row.image_url === "string" ? row.image_url.trim() : "";
+      const safeUrl = rawUrl && !/^data:/i.test(rawUrl) ? rawUrl : null;
+      return {
+        ...row,
+        image_url: safeUrl
+      };
+    });
   }
   return inMemoryBatchItems.get(params.batchId) ?? [];
 }
 
 // server-api/scans/batch.ts
-async function handler23(req, res) {
+async function handler24(req, res) {
   if (req.method !== "GET") {
     res.status(405).json({ error: "Method not allowed" });
     return;
@@ -33835,7 +34733,7 @@ async function handler23(req, res) {
 // server-api/scans/item.ts
 var ALLOWED_CONDITIONS = /* @__PURE__ */ new Set(["NM", "LP", "MP", "HP", "DMG"]);
 var ALLOWED_STATUSES = /* @__PURE__ */ new Set(["manual_review", "confirmed", "matched"]);
-async function handler24(req, res) {
+async function handler25(req, res) {
   if (req.method !== "PATCH" && req.method !== "DELETE") {
     res.status(405).json({ error: "Method not allowed" });
     return;
@@ -33920,67 +34818,8 @@ async function handler24(req, res) {
   }
 }
 
-// src/lib/security/rateLimiter.ts
-var windowStore = /* @__PURE__ */ new Map();
-function getClientIp(req) {
-  const forwarded = req.headers?.["x-forwarded-for"];
-  if (typeof forwarded === "string" && forwarded.trim()) {
-    return forwarded.split(",")[0].trim();
-  }
-  if (Array.isArray(forwarded) && forwarded[0]) {
-    return String(forwarded[0]).split(",")[0].trim();
-  }
-  const realIp = req.headers?.["x-real-ip"];
-  if (typeof realIp === "string" && realIp.trim()) {
-    return realIp.trim();
-  }
-  return req.ip || "unknown-ip";
-}
-function getScanUploadRateLimitPerMinute() {
-  const raw = Number(process.env.RATE_LIMIT_SCAN_UPLOADS_PER_MINUTE);
-  if (Number.isFinite(raw) && raw > 0) {
-    return Math.floor(raw);
-  }
-  return 60;
-}
-function getShortCodeRateLimitPerMinute() {
-  const raw = Number(process.env.RATE_LIMIT_SHORT_CODE_ATTEMPTS_PER_MINUTE);
-  if (Number.isFinite(raw) && raw > 0) {
-    return Math.floor(raw);
-  }
-  return 8;
-}
-function checkSlidingWindowRateLimit(params) {
-  const windowMs = params.windowMs ?? 6e4;
-  const nowMs = params.nowMs ?? Date.now();
-  const maxRequests = Math.max(1, Math.floor(params.maxRequests));
-  const cutoff = nowMs - windowMs;
-  const existing = windowStore.get(params.key) ?? [];
-  const active = existing.filter((ts) => ts > cutoff);
-  if (active.length >= maxRequests) {
-    windowStore.set(params.key, active);
-    const oldest = active[0] ?? nowMs;
-    const retryAfterSeconds = Math.max(
-      1,
-      Math.ceil((oldest + windowMs - nowMs) / 1e3)
-    );
-    return {
-      allowed: false,
-      remaining: 0,
-      retryAfterSeconds
-    };
-  }
-  active.push(nowMs);
-  windowStore.set(params.key, active);
-  return {
-    allowed: true,
-    remaining: Math.max(0, maxRequests - active.length),
-    retryAfterSeconds: 0
-  };
-}
-
 // server-api/scans/pair.ts
-async function handler25(req, res) {
+async function handler26(req, res) {
   const supabase = getServiceSupabase();
   try {
     if (req.method === "GET") {
@@ -34257,7 +35096,7 @@ async function withTimeout(promise, ms, message) {
     if (timer) clearTimeout(timer);
   }
 }
-async function handler26(req, res) {
+async function handler27(req, res) {
   if (req.method !== "POST") {
     res.status(405).json({ error: "Method not allowed" });
     return;
@@ -34335,7 +35174,7 @@ async function handler26(req, res) {
         if (uploadErr) {
           console.warn("[DeckLedger:MobileUploadStorage] Storage upload failed:", uploadErr.message);
         } else {
-          const { data: signed } = await supabase.storage.from("card-photos").createSignedUrl(storagePath, 3600);
+          const { data: signed } = await supabase.storage.from("card-photos").createSignedUrl(storagePath, 60 * 60 * 24 * 7);
           persistedImageUrl = signed?.signedUrl ?? storagePath;
         }
       }
@@ -34366,15 +35205,25 @@ async function handler26(req, res) {
     updated_at: nowIso
   };
   const idempotencyHeader = req.headers?.["idempotency-key"];
-  const idempotencyKey = typeof idempotencyHeader === "string" && idempotencyHeader.trim() || typeof body.idempotencyKey === "string" && body.idempotencyKey.trim() || rawClientScanId || scanItemId;
+  const idempotencyKey = typeof idempotencyHeader === "string" && idempotencyHeader.trim() || typeof body.idempotencyKey === "string" && body.idempotencyKey.trim() || rawClientScanId || `hash:${computeImageContentHash(validation.data.crops.map((c) => c.base64Data))}`;
   const eventFingerprint = `${batchId}:${idempotencyKey}`;
   if (supabase) {
     try {
       const scanItemsTable = supabase.from("scan_items");
       if (typeof scanItemsTable.select === "function") {
         const { data: existingItem } = await scanItemsTable.select("*").eq("session_id", batchId).eq("event_fingerprint", eventFingerprint).maybeSingle();
-        if (existingItem && existingItem.status !== "processing") {
+        if (existingItem) {
           await refundOrgScanQuota({ orgId, source: quota.source, supabase });
+          if (existingItem.status === "processing") {
+            res.status(409).json({
+              ok: false,
+              inProgress: true,
+              duplicate: true,
+              item: existingItem,
+              error: "Scan is already processing."
+            });
+            return;
+          }
           res.status(200).json({
             ok: true,
             duplicate: true,
@@ -34491,7 +35340,7 @@ async function handler26(req, res) {
         batchHints: validation.data.batchHints
       }),
       GEMINI_TIMEOUT_MS,
-      `Gemini Vision request timed out after ${Math.round(PASS1_TIMEOUT_MS / 1e3)} seconds.`
+      `Gemini Vision request timed out after ${Math.round(GEMINI_TIMEOUT_MS / 1e3)} seconds.`
     );
     const pass1Ms = Date.now() - pass1StartMs;
     const stageBParsed = parseCollectorNumber(aiResult.collectorNumber);
@@ -34996,7 +35845,7 @@ function extractBearerToken(req) {
 function hashSorterDeviceToken(token) {
   return createHash3("sha256").update(token).digest("hex");
 }
-async function handler27(req, res) {
+async function handler28(req, res) {
   if (req.method !== "POST") {
     res.status(405).json({ error: "Method not allowed" });
     return;
@@ -35208,11 +36057,18 @@ function defaultFallbackBins() {
 
 // src/lib/marketplaces/webhookHandler.ts
 async function readExactRawBody(req) {
+  const rawProp = req.rawBody;
+  if (Buffer.isBuffer(rawProp)) {
+    return rawProp;
+  }
   if (Buffer.isBuffer(req.body)) {
     return req.body;
   }
   if (typeof req.body === "string") {
     return Buffer.from(req.body, "utf8");
+  }
+  if (req.body && typeof req.body === "object") {
+    throw new Error("Raw request body unavailable; ensure bodyParser is disabled.");
   }
   const chunks = [];
   for await (const chunk of req) {
@@ -35220,9 +36076,6 @@ async function readExactRawBody(req) {
   }
   if (chunks.length > 0) {
     return Buffer.concat(chunks);
-  }
-  if (req.body && typeof req.body === "object") {
-    return Buffer.from(JSON.stringify(req.body), "utf8");
   }
   return Buffer.alloc(0);
 }
@@ -35392,7 +36245,7 @@ async function handleMarketplaceOrderWebhook(platform, req, res) {
     return;
   }
   const skus = parsed.items.map((i) => i.sku).filter(Boolean);
-  const { data: invRows } = await supabase.from("inventory_items").select("id, sku, quantity").eq("org_id", connection.org_id).in("sku", skus.length > 0 ? skus : ["__none__"]);
+  const { data: invRows } = await supabase.from("inventory_items").select("id, sku, quantity").eq("org_id", connection.org_id).is("deleted_at", null).in("sku", skus.length > 0 ? skus : ["__none__"]);
   const invBySku = /* @__PURE__ */ new Map();
   for (const row of invRows ?? []) {
     invBySku.set(row.sku, row);
@@ -35425,6 +36278,22 @@ async function handleMarketplaceOrderWebhook(platform, req, res) {
       res.status(409).json({ error: rpcErr.message });
       return;
     }
+    const totalItemCount = parsed.items.reduce((sum, i) => sum + Math.max(1, i.quantity), 0);
+    const orderPlatform = platform === "ebay" || platform === "shopify" || platform === "wix" || platform === "square" || platform === "mana_pool" || platform === "woocommerce" || platform === "tcgplayer" || platform === "cardmarket" ? platform : "manual";
+    const shippingFields = resolveOrderShippingFields({
+      platform: orderPlatform,
+      shippingCharged: parsed.shippingAmount,
+      apiActualShippingCost: parsed.shippingCost ?? null,
+      subtotal: parsed.subtotal,
+      itemCount: totalItemCount,
+      currency: parsed.currency ?? "USD"
+    });
+    await supabase.from("orders").update({
+      shipping_charged: shippingFields.shipping_charged,
+      shipping_cost: shippingFields.shipping_cost,
+      shipping_currency: shippingFields.shipping_currency,
+      shipping_cost_source: shippingFields.shipping_cost_source
+    }).eq("org_id", connection.org_id).eq("platform", platform).eq("external_order_id", parsed.externalOrderId);
     const [{ data: connsData }, { data: lstData }, { data: updatedInvData }] = await Promise.all([
       supabase.from("marketplace_connections_safe").select("*").eq("org_id", connection.org_id),
       supabase.from("marketplace_listings").select("*").eq("org_id", connection.org_id).in(
@@ -35477,22 +36346,22 @@ async function handleMarketplaceOrderWebhook(platform, req, res) {
 }
 
 // server-api/webhooks/ebay/orders.ts
-async function handler28(req, res) {
+async function handler29(req, res) {
   await handleMarketplaceOrderWebhook("ebay", req, res);
 }
 
 // server-api/webhooks/shopify/orders.ts
-async function handler29(req, res) {
+async function handler30(req, res) {
   await handleMarketplaceOrderWebhook("shopify", req, res);
 }
 
 // server-api/webhooks/square/orders.ts
-async function handler30(req, res) {
+async function handler31(req, res) {
   await handleMarketplaceOrderWebhook("square", req, res);
 }
 
 // server-api/webhooks/wix/orders.ts
-async function handler31(req, res) {
+async function handler32(req, res) {
   await handleMarketplaceOrderWebhook("wix", req, res);
 }
 
@@ -35504,15 +36373,16 @@ var ROUTE_TABLE = {
   "/api/csv/import-sales": handler6,
   "/api/csv/import-locations": handler5,
   "/api/csv/rollback-import": handler7,
-  "/api/scan": handler21,
-  "/api/scan-corrections/export": handler22,
-  "/api/scans/pair": handler25,
-  "/api/scans/batch": handler23,
-  "/api/scans/item": handler24,
-  "/api/scans/upload": handler26,
+  "/api/scan": handler22,
+  "/api/scan-corrections/export": handler23,
+  "/api/scans/pair": handler26,
+  "/api/scans/batch": handler24,
+  "/api/scans/item": handler25,
+  "/api/scans/upload": handler27,
   "/api/mobile-scan/submit": handler18,
-  "/api/sorter/scan": handler27,
+  "/api/sorter/scan": handler28,
   "/api/pricing/lookup": handler20,
+  "/api/repricing/evaluate": handler21,
   "/api/currency/rates": handler8,
   "/api/cron/sync-tcgcsv": handler4,
   "/api/org/members": handler19,
@@ -35525,12 +36395,12 @@ var ROUTE_TABLE = {
   "/api/marketplaces/sync-worker": handler16,
   "/api/marketplaces/oauth/connect": handler14,
   "/api/marketplaces/oauth/callback": handler15,
-  "/api/webhooks/shopify/orders": handler29,
-  "/api/webhooks/square/orders": handler30,
-  "/api/webhooks/wix/orders": handler31,
-  "/api/webhooks/ebay/orders": handler28
+  "/api/webhooks/shopify/orders": handler30,
+  "/api/webhooks/square/orders": handler31,
+  "/api/webhooks/wix/orders": handler32,
+  "/api/webhooks/ebay/orders": handler29
 };
-async function handler32(req, res) {
+async function handler33(req, res) {
   const rawUrl = req.url ?? "/";
   const urlObj = new URL(rawUrl, "http://localhost");
   const queryPath = typeof req.query?.__path === "string" && req.query.__path.trim() ? `/api/${req.query.__path.replace(/^\/+/, "")}` : null;
@@ -35543,5 +36413,5 @@ async function handler32(req, res) {
   await target(req, res);
 }
 export {
-  handler32 as default
+  handler33 as default
 };

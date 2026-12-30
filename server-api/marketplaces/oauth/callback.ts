@@ -1,7 +1,11 @@
 import type {Request, Response} from 'express';
 import {encryptToken} from '../../../src/lib/security/marketplaceCrypto';
 import {getServiceSupabase} from '../../../src/lib/marketplaces/serverClient';
-import {getOAuthStateStore, verifySignedOAuthState} from './connect';
+import {
+  getOAuthStateStore,
+  SHOPIFY_DOMAIN_RE,
+  verifySignedOAuthState,
+} from './connect';
 
 function parseCookies(cookieHeader: string | undefined): Record<string, string> {
   if (!cookieHeader) {
@@ -17,8 +21,18 @@ function parseCookies(cookieHeader: string | undefined): Record<string, string> 
   return result;
 }
 
+function resolveTargetOrigin(): string {
+  const raw = (process.env.APP_URL || process.env.VITE_APP_URL || 'https://deckledger.vercel.app').trim();
+  try {
+    return new URL(raw).origin;
+  } catch {
+    return 'https://deckledger.vercel.app';
+  }
+}
+
 function renderPopupHtml(payload: {type: string; platform: string; mode: string; message: string}) {
   const safeJson = JSON.stringify(payload).replace(/</g, '\\u003c');
+  const safeTargetOrigin = JSON.stringify(resolveTargetOrigin()).replace(/</g, '\\u003c');
   return `<!doctype html>
 <html>
 <head><meta charset="utf-8"><title>DeckLedger Channel Authorization</title></head>
@@ -37,7 +51,7 @@ function renderPopupHtml(payload: {type: string; platform: string; mode: string;
       } catch (e) {}
       try {
         if (window.opener && !window.opener.closed) {
-          window.opener.postMessage(data, '*');
+          window.opener.postMessage(data, ${safeTargetOrigin});
         }
       } catch (e) {}
       window.close();
@@ -79,7 +93,9 @@ export default async function handler(req: Request, res: Response) {
     return;
   }
 
-  const cookieNonceValid = !cookies.dl_oauth_nonce || cookies.dl_oauth_nonce === entry?.nonce;
+  const cookieNonceValid = Boolean(
+    cookies.dl_oauth_nonce && entry?.nonce && cookies.dl_oauth_nonce === entry.nonce,
+  );
   if (!entry || entry.expiresAt <= Date.now() || !cookieNonceValid) {
     res.status(400).send(
       renderPopupHtml({
@@ -102,38 +118,42 @@ export default async function handler(req: Request, res: Response) {
   if (supabase && (code || instanceId) && code !== 'stub_sandbox_code' && process.env.MARKETPLACE_ENCRYPTION_KEY) {
     if (entry.platform === 'shopify' && entry.shopDomain && process.env.SHOPIFY_CLIENT_ID && process.env.SHOPIFY_CLIENT_SECRET) {
       const cleanShop = entry.shopDomain.replace(/^https?:\/\//i, '').replace(/\/+$/, '');
-      const tokenRes = await fetch(`https://${cleanShop}/admin/oauth/access_token`, {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({
-          client_id: process.env.SHOPIFY_CLIENT_ID,
-          client_secret: process.env.SHOPIFY_CLIENT_SECRET,
-          code,
-        }),
-      });
-      if (tokenRes.ok) {
-        const tokenJson = (await tokenRes.json()) as {access_token?: string};
-        if (tokenJson.access_token) {
-          const {error: upsertErr} = await supabase.from('marketplace_connections').upsert(
-            {
-              org_id: entry.orgId,
-              platform: 'shopify',
-              account_label: cleanShop,
-              external_store_id: cleanShop,
-              status: 'connected',
-              mode: 'live',
-              encrypted_access_token: encryptToken(tokenJson.access_token),
-              last_synced_at: new Date().toISOString(),
-            },
-            {onConflict: 'org_id,platform'},
-          );
-          if (upsertErr) oauthError = `Supabase save failed: ${upsertErr.message}`;
-          else storedLive = true;
-        } else {
-          oauthError = 'Shopify token response missing access_token.';
-        }
+      if (!SHOPIFY_DOMAIN_RE.test(cleanShop)) {
+        oauthError = 'Invalid Shopify store domain.';
       } else {
-        oauthError = `Shopify token exchange failed (${tokenRes.status}): ${(await tokenRes.text()).slice(0, 220)}`;
+        const tokenRes = await fetch(`https://${cleanShop}/admin/oauth/access_token`, {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({
+            client_id: process.env.SHOPIFY_CLIENT_ID,
+            client_secret: process.env.SHOPIFY_CLIENT_SECRET,
+            code,
+          }),
+        });
+        if (tokenRes.ok) {
+          const tokenJson = (await tokenRes.json()) as {access_token?: string};
+          if (tokenJson.access_token) {
+            const {error: upsertErr} = await supabase.from('marketplace_connections').upsert(
+              {
+                org_id: entry.orgId,
+                platform: 'shopify',
+                account_label: cleanShop,
+                external_store_id: cleanShop,
+                status: 'connected',
+                mode: 'live',
+                encrypted_access_token: encryptToken(tokenJson.access_token),
+                last_synced_at: new Date().toISOString(),
+              },
+              {onConflict: 'org_id,platform'},
+            );
+            if (upsertErr) oauthError = `Supabase save failed: ${upsertErr.message}`;
+            else storedLive = true;
+          } else {
+            oauthError = 'Shopify token response missing access_token.';
+          }
+        } else {
+          oauthError = `Shopify token exchange failed (${tokenRes.status}): ${(await tokenRes.text()).slice(0, 220)}`;
+        }
       }
     } else if (entry.platform === 'ebay' && process.env.EBAY_CLIENT_ID && process.env.EBAY_CLIENT_SECRET) {
       const basicAuth = Buffer.from(

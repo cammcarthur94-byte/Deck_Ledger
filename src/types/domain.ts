@@ -390,6 +390,8 @@ export type OrderStatus =
   | 'canceled'
   | 'refunded';
 
+export type ShippingCostSource = 'api_actual' | 'rule_estimate' | 'manual' | 'csv';
+
 export interface Order {
   id: string;
   org_id: string;
@@ -399,6 +401,10 @@ export interface Order {
   status: OrderStatus;
   subtotal: number;
   shipping_amount: number;
+  shipping_charged?: number;
+  shipping_cost?: number;
+  shipping_currency?: SupportedCurrency;
+  shipping_cost_source?: ShippingCostSource;
   shipping_collected?: number;
   shipping_label_cost?: number;
   packaging_cost?: number;

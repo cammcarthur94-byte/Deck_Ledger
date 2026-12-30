@@ -1,40 +1,11 @@
 import type {Request, Response} from 'express';
 import type {MappedSalesCsvRow} from '../../src/lib/inventory/csvImporter';
-import {getServiceSupabase} from '../../src/lib/marketplaces/serverClient';
+import {
+  getServiceSupabase,
+  resolveAuthenticatedOrg,
+} from '../../src/lib/marketplaces/serverClient';
 import {reportError} from '../../src/lib/observability/reportError';
-
-async function resolveAuthenticatedOrg(
-  req: Request,
-  supabase: NonNullable<ReturnType<typeof getServiceSupabase>>,
-): Promise<
-  {ok: true; orgId: string; userId: string; email: string | null} | {ok: false; status: number; error: string}
-> {
-  const authHeader =
-    typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined;
-  const token = authHeader?.replace(/^Bearer\s+/i, '').trim();
-  if (!token) {
-    return {ok: false, status: 401, error: 'Missing Authorization Bearer token.'};
-  }
-  const {data: userData, error: userErr} = await supabase.auth.getUser(token);
-  if (userErr || !userData.user) {
-    return {ok: false, status: 401, error: 'Invalid or expired session token.'};
-  }
-  const {data: member, error: memberErr} = await supabase
-    .from('org_members')
-    .select('org_id')
-    .eq('user_id', userData.user.id)
-    .limit(1)
-    .maybeSingle();
-  if (memberErr || !member) {
-    return {ok: false, status: 403, error: 'User does not belong to an organization.'};
-  }
-  return {
-    ok: true,
-    orgId: (member as {org_id: string}).org_id,
-    userId: userData.user.id,
-    email: userData.user.email ?? null,
-  };
-}
+import {resolveOrderShippingFields} from '../../src/lib/orders/shippingCost';
 
 interface SalesImportBody {
   rows?: MappedSalesCsvRow[];
@@ -119,6 +90,7 @@ export default async function handler(req: Request, res: Response) {
                 .from('inventory_items')
                 .select('id, tcgplayer_id, sku')
                 .eq('org_id', auth.orgId)
+                .is('deleted_at', null)
                 .in('tcgplayer_id', skusToMatch)
             : Promise.resolve({data: []}),
           skusToMatch.length > 0
@@ -126,6 +98,7 @@ export default async function handler(req: Request, res: Response) {
                 .from('inventory_items')
                 .select('id, tcgplayer_id, sku')
                 .eq('org_id', auth.orgId)
+                .is('deleted_at', null)
                 .in('sku', skusToMatch)
             : Promise.resolve({data: []}),
         ]);
@@ -159,6 +132,20 @@ export default async function handler(req: Request, res: Response) {
         const subtotal = groupRows.reduce((sum, r) => sum + r.gross_price, 0);
         const feeAmount = groupRows.reduce((sum, r) => sum + (r.fee_amount ?? 0), 0);
         const shippingAmount = groupRows.reduce((sum, r) => sum + r.shipping_amount, 0);
+        const csvShippingCosts = groupRows
+          .map((r) => r.shipping_cost)
+          .filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0);
+        const csvShippingCost =
+          csvShippingCosts.length > 0 ? csvShippingCosts.reduce((sum, v) => sum + v, 0) : null;
+        const itemCount = groupRows.reduce((sum, r) => sum + Math.max(1, Math.floor(r.quantity)), 0);
+        const shippingFields = resolveOrderShippingFields({
+          platform: first.platform,
+          shippingCharged: shippingAmount,
+          csvShippingCost,
+          subtotal,
+          itemCount,
+          currency: first.currency,
+        });
         const weightOz = groupRows.reduce((sum, r) => sum + (r.weight_oz ?? 0), 0);
         const totalAmount = subtotal + shippingAmount;
 
@@ -172,6 +159,10 @@ export default async function handler(req: Request, res: Response) {
           subtotal,
           value_of_products: subtotal,
           shipping_amount: shippingAmount,
+          shipping_charged: shippingFields.shipping_charged,
+          shipping_cost: shippingFields.shipping_cost,
+          shipping_currency: shippingFields.shipping_currency,
+          shipping_cost_source: shippingFields.shipping_cost_source,
           shipping_collected: shippingAmount,
           fee_amount: feeAmount,
           total_amount: totalAmount,

@@ -91,7 +91,7 @@ export const CSV_SCAN_SESSIONS_COLUMNS =
 export const CSV_SIFT_BINS_COLUMNS =
   'id,org_id,rule_set_id,name,color,sort_order,target_location_id,created_at,updated_at';
 export const CSV_ORDERS_COLUMNS =
-  'id,org_id,platform,external_order_id,buyer_name,status,subtotal,shipping_amount,shipping_cost,platform_fees,fee_amount,total_amount,net_payout,tracking_number,carrier,shipping_address,ordered_at,created_at,updated_at';
+  'id,org_id,platform,external_order_id,buyer_name,status,subtotal,shipping_amount,shipping_charged,shipping_cost,shipping_currency,shipping_cost_source,platform_fees,fee_amount,total_amount,net_payout,tracking_number,carrier,shipping_address,ordered_at,created_at,updated_at';
 export const CSV_ORDER_ITEMS_COLUMNS =
   'id,org_id,order_id,inventory_item_id,sku,title,quantity,unit_price,created_at';
 

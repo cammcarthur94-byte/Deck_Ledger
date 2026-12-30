@@ -135,9 +135,9 @@ describe('Consolidated PriceRulesView', () => {
     expect(onRunRepricing).toHaveBeenCalledTimes(1);
     expect(onEvaluatePriceRules).toHaveBeenCalledWith(false);
 
-    // Click + New Rule to open modal with Channel Markup vs Auto-Repricing switch
-    const newRuleBtn = Array.from(container.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('+ New Rule'),
+    // Click New Rule (no duplicate '+') to open modal with Channel Markup vs Auto-Repricing switch
+    const newRuleBtn = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'New Rule',
     );
     expect(newRuleBtn).toBeTruthy();
     await act(async () => {
@@ -169,6 +169,67 @@ describe('Consolidated PriceRulesView', () => {
       priorityTipBtn?.focus();
     });
     expect(document.body.querySelector('[role="tooltip"]')).toBeTruthy();
+
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
+  });
+
+  it('disables Preview/Run when 0 rules exist, hides DataTable toolbars, and shows starter templates', async () => {
+    const demo = createDemoWorkspace();
+    const workspace: TenantWorkspace = {
+      ...demo,
+      repricingRules: [],
+      priceRules: [],
+      repricingProposals: [],
+    };
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    await act(async () => {
+      root.render(
+        <ToastProvider>
+          <PriceRulesView
+            workspace={workspace}
+            categories={['Pokémon']}
+            onUpdateFeeConfig={vi.fn()}
+            onSaveRepricingRule={vi.fn()}
+            onDeleteRepricingRule={vi.fn()}
+            onRunRepricing={vi.fn()}
+            onApproveProposal={vi.fn()}
+            onRejectProposal={vi.fn()}
+            onClearManualOverride={vi.fn()}
+            onSavePriceRule={vi.fn()}
+            onDeletePriceRule={vi.fn()}
+            onEvaluatePriceRules={vi.fn()}
+            onOpenMarketplaces={vi.fn()}
+            onOpenActionCenterPricing={vi.fn()}
+          />
+        </ToastProvider>,
+      );
+    });
+
+    const previewBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Preview (Dry Run)'),
+    ) as HTMLButtonElement | undefined;
+    const runBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Run Rules'),
+    ) as HTMLButtonElement | undefined;
+    expect(previewBtn?.disabled).toBe(true);
+    expect(previewBtn?.getAttribute('title')).toBe('Create a rule first');
+    expect(runBtn?.disabled).toBe(true);
+    expect(runBtn?.getAttribute('title')).toBe('Create a rule first');
+
+    // Empty state hides DataTable toolbar and shows starter templates + collapsed suggestions row
+    expect(container.textContent).not.toContain('Comfortable');
+    expect(container.textContent).toContain('Create Rule');
+    expect(container.textContent).toContain('30/60d Aging Markdown');
+    expect(container.textContent).toContain('Market Drop Match');
+    expect(container.textContent).toContain('Price Suggestions Waiting for Approval (0)');
+    expect(container.textContent).toContain('Action Center → Pending Price Changes');
 
     await act(async () => {
       root.unmount();

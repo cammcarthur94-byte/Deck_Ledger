@@ -436,11 +436,6 @@ export function InventoryViews({
     return map;
   }, [workspace.inventoryItems, workspace.storageLocations]);
 
-  // Price guard outlier map across all inventory (40%+ threshold)
-  const priceOutliers = useMemo(
-    () => scanCatalogPriceOutliers(workspace.inventoryItems, DEFAULT_PRICE_VARIANCE_THRESHOLD),
-    [workspace.inventoryItems],
-  );
 
   // Export CSV modal state
   const [exportModalOpen, setExportModalOpen] = useState(false);
@@ -602,6 +597,16 @@ export function InventoryViews({
     }
     return map;
   }, [workspace.marketplaceListings]);
+
+  // Price guard outlier map across listed inventory only (40%+ threshold)
+  const priceOutliers = useMemo(() => {
+    const listedItems = workspace.inventoryItems.filter(
+      (item) =>
+        (activeListingsByItemId.get(item.id)?.length ?? 0) > 0 ||
+        item.status === 'listed',
+    );
+    return scanCatalogPriceOutliers(listedItems, DEFAULT_PRICE_VARIANCE_THRESHOLD);
+  }, [workspace.inventoryItems, activeListingsByItemId]);
 
   const inventoryKpis = useMemo(() => {
     let totalCopies = 0;
@@ -1124,6 +1129,8 @@ export function InventoryViews({
         id: 'image',
         header: 'Image',
         sortable: false,
+        className: '!px-2 w-[56px]',
+        headerClassName: '!px-2 w-[56px]',
         render: (item) => {
           const {displaySetName, meta} = resolveItemSetDisplay(item);
           const displayName = getInventoryCardName(item);
@@ -1142,6 +1149,8 @@ export function InventoryViews({
       {
         id: 'name',
         header: 'Name',
+        className: '!px-2.5',
+        headerClassName: '!px-2.5',
         accessor: (item) =>
           `${getInventoryCardName(item)} ${item.sku} ${getInventoryCollectorNumber(item)}`,
         sortValue: (item) => getInventoryCardName(item),
@@ -1152,7 +1161,7 @@ export function InventoryViews({
             editingInvCell?.id === item.id && editingInvCell.field === 'name';
 
           return (
-            <div className="min-w-[160px] max-w-[240px]">
+            <div className="min-w-[130px] max-w-[200px]">
               {isEditingName ? (
                 <div
                   className="space-y-1.5"
@@ -1283,6 +1292,8 @@ export function InventoryViews({
       {
         id: 'set',
         header: 'Set',
+        className: '!px-2.5',
+        headerClassName: '!px-2.5',
         accessor: (item) => {
           const {displaySetName, displayCode} = resolveItemSetDisplay(item);
           return `${item.set_name} ${displaySetName} ${displayCode ?? ''}`;
@@ -1298,7 +1309,7 @@ export function InventoryViews({
             displaySetName.toUpperCase() !== displayCode!.toUpperCase();
 
           return (
-            <div className="min-w-[140px] max-w-[210px]">
+            <div className="min-w-[110px] max-w-[165px]">
               {isEditingSet ? (
                 <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
                   <input
@@ -1366,6 +1377,8 @@ export function InventoryViews({
       {
         id: 'card_number',
         header: 'Card #',
+        className: '!px-2',
+        headerClassName: '!px-2',
         accessor: (item) => item.card_number ?? '',
         sortValue: (item) => item.card_number ?? '',
         render: (item) => {
@@ -1373,7 +1386,7 @@ export function InventoryViews({
             editingInvCell?.id === item.id && editingInvCell.field === 'card_number';
           if (isEditingNum) {
             return (
-              <div className="min-w-[90px]" onClick={(e) => e.stopPropagation()}>
+              <div className="min-w-[76px]" onClick={(e) => e.stopPropagation()}>
                 <input
                   type="text"
                   autoFocus
@@ -1416,7 +1429,7 @@ export function InventoryViews({
                 setEditingInvCell({id: item.id, field: 'card_number'});
               }}
               title="Click to edit card #"
-              className="min-w-[72px] text-left text-xs font-medium tabular-nums text-slate-700 hover:text-emerald-700 hover:underline whitespace-nowrap"
+              className="min-w-[52px] text-left text-xs font-medium tabular-nums text-slate-700 hover:text-emerald-700 hover:underline whitespace-nowrap"
             >
               {item.card_number ? `#${item.card_number}` : '—'}
             </button>
@@ -1426,6 +1439,8 @@ export function InventoryViews({
       {
         id: 'rarity',
         header: 'Rarity',
+        className: '!px-2',
+        headerClassName: '!px-2',
         accessor: (item) => extractCardMetadata(item).rarity ?? '',
         sortValue: (item) => extractCardMetadata(item).rarity ?? '',
         render: (item) => {
@@ -1517,6 +1532,8 @@ export function InventoryViews({
       {
         id: 'finish',
         header: 'Finish',
+        className: '!px-2',
+        headerClassName: '!px-2',
         accessor: (item) => item.finish,
         render: (item) => {
           const meta = extractCardMetadata(item);
@@ -1547,7 +1564,7 @@ export function InventoryViews({
                   ),
                 );
               }}
-              className="h-8 max-w-[132px] rounded-lg border border-slate-200 bg-white px-2 text-xs font-medium text-slate-700 hover:border-slate-300 focus:border-emerald-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 cursor-pointer transition-colors"
+              className="h-8 max-w-[104px] rounded-lg border border-slate-200 bg-white px-1.5 text-xs font-medium text-slate-700 hover:border-slate-300 focus:border-emerald-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 cursor-pointer transition-colors"
             >
               {options.map((f) => (
                 <option key={f} value={f}>
@@ -1564,6 +1581,8 @@ export function InventoryViews({
         sortValue: (item) => item.quantity,
         sortType: 'number',
         align: 'right',
+        className: '!px-2 text-right',
+        headerClassName: '!px-2 text-right',
         render: (item) => {
           const updateQty = (nextQty: number) => {
             const safeQty = Math.max(0, nextQty);
@@ -1594,7 +1613,7 @@ export function InventoryViews({
                 value={item.quantity}
                 onFocus={() => setQtyPopoverId(item.id)}
                 onCommit={(nextQty) => updateQty(nextQty)}
-                className="h-8 w-14 rounded-lg border border-slate-200 bg-white px-2 text-right text-xs tabular-nums font-semibold text-slate-900 focus:border-emerald-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+                className="h-8 w-12 rounded-lg border border-slate-200 bg-white px-1.5 text-right text-xs tabular-nums font-semibold text-slate-900 focus:border-emerald-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
                 aria-label={`Quantity for ${item.title}`}
               />
               {popoverOpen && (
@@ -1632,6 +1651,8 @@ export function InventoryViews({
       {
         id: 'condition',
         header: 'Condition',
+        className: '!px-2',
+        headerClassName: '!px-2',
         accessor: (item) => item.condition,
         render: (item) => (
           <select
@@ -1647,7 +1668,7 @@ export function InventoryViews({
                 ),
               );
             }}
-            className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-800 focus:border-emerald-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 cursor-pointer"
+            className="h-8 rounded-lg border border-slate-200 bg-white px-1.5 text-xs font-semibold text-slate-800 focus:border-emerald-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 cursor-pointer"
           >
             <option value="NM">NM</option>
             <option value="LP">LP</option>
@@ -1660,6 +1681,8 @@ export function InventoryViews({
       {
         id: 'slot',
         header: 'Location / Slot',
+        className: '!px-2 max-w-[140px]',
+        headerClassName: '!px-2',
         accessor: (item) => {
           const loc = workspace.storageLocations.find((l) => l.id === item.location_id);
           const pos = item.slot_position ?? parseSlotPositionFromCode(item.location_slot);
@@ -1683,10 +1706,10 @@ export function InventoryViews({
           );
           return (
             <div className="space-y-1 whitespace-nowrap">
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-1">
                 <span
                   title={loc ? `${loc.name} (${loc.prefix})` : primaryLabel}
-                  className={`inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-medium tabular-nums ${
+                  className={`inline-flex max-w-[128px] truncate items-center rounded-md border px-1.5 py-0.5 text-xs font-medium tabular-nums ${
                     loc || item.location_slot
                       ? 'border-slate-200 bg-slate-50 text-slate-700'
                       : 'border-slate-200/70 bg-white text-slate-400'
@@ -1853,19 +1876,24 @@ export function InventoryViews({
       {
         id: 'market_price',
         header: 'Market Price',
+        className: '!px-2',
+        headerClassName: '!px-2',
         sortValue: (item) => getDisplayMarketPrice(item, currencyCtx).amount ?? -1,
         sortType: 'number',
         align: 'right',
         render: (item) => {
           const market = getDisplayMarketPrice(item, currencyCtx);
           const meta = extractCardMetadata(item);
+          const isItemListed =
+            (activeListingsByItemId.get(item.id)?.length ?? 0) > 0 ||
+            item.status === 'listed';
           return (
             <MarketPriceCell
               amount={market.amount}
               currency={currency}
               usdFormatted={market.usdFormatted}
               showUsdSubLabel={market.showUsdSubLabel}
-              retailPrice={item.list_price}
+              retailPrice={isItemListed ? item.list_price : null}
               priceUpdatedAt={item.price_updated_at ?? item.updated_at}
               sourceTooltip={meta.marketAgeTooltip}
               onNeedsPriceClick={() => {
@@ -1880,6 +1908,8 @@ export function InventoryViews({
       {
         id: 'list_price',
         header: 'List Price',
+        className: '!px-2',
+        headerClassName: '!px-2',
         sortValue: (item: InventoryItem) => item.list_price,
         sortType: 'number' as const,
         align: 'right' as const,

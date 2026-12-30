@@ -13,6 +13,7 @@ import {
   readLocalMarketplaceSettings,
   writeLocalMarketplaceSettings,
 } from '@/src/lib/marketplaces/settings';
+import {resolveOrderShippingFields} from '@/src/lib/orders/shippingCost';
 import {getSupabaseClient, isSupabaseConfigured} from '@/src/lib/supabaseClient';
 import {normalizeInventoryItemForWrite} from '@/src/lib/inventory/normalize';
 import {buildDefaultTemplateForPlatform} from '@/src/lib/templates/defaults';
@@ -34,7 +35,7 @@ export const WORKSPACE_INITIAL_PAGE_SIZE = 500;
 export const INVENTORY_ITEMS_LIST_COLUMNS =
   'id,org_id,sku,internal_sku,slot_position,category,title,card_name,set_name,card_number,collector_number,rarity,condition,finish,language,grading_company,grade_value,quantity,is_bulk,cost_basis,purchase_cost,market_price,market_price_usd,source_currency,list_price,location_id,location_slot,image_url,status,notes,tcgplayer_id,tcgplayer_match_meta,manual_price_override,deleted_at,created_at,updated_at';
 export const ORDERS_LIST_COLUMNS =
-  'id,org_id,platform,external_order_id,buyer_name,buyer_email,status,subtotal,shipping_amount,shipping_cost,platform_fees,net_payout,fee_amount,total_amount,product_weight_oz,value_of_products,tracking_number,carrier,shipping_address,tracking_exported_at,confirmed_shipped_at,tracking_export_batch_id,fulfillment_note,import_meta,ordered_at,created_at,updated_at';
+  'id,org_id,platform,external_order_id,buyer_name,buyer_email,status,subtotal,shipping_amount,shipping_charged,shipping_cost,shipping_currency,shipping_cost_source,platform_fees,net_payout,fee_amount,total_amount,product_weight_oz,value_of_products,tracking_number,carrier,shipping_address,tracking_exported_at,confirmed_shipped_at,tracking_export_batch_id,fulfillment_note,import_meta,ordered_at,created_at,updated_at';
 export const ORDER_ITEMS_LIST_COLUMNS =
   'id,org_id,order_id,inventory_item_id,sku,title,quantity,unit_price,created_at';
 export const MARKETPLACE_LISTINGS_LIST_COLUMNS =
@@ -1225,6 +1226,17 @@ export async function processMarketplaceOrder(
     }
 
     const now = new Date().toISOString();
+    const itemCount = params.items.reduce((sum, l) => sum + Math.max(1, l.quantity), 0);
+    const shippingFields = resolveOrderShippingFields({
+      platform: params.platform,
+      shippingCharged: params.shippingAmount,
+      subtotal: params.subtotal,
+      itemCount,
+      currency: normalizeCurrency(
+        store.organization.base_currency ?? store.organization.currency,
+        'USD',
+      ),
+    });
     const order: Order = {
       id: crypto.randomUUID(),
       org_id: params.orgId,
@@ -1234,6 +1246,10 @@ export async function processMarketplaceOrder(
       status: 'paid',
       subtotal: params.subtotal,
       shipping_amount: params.shippingAmount,
+      shipping_charged: shippingFields.shipping_charged,
+      shipping_cost: shippingFields.shipping_cost,
+      shipping_currency: shippingFields.shipping_currency,
+      shipping_cost_source: shippingFields.shipping_cost_source,
       fee_amount: params.feeAmount,
       total_amount: params.totalAmount,
       ordered_at: now,

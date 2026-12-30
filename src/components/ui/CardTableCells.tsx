@@ -396,34 +396,40 @@ export function MarketPriceCell({
 
   return (
     <div
-      className="inline-flex flex-col items-end text-right tabular-nums whitespace-nowrap"
+      className="inline-flex flex-col items-end gap-0.5 text-right tabular-nums"
       title={combinedTooltip}
     >
-      <div className="flex items-center justify-end gap-1.5">
-        <span className="text-sm font-semibold text-slate-900">{formatted}</span>
-        {stalePrice && (
-          <span
-            className="rounded-full border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800"
-            title={`Price cache is ${ageDays} days old — double-check before repricing`}
-          >
-            {ageDays}d old
-          </span>
-        )}
-        {deltaPct !== null && (
-          <span
-            className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
-              deltaPct > 0
-                ? 'bg-emerald-50 text-emerald-700'
-                : 'bg-amber-50 text-amber-800'
-            }`}
-            title={`Your retail price is ${deltaPct > 0 ? `+${deltaPct}% above` : `${deltaPct}% below`} Est. Market Price`}
-          >
-            {deltaPct > 0 ? `+${deltaPct}%` : `${deltaPct}%`}
-          </span>
-        )}
-      </div>
-      {showUsdSubLabel && usdFormatted && (
-        <span className="text-[11px] text-slate-500">USD {usdFormatted}</span>
+      <span className="text-xs font-semibold text-slate-900 whitespace-nowrap">
+        {formatted}
+      </span>
+      {(stalePrice || deltaPct !== null || (showUsdSubLabel && usdFormatted)) && (
+        <div className="flex flex-wrap items-center justify-end gap-1">
+          {showUsdSubLabel && usdFormatted && (
+            <span className="text-[10px] text-slate-500 whitespace-nowrap">
+              USD {usdFormatted}
+            </span>
+          )}
+          {stalePrice && (
+            <span
+              className="rounded-full border border-amber-200 bg-amber-50 px-1.5 py-0 text-[10px] font-semibold text-amber-800 whitespace-nowrap"
+              title={`Price cache is ${ageDays} days old — double-check before repricing`}
+            >
+              {ageDays}d old
+            </span>
+          )}
+          {deltaPct !== null && (
+            <span
+              className={`rounded-full px-1.5 py-0 text-[10px] font-semibold whitespace-nowrap ${
+                deltaPct > 0
+                  ? 'bg-emerald-50 text-emerald-700'
+                  : 'bg-amber-50 text-amber-800'
+              }`}
+              title={`Your retail price is ${deltaPct > 0 ? `+${deltaPct}% above` : `${deltaPct}% below`} Est. Market Price`}
+            >
+              {deltaPct > 0 ? `+${deltaPct}%` : `${deltaPct}%`}
+            </span>
+          )}
+        </div>
       )}
     </div>
   );

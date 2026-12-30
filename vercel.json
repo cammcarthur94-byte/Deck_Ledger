@@ -27,7 +27,7 @@
   },
   "rewrites": [
     {
-      "source": "/api/((?!schedules/).*)",
+      "source": "/api/((?!schedules/|billing/webhook$|webhooks/).*)",
       "destination": "/api/index?__path=$1"
     },
     {

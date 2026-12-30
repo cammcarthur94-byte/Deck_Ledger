@@ -1,6 +1,10 @@
 import {createHash} from 'crypto';
 import {createClient} from '@supabase/supabase-js';
 import type {Request, Response} from 'express';
+import {
+  consumeOrgScanQuota,
+  refundOrgScanQuota,
+} from '../../src/lib/billing/serverQuota';
 import {GeminiScannerError, runCardScan} from '../../src/lib/gemini/server';
 import {reportError} from '../../src/lib/observability/reportError';
 import {DEFAULT_CROP_MODE} from '../../src/lib/scanning/cropRegions';
@@ -8,7 +12,6 @@ import {validateScanPayload} from '../../src/lib/scanning/requestValidation';
 import {
   checkDuplicateScanInMemory,
   computeImageContentHash,
-  consumeMonthlyScanQuota,
   recordCompletedScanInMemory,
 } from '../../src/lib/scanning/scanGuardrails';
 
@@ -108,20 +111,20 @@ export default async function handler(req: Request, res: Response) {
     return;
   }
 
-  const quota = consumeMonthlyScanQuota({
+  const quota = await consumeOrgScanQuota({
     orgId: effectiveOrgId,
-    planTier: typeof body.planTier === 'string' ? body.planTier : 'starter',
-    explicitRemaining:
-      typeof body.remainingScans === 'number' ? body.remainingScans : null,
+    supabase: adminClient,
   });
   if (!quota.allowed) {
     res.status(429).json({
-      error: quota.message,
+      error: 'Monthly scan quota reached. Upgrade your plan or purchase a scan pack to continue.',
       remaining: 0,
-      limit: quota.limit,
+      limit: quota.monthly_cap,
     });
     return;
   }
+  const quotaRemaining =
+    Math.max(0, quota.monthly_cap - quota.scans_used) + quota.bonus_balance;
 
   try {
     const result = await runCardScan({
@@ -156,7 +159,7 @@ export default async function handler(req: Request, res: Response) {
         : validation.data.crops.map((c) => c.region),
       result,
       scanMeta: result.scanMeta,
-      quotaRemaining: quota.remaining,
+      quotaRemaining,
     };
 
     recordCompletedScanInMemory({
@@ -169,6 +172,11 @@ export default async function handler(req: Request, res: Response) {
 
     res.status(200).json(responsePayload);
   } catch (err) {
+    await refundOrgScanQuota({
+      orgId: effectiveOrgId,
+      source: quota.source,
+      supabase: adminClient,
+    }).catch(() => false);
     reportError(err, 'api/mobile-scan/submit', {orgId: effectiveOrgId, sessionId});
     if (err instanceof GeminiScannerError) {
       res.status(err.status).json({error: err.message});

@@ -22,8 +22,9 @@ import {
 } from '../src/lib/scanning/catalogVerifier';
 import {validateScanPayload} from '../src/lib/scanning/requestValidation';
 import {
-  checkDuplicateScanInMemory,
+  checkDuplicateScanPersistent,
   computeImageContentHash,
+  deriveDeterministicScanKey,
   recordCompletedScanInMemory,
 } from '../src/lib/scanning/scanGuardrails';
 
@@ -85,14 +86,19 @@ export default async function handler(req: Request, res: Response) {
   const imageHash = computeImageContentHash(
     validation.data.crops.map((c) => c.base64Data),
   );
+  const effectiveIdempotencyKey = deriveDeterministicScanKey({
+    idempotencyKey,
+    clientScanId: validation.data.clientScanId,
+    imageHash,
+  });
 
-  // Only deduplicate retries by per-capture idempotencyKey so 5+ physical copies
-  // of the same card in a single batch are never dropped.
-  const dup = idempotencyKey
-    ? checkDuplicateScanInMemory<Record<string, unknown>>({
+  const dup = effectiveIdempotencyKey
+    ? await checkDuplicateScanPersistent<Record<string, unknown>>({
+        supabase,
         orgId,
         sessionId,
-        idempotencyKey,
+        imageHash,
+        idempotencyKey: effectiveIdempotencyKey,
       })
     : {duplicate: false, key: '', existingResult: undefined};
   if (dup.duplicate && dup.existingResult) {
@@ -304,7 +310,7 @@ export default async function handler(req: Request, res: Response) {
       orgId,
       sessionId,
       imageHash,
-      idempotencyKey,
+      idempotencyKey: effectiveIdempotencyKey,
       result: payload,
     });
 

@@ -1,3 +1,8 @@
+import {
+  convertAmount,
+  DEFAULT_FX_RATES,
+  type OrgCurrencyContext,
+} from '@/src/lib/currency';
 import type {
   AgingUnsoldTriggerConfig,
   InventoryItem,
@@ -20,6 +25,8 @@ export interface RepricingEvaluationContext {
   currentMarketByItemId?: Record<string, number | null | undefined>;
   /** Optional map of item.id -> fixed initial list price (when aging base = 'initial_list_price'). */
   initialListPriceByItemId?: Record<string, number | null | undefined>;
+  /** Optional org currency context for converting USD market prices to org base_currency. */
+  currencyCtx?: OrgCurrencyContext;
   now?: Date;
 }
 
@@ -272,18 +279,51 @@ export function evaluateRepricingRules(
       continue;
     }
 
-    const currentMarketRaw =
-      ctx.currentMarketByItemId?.[item.id] ?? item.market_price_usd ?? item.market_price;
-    const currentMarket =
-      typeof currentMarketRaw === 'number' && Number.isFinite(currentMarketRaw) && currentMarketRaw > 0
-        ? currentMarketRaw
-        : null;
+    const overrideOrUsdMarket =
+      ctx.currentMarketByItemId?.[item.id] ?? item.market_price_usd;
+    let currentMarket: number | null = null;
+    if (
+      typeof overrideOrUsdMarket === 'number' &&
+      Number.isFinite(overrideOrUsdMarket) &&
+      overrideOrUsdMarket > 0
+    ) {
+      if (ctx.currencyCtx && ctx.currencyCtx.baseCurrency !== 'USD') {
+        currentMarket =
+          convertAmount(
+            overrideOrUsdMarket,
+            'USD',
+            ctx.currencyCtx.baseCurrency,
+            ctx.currencyCtx.fxRates ?? DEFAULT_FX_RATES,
+          ) ?? overrideOrUsdMarket;
+      } else {
+        currentMarket = overrideOrUsdMarket;
+      }
+    } else if (
+      typeof item.market_price === 'number' &&
+      Number.isFinite(item.market_price) &&
+      item.market_price > 0
+    ) {
+      currentMarket = item.market_price;
+    }
 
     const prevMarketRaw = ctx.previousMarketByItemId?.[item.id];
-    const previousMarket =
+    let previousMarket =
       typeof prevMarketRaw === 'number' && Number.isFinite(prevMarketRaw) && prevMarketRaw > 0
         ? prevMarketRaw
         : null;
+    if (
+      previousMarket !== null &&
+      ctx.currencyCtx &&
+      ctx.currencyCtx.baseCurrency !== 'USD'
+    ) {
+      previousMarket =
+        convertAmount(
+          previousMarket,
+          'USD',
+          ctx.currencyCtx.baseCurrency,
+          ctx.currencyCtx.fxRates ?? DEFAULT_FX_RATES,
+        ) ?? previousMarket;
+    }
 
     const initialRaw = ctx.initialListPriceByItemId?.[item.id];
     const initialListPrice =

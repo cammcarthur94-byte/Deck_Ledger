@@ -461,6 +461,10 @@ export function computeDefaultIntakeListPrice(params: {
     globalFloorUsd = 0.25,
   } = params;
 
+  if (item.is_bulk || item.exclude_from_listing || item.manual_price_override) {
+    return 0;
+  }
+
   const fxRates = currencyCtx?.fxRates ?? DEFAULT_FX_RATES;
   const usdMarket = resolveItemMarketPriceUsd(item, fxRates);
   if (usdMarket === null || !Number.isFinite(usdMarket) || usdMarket <= 0) {

@@ -1,4 +1,5 @@
 import type {Request, Response} from 'express';
+import {verifyCronAuthorization} from '../cron/sync-tcgcsv';
 import {
   resolveMarketplaceAdapter,
   type ServerConnectionRecord,
@@ -26,10 +27,8 @@ export default async function handler(req: Request, res: Response) {
   const orgId = typeof body.orgId === 'string' ? body.orgId.trim() : '';
   const retryJobId = typeof body.retryJobId === 'string' ? body.retryJobId.trim() : '';
 
-  const cronSecret = process.env.CRON_SECRET?.trim();
   const authHeader = req.headers.authorization;
-  const bearerToken = authHeader?.replace(/^Bearer\s+/i, '').trim() || '';
-  const isCronAuthorized = Boolean(cronSecret && bearerToken && bearerToken === cronSecret);
+  const isCronAuthorized = verifyCronAuthorization(authHeader, process.env.CRON_SECRET);
 
   const supabase = getServiceSupabase();
 

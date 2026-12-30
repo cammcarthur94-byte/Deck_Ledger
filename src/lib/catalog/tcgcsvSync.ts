@@ -135,6 +135,7 @@ export async function fetchTcgcsvResults<T>(
           Accept: 'application/json',
           'User-Agent': 'DeckLedger-CatalogSync/1.0',
         },
+        signal: AbortSignal.timeout(15_000),
       });
 
       // Empty groups on TCGCSV frequently return HTTP 404 — skip gracefully

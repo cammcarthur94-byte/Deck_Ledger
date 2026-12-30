@@ -1,39 +1,10 @@
 import type {Request, Response} from 'express';
 import type {InventoryRollbackSnapshot} from '../../src/lib/inventory/csvImporter';
-import {getServiceSupabase} from '../../src/lib/marketplaces/serverClient';
+import {
+  getServiceSupabase,
+  resolveAuthenticatedOrg,
+} from '../../src/lib/marketplaces/serverClient';
 import {reportError} from '../../src/lib/observability/reportError';
-
-async function resolveAuthenticatedOrg(
-  req: Request,
-  supabase: NonNullable<ReturnType<typeof getServiceSupabase>>,
-): Promise<
-  {ok: true; orgId: string; userId: string} | {ok: false; status: number; error: string}
-> {
-  const authHeader =
-    typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined;
-  const token = authHeader?.replace(/^Bearer\s+/i, '').trim();
-  if (!token) {
-    return {ok: false, status: 401, error: 'Missing Authorization Bearer token.'};
-  }
-  const {data: userData, error: userErr} = await supabase.auth.getUser(token);
-  if (userErr || !userData.user) {
-    return {ok: false, status: 401, error: 'Invalid or expired session token.'};
-  }
-  const {data: member, error: memberErr} = await supabase
-    .from('org_members')
-    .select('org_id')
-    .eq('user_id', userData.user.id)
-    .limit(1)
-    .maybeSingle();
-  if (memberErr || !member) {
-    return {ok: false, status: 403, error: 'User does not belong to an organization.'};
-  }
-  return {
-    ok: true,
-    orgId: (member as {org_id: string}).org_id,
-    userId: userData.user.id,
-  };
-}
 
 export default async function handler(req: Request, res: Response) {
   if (req.method !== 'POST') {

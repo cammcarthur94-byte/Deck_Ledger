@@ -1,5 +1,6 @@
 import {serializeCsv} from '@/src/lib/exports/marketplaceCsv';
 import {generateTrackingExportBatchId} from '@/src/lib/orders/trackingConfirmation';
+import {resolveOrderShippingFields} from '@/src/lib/orders/shippingCost';
 import type {InventoryItem, Order, OrderItem} from '@/src/types/domain';
 
 export interface TcgplayerSkuMatchInput {
@@ -569,6 +570,14 @@ export function buildTcgplayerOrderImportDiff(params: {
         ? ord.valueOfProducts
         : ord.lines.reduce((s, l) => s + l.unitPrice * l.quantity, 0);
     const feeAmount = Math.round((subtotal * (feePct / 100) + feeFix) * 100) / 100;
+    const itemCount = ord.lines.reduce((s, l) => s + Math.max(1, l.quantity), 0);
+    const shippingFields = resolveOrderShippingFields({
+      platform: 'tcgplayer',
+      shippingCharged: ord.shippingAmount,
+      subtotal,
+      itemCount,
+      currency: 'USD',
+    });
 
     newOrders.push({
       id: orderId,
@@ -579,6 +588,10 @@ export function buildTcgplayerOrderImportDiff(params: {
       status: ord.trackingNumber ? 'shipped' : 'paid',
       subtotal,
       shipping_amount: ord.shippingAmount,
+      shipping_charged: shippingFields.shipping_charged,
+      shipping_cost: shippingFields.shipping_cost,
+      shipping_currency: shippingFields.shipping_currency,
+      shipping_cost_source: shippingFields.shipping_cost_source,
       fee_amount: feeAmount,
       total_amount: Math.round((subtotal + ord.shippingAmount) * 100) / 100,
       product_weight_oz: ord.productWeightOz,

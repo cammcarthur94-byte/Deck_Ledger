@@ -1,3 +1,4 @@
+import {sanitizeCsvExportCell} from '@/src/lib/inventory/csvImporter';
 import type {
   CardmarketChannelSettings,
   TcgplayerChannelSettings,
@@ -46,7 +47,7 @@ export function buildTcgplayerInventoryCsv(
         finalPrice,
         settings?.directEligibleDefault ? 'Yes' : 'No',
       ]
-        .map(csvCell)
+        .map(sanitizeCsvExportCell)
         .join(',');
     });
   return [header.join(','), ...rows].join('\n');
@@ -102,7 +103,7 @@ export function buildCardmarketInventoryCsv(
         item.quantity,
         Math.max(0.02, basePrice).toFixed(2),
       ]
-        .map(csvCell)
+        .map(sanitizeCsvExportCell)
         .join(',');
     });
   return [header.join(','), ...rows].join('\n');

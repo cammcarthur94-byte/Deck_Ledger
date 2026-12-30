@@ -1567,6 +1567,7 @@ export type DeckLedgerSalesImportField =
   | 'gross_price'
   | 'fee_amount'
   | 'shipping_amount'
+  | 'shipping_cost'
   | 'weight_oz'
   | 'net_profit'
   | 'currency'
@@ -1608,7 +1609,8 @@ export const DECKLEDGER_SALES_IMPORT_FIELDS: SalesImportFieldDef[] = [
   {key: 'unit_price', label: 'Item Price (Unit)', required: false},
   {key: 'gross_price', label: 'Value of Products / Gross Price', required: true},
   {key: 'fee_amount', label: 'Marketplace Fee', required: false},
-  {key: 'shipping_amount', label: 'Shipping Paid / Cost', required: false},
+  {key: 'shipping_amount', label: 'Shipping Charged (Buyer Paid)', required: false},
+  {key: 'shipping_cost', label: 'Shipping Cost (Seller Label)', required: false},
   {key: 'weight_oz', label: 'Product Weight (oz)', required: false},
   {key: 'net_profit', label: 'Net Profit', required: false},
   {key: 'currency', label: 'Currency', required: false},
@@ -1643,7 +1645,8 @@ const SALES_ALIASES: Record<DeckLedgerSalesImportField, string[]> = {
   unit_price: ['item price', 'unit price', 'price'],
   gross_price: ['value of products', 'gross price', 'sale price', 'gross', 'total', 'subtotal', 'item price'],
   fee_amount: ['marketplace fee', 'fee', 'fees', 'fee amount'],
-  shipping_amount: ['shipping paid', 'shipping cost', 'shipping', 'shipping amount'],
+  shipping_amount: ['shipping paid', 'shipping charged', 'shipping', 'shipping amount'],
+  shipping_cost: ['shipping cost', 'label cost', 'postage cost', 'shipping_cost'],
   weight_oz: ['product weight (oz)', 'weight (oz)', 'weight oz', 'weight'],
   net_profit: ['net profit', 'net', 'payout'],
   currency: ['currency'],
@@ -1716,6 +1719,7 @@ export interface MappedSalesCsvRow {
   gross_price: number;
   fee_amount: number | null;
   shipping_amount: number;
+  shipping_cost?: number | null;
   weight_oz: number | null;
   net_profit: number;
   currency: SupportedCurrency;
@@ -1880,6 +1884,10 @@ export function mapAndValidateSalesCsvRows(params: {
     const shippingParsed = parseOptionalNumber(getCell(row, 'shipping_amount'), decimalSeparator);
     const shipping_amount = shippingParsed !== null && shippingParsed >= 0 ? shippingParsed : 0;
 
+    const shippingCostParsed = parseOptionalNumber(getCell(row, 'shipping_cost'), decimalSeparator);
+    const shipping_cost =
+      shippingCostParsed !== null && shippingCostParsed >= 0 ? shippingCostParsed : null;
+
     const weightParsed = parseOptionalNumber(getCell(row, 'weight_oz'), decimalSeparator);
     const weight_oz = weightParsed !== null && weightParsed >= 0 ? weightParsed : null;
 
@@ -1921,6 +1929,7 @@ export function mapAndValidateSalesCsvRows(params: {
       gross_price,
       fee_amount,
       shipping_amount,
+      shipping_cost,
       weight_oz,
       net_profit,
       currency: normalizeCurrencyCode(getCell(row, 'currency'), defaultCurrency || 'USD'),

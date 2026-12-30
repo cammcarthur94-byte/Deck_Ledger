@@ -22,6 +22,7 @@ export function findUnpricedItems(items: InventoryItem[]): InventoryItem[] {
       !i.deleted_at &&
       !i.is_bulk &&
       !i.exclude_from_listing &&
+      !i.manual_price_override &&
       i.list_price <= 0,
   );
 }

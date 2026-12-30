@@ -13,14 +13,22 @@ import {
 } from '@/src/lib/marketplaces/factory';
 import {getServiceSupabase} from '@/src/lib/marketplaces/serverClient';
 import {buildCrossChannelSyncJobs} from '@/src/lib/marketplaces/syncQueue';
-import type {MarketplaceConnectionSafe, MarketplaceListing, MarketplacePlatform} from '@/src/types/domain';
+import {resolveOrderShippingFields} from '@/src/lib/orders/shippingCost';
+import type {MarketplaceConnectionSafe, MarketplaceListing, MarketplacePlatform, OrderPlatform} from '@/src/types/domain';
 
 export async function readExactRawBody(req: Request): Promise<Buffer> {
+  const rawProp = (req as {rawBody?: unknown}).rawBody;
+  if (Buffer.isBuffer(rawProp)) {
+    return rawProp;
+  }
   if (Buffer.isBuffer(req.body)) {
     return req.body;
   }
   if (typeof req.body === 'string') {
     return Buffer.from(req.body, 'utf8');
+  }
+  if (req.body && typeof req.body === 'object') {
+    throw new Error('Raw request body unavailable; ensure bodyParser is disabled.');
   }
   const chunks: Buffer[] = [];
   for await (const chunk of req) {
@@ -28,9 +36,6 @@ export async function readExactRawBody(req: Request): Promise<Buffer> {
   }
   if (chunks.length > 0) {
     return Buffer.concat(chunks);
-  }
-  if (req.body && typeof req.body === 'object') {
-    return Buffer.from(JSON.stringify(req.body), 'utf8');
   }
   return Buffer.alloc(0);
 }
@@ -268,6 +273,7 @@ export async function handleMarketplaceOrderWebhook(
     .from('inventory_items')
     .select('id, sku, quantity')
     .eq('org_id', connection.org_id)
+    .is('deleted_at', null)
     .in('sku', skus.length > 0 ? skus : ['__none__']);
 
   const invBySku = new Map<string, {id: string; sku: string; quantity: number}>();
@@ -311,6 +317,38 @@ export async function handleMarketplaceOrderWebhook(
       res.status(409).json({error: rpcErr.message});
       return;
     }
+
+    const totalItemCount = parsed.items.reduce((sum, i) => sum + Math.max(1, i.quantity), 0);
+    const orderPlatform: OrderPlatform =
+      platform === 'ebay' ||
+      platform === 'shopify' ||
+      platform === 'wix' ||
+      platform === 'square' ||
+      platform === 'mana_pool' ||
+      platform === 'woocommerce' ||
+      platform === 'tcgplayer' ||
+      platform === 'cardmarket'
+        ? platform
+        : 'manual';
+    const shippingFields = resolveOrderShippingFields({
+      platform: orderPlatform,
+      shippingCharged: parsed.shippingAmount,
+      apiActualShippingCost: parsed.shippingCost ?? null,
+      subtotal: parsed.subtotal,
+      itemCount: totalItemCount,
+      currency: parsed.currency ?? 'USD',
+    });
+    await supabase
+      .from('orders')
+      .update({
+        shipping_charged: shippingFields.shipping_charged,
+        shipping_cost: shippingFields.shipping_cost,
+        shipping_currency: shippingFields.shipping_currency,
+        shipping_cost_source: shippingFields.shipping_cost_source,
+      })
+      .eq('org_id', connection.org_id)
+      .eq('platform', platform)
+      .eq('external_order_id', parsed.externalOrderId);
 
     // Enqueue atomic anti-oversell stock sync across all other connected channels
     const [{data: connsData}, {data: lstData}, {data: updatedInvData}] = await Promise.all([

@@ -88,9 +88,20 @@ export async function executeScheduledTcgcsvSync(params: {
       categoryReports: [],
     };
 
+    const CATEGORY_TIME_BUDGET_MS = 220_000;
+    let budgetExceeded = false;
+
     for (let i = 0; i < ACTIVE_SCHEDULE_TCGCSV_CATEGORY_IDS.length; i += batchSize) {
+      if (Date.now() - startedAt >= CATEGORY_TIME_BUDGET_MS) {
+        budgetExceeded = true;
+        break;
+      }
       const batch = ACTIVE_SCHEDULE_TCGCSV_CATEGORY_IDS.slice(i, i + batchSize);
       for (const categoryId of batch) {
+        if (Date.now() - startedAt >= CATEGORY_TIME_BUDGET_MS) {
+          budgetExceeded = true;
+          break;
+        }
         const categoryStartMs = Date.now();
         try {
           const catSummary = await runTcgcsvSync({

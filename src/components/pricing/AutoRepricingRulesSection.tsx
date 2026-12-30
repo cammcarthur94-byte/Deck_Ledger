@@ -65,6 +65,7 @@ function FieldLabel({label, tip}: {label: string; tip: string}) {
 export interface AutoRepricingRuleFormProps {
   workspace: TenantWorkspace;
   categories: string[];
+  initialPreset?: 'aging' | 'market_drop';
   onSavePriceRule: (rule: PriceRule) => Promise<void>;
   onCancel?: () => void;
   onCreated?: () => void;
@@ -73,14 +74,19 @@ export interface AutoRepricingRuleFormProps {
 export function AutoRepricingRuleForm({
   workspace,
   categories,
+  initialPreset = 'aging',
   onSavePriceRule,
   onCancel,
   onCreated,
 }: AutoRepricingRuleFormProps) {
   const {pushToast} = useToast();
-  const [name, setName] = useState('Slow-Mover Markdown');
+  const [name, setName] = useState(
+    initialPreset === 'market_drop' ? 'Market Drop Match' : 'Slow-Mover Markdown',
+  );
   const [priority, setPriority] = useState(100);
-  const [triggerType, setTriggerType] = useState<PriceRuleTriggerType>('aging_unsold');
+  const [triggerType, setTriggerType] = useState<PriceRuleTriggerType>(
+    initialPreset === 'market_drop' ? 'market_delta_pct' : 'aging_unsold',
+  );
   const [approvalMode, setApprovalMode] = useState<PriceRuleApprovalMode>('queue');
 
   const [tiers, setTiers] = useState<AgingUnsoldTier[]>([

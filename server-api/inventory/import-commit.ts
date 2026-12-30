@@ -7,44 +7,14 @@ import {
   type InventoryRollbackSnapshot,
   type MappedCsvImportRow,
 } from '../../src/lib/inventory/csvImporter';
-import {getServiceSupabase} from '../../src/lib/marketplaces/serverClient';
+import {normalizeInventoryItemForWrite} from '../../src/lib/inventory/normalize';
+import {
+  getServiceSupabase,
+  resolveAuthenticatedOrg,
+} from '../../src/lib/marketplaces/serverClient';
 import {reportError} from '../../src/lib/observability/reportError';
 import {sanitizeInventoryImageUrl} from '../../src/lib/workspaceDb';
 import type {InventoryItem, Organization, StorageLocation} from '../../src/types/domain';
-
-async function resolveAuthenticatedOrg(
-  req: Request,
-  supabase: NonNullable<ReturnType<typeof getServiceSupabase>>,
-): Promise<
-  | {ok: true; orgId: string; userId: string; email: string | null}
-  | {ok: false; status: number; error: string}
-> {
-  const authHeader =
-    typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined;
-  const token = authHeader?.replace(/^Bearer\s+/i, '').trim();
-  if (!token) {
-    return {ok: false, status: 401, error: 'Missing Authorization Bearer token.'};
-  }
-  const {data: userData, error: userErr} = await supabase.auth.getUser(token);
-  if (userErr || !userData.user) {
-    return {ok: false, status: 401, error: 'Invalid or expired session token.'};
-  }
-  const {data: member, error: memberErr} = await supabase
-    .from('org_members')
-    .select('org_id')
-    .eq('user_id', userData.user.id)
-    .limit(1)
-    .maybeSingle();
-  if (memberErr || !member) {
-    return {ok: false, status: 403, error: 'User does not belong to an organization.'};
-  }
-  return {
-    ok: true,
-    orgId: (member as {org_id: string}).org_id,
-    userId: userData.user.id,
-    email: userData.user.email ?? null,
-  };
-}
 
 interface CommitRequestBody {
   rows?: MappedCsvImportRow[];
@@ -113,22 +83,58 @@ export default async function handler(req: Request, res: Response) {
   );
 
   try {
+    const needsExistingLookup =
+      (duplicateMode === 'merge' ||
+        quantityMode !== 'add' ||
+        sanitizedRows.some((r) => Boolean(r.deckledger_id))) &&
+      sanitizedRows.length > 0;
+
+    let existingItemsQuery = needsExistingLookup
+      ? supabase
+          .from('inventory_items')
+          .select(
+            'id, org_id, sku, category, title, set_name, card_number, condition, finish, language, grading_company, grade_value, quantity, is_bulk, cost_basis, purchase_cost, market_price, market_price_usd, list_price, location_id, location_slot, image_url, status, notes, tcgplayer_id, deleted_at, created_at, updated_at',
+          )
+          .eq('org_id', auth.orgId)
+          .is('deleted_at', null)
+      : null;
+
+    if (existingItemsQuery && quantityMode !== 'full_sync') {
+      const batchIds = Array.from(
+        new Set(sanitizedRows.map((r) => r.deckledger_id?.trim()).filter(Boolean) as string[]),
+      );
+      const batchTcgIds = Array.from(
+        new Set(sanitizedRows.map((r) => r.tcgplayer_id?.trim()).filter(Boolean) as string[]),
+      );
+      const batchTitles = Array.from(
+        new Set(sanitizedRows.map((r) => r.title.trim()).filter(Boolean)),
+      );
+      const orClauses: string[] = [];
+      if (batchIds.length > 0) {
+        orClauses.push(`id.in.(${batchIds.map((v) => `"${v.replace(/"/g, '')}"`).join(',')})`);
+      }
+      if (batchTcgIds.length > 0) {
+        orClauses.push(
+          `tcgplayer_id.in.(${batchTcgIds.map((v) => `"${v.replace(/"/g, '')}"`).join(',')})`,
+        );
+      }
+      if (batchTitles.length > 0) {
+        orClauses.push(
+          `title.in.(${batchTitles.map((v) => `"${v.replace(/"/g, '\\"')}"`).join(',')})`,
+        );
+      }
+      if (orClauses.length > 0) {
+        existingItemsQuery = existingItemsQuery.or(orClauses.join(','));
+      }
+    }
+
     const [orgRes, locRes, existingRes] = await Promise.all([
       supabase.from('organizations').select('*').eq('id', auth.orgId).single(),
       supabase
         .from('storage_locations')
         .select('*')
         .eq('org_id', auth.orgId),
-      (duplicateMode === 'merge' || quantityMode !== 'add' || sanitizedRows.some((r) => Boolean(r.deckledger_id))) &&
-      sanitizedRows.length > 0
-        ? supabase
-            .from('inventory_items')
-            .select(
-              'id, org_id, sku, category, title, set_name, card_number, condition, finish, language, grading_company, grade_value, quantity, is_bulk, cost_basis, purchase_cost, market_price, market_price_usd, list_price, location_id, location_slot, image_url, status, notes, tcgplayer_id, deleted_at, created_at, updated_at',
-            )
-            .eq('org_id', auth.orgId)
-            .is('deleted_at', null)
-        : Promise.resolve({data: [] as InventoryItem[], error: null}),
+      existingItemsQuery ?? Promise.resolve({data: [] as InventoryItem[], error: null}),
     ]);
 
     if (orgRes.error || !orgRes.data) {
@@ -183,23 +189,26 @@ export default async function handler(req: Request, res: Response) {
       // Batch quantity updates strictly scoped to auth.orgId
       await Promise.all(
         plan.updates.map(async (item) => {
+          const normalized = normalizeInventoryItemForWrite(item);
           const {error: updErr} = await supabase
             .from('inventory_items')
             .update({
-              title: item.title,
-              set_name: item.set_name,
-              card_number: item.card_number,
-              condition: item.condition,
-              finish: item.finish,
-              language: item.language,
-              quantity: item.quantity,
-              list_price: item.list_price,
-              market_price: item.market_price,
-              location_id: item.location_id,
-              location_slot: item.location_slot,
-              status: item.status,
-              notes: item.notes,
-              updated_at: item.updated_at,
+              title: normalized.title,
+              card_name: normalized.card_name,
+              set_name: normalized.set_name,
+              card_number: normalized.card_number,
+              collector_number: normalized.collector_number,
+              condition: normalized.condition,
+              finish: normalized.finish,
+              language: normalized.language,
+              quantity: normalized.quantity,
+              list_price: normalized.list_price,
+              market_price: normalized.market_price,
+              location_id: normalized.location_id,
+              location_slot: normalized.location_slot,
+              status: normalized.status,
+              notes: normalized.notes,
+              updated_at: normalized.updated_at,
             })
             .eq('id', item.id)
             .eq('org_id', auth.orgId);

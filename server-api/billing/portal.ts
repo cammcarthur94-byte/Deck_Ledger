@@ -5,6 +5,7 @@ import {
 } from '../../src/lib/marketplaces/serverClient';
 import {reportError} from '../../src/lib/observability/reportError';
 import {getStripeClient} from './_stripe';
+import {resolveSafeRedirectUrl} from './checkout';
 
 export default async function handler(req: Request, res: Response) {
   if (req.method !== 'POST') {
@@ -14,14 +15,11 @@ export default async function handler(req: Request, res: Response) {
 
   const body = (req.body ?? {}) as Record<string, unknown>;
   const orgId = typeof body.orgId === 'string' ? body.orgId.trim() : '';
-  const origin =
-    typeof req.headers?.origin === 'string' && req.headers.origin.startsWith('http')
-      ? req.headers.origin
-      : 'http://localhost:3000';
-  const returnUrl =
-    typeof body.returnUrl === 'string' && body.returnUrl.startsWith('http')
-      ? body.returnUrl
-      : `${origin}/settings?tab=billing`;
+  const returnUrl = resolveSafeRedirectUrl(
+    body.returnUrl,
+    req.headers?.origin,
+    '/settings?tab=billing',
+  );
 
   if (!orgId) {
     res.status(400).json({error: 'orgId is required.'});

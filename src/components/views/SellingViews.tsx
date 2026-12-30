@@ -106,6 +106,7 @@ interface SellingViewsProps {
   onUpdateOrderStatus: (order: Order, nextStatus: Order['status']) => Promise<void>;
   onBulkUpdateOrders?: (orders: Order[]) => Promise<void>;
   onUpdateOrderTracking?: (order: Order, trackingNumber: string, carrier: string) => Promise<void>;
+  onUpdateOrderShippingCost?: (order: Order, shippingCost: number) => Promise<void>;
   onImportTcgplayerOrders?: (payload: {
     newOrders: Order[];
     newOrderItems: OrderItem[];
@@ -140,6 +141,7 @@ interface SellingViewsProps {
   ) => Promise<void>;
   onOpenPriceRules?: () => void;
   onOpenMarketplaces?: () => void;
+  onOpenActionCenterPricing?: () => void;
   onConnectOAuth: (platform: MarketplacePlatform, shopDomain?: string) => Promise<void>;
   onConnectCredentials?: (payload: CredentialConnectPayload) => Promise<void>;
   onVerifyConnections: (
@@ -240,6 +242,7 @@ export function SellingViews({
   onUpdateOrderStatus,
   onBulkUpdateOrders,
   onUpdateOrderTracking,
+  onUpdateOrderShippingCost,
   onImportTcgplayerOrders,
   onLinkTcgplayerSku,
   onReassignItemLocation,
@@ -256,6 +259,7 @@ export function SellingViews({
   onSaveConnectionSettings,
   onOpenPriceRules,
   onOpenMarketplaces,
+  onOpenActionCenterPricing,
   onConnectOAuth,
   onConnectCredentials,
   onVerifyConnections,
@@ -683,9 +687,19 @@ export function SellingViews({
       {
         id: 'fees',
         header: 'Est. Fees',
-        accessor: (lst) =>
-          calculatePlatformFees(lst.platform, lst.listed_price, workspace.platformFeeConfigs)
-            .estimatedFees,
+        accessor: (lst) => {
+          const feeCfg = workspace.platformFeeConfigs.find((f) => f.platform === lst.platform);
+          const listingCurrency = normalizeCurrency(
+            lst.currency ?? feeCfg?.currency,
+            currencyCtx.baseCurrency,
+          );
+          return calculatePlatformFees(
+            lst.platform,
+            lst.listed_price,
+            workspace.platformFeeConfigs,
+            {listingCurrency, currencyCtx},
+          ).estimatedFees;
+        },
         sortable: true,
         align: 'right',
         render: (lst) => {
@@ -698,6 +712,7 @@ export function SellingViews({
             lst.platform,
             lst.listed_price,
             workspace.platformFeeConfigs,
+            {listingCurrency, currencyCtx},
           );
           return (
             <span className="tabular-nums text-xs text-slate-600 whitespace-nowrap">
@@ -709,9 +724,19 @@ export function SellingViews({
       {
         id: 'earnings',
         header: 'Est. Payout',
-        accessor: (lst) =>
-          calculatePlatformFees(lst.platform, lst.listed_price, workspace.platformFeeConfigs)
-            .estimatedEarnings,
+        accessor: (lst) => {
+          const feeCfg = workspace.platformFeeConfigs.find((f) => f.platform === lst.platform);
+          const listingCurrency = normalizeCurrency(
+            lst.currency ?? feeCfg?.currency,
+            currencyCtx.baseCurrency,
+          );
+          return calculatePlatformFees(
+            lst.platform,
+            lst.listed_price,
+            workspace.platformFeeConfigs,
+            {listingCurrency, currencyCtx},
+          ).estimatedEarnings;
+        },
         sortable: true,
         align: 'right',
         render: (lst) => {
@@ -724,6 +749,7 @@ export function SellingViews({
             lst.platform,
             lst.listed_price,
             workspace.platformFeeConfigs,
+            {listingCurrency, currencyCtx},
           );
           return (
             <span className="tabular-nums font-semibold text-emerald-700 whitespace-nowrap">
@@ -901,6 +927,7 @@ export function SellingViews({
         onUpdateOrderStatus={onUpdateOrderStatus}
         onBulkUpdateOrders={onBulkUpdateOrders}
         onUpdateOrderTracking={onUpdateOrderTracking}
+        onUpdateOrderShippingCost={onUpdateOrderShippingCost}
         onImportTcgplayerOrders={onImportTcgplayerOrders}
         onLinkTcgplayerSku={onLinkTcgplayerSku}
         onReassignItemLocation={onReassignItemLocation}
@@ -924,6 +951,7 @@ export function SellingViews({
         onDeletePriceRule={onDeletePriceRule}
         onEvaluatePriceRules={onEvaluatePriceRules}
         onOpenMarketplaces={onOpenMarketplaces}
+        onOpenActionCenterPricing={onOpenActionCenterPricing}
       />
     );
   }
@@ -1344,10 +1372,7 @@ export function SellingViews({
                 )}
 
                 {(() => {
-                  const baseCurr = normalizeCurrency(
-                    workspace.organization.base_currency ?? workspace.organization.currency,
-                    'USD',
-                  );
+                  const baseCurr = getOrgCurrencyContext(workspace.organization).baseCurrency;
                   const feeCfg = ensureAllPlatformFeeConfigs(
                     workspace.organization.id,
                     workspace.platformFeeConfigs,

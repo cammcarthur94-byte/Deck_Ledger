@@ -1,3 +1,4 @@
+import {computeOrderAccounting} from '@/src/lib/analytics/metrics';
 import {getBillingUsageSummary} from '@/src/lib/billing/plans';
 import {FEATURES} from '@/src/config/features';
 import {
@@ -445,9 +446,9 @@ export function computeTrendSeries(
       continue;
     }
     const orderCogs = cogsByOrderId.get(order.id) ?? 0;
-    const profit = order.total_amount - order.fee_amount - orderCogs;
-    bucket.revenue = roundMoney(bucket.revenue + order.total_amount);
-    bucket.net_profit = roundMoney(bucket.net_profit + profit);
+    const acct = computeOrderAccounting(order, orderCogs);
+    bucket.revenue = roundMoney(bucket.revenue + acct.grossExclTax);
+    bucket.net_profit = roundMoney(bucket.net_profit + acct.netProfit);
     hasSalesInWindow = true;
   }
 

@@ -126,29 +126,37 @@ export async function consumeOrgScanQuota(params: {
       p_org_id: params.orgId,
       p_monthly_cap: null,
     });
-    if (!error && data && typeof data === 'object') {
-      let row = data as Partial<ConsumeScanQuotaResult>;
-      if (!row.allowed) {
-        const synced = await syncNonStripeTrialFromOrgPlan(params.supabase, params.orgId);
-        if (synced) {
-          const retry = await params.supabase.rpc('consume_scan_quota', {
-            p_org_id: params.orgId,
-            p_monthly_cap: null,
-          });
-          if (!retry.error && retry.data && typeof retry.data === 'object') {
-            row = retry.data as Partial<ConsumeScanQuotaResult>;
-          }
-        }
-      }
+    if (error || !data || typeof data !== 'object') {
       return {
-        allowed: Boolean(row.allowed),
-        source: row.source === 'monthly' || row.source === 'bonus' ? row.source : 'none',
-        scans_used: Number(row.scans_used ?? 0),
-        monthly_cap: Number(row.monthly_cap ?? defaultCap),
-        bonus_balance: Number(row.bonus_balance ?? 0),
-        usage_pct: Number(row.usage_pct ?? 0),
+        allowed: false,
+        source: 'none',
+        scans_used: 0,
+        monthly_cap: defaultCap,
+        bonus_balance: 0,
+        usage_pct: 100,
       };
     }
+    let row = data as Partial<ConsumeScanQuotaResult>;
+    if (!row.allowed) {
+      const synced = await syncNonStripeTrialFromOrgPlan(params.supabase, params.orgId);
+      if (synced) {
+        const retry = await params.supabase.rpc('consume_scan_quota', {
+          p_org_id: params.orgId,
+          p_monthly_cap: null,
+        });
+        if (!retry.error && retry.data && typeof retry.data === 'object') {
+          row = retry.data as Partial<ConsumeScanQuotaResult>;
+        }
+      }
+    }
+    return {
+      allowed: Boolean(row.allowed),
+      source: row.source === 'monthly' || row.source === 'bonus' ? row.source : 'none',
+      scans_used: Number(row.scans_used ?? 0),
+      monthly_cap: Number(row.monthly_cap ?? defaultCap),
+      bonus_balance: Number(row.bonus_balance ?? 0),
+      usage_pct: Number(row.usage_pct ?? 0),
+    };
   }
 
   // In-memory atomic path (demo / unit test fallback)
@@ -296,61 +304,149 @@ export async function processStripeWebhookEvent(params: {
   const metadata = (obj.metadata as Record<string, unknown> | undefined) ?? {};
   const orgId = typeof metadata.org_id === 'string' ? metadata.org_id.trim() : '';
 
-  if (event.type === 'checkout.session.completed') {
-    const mode = String(obj.mode ?? '');
-    const purchaseType = String(metadata.purchase_type ?? '');
-    const bonusScans =
-      purchaseType === 'scan_pack_1000'
-        ? SCAN_PACK_1000_ADDON.bonusScans
-        : purchaseType === 'scan_pack_250'
-          ? SCAN_PACK_ADDON.bonusScans
-          : 0;
-    if (mode === 'payment' && bonusScans > 0 && orgId) {
-      if (supabase) {
-        await supabase.rpc('credit_bonus_scans', {
-          p_org_id: orgId,
-          p_scans: bonusScans,
-        });
-      } else {
-        const cur =
-          inMemoryBillingStore.get(orgId) ?? createDefaultOrgBilling(orgId, 'trial', 0, 0);
-        cur.bonus_scans_balance += bonusScans;
-        cur.updated_at = new Date().toISOString();
-        inMemoryBillingStore.set(orgId, cur);
-      }
-      return {duplicate: false, handled: true};
-    }
-    return {duplicate: false, handled: false};
-  }
-
-  if (
-    event.type === 'customer.subscription.created' ||
-    event.type === 'customer.subscription.updated'
-  ) {
-    const stripeSubId = typeof obj.id === 'string' ? obj.id : null;
-    const stripeCustId = typeof obj.customer === 'string' ? obj.customer : null;
-    const purchaseType = String(metadata.purchase_type ?? '');
-
-    if (purchaseType === 'inventory_pack_50k') {
-      const itemsObj = obj.items as {data?: Array<{quantity?: number}>} | undefined;
-      const itemQty = itemsObj?.data?.[0]?.quantity;
-      const metaQty = Number(metadata.inventory_pack_qty ?? 0);
-      const packQty = Math.max(0, Math.floor(typeof itemQty === 'number' ? itemQty : metaQty || 1));
-
-      if (supabase && orgId) {
-        await supabase
-          .from('org_billing')
-          .update({
-            inventory_pack_qty: packQty,
-            updated_at: new Date().toISOString(),
-          })
-          .eq('org_id', orgId);
+  try {
+    if (event.type === 'checkout.session.completed') {
+      const mode = String(obj.mode ?? '');
+      const purchaseType = String(metadata.purchase_type ?? '');
+      const bonusScans =
+        purchaseType === 'scan_pack_1000'
+          ? SCAN_PACK_1000_ADDON.bonusScans
+          : purchaseType === 'scan_pack_250'
+            ? SCAN_PACK_ADDON.bonusScans
+            : 0;
+      if (mode === 'payment' && bonusScans > 0 && orgId) {
+        if (supabase) {
+          const {error} = await supabase.rpc('credit_bonus_scans', {
+            p_org_id: orgId,
+            p_scans: bonusScans,
+          });
+          if (error) {
+            throw new Error(`credit_bonus_scans failed: ${error.message}`);
+          }
+        } else {
+          const cur =
+            inMemoryBillingStore.get(orgId) ?? createDefaultOrgBilling(orgId, 'trial', 0, 0);
+          cur.bonus_scans_balance += bonusScans;
+          cur.updated_at = new Date().toISOString();
+          inMemoryBillingStore.set(orgId, cur);
+        }
         return {duplicate: false, handled: true};
       }
+      return {duplicate: false, handled: false};
+    }
+
+    if (
+      event.type === 'customer.subscription.created' ||
+      event.type === 'customer.subscription.updated'
+    ) {
+      const stripeSubId = typeof obj.id === 'string' ? obj.id : null;
+      const stripeCustId = typeof obj.customer === 'string' ? obj.customer : null;
+      const purchaseType = String(metadata.purchase_type ?? '');
+
+      if (purchaseType === 'inventory_pack_50k') {
+        const itemsObj = obj.items as {data?: Array<{quantity?: number}>} | undefined;
+        const itemQty = itemsObj?.data?.[0]?.quantity;
+        const metaQty = Number(metadata.inventory_pack_qty ?? 0);
+        const packQty = Math.max(0, Math.floor(typeof itemQty === 'number' ? itemQty : metaQty || 1));
+
+        if (supabase && orgId) {
+          const {error} = await supabase
+            .from('org_billing')
+            .update({
+              inventory_pack_qty: packQty,
+              updated_at: new Date().toISOString(),
+            })
+            .eq('org_id', orgId);
+          if (error) {
+            throw new Error(`org_billing inventory pack update failed: ${error.message}`);
+          }
+          return {duplicate: false, handled: true};
+        }
+        if (orgId) {
+          const existing =
+            inMemoryBillingStore.get(orgId) ?? createDefaultOrgBilling(orgId, 'store', 0, 0);
+          existing.inventory_pack_qty = packQty;
+          existing.updated_at = new Date().toISOString();
+          inMemoryBillingStore.set(orgId, existing);
+          return {duplicate: false, handled: true};
+        }
+        return {duplicate: false, handled: false};
+      }
+
+      const planId = toBillingPlanId(
+        typeof metadata.plan_id === 'string' ? metadata.plan_id : 'shop_pro',
+      ) as BillingPlanId;
+      const status = mapStripeSubscriptionStatus(obj.status);
+      const periodStart = unixSecToIso(obj.current_period_start);
+      const periodEnd = unixSecToIso(obj.current_period_end);
+      const cancelAtPeriodEnd = Boolean(obj.cancel_at_period_end);
+
+      if (supabase) {
+        let existingRow: {org_id: string; current_period_start: string | null} | null = null;
+        if (orgId) {
+          const {data, error} = await supabase
+            .from('org_billing')
+            .select('org_id, current_period_start')
+            .eq('org_id', orgId)
+            .maybeSingle();
+          if (error) {
+            throw new Error(`org_billing lookup failed: ${error.message}`);
+          }
+          existingRow = (data as {org_id: string; current_period_start: string | null} | null) ?? null;
+        } else if (stripeSubId) {
+          const {data, error} = await supabase
+            .from('org_billing')
+            .select('org_id, current_period_start')
+            .eq('stripe_subscription_id', stripeSubId)
+            .maybeSingle();
+          if (error) {
+            throw new Error(`org_billing subscription lookup failed: ${error.message}`);
+          }
+          existingRow = (data as {org_id: string; current_period_start: string | null} | null) ?? null;
+        }
+        const targetOrgId = orgId || existingRow?.org_id || '';
+        if (!targetOrgId) return {duplicate: false, handled: false};
+
+        const isNewPeriod =
+          Boolean(periodStart) && existingRow?.current_period_start !== periodStart;
+        const updatePayload: Record<string, unknown> = {
+          org_id: targetOrgId,
+          plan_id: planId,
+          status,
+          stripe_customer_id: stripeCustId,
+          stripe_subscription_id: stripeSubId,
+          current_period_start: periodStart,
+          current_period_end: periodEnd,
+          cancel_at_period_end: cancelAtPeriodEnd,
+          updated_at: new Date().toISOString(),
+        };
+        if (isNewPeriod) {
+          updatePayload.scans_used_this_period = 0;
+        }
+        const {error: upsertErr} = await supabase
+          .from('org_billing')
+          .upsert(updatePayload, {onConflict: 'org_id'});
+        if (upsertErr) {
+          throw new Error(`org_billing upsert failed: ${upsertErr.message}`);
+        }
+        return {duplicate: false, handled: true};
+      }
+
       if (orgId) {
         const existing =
-          inMemoryBillingStore.get(orgId) ?? createDefaultOrgBilling(orgId, 'store', 0, 0);
-        existing.inventory_pack_qty = packQty;
+          inMemoryBillingStore.get(orgId) ?? createDefaultOrgBilling(orgId, planId, 0, 0);
+        const isNewPeriod =
+          Boolean(periodStart) && existing.current_period_start !== periodStart;
+        existing.plan_id = planId;
+        existing.status = status;
+        existing.stripe_customer_id = stripeCustId ?? existing.stripe_customer_id;
+        existing.stripe_subscription_id = stripeSubId ?? existing.stripe_subscription_id;
+        existing.current_period_start = periodStart ?? existing.current_period_start;
+        existing.current_period_end = periodEnd ?? existing.current_period_end;
+        existing.cancel_at_period_end = cancelAtPeriodEnd;
+        if (isNewPeriod) {
+          existing.scans_used_this_period = 0;
+        }
         existing.updated_at = new Date().toISOString();
         inMemoryBillingStore.set(orgId, existing);
         return {duplicate: false, handled: true};
@@ -358,150 +454,107 @@ export async function processStripeWebhookEvent(params: {
       return {duplicate: false, handled: false};
     }
 
-    const planId = toBillingPlanId(
-      typeof metadata.plan_id === 'string' ? metadata.plan_id : 'shop_pro',
-    ) as BillingPlanId;
-    const status = mapStripeSubscriptionStatus(obj.status);
-    const periodStart = unixSecToIso(obj.current_period_start);
-    const periodEnd = unixSecToIso(obj.current_period_end);
-    const cancelAtPeriodEnd = Boolean(obj.cancel_at_period_end);
+    if (event.type === 'customer.subscription.deleted') {
+      const stripeSubId = typeof obj.id === 'string' ? obj.id : null;
+      const purchaseType = String(metadata.purchase_type ?? '');
 
-    if (supabase) {
-      let existingRow: {org_id: string; current_period_start: string | null} | null = null;
-      if (orgId) {
-        const {data} = await supabase
-          .from('org_billing')
-          .select('org_id, current_period_start')
-          .eq('org_id', orgId)
-          .maybeSingle();
-        existingRow = (data as {org_id: string; current_period_start: string | null} | null) ?? null;
-      } else if (stripeSubId) {
-        const {data} = await supabase
-          .from('org_billing')
-          .select('org_id, current_period_start')
-          .eq('stripe_subscription_id', stripeSubId)
-          .maybeSingle();
-        existingRow = (data as {org_id: string; current_period_start: string | null} | null) ?? null;
+      if (purchaseType === 'inventory_pack_50k') {
+        if (supabase && orgId) {
+          const {error} = await supabase
+            .from('org_billing')
+            .update({
+              inventory_pack_qty: 0,
+              updated_at: new Date().toISOString(),
+            })
+            .eq('org_id', orgId);
+          if (error) {
+            throw new Error(`org_billing inventory pack cancel failed: ${error.message}`);
+          }
+          return {duplicate: false, handled: true};
+        }
+        if (orgId && inMemoryBillingStore.has(orgId)) {
+          const existing = inMemoryBillingStore.get(orgId)!;
+          existing.inventory_pack_qty = 0;
+          existing.updated_at = new Date().toISOString();
+          return {duplicate: false, handled: true};
+        }
+        return {duplicate: false, handled: false};
       }
-      const targetOrgId = orgId || existingRow?.org_id || '';
-      if (!targetOrgId) return {duplicate: false, handled: false};
 
-      const isNewPeriod =
-        Boolean(periodStart) && existingRow?.current_period_start !== periodStart;
-      const updatePayload: Record<string, unknown> = {
-        org_id: targetOrgId,
-        plan_id: planId,
-        status,
-        stripe_customer_id: stripeCustId,
-        stripe_subscription_id: stripeSubId,
-        current_period_start: periodStart,
-        current_period_end: periodEnd,
-        cancel_at_period_end: cancelAtPeriodEnd,
-        updated_at: new Date().toISOString(),
-      };
-      if (isNewPeriod) {
-        updatePayload.scans_used_this_period = 0;
-      }
-      await supabase.from('org_billing').upsert(updatePayload, {onConflict: 'org_id'});
-      return {duplicate: false, handled: true};
-    }
-
-    if (orgId) {
-      const existing =
-        inMemoryBillingStore.get(orgId) ?? createDefaultOrgBilling(orgId, planId, 0, 0);
-      const isNewPeriod =
-        Boolean(periodStart) && existing.current_period_start !== periodStart;
-      existing.plan_id = planId;
-      existing.status = status;
-      existing.stripe_customer_id = stripeCustId ?? existing.stripe_customer_id;
-      existing.stripe_subscription_id = stripeSubId ?? existing.stripe_subscription_id;
-      existing.current_period_start = periodStart ?? existing.current_period_start;
-      existing.current_period_end = periodEnd ?? existing.current_period_end;
-      existing.cancel_at_period_end = cancelAtPeriodEnd;
-      if (isNewPeriod) {
-        existing.scans_used_this_period = 0;
-      }
-      existing.updated_at = new Date().toISOString();
-      inMemoryBillingStore.set(orgId, existing);
-      return {duplicate: false, handled: true};
-    }
-    return {duplicate: false, handled: false};
-  }
-
-  if (event.type === 'customer.subscription.deleted') {
-    const stripeSubId = typeof obj.id === 'string' ? obj.id : null;
-    const purchaseType = String(metadata.purchase_type ?? '');
-
-    if (purchaseType === 'inventory_pack_50k') {
-      if (supabase && orgId) {
-        await supabase
+      if (supabase) {
+        const query = supabase
           .from('org_billing')
           .update({
-            inventory_pack_qty: 0,
+            status: 'canceled',
+            cancel_at_period_end: false,
             updated_at: new Date().toISOString(),
-          })
-          .eq('org_id', orgId);
+          });
+        if (orgId) {
+          const {error} = await query.eq('org_id', orgId);
+          if (error) {
+            throw new Error(`org_billing cancel failed: ${error.message}`);
+          }
+        } else if (stripeSubId) {
+          const {error} = await query.eq('stripe_subscription_id', stripeSubId);
+          if (error) {
+            throw new Error(`org_billing subscription cancel failed: ${error.message}`);
+          }
+        }
         return {duplicate: false, handled: true};
       }
+
       if (orgId && inMemoryBillingStore.has(orgId)) {
         const existing = inMemoryBillingStore.get(orgId)!;
-        existing.inventory_pack_qty = 0;
+        existing.status = 'canceled';
+        existing.cancel_at_period_end = false;
         existing.updated_at = new Date().toISOString();
         return {duplicate: false, handled: true};
       }
       return {duplicate: false, handled: false};
     }
 
-    if (supabase) {
-      const query = supabase
-        .from('org_billing')
-        .update({
-          status: 'canceled',
-          cancel_at_period_end: false,
-          updated_at: new Date().toISOString(),
-        });
-      if (orgId) {
-        await query.eq('org_id', orgId);
-      } else if (stripeSubId) {
-        await query.eq('stripe_subscription_id', stripeSubId);
+    if (event.type === 'invoice.payment_failed') {
+      const stripeCustId = typeof obj.customer === 'string' ? obj.customer : null;
+      if (supabase) {
+        const query = supabase
+          .from('org_billing')
+          .update({status: 'past_due', updated_at: new Date().toISOString()});
+        if (orgId) {
+          const {error} = await query.eq('org_id', orgId);
+          if (error) {
+            throw new Error(`org_billing past_due update failed: ${error.message}`);
+          }
+        } else if (stripeCustId) {
+          const {error} = await query.eq('stripe_customer_id', stripeCustId);
+          if (error) {
+            throw new Error(`org_billing customer past_due update failed: ${error.message}`);
+          }
+        }
+        return {duplicate: false, handled: true};
       }
-      return {duplicate: false, handled: true};
-    }
 
-    if (orgId && inMemoryBillingStore.has(orgId)) {
-      const existing = inMemoryBillingStore.get(orgId)!;
-      existing.status = 'canceled';
-      existing.cancel_at_period_end = false;
-      existing.updated_at = new Date().toISOString();
-      return {duplicate: false, handled: true};
-    }
-    return {duplicate: false, handled: false};
-  }
-
-  if (event.type === 'invoice.payment_failed') {
-    const stripeCustId = typeof obj.customer === 'string' ? obj.customer : null;
-    if (supabase) {
-      const query = supabase
-        .from('org_billing')
-        .update({status: 'past_due', updated_at: new Date().toISOString()});
-      if (orgId) {
-        await query.eq('org_id', orgId);
-      } else if (stripeCustId) {
-        await query.eq('stripe_customer_id', stripeCustId);
+      if (orgId && inMemoryBillingStore.has(orgId)) {
+        const existing = inMemoryBillingStore.get(orgId)!;
+        existing.status = 'past_due';
+        existing.updated_at = new Date().toISOString();
+        return {duplicate: false, handled: true};
       }
-      return {duplicate: false, handled: true};
+      return {duplicate: false, handled: false};
     }
 
-    if (orgId && inMemoryBillingStore.has(orgId)) {
-      const existing = inMemoryBillingStore.get(orgId)!;
-      existing.status = 'past_due';
-      existing.updated_at = new Date().toISOString();
-      return {duplicate: false, handled: true};
-    }
     return {duplicate: false, handled: false};
+  } catch (err) {
+    // Roll back idempotency lock so Stripe can safely retry failed mutations
+    if (supabase) {
+      await supabase
+        .from('billing_webhook_events')
+        .delete()
+        .eq('stripe_event_id', event.id);
+    } else {
+      inMemoryWebhookEventIds.delete(event.id);
+    }
+    throw err;
   }
-
-  return {duplicate: false, handled: false};
 }
 
 export interface SeatLimitCheckResult {

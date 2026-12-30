@@ -1,7 +1,12 @@
 import crypto from 'crypto';
 import type {Request, Response} from 'express';
-import {getServiceSupabase} from '../../../src/lib/marketplaces/serverClient';
+import {
+  authorizeOrgAdminRequest,
+  getServiceSupabase,
+} from '../../../src/lib/marketplaces/serverClient';
 import type {MarketplacePlatform} from '../../../src/types/domain';
+
+export const SHOPIFY_DOMAIN_RE = /^[a-z0-9][a-z0-9-]*\.myshopify\.com$/i;
 
 interface OAuthStateEntry {
   orgId: string;
@@ -97,13 +102,39 @@ export default async function handler(req: Request, res: Response) {
     return;
   }
   const platform = platformRaw as MarketplacePlatform;
+  if (!orgId) {
+    res.status(400).json({error: 'orgId is required.'});
+    return;
+  }
+
+  const supabase = getServiceSupabase();
+  if (!supabase) {
+    res.status(503).json({error: 'OAuth initiation requires server Supabase configuration.'});
+    return;
+  }
+
+  const auth = await authorizeOrgAdminRequest({
+    supabase,
+    authHeader: req.headers?.authorization,
+    orgId,
+  });
+  if (!auth.ok) {
+    res.status(auth.status).json({error: auth.error});
+    return;
+  }
+
+  const cleanShop = shopDomain.replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+  if (platform === 'shopify' && cleanShop && !SHOPIFY_DOMAIN_RE.test(cleanShop)) {
+    res.status(400).json({error: 'Invalid Shopify store domain.'});
+    return;
+  }
 
   const nonce = crypto.randomBytes(16).toString('hex');
   const entry: OAuthStateEntry = {
-    orgId: orgId || 'demo-org',
+    orgId,
     platform,
     nonce,
-    shopDomain: shopDomain || undefined,
+    shopDomain: cleanShop || undefined,
     expiresAt: Date.now() + 10 * 60 * 1000,
   };
   const state = signOAuthState(entry);
@@ -117,11 +148,9 @@ export default async function handler(req: Request, res: Response) {
   );
 
   const redirectUri = `${getBaseAppUrl()}/api/marketplaces/oauth/callback`;
-  const supabase = getServiceSupabase();
 
   let authorizeUrl = '';
-  if (platform === 'shopify' && process.env.SHOPIFY_CLIENT_ID && shopDomain) {
-    const cleanShop = shopDomain.replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+  if (platform === 'shopify' && process.env.SHOPIFY_CLIENT_ID && cleanShop) {
     const scopes = 'read_products,write_products,read_inventory,write_inventory,read_orders';
     authorizeUrl = `https://${cleanShop}/admin/oauth/authorize?client_id=${encodeURIComponent(
       process.env.SHOPIFY_CLIENT_ID,

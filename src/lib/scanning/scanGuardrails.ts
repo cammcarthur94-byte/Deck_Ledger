@@ -1,4 +1,5 @@
 import {createHash} from 'crypto';
+import type {SupabaseClient} from '@supabase/supabase-js';
 import type {PlanTier} from '@/src/types/domain';
 
 export const PLAN_MONTHLY_SCAN_LIMITS: Record<PlanTier, number> = {
@@ -94,6 +95,60 @@ export function checkDuplicateScanInMemory<T = unknown>(params: {
       ? `idem:${params.orgId}:${scope}:${params.idempotencyKey.trim()}`
       : '',
   };
+}
+
+export function deriveDeterministicScanKey(params: {
+  idempotencyKey?: string | null;
+  clientScanId?: string | null;
+  imageHash?: string | null;
+}): string | null {
+  if (params.idempotencyKey?.trim()) return params.idempotencyKey.trim();
+  if (params.clientScanId?.trim()) return params.clientScanId.trim();
+  if (params.imageHash?.trim()) return `hash:${params.imageHash.trim()}`;
+  return null;
+}
+
+export async function checkDuplicateScanPersistent<T = unknown>(params: {
+  supabase?: SupabaseClient | null;
+  orgId: string;
+  sessionId?: string | null;
+  imageHash?: string | null;
+  idempotencyKey?: string | null;
+}): Promise<DuplicateScanCheckResult<T>> {
+  const effectiveKey = deriveDeterministicScanKey({
+    idempotencyKey: params.idempotencyKey,
+    imageHash: params.imageHash,
+  });
+  if (params.supabase && params.sessionId?.trim() && effectiveKey) {
+    try {
+      const fingerprint = `${params.sessionId.trim()}:${effectiveKey}`;
+      const {data} = await params.supabase
+        .from('scan_items')
+        .select('*')
+        .eq('org_id', params.orgId)
+        .eq('session_id', params.sessionId.trim())
+        .eq('event_fingerprint', fingerprint)
+        .maybeSingle();
+      if (data && typeof data === 'object') {
+        const row = data as {raw_ai_payload?: unknown; status?: string};
+        const existingResult = (row.raw_ai_payload ?? row) as T;
+        return {
+          duplicate: true,
+          key: fingerprint,
+          existingResult,
+        };
+      }
+      return {duplicate: false, key: fingerprint};
+    } catch {
+      // Fall through to in-memory store if scan_items/event_fingerprint is unavailable
+    }
+  }
+  return checkDuplicateScanInMemory<T>({
+    orgId: params.orgId,
+    sessionId: params.sessionId,
+    imageHash: params.imageHash,
+    idempotencyKey: effectiveKey,
+  });
 }
 
 export function recordCompletedScanInMemory(params: {

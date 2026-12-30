@@ -71,6 +71,7 @@ interface PriceRulesViewProps {
     candidates: RepricingCandidate[];
   }>;
   onOpenMarketplaces?: () => void;
+  onOpenActionCenterPricing?: () => void;
 }
 
 const PLATFORM_NAMES: Record<MarketplacePlatform, string> = {
@@ -152,6 +153,7 @@ export function PriceRulesView({
   onDeletePriceRule,
   onEvaluatePriceRules,
   onOpenMarketplaces,
+  onOpenActionCenterPricing,
 }: PriceRulesViewProps) {
   const {showToast} = useToast();
   const [name, setName] = useState('');
@@ -180,6 +182,7 @@ export function PriceRulesView({
   const [ruleTypeFilter, setRuleTypeFilter] = useState<'all' | 'channel_markup' | 'auto_repricing'>('all');
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [createRuleKind, setCreateRuleKind] = useState<'channel_markup' | 'auto_repricing'>('channel_markup');
+  const [autoFormPreset, setAutoFormPreset] = useState<'aging' | 'market_drop'>('aging');
   const [autoDryRunResult, setAutoDryRunResult] = useState<{
     queuedCount: number;
     autoAppliedCount: number;
@@ -1025,9 +1028,30 @@ export function PriceRulesView({
       <section className="space-y-3.5">
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white px-5 py-4 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
           <div>
-            <h2 className="text-base font-bold text-slate-900">
-              Price Rules ({totalRulesCount})
-            </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-base font-bold text-slate-900">
+                Price Rules ({totalRulesCount})
+              </h2>
+              <span className="relative inline-flex items-center group/prec">
+                <button
+                  type="button"
+                  aria-label="Precedence: 1. Price Locked, 2. Channel Rule, 3. Priority number"
+                  className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:bg-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+                >
+                  <span className="inline-flex h-3.5 w-3.5 items-center justify-center rounded-full border border-slate-300 bg-white text-[9px] font-bold text-slate-500">
+                    ?
+                  </span>
+                  <span>Precedence</span>
+                </button>
+                <span
+                  role="tooltip"
+                  className="pointer-events-none hidden group-hover/prec:block group-focus-within/prec:block absolute left-0 top-full z-30 mt-1.5 w-64 rounded-lg bg-slate-900 px-3 py-2 text-[11px] font-normal text-white shadow-lg leading-snug"
+                >
+                  Precedence: <strong>1. Price Locked</strong> → <strong>2. Channel Rule</strong> →{' '}
+                  <strong>3. Priority #</strong> (lowest number wins).
+                </span>
+              </span>
+            </div>
             <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
               Manage channel markups, aging markdowns, and market-change guardrails.{' '}
               {onOpenMarketplaces && (
@@ -1044,8 +1068,10 @@ export function PriceRulesView({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
+              disabled={totalRulesCount === 0}
+              title={totalRulesCount === 0 ? 'Create a rule first' : undefined}
               onClick={() => void handleToggleDryRunPreview()}
-              className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold whitespace-nowrap motion-safe:transition-colors ${
+              className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed motion-safe:transition-colors ${
                 dryRunPreview
                   ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
                   : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
@@ -1056,20 +1082,24 @@ export function PriceRulesView({
             </button>
             <button
               type="button"
-              disabled={runningEval}
+              disabled={runningEval || totalRulesCount === 0}
+              title={totalRulesCount === 0 ? 'Create a rule first' : undefined}
               onClick={() => void handleRunEvaluation()}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
             >
               <Play className="h-3.5 w-3.5 text-emerald-600" />
               <span>{runningEval ? 'Running...' : 'Run Rules'}</span>
             </button>
             <button
               type="button"
-              onClick={() => setCreateModalOpen(true)}
+              onClick={() => {
+                setCreateRuleKind('channel_markup');
+                setCreateModalOpen(true);
+              }}
               className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 whitespace-nowrap motion-safe:transition-colors"
             >
               <Plus className="h-3.5 w-3.5" />
-              <span>+ New Rule</span>
+              <span>New Rule</span>
             </button>
           </div>
         </div>
@@ -1169,73 +1199,69 @@ export function PriceRulesView({
           </div>
         )}
 
-        {/* Type Filter + Channel Filter Pills + Precedence */}
+        {/* Type Filter + Channel Dropdown */}
         <div className="rounded-2xl border border-slate-200/80 bg-white px-4 py-3 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <div
-              role="tablist"
-              aria-label="Rule type filter"
-              className="inline-flex items-center rounded-full bg-slate-100 p-0.5"
-            >
-              {(
-                [
-                  {id: 'all', label: 'All'},
-                  {id: 'channel_markup', label: 'Channel Markup'},
-                  {id: 'auto_repricing', label: 'Auto-Repricing'},
-                ] as const
-              ).map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={ruleTypeFilter === tab.id}
-                  onClick={() => setRuleTypeFilter(tab.id)}
-                  className={`rounded-full px-3 py-1 text-xs font-semibold whitespace-nowrap motion-safe:transition-colors ${
-                    ruleTypeFilter === tab.id
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                Type
+              </span>
+              <div
+                role="tablist"
+                aria-label="Rule type filter"
+                className="inline-flex items-center rounded-full bg-slate-100 p-0.5"
+              >
+                {(
+                  [
+                    {id: 'all', label: 'All'},
+                    {id: 'channel_markup', label: 'Channel Markup'},
+                    {id: 'auto_repricing', label: 'Auto-Repricing'},
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={ruleTypeFilter === tab.id}
+                    onClick={() => setRuleTypeFilter(tab.id)}
+                    className={`rounded-full px-3 py-1 text-xs font-semibold whitespace-nowrap motion-safe:transition-colors ${
+                      ruleTypeFilter === tab.id
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-1">
-              {(
-                [
-                  {id: 'all', label: 'All'},
-                  {id: 'ebay', label: 'eBay'},
-                  {id: 'shopify', label: 'Shopify'},
-                  {id: 'square', label: 'Square'},
-                  {id: 'wix', label: 'Wix'},
-                  {id: 'mana_pool', label: 'Mana Pool'},
-                  {id: 'woocommerce', label: 'WooCommerce'},
-                  {id: 'tcgplayer', label: 'TCGplayer'},
-                  {id: 'cardmarket', label: 'Cardmarket'},
-                  {id: 'manual', label: 'In-Store'},
-                ] as const
-              ).map((pill) => (
-                <button
-                  key={pill.id}
-                  type="button"
-                  onClick={() => setChannelFilter(pill.id)}
-                  className={`inline-flex min-h-[30px] items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold whitespace-nowrap motion-safe:transition-colors ${
-                    channelFilter === pill.id
-                      ? 'border-emerald-600 bg-emerald-600 text-white'
-                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                  }`}
-                >
-                  {pill.label}
-                </button>
-              ))}
-            </div>
-          </div>
+            <span className="hidden sm:block h-5 w-px bg-slate-200" aria-hidden="true" />
 
-          <div className="text-[11px] font-medium text-slate-500">
-            Precedence: <strong className="text-slate-700">1. Price Locked</strong> →{' '}
-            <strong className="text-slate-700">2. Channel Rule</strong> →{' '}
-            <strong className="text-slate-700">3. Priority #</strong>
+            <label className="inline-flex items-center gap-2 text-xs">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                Channel
+              </span>
+              <select
+                value={channelFilter}
+                onChange={(e) =>
+                  setChannelFilter(e.target.value as 'all' | MarketplacePlatform | 'manual')
+                }
+                aria-label="Filter rules by channel"
+                className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 focus:border-emerald-600 focus:outline-none"
+              >
+                <option value="all">All Channels</option>
+                <option value="ebay">eBay</option>
+                <option value="shopify">Shopify</option>
+                <option value="square">Square</option>
+                <option value="wix">Wix</option>
+                <option value="mana_pool">Mana Pool</option>
+                <option value="woocommerce">WooCommerce</option>
+                <option value="tcgplayer">TCGplayer</option>
+                <option value="cardmarket">Cardmarket</option>
+                <option value="manual">In-Store</option>
+              </select>
+            </label>
           </div>
         </div>
 
@@ -1272,19 +1298,82 @@ export function PriceRulesView({
           </div>
         )}
 
-        <DataTable
-          rows={unifiedRules}
-          rowKey={(r) => r.id}
-          columns={ruleColumns}
-          searchPlaceholder="Search rules by name, type, channel, or game..."
-          searchAccessor={(row) =>
-            row.kind === 'channel_markup'
-              ? `${row.rule.name} Channel Markup ${row.rule.platform ? PLATFORM_NAMES[row.rule.platform] : 'All Channels'} ${row.rule.category ?? 'All Games'}`
-              : `${row.rule.name} Auto-Repricing ${row.rule.trigger_type} ${(row.rule.scope?.games ?? []).join(' ')}`
-          }
-          emptyTitle="No price rules yet"
-          emptyDescription="Click + New Rule above to create a channel markup or automatic repricing rule."
-        />
+        {unifiedRules.length === 0 ? (
+          <div className="rounded-2xl border border-dashed border-slate-200 bg-white px-6 py-10 text-center space-y-4">
+            <div className="space-y-1">
+              <h3 className="text-sm font-semibold text-slate-900">No price rules yet</h3>
+              <p className="text-xs text-slate-500 max-w-md mx-auto">
+                Create a rule from scratch or start with a template below to automate markups, aging markdowns, or market-drop protection.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setCreateRuleKind('channel_markup');
+                  setCreateModalOpen(true);
+                }}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>Create Rule</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setName('Channel Markup +15%');
+                  setStrategy('pct_above');
+                  setAdjustmentValue('15');
+                  setCreateRuleKind('channel_markup');
+                  setCreateModalOpen(true);
+                }}
+                className="inline-flex min-h-[38px] items-center rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+              >
+                Channel Markup
+              </button>
+              {onSavePriceRule && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAutoFormPreset('aging');
+                      setCreateRuleKind('auto_repricing');
+                      setCreateModalOpen(true);
+                    }}
+                    className="inline-flex min-h-[38px] items-center rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                  >
+                    30/60d Aging Markdown
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAutoFormPreset('market_drop');
+                      setCreateRuleKind('auto_repricing');
+                      setCreateModalOpen(true);
+                    }}
+                    className="inline-flex min-h-[38px] items-center rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                  >
+                    Market Drop Match
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        ) : (
+          <DataTable
+            rows={unifiedRules}
+            rowKey={(r) => r.id}
+            columns={ruleColumns}
+            searchPlaceholder="Search rules by name, type, channel, or game..."
+            searchAccessor={(row) =>
+              row.kind === 'channel_markup'
+                ? `${row.rule.name} Channel Markup ${row.rule.platform ? PLATFORM_NAMES[row.rule.platform] : 'All Channels'} ${row.rule.category ?? 'All Games'}`
+                : `${row.rule.name} Auto-Repricing ${row.rule.trigger_type} ${(row.rule.scope?.games ?? []).join(' ')}`
+            }
+            emptyTitle="No price rules yet"
+            emptyDescription="Click New Rule above to create a channel markup or automatic repricing rule."
+          />
+        )}
 
         {createModalOpen &&
           createPortal(
@@ -1356,8 +1445,10 @@ export function PriceRulesView({
 
                 {createRuleKind === 'auto_repricing' && onSavePriceRule ? (
                   <AutoRepricingRuleForm
+                    key={autoFormPreset}
                     workspace={workspace}
                     categories={categories}
+                    initialPreset={autoFormPreset}
                     onSavePriceRule={onSavePriceRule}
                     onCancel={() => setCreateModalOpen(false)}
                     onCreated={() => setCreateModalOpen(false)}
@@ -1664,29 +1755,50 @@ export function PriceRulesView({
       </section>
 
       {/* Pending Price Suggestions Queue */}
-      <section className="space-y-3">
-        <div>
-          <h2 className="text-sm font-semibold text-slate-900">
-            Price Suggestions Waiting for Approval ({pendingProposals.length})
-          </h2>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Review each suggested update before pushing it to your live listings.
-          </p>
+      {pendingProposals.length === 0 ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200/80 bg-white px-5 py-3.5 text-xs">
+          <div className="flex items-center gap-2 text-slate-600">
+            <span className="font-semibold text-slate-900">
+              Price Suggestions Waiting for Approval (0)
+            </span>
+            <span className="text-slate-400">·</span>
+            <span>No pending updates right now.</span>
+          </div>
+          {onOpenActionCenterPricing && (
+            <button
+              type="button"
+              onClick={onOpenActionCenterPricing}
+              className="font-semibold text-emerald-700 hover:underline whitespace-nowrap"
+            >
+              Action Center → Pending Price Changes
+            </button>
+          )}
         </div>
+      ) : (
+        <section className="space-y-3">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900">
+              Price Suggestions Waiting for Approval ({pendingProposals.length})
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Review each suggested update before pushing it to your live listings.
+            </p>
+          </div>
 
-        <DataTable
-          rows={pendingProposals}
-          rowKey={(p) => p.id}
-          columns={proposalColumns}
-          searchPlaceholder="Filter suggestions by card name or channel..."
-          searchAccessor={(prop) => {
-            const inv = workspace.inventoryItems.find((i) => i.id === prop.inventory_item_id);
-            return `${inv?.title ?? ''} ${PLATFORM_NAMES[prop.platform]} ${prop.reason}`;
-          }}
-          emptyTitle="No pending price suggestions"
-          emptyDescription="Click Run Rules above to scan your active listings against your rules."
-        />
-      </section>
+          <DataTable
+            rows={pendingProposals}
+            rowKey={(p) => p.id}
+            columns={proposalColumns}
+            searchPlaceholder="Filter suggestions by card name or channel..."
+            searchAccessor={(prop) => {
+              const inv = workspace.inventoryItems.find((i) => i.id === prop.inventory_item_id);
+              return `${inv?.title ?? ''} ${PLATFORM_NAMES[prop.platform]} ${prop.reason}`;
+            }}
+            emptyTitle="No pending price suggestions"
+            emptyDescription="Click Run Rules above to scan your active listings against your rules."
+          />
+        </section>
+      )}
 
       {/* Price Locked Guardrail */}
       {overriddenItems.length > 0 && (

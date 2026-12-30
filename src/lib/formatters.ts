@@ -1,3 +1,9 @@
+import {
+  convertAmount,
+  DEFAULT_FX_RATES,
+  normalizeCurrency,
+  type OrgCurrencyContext,
+} from '@/src/lib/currency';
 import type {
   MarketplacePlatform,
   PlatformFeeConfig,
@@ -82,13 +88,32 @@ export function calculatePlatformFees(
   platform: MarketplacePlatform,
   price: number,
   feeConfigs?: PlatformFeeConfig[],
+  options?: {
+    listingCurrency?: SupportedCurrency;
+    currencyCtx?: OrgCurrencyContext;
+  },
 ): {estimatedFees: number; estimatedEarnings: number} {
   if (!Number.isFinite(price) || price <= 0) {
     return {estimatedFees: 0, estimatedEarnings: 0};
   }
   const matched = feeConfigs?.find((c) => c.platform === platform);
   const percentFee = matched ? matched.percent_fee : DEFAULT_PLATFORM_FEES[platform].percentFee;
-  const fixedFee = matched ? matched.fixed_fee : DEFAULT_PLATFORM_FEES[platform].fixedFee;
+  const rawFixedFee = matched ? matched.fixed_fee : DEFAULT_PLATFORM_FEES[platform].fixedFee;
+
+  const feeCurrency = normalizeCurrency(
+    matched?.currency,
+    options?.listingCurrency ?? 'USD',
+  );
+  const targetCurrency = options?.listingCurrency ?? feeCurrency;
+  const fixedFee =
+    rawFixedFee > 0 && feeCurrency !== targetCurrency
+      ? (convertAmount(
+          rawFixedFee,
+          feeCurrency,
+          targetCurrency,
+          options?.currencyCtx?.fxRates ?? DEFAULT_FX_RATES,
+        ) ?? rawFixedFee)
+      : rawFixedFee;
 
   const estimatedFees = roundCurrency(price * (percentFee / 100) + fixedFee);
   const estimatedEarnings = roundCurrency(Math.max(0, price - estimatedFees));
