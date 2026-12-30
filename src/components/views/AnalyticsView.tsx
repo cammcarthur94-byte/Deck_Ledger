@@ -481,7 +481,8 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
       };
       const plat = ord.platform as 'shopify' | 'ebay' | 'square' | 'wix' | 'manual';
       if (plat in cur) {
-        cur[plat] = roundMoney(cur[plat] + ord.total_amount);
+        const fx = ord.fx_rate_snapshot && ord.fx_rate_snapshot > 0 ? ord.fx_rate_snapshot : 1;
+        cur[plat] = roundMoney(cur[plat] + ord.total_amount * fx);
       }
       byDay.set(key, cur);
     }

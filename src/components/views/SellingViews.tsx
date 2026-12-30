@@ -1412,13 +1412,22 @@ export function SellingViews({
                             type="number"
                             step="0.01"
                             min={0}
-                            value={feeCfg.percent_fee}
-                            onChange={(e) =>
-                              void onUpdateFeeConfig({
-                                ...feeCfg,
-                                percent_fee: Math.max(0, Number.parseFloat(e.target.value) || 0),
-                              })
-                            }
+                            key={`${platform}-pct-${feeCfg.percent_fee}`}
+                            defaultValue={feeCfg.percent_fee}
+                            onBlur={(e) => {
+                              const parsed = Math.max(0, Number.parseFloat(e.target.value) || 0);
+                              if (Math.abs(parsed - feeCfg.percent_fee) >= 0.001) {
+                                void onUpdateFeeConfig({
+                                  ...feeCfg,
+                                  percent_fee: parsed,
+                                });
+                              }
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.currentTarget.blur();
+                              }
+                            }}
                             aria-label={`${PLATFORM_NAMES[platform]} percent fee`}
                             className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-right tabular-nums text-xs text-slate-900"
                           />
@@ -1429,13 +1438,22 @@ export function SellingViews({
                             type="number"
                             step="0.01"
                             min={0}
-                            value={feeCfg.fixed_fee}
-                            onChange={(e) =>
-                              void onUpdateFeeConfig({
-                                ...feeCfg,
-                                fixed_fee: Math.max(0, Number.parseFloat(e.target.value) || 0),
-                              })
-                            }
+                            key={`${platform}-fix-${feeCfg.fixed_fee}`}
+                            defaultValue={feeCfg.fixed_fee}
+                            onBlur={(e) => {
+                              const parsed = Math.max(0, Number.parseFloat(e.target.value) || 0);
+                              if (Math.abs(parsed - feeCfg.fixed_fee) >= 0.001) {
+                                void onUpdateFeeConfig({
+                                  ...feeCfg,
+                                  fixed_fee: parsed,
+                                });
+                              }
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.currentTarget.blur();
+                              }
+                            }}
                             aria-label={`${PLATFORM_NAMES[platform]} fixed fee`}
                             className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-right tabular-nums text-xs text-slate-900"
                           />

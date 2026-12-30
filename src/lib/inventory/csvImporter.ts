@@ -126,6 +126,17 @@ export interface ParsedCsvTable {
   rows: string[][];
   detectedDelimiter: CsvDelimiter;
   detectedDecimalSeparator: '.' | ',';
+  truncated?: boolean;
+  totalRowCount?: number;
+}
+
+export function decodeCsvBytes(input: Uint8Array | ArrayBuffer): string {
+  const view = input instanceof Uint8Array ? input : new Uint8Array(input);
+  try {
+    return new TextDecoder('utf-8', {fatal: true}).decode(view);
+  } catch {
+    return new TextDecoder('windows-1252').decode(view);
+  }
 }
 
 export function detectCsvDelimiter(csvText: string): CsvDelimiter {
@@ -252,10 +263,14 @@ export function parseRawCsvTable(
       rows: [],
       detectedDelimiter: delimiter,
       detectedDecimalSeparator: '.',
+      truncated: false,
+      totalRowCount: 0,
     };
   }
 
   const headers = allRows[0].map((h, idx) => h || `Column ${idx + 1}`);
+  const totalRowCount = Math.max(0, allRows.length - 1);
+  const truncated = totalRowCount > MAX_CSV_ROWS;
   const rows = allRows.slice(1, MAX_CSV_ROWS + 1);
   const detectedDecimalSeparator = detectCsvDecimalFormat(rows, delimiter);
   return {
@@ -263,6 +278,8 @@ export function parseRawCsvTable(
     rows,
     detectedDelimiter: delimiter,
     detectedDecimalSeparator,
+    truncated,
+    totalRowCount,
   };
 }
 

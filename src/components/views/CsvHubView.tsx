@@ -43,6 +43,8 @@ import {
 import {convertAmount, formatMoney, getOrgCurrencyContext} from '@/src/lib/currency';
 import {
   buildGenericProblemRowsCsv,
+  decodeCsvBytes,
+  MAX_CSV_ROWS,
   buildInitialColumnMapping,
   buildLocationsColumnMapping,
   buildProblemRowsCsv,
@@ -318,7 +320,12 @@ export function CsvHubView({
     }
     const reader = new FileReader();
     reader.onload = async () => {
-      const text = typeof reader.result === 'string' ? reader.result : '';
+      const text =
+        reader.result instanceof ArrayBuffer
+          ? decodeCsvBytes(reader.result)
+          : typeof reader.result === 'string'
+            ? reader.result
+            : '';
       setParsingFile(true);
       try {
         const parsed = await parseCsvAsync(text);
@@ -329,6 +336,13 @@ export function CsvHubView({
             tone: 'warning',
           });
           return;
+        }
+        if (parsed.truncated) {
+          pushToast({
+            title: `CSV truncated at ${MAX_CSV_ROWS.toLocaleString()} rows`,
+            description: `${(parsed.totalRowCount ?? parsed.rows.length).toLocaleString()} data rows detected. Split the file into batches of ${MAX_CSV_ROWS.toLocaleString()} rows to import everything.`,
+            tone: 'warning',
+          });
         }
         const detected = detectCsvImportPreset(parsed.headers);
         const targetDs = getPresetDefaultDataset(detected);
@@ -347,7 +361,7 @@ export function CsvHubView({
         setParsingFile(false);
       }
     };
-    reader.readAsText(file);
+    reader.readAsArrayBuffer(file);
   };
 
   const handleDrop = (e: DragEvent<HTMLDivElement>) => {
@@ -2192,6 +2206,20 @@ export function CsvHubView({
           {/* STEP 2: Map Columns */}
           {wizardStep === 2 && (
             <div className="space-y-5">
+              {parsedTableState?.truncated && (
+                <div className="flex items-start gap-2.5 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-900">
+                  <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 mt-0.5" />
+                  <div>
+                    <span className="font-semibold">
+                      File truncated to {MAX_CSV_ROWS.toLocaleString()} rows.
+                    </span>{' '}
+                    This CSV contains{' '}
+                    {(parsedTableState.totalRowCount ?? parsedTableState.rows.length).toLocaleString()}{' '}
+                    rows. Split it into smaller files to import rows beyond{' '}
+                    {MAX_CSV_ROWS.toLocaleString()}.
+                  </div>
+                </div>
+              )}
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-slate-50 px-4 py-3 border border-slate-200">
                 <div className="flex flex-wrap items-center gap-3 text-xs">
                   <span className="font-medium text-slate-900">{fileName}</span>

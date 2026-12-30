@@ -156,6 +156,7 @@ export function PriceRulesView({
   onOpenActionCenterPricing,
 }: PriceRulesViewProps) {
   const {showToast} = useToast();
+  const [confirmDeleteRuleId, setConfirmDeleteRuleId] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [platform, setPlatform] = useState<'all' | MarketplacePlatform | 'manual'>('all');
   const [channelFilter, setChannelFilter] = useState<'all' | MarketplacePlatform | 'manual'>('all');
@@ -860,24 +861,51 @@ export function PriceRulesView({
           >
             {row.rule.is_active ? 'Active' : 'Paused'}
           </button>
-          <button
-            type="button"
-            onClick={() => {
-              if (row.kind === 'channel_markup') {
-                void onDeleteRepricingRule(row.rule.id).then(() => {
-                  showToast(`Deleted price rule "${row.rule.name}".`, 'info');
-                });
-              } else if (onDeletePriceRule) {
-                void onDeletePriceRule(row.rule.id).then(() => {
-                  showToast(`Deleted price rule "${row.rule.name}".`, 'info');
-                });
-              }
-            }}
-            className="rounded-md p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
-            aria-label={`Delete rule ${row.rule.name}`}
-          >
-            <Trash2 className="h-4 w-4" />
-          </button>
+          {confirmDeleteRuleId === row.rule.id ? (
+            <div className="inline-flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => {
+                  const delPromise =
+                    row.kind === 'channel_markup'
+                      ? onDeleteRepricingRule(row.rule.id)
+                      : onDeletePriceRule?.(row.rule.id);
+                  setConfirmDeleteRuleId(null);
+                  if (delPromise) {
+                    void delPromise
+                      .then(() => {
+                        showToast(`Deleted price rule "${row.rule.name}".`, 'info');
+                      })
+                      .catch((err) => {
+                        showToast(
+                          err instanceof Error ? err.message : 'Failed to delete price rule.',
+                          'error',
+                        );
+                      });
+                  }
+                }}
+                className="rounded-md border border-red-200 bg-red-50 px-2 py-1 text-xs font-semibold text-red-700 hover:bg-red-100"
+              >
+                Delete
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteRuleId(null)}
+                className="rounded-md px-1.5 py-1 text-xs font-medium text-slate-600 hover:text-slate-900"
+              >
+                Cancel
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setConfirmDeleteRuleId(row.rule.id)}
+              className="rounded-md p-1.5 text-slate-500 hover:bg-red-50 hover:text-red-600"
+              aria-label={`Delete rule ${row.rule.name}`}
+            >
+              <Trash2 className="h-4 w-4" />
+            </button>
+          )}
         </div>
       ),
     },

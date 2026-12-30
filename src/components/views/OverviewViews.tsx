@@ -185,6 +185,16 @@ export function OverviewViews({
                     tone: 'success',
                     title: 'Alerts cleared',
                     description: 'Dismissed alerts stay hidden across logins.',
+                    action: {
+                      label: 'Undo',
+                      onClick: () => {
+                        restoreAll();
+                        pushToast({
+                          tone: 'info',
+                          title: 'Dismissed alerts restored',
+                        });
+                      },
+                    },
                   });
                 }}
                 className="inline-flex min-h-[44px] sm:min-h-[36px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap motion-safe:transition-colors"
@@ -219,10 +229,26 @@ export function OverviewViews({
               return (
                 <button
                   key={tab.id}
+                  id={`ac-tab-${tab.id}`}
                   type="button"
                   role="tab"
                   aria-selected={active}
+                  aria-controls={`ac-panel-${tab.id}`}
+                  tabIndex={active ? 0 : -1}
                   onClick={() => onActionCenterTabChange?.(tab.id)}
+                  onKeyDown={(e) => {
+                    let nextIdx: number | null = null;
+                    if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabs.length;
+                    else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabs.length) % tabs.length;
+                    else if (e.key === 'Home') nextIdx = 0;
+                    else if (e.key === 'End') nextIdx = tabs.length - 1;
+                    if (nextIdx !== null) {
+                      e.preventDefault();
+                      const nextTab = tabs[nextIdx];
+                      onActionCenterTabChange?.(nextTab.id);
+                      document.getElementById(`ac-tab-${nextTab.id}`)?.focus();
+                    }
+                  }}
                   className={`inline-flex min-h-[44px] sm:min-h-[36px] items-center gap-2 rounded-full px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 motion-safe:transition-all motion-safe:duration-200 ${
                     active
                       ? 'bg-white text-slate-900 shadow-xs'
@@ -247,7 +273,12 @@ export function OverviewViews({
         </div>
 
         {actionCenterTab === 'alerts' && (
-          <div className="animate-page-enter space-y-6">
+          <div
+            id="ac-panel-alerts"
+            role="tabpanel"
+            aria-labelledby="ac-tab-alerts"
+            className="animate-page-enter space-y-6"
+          >
             {urgentCount === 0 && (
               <div className="rounded-2xl border border-emerald-200/80 bg-emerald-50/40 p-8 text-center space-y-2.5">
                 <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-full bg-emerald-100 text-emerald-700">
@@ -424,13 +455,21 @@ export function OverviewViews({
                           <button
                             type="button"
                             onClick={() => {
-                              void onRetrySyncJob(job.id).then(() =>
-                                pushToast({
-                                  tone: 'success',
-                                  title: 'Sync retried',
-                                  description: `Re-sent update to ${job.platform.toUpperCase()}.`,
-                                }),
-                              );
+                              void onRetrySyncJob(job.id)
+                                .then(() =>
+                                  pushToast({
+                                    tone: 'success',
+                                    title: 'Sync retried',
+                                    description: `Re-sent update to ${job.platform.toUpperCase()}.`,
+                                  }),
+                                )
+                                .catch((err) =>
+                                  pushToast({
+                                    tone: 'error',
+                                    title: 'Sync retry failed',
+                                    description: err instanceof Error ? err.message : 'Please try again.',
+                                  }),
+                                );
                             }}
                             className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-red-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-red-700 whitespace-nowrap"
                           >
@@ -509,13 +548,21 @@ export function OverviewViews({
                           <button
                             type="button"
                             onClick={() => {
-                              void onFixPriceGuardOutlier(item, warning.siblingMedian).then(() =>
-                                pushToast({
-                                  tone: 'success',
-                                  title: 'Price updated to match reference',
-                                  description: `${item.title} set to ${formatMoney(warning.siblingMedian, currency)}.`,
-                                }),
-                              );
+                              void onFixPriceGuardOutlier(item, warning.siblingMedian)
+                                .then(() =>
+                                  pushToast({
+                                    tone: 'success',
+                                    title: 'Price updated to match reference',
+                                    description: `${item.title} set to ${formatMoney(warning.siblingMedian, currency)}.`,
+                                  }),
+                                )
+                                .catch((err) =>
+                                  pushToast({
+                                    tone: 'error',
+                                    title: 'Failed to update price',
+                                    description: err instanceof Error ? err.message : 'Please try again.',
+                                  }),
+                                );
                             }}
                             className="rounded-xl bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 whitespace-nowrap"
                           >
@@ -578,13 +625,21 @@ export function OverviewViews({
                           <button
                             type="button"
                             onClick={() => {
-                              void onConfirmScanItem(item.id).then(() =>
-                                pushToast({
-                                  tone: 'success',
-                                  title: 'Card added to inventory',
-                                  description: `${item.title} assigned to its next storage slot.`,
-                                }),
-                              );
+                              void onConfirmScanItem(item.id)
+                                .then(() =>
+                                  pushToast({
+                                    tone: 'success',
+                                    title: 'Card added to inventory',
+                                    description: `${item.title} assigned to its next storage slot.`,
+                                  }),
+                                )
+                                .catch((err) =>
+                                  pushToast({
+                                    tone: 'error',
+                                    title: 'Failed to approve scan item',
+                                    description: err instanceof Error ? err.message : 'Please try again.',
+                                  }),
+                                );
                             }}
                             className="rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 whitespace-nowrap"
                           >
@@ -610,7 +665,12 @@ export function OverviewViews({
         )}
 
         {actionCenterTab === 'cleanup' && (
-          <div className="animate-page-enter space-y-3">
+          <div
+            id="ac-panel-cleanup"
+            role="tabpanel"
+            aria-labelledby="ac-tab-cleanup"
+            className="animate-page-enter space-y-3"
+          >
             {/* Aging / Slow-Mover Markdown Rules & Bulk Recovery (60 / 90 / 180 days) */}
             {agingStock.length === 0 && !agingRulesExpanded ? (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-white px-4 py-2.5 shadow-[0_1px_6px_-2px_rgba(15,23,42,0.05)]">
@@ -878,13 +938,21 @@ export function OverviewViews({
                           <button
                             type="button"
                             onClick={() => {
-                              void onAgingStockAction(entry.item, 'step_down_10').then(() =>
-                                pushToast({
-                                  tone: 'success',
-                                  title: 'Markdown applied (-10%)',
-                                  description: `${entry.item.title} updated to ${formatMoney(entry.suggestedStepDown10, currency)}.`,
-                                }),
-                              );
+                              void onAgingStockAction(entry.item, 'step_down_10')
+                                .then(() =>
+                                  pushToast({
+                                    tone: 'success',
+                                    title: 'Markdown applied (-10%)',
+                                    description: `${entry.item.title} updated to ${formatMoney(entry.suggestedStepDown10, currency)}.`,
+                                  }),
+                                )
+                                .catch((err) =>
+                                  pushToast({
+                                    tone: 'error',
+                                    title: 'Failed to apply markdown',
+                                    description: err instanceof Error ? err.message : 'Please try again.',
+                                  }),
+                                );
                             }}
                             className="inline-flex items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 whitespace-nowrap"
                           >
@@ -1014,7 +1082,12 @@ export function OverviewViews({
           };
 
           return (
-            <div className="animate-page-enter rounded-2xl border border-slate-200/80 bg-white shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] overflow-hidden">
+            <div
+              id="ac-panel-pricing"
+              role="tabpanel"
+              aria-labelledby="ac-tab-pricing"
+              className="animate-page-enter rounded-2xl border border-slate-200/80 bg-white shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] overflow-hidden"
+            >
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-4">
                 <div>
                   <h2 className="text-sm font-semibold text-slate-900">
@@ -1258,13 +1331,21 @@ export function OverviewViews({
                                 <button
                                   type="button"
                                   onClick={() => {
-                                    void onApproveProposal(prop.id).then(() =>
-                                      pushToast({
-                                        tone: 'success',
-                                        title: 'Price update approved',
-                                        description: `Updated listing to ${formatMoney(prop.proposed_price, currency)}.`,
-                                      }),
-                                    );
+                                    void onApproveProposal(prop.id)
+                                      .then(() =>
+                                        pushToast({
+                                          tone: 'success',
+                                          title: 'Price update approved',
+                                          description: `Updated listing to ${formatMoney(prop.proposed_price, currency)}.`,
+                                        }),
+                                      )
+                                      .catch((err) =>
+                                        pushToast({
+                                          tone: 'error',
+                                          title: 'Failed to approve price update',
+                                          description: err instanceof Error ? err.message : 'Please try again.',
+                                        }),
+                                      );
                                   }}
                                   className="inline-flex min-h-[38px] items-center gap-1 rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 whitespace-nowrap"
                                 >
@@ -1274,13 +1355,21 @@ export function OverviewViews({
                                 <button
                                   type="button"
                                   onClick={() => {
-                                    void onRejectProposal(prop.id).then(() =>
-                                      pushToast({
-                                        tone: 'info',
-                                        title: 'Suggestion dismissed',
-                                        description: 'Listing price left unchanged.',
-                                      }),
-                                    );
+                                    void onRejectProposal(prop.id)
+                                      .then(() =>
+                                        pushToast({
+                                          tone: 'info',
+                                          title: 'Suggestion dismissed',
+                                          description: 'Listing price left unchanged.',
+                                        }),
+                                      )
+                                      .catch((err) =>
+                                        pushToast({
+                                          tone: 'error',
+                                          title: 'Failed to dismiss suggestion',
+                                          description: err instanceof Error ? err.message : 'Please try again.',
+                                        }),
+                                      );
                                   }}
                                   className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
                                 >

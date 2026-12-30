@@ -122,6 +122,12 @@ export function LocationsView({
         title: 'Pick order auto-spaced by 10s',
         description: `Updated ${changed.length} storage location(s) starting at 1000.`,
       });
+    } catch (err) {
+      pushToast({
+        tone: 'error',
+        title: 'Failed to update pick order',
+        description: err instanceof Error ? err.message : 'Please try again.',
+      });
     } finally {
       setAutoSpacing(false);
     }
@@ -176,6 +182,12 @@ export function LocationsView({
         tone: 'success',
         title: `Reserved slot ${allocated}`,
         description: `Allocated next open slot from ${loc.name}.`,
+      });
+    } catch (err) {
+      pushToast({
+        tone: 'error',
+        title: 'Failed to reserve slot',
+        description: err instanceof Error ? err.message : 'Please try again.',
       });
     } finally {
       setAllocatingId(null);
@@ -372,7 +384,7 @@ export function LocationsView({
               onClick={() => setDeletingLocation(loc)}
               aria-label={`Delete ${loc.name}`}
               title={`Delete ${loc.name}`}
-              className="inline-flex min-h-[44px] min-w-[44px] md:min-h-[36px] md:min-w-[36px] items-center justify-center rounded-lg text-slate-400 hover:bg-red-50 hover:text-red-600 transition-colors"
+              className="inline-flex min-h-[44px] min-w-[44px] md:min-h-[36px] md:min-w-[36px] items-center justify-center rounded-lg text-slate-500 hover:bg-red-50 hover:text-red-600 transition-colors"
             >
               <Trash2 className="h-4 w-4" />
             </button>

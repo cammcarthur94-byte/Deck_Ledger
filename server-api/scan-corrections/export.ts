@@ -8,9 +8,12 @@ import {
   type ScanCorrectionRecord,
 } from '../../src/lib/scanning/scanCorrections';
 
-function escapeCsv(val: unknown): string {
-  const s = String(val ?? '');
-  if (s.includes(',') || s.includes('"') || s.includes('\n')) {
+export function escapeCsv(val: unknown): string {
+  let s = String(val ?? '');
+  if (/^[=+\-@\t\r]/.test(s)) {
+    s = `'${s}`;
+  }
+  if (/[",\n\r]/.test(s)) {
     return `"${s.replace(/"/g, '""')}"`;
   }
   return s;

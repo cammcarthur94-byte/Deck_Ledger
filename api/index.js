@@ -32001,37 +32001,6 @@ async function resolveCatalogAndVisualVerification(params) {
       };
     }
   }
-  if (shouldShortCircuitOnePiecePass2({
-    game: current.game,
-    cardCode: current.collectorNumber || current.setCode,
-    variant: current.finish,
-    rarity: current.rarity,
-    confidence: current.confidence,
-    catalogMatched: catalogVerification.matched,
-    sanityPassed: sanityCheck.passed
-  })) {
-    const opSet = findOnePieceSetByCode(current.collectorNumber || current.setCode);
-    current = {
-      ...current,
-      setCode: opSet?.set_prefix || current.setCode,
-      setName: current.setName || opSet?.set_name || null,
-      catalogVerified: true,
-      verificationMethod: "exact_match",
-      suggestedMatches: [],
-      candidatePrintings: [],
-      scanMeta: current.scanMeta ? { ...current.scanMeta, catalogMatched: true } : void 0
-    };
-    return {
-      result: current,
-      catalogVerification: {
-        ...catalogVerification,
-        matched: true,
-        mismatchReason: null
-      },
-      candidatePrintings: [],
-      timings: { catalogAndSanityMs, pass2VisualChoiceMs }
-    };
-  }
   const canRunVisualChoice = effectiveCandidates.length >= 1 && params.crops.length > 0 && (Boolean(params.visualChoiceInvoker) || Boolean(process.env.GEMINI_API_KEY?.trim()));
   if (canRunVisualChoice && (!sanityCheck.passed || !catalogVerification.matched || current.confidence < 0.8)) {
     const pass2StartMs = Date.now();
@@ -34518,8 +34487,11 @@ async function handler22(req, res) {
 
 // server-api/scan-corrections/export.ts
 function escapeCsv(val) {
-  const s = String(val ?? "");
-  if (s.includes(",") || s.includes('"') || s.includes("\n")) {
+  let s = String(val ?? "");
+  if (/^[=+\-@\t\r]/.test(s)) {
+    s = `'${s}`;
+  }
+  if (/[",\n\r]/.test(s)) {
     return `"${s.replace(/"/g, '""')}"`;
   }
   return s;

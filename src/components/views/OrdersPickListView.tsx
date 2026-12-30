@@ -704,7 +704,14 @@ export function OrdersPickListView({
             return;
           }
           if (onUpdateOrderShippingCost) {
-            void onUpdateOrderShippingCost(o, rounded).then(() => setSavedOrderId(o.id));
+            void onUpdateOrderShippingCost(o, rounded)
+              .then(() => setSavedOrderId(o.id))
+              .catch((err) =>
+                showToast(
+                  err instanceof Error ? err.message : 'Failed to update shipping cost.',
+                  'error',
+                ),
+              );
           }
         };
         return (

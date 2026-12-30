@@ -1,5 +1,11 @@
 import {getDaysInInventory} from '@/src/lib/catalog/intelligence';
-import {roundMoney} from '@/src/lib/currency';
+import {
+  convertAmount,
+  DEFAULT_FX_RATES,
+  getOrgCurrencyContext,
+  normalizeCurrency,
+  roundMoney,
+} from '@/src/lib/currency';
 import type {Order, OrderPlatform, TenantWorkspace} from '@/src/types/domain';
 
 export function isSoldOrderStatus(status: Order['status']): boolean {
@@ -477,6 +483,7 @@ export function computeChannelBreakdown(
   workspace: TenantWorkspace,
   filteredOrders: TenantWorkspace['orders'],
 ): ChannelBreakdownRow[] {
+  const currencyCtx = getOrgCurrencyContext(workspace.organization);
   return CHANNEL_META.map(({key, label, color}) => {
     const channelOrders = filteredOrders.filter((o) => o.platform === key);
     const channelListings =
@@ -500,7 +507,19 @@ export function computeChannelBreakdown(
       ),
     );
     const activeValue = roundMoney(
-      channelListings.reduce((s, l) => s + l.listed_price * l.listed_quantity, 0),
+      channelListings.reduce((s, l) => {
+        const listingCurrency = normalizeCurrency(l.currency, currencyCtx.baseCurrency);
+        const unitPrice =
+          listingCurrency !== currencyCtx.baseCurrency
+            ? (convertAmount(
+                l.listed_price,
+                listingCurrency,
+                currencyCtx.baseCurrency,
+                currencyCtx.fxRates ?? DEFAULT_FX_RATES,
+              ) ?? l.listed_price)
+            : l.listed_price;
+        return s + unitPrice * l.listed_quantity;
+      }, 0),
     );
     const failedSyncs =
       key === 'manual'

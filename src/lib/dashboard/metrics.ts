@@ -245,7 +245,12 @@ export function computeDashboardKpis(
     (o) => o.status === 'pending' || o.status === 'paid',
   );
   const openOrdersValue = roundMoney(
-    openOrders.reduce((sum, o) => sum + o.total_amount, 0),
+    openOrders.reduce(
+      (sum, o) =>
+        sum +
+        o.total_amount * (o.fx_rate_snapshot && o.fx_rate_snapshot > 0 ? o.fx_rate_snapshot : 1),
+      0,
+    ),
   );
 
   const activeListings = workspace.marketplaceListings.filter((l) => l.status === 'active');
@@ -744,7 +749,14 @@ export function computeTodayActionQueue(
       (o) => o.status === 'pending' || o.status === 'paid',
     );
     if (openOrders.length > 0) {
-      const openTotal = roundMoney(openOrders.reduce((s, o) => s + o.total_amount, 0));
+      const openTotal = roundMoney(
+        openOrders.reduce(
+          (s, o) =>
+            s +
+            o.total_amount * (o.fx_rate_snapshot && o.fx_rate_snapshot > 0 ? o.fx_rate_snapshot : 1),
+          0,
+        ),
+      );
       queue.push({
         id: 'open-orders',
         severity: 'action',

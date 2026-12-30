@@ -1,3 +1,8 @@
+import {
+  convertAmount,
+  DEFAULT_FX_RATES,
+  type OrgCurrencyContext,
+} from '@/src/lib/currency';
 import {sanitizeCsvExportCell} from '@/src/lib/inventory/csvImporter';
 import type {
   CardmarketChannelSettings,
@@ -5,17 +10,10 @@ import type {
 } from '@/src/lib/marketplaces/settings';
 import type {InventoryItem} from '@/src/types/domain';
 
-function csvCell(val: unknown): string {
-  const s = String(val ?? '');
-  if (/[",\n\r]/.test(s)) {
-    return `"${s.replace(/"/g, '""')}"`;
-  }
-  return s;
-}
-
 export function buildTcgplayerInventoryCsv(
   items: InventoryItem[],
   settings?: Partial<TcgplayerChannelSettings>,
+  currencyCtx?: OrgCurrencyContext,
 ): string {
   const header = [
     'SKU',
@@ -33,7 +31,16 @@ export function buildTcgplayerInventoryCsv(
   const rows = items
     .filter((i) => i.quantity > 0)
     .map((item) => {
-      const basePrice = item.list_price > 0 ? item.list_price : (item.market_price ?? 0.99);
+      const rawBasePrice = item.list_price > 0 ? item.list_price : (item.market_price ?? 0.99);
+      const basePrice =
+        currencyCtx && currencyCtx.baseCurrency !== 'USD' && item.list_price > 0
+          ? (convertAmount(
+              rawBasePrice,
+              currencyCtx.baseCurrency,
+              'USD',
+              currencyCtx.fxRates ?? DEFAULT_FX_RATES,
+            ) ?? rawBasePrice)
+          : rawBasePrice;
       const finalPrice = Math.max(0.01, basePrice * markup).toFixed(2);
       return [
         item.sku,
@@ -56,6 +63,7 @@ export function buildTcgplayerInventoryCsv(
 export function buildCardmarketInventoryCsv(
   items: InventoryItem[],
   settings?: Partial<CardmarketChannelSettings>,
+  currencyCtx?: OrgCurrencyContext,
 ): string {
   const header = [
     'SKU',
@@ -82,7 +90,16 @@ export function buildCardmarketInventoryCsv(
   const rows = items
     .filter((i) => i.quantity > 0)
     .map((item) => {
-      const basePrice = item.list_price > 0 ? item.list_price : (item.market_price ?? 0.5);
+      const rawBasePrice = item.list_price > 0 ? item.list_price : (item.market_price ?? 0.5);
+      const basePrice =
+        currencyCtx && currencyCtx.baseCurrency !== 'EUR' && item.list_price > 0
+          ? (convertAmount(
+              rawBasePrice,
+              currencyCtx.baseCurrency,
+              'EUR',
+              currencyCtx.fxRates ?? DEFAULT_FX_RATES,
+            ) ?? rawBasePrice)
+          : rawBasePrice;
       const condition =
         settings?.conditionMapping === 'tcg_to_cm'
           ? (cmCondMap[item.condition] ?? item.condition)

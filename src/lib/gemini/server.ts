@@ -2273,43 +2273,6 @@ export async function resolveCatalogAndVisualVerification(params: {
     }
   }
 
-  // Short-circuit Pass 2 for One Piece on exact high-confidence cardCode + variant match
-  if (
-    shouldShortCircuitOnePiecePass2({
-      game: current.game,
-      cardCode: current.collectorNumber || current.setCode,
-      variant: current.finish,
-      rarity: current.rarity,
-      confidence: current.confidence,
-      catalogMatched: catalogVerification.matched,
-      sanityPassed: sanityCheck.passed,
-    })
-  ) {
-    const opSet = findOnePieceSetByCode(current.collectorNumber || current.setCode);
-    current = {
-      ...current,
-      setCode: opSet?.set_prefix || current.setCode,
-      setName: current.setName || opSet?.set_name || null,
-      catalogVerified: true,
-      verificationMethod: 'exact_match',
-      suggestedMatches: [],
-      candidatePrintings: [],
-      scanMeta: current.scanMeta
-        ? {...current.scanMeta, catalogMatched: true}
-        : undefined,
-    };
-    return {
-      result: current,
-      catalogVerification: {
-        ...catalogVerification,
-        matched: true,
-        mismatchReason: null,
-      },
-      candidatePrintings: [],
-      timings: {catalogAndSanityMs, pass2VisualChoiceMs},
-    };
-  }
-
   const canRunVisualChoice =
     effectiveCandidates.length >= 1 &&
     params.crops.length > 0 &&
