@@ -1,4 +1,8 @@
 import {
+  compareChaosLocations,
+  parseChaosCode,
+} from '@/src/lib/locations/chaosAllocator';
+import {
   getZonePriority,
 } from '@/src/lib/locations/chaosInventory';
 import type {
@@ -50,21 +54,7 @@ export function compareLocationSlots(aSlot: string, bSlot: string): number {
     return 0;
   }
 
-  const parseSlot = (slot: string): {prefix: string; num: number} => {
-    const match = slot.match(/^([A-Za-z0-9]+?)-(\d+)$/);
-    if (!match) {
-      return {prefix: slot, num: Number.MAX_SAFE_INTEGER};
-    }
-    return {prefix: match[1].toUpperCase(), num: Number.parseInt(match[2], 10)};
-  };
-
-  const pa = parseSlot(aSlot);
-  const pb = parseSlot(bSlot);
-  const prefixCmp = pa.prefix.localeCompare(pb.prefix);
-  if (prefixCmp !== 0) {
-    return prefixCmp;
-  }
-  return pa.num - pb.num;
+  return compareChaosLocations(aSlot, bSlot);
 }
 
 export function buildPickListRows(params: {
@@ -133,6 +123,11 @@ export function buildPickListRows(params: {
       return a.setName.localeCompare(b.setName);
     }
     if (sortMode === 'by_location') {
+      if (parseChaosCode(a.locationSlot) && parseChaosCode(b.locationSlot)) {
+        const chaosCmp = compareChaosLocations(a.locationSlot, b.locationSlot);
+        if (chaosCmp !== 0) return chaosCmp;
+        return a.externalOrderId.localeCompare(b.externalOrderId);
+      }
       const zoneCmp = getZonePriority(a.zone) - getZonePriority(b.zone);
       if (zoneCmp !== 0) return zoneCmp;
       const seqA = a.pickSequence ?? 1000;

@@ -26,6 +26,10 @@ import {
   X,
 } from 'lucide-react';
 import {
+  formatChaosCode,
+  resolveChaosStreamForCard,
+} from '@/src/lib/locations/chaosAllocator';
+import {
   useCallback,
   useEffect,
   useMemo,
@@ -2161,7 +2165,11 @@ export function ScanningView({
       });
       return;
     }
-    setCommitLocationId(defaultDestinationId || workspace.storageLocations[0]?.id || '');
+    const activeStreams = (workspace.chaosStreams ?? []).filter((s) => s.is_active);
+    setCommitLocationId(
+      defaultDestinationId ||
+        (activeStreams.length > 0 ? 'chaos:auto' : workspace.storageLocations[0]?.id || ''),
+    );
     setCreatingLocationOpen(false);
     setCommitModalOpen(true);
   };
@@ -2179,9 +2187,18 @@ export function ScanningView({
     }
     const remainingAfter = queue.filter((q) => !targetIds.has(q.id));
     const chosenLoc = workspace.storageLocations.find((l) => l.id === chosenLocId);
-    const locLabel = chosenLoc
-      ? `${chosenLoc.name} (${chosenLoc.prefix})`
-      : 'Unassigned Inventory';
+    const chosenStream =
+      chosenLocId?.startsWith('chaos:') && chosenLocId !== 'chaos:auto'
+        ? (workspace.chaosStreams ?? []).find((s) => `chaos:${s.id}` === chosenLocId)
+        : null;
+    const locLabel =
+      chosenLocId === 'chaos:auto'
+        ? 'Chaos Auto-Assign'
+        : chosenStream
+          ? `${chosenStream.prefix} (${chosenStream.name})`
+          : chosenLoc
+            ? `${chosenLoc.name} (${chosenLoc.prefix})`
+            : 'Unassigned Inventory';
 
     setCommitting(true);
     setScanError(null);
@@ -2199,34 +2216,6 @@ export function ScanningView({
           await onCloseSession(activeSession.id, 'completed');
         }
         exitToHub();
-        pushToast({
-          tone: 'success',
-          title: `Added ${selectedItems.length} ${selectedItems.length === 1 ? 'card' : 'cards'} to ${locLabel}`,
-          description: 'Session completed and moved to Scan History.',
-          action: onViewInventory
-            ? {
-                label: 'View Inventory',
-                onClick: onViewInventory,
-              }
-            : onViewHistory
-              ? {
-                  label: 'View History',
-                  onClick: onViewHistory,
-                }
-              : undefined,
-        });
-      } else {
-        pushToast({
-          tone: 'success',
-          title: `Added ${selectedItems.length} ${selectedItems.length === 1 ? 'card' : 'cards'} to ${locLabel}`,
-          description: `${remainingAfter.length} ${remainingAfter.length === 1 ? 'card' : 'cards'} remaining in session.`,
-          action: onViewInventory
-            ? {
-                label: 'View Inventory',
-                onClick: onViewInventory,
-              }
-            : undefined,
-        });
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to add scanned cards to inventory.';
@@ -2681,14 +2670,31 @@ export function ScanningView({
     () => rarityList.map((r) => ({value: r, label: r})),
     [rarityList],
   );
-  const locationSelectOptions: PortalSelectOption[] = useMemo(
-    () =>
-      workspace.storageLocations.map((loc) => ({
+  const locationSelectOptions: PortalSelectOption[] = useMemo(() => {
+    const activeStreams = (workspace.chaosStreams ?? []).filter((s) => s.is_active);
+    const streamOpts: PortalSelectOption[] =
+      activeStreams.length > 0
+        ? [
+            {value: 'chaos:auto', label: 'Auto-Assign by Chaos Rules'},
+            ...activeStreams.map((stream) => ({
+              value: `chaos:${stream.id}`,
+              label: `${stream.prefix} — ${stream.name} (Active: ${formatChaosCode(
+                stream.prefix,
+                stream.current_box_number,
+                stream.current_bin_number,
+                stream.bin_padding,
+              )})`,
+            })),
+          ]
+        : [];
+    return [
+      ...streamOpts,
+      ...workspace.storageLocations.map((loc) => ({
         value: loc.id,
         label: `${loc.name} (${loc.prefix})`,
       })),
-    [workspace.storageLocations],
-  );
+    ];
+  }, [workspace.chaosStreams, workspace.storageLocations]);
 
   const cellFocusRing = (rowId: string, col: EditableColId) =>
     activeRowId === rowId && activeCol === col
@@ -2840,6 +2846,30 @@ export function ScanningView({
                 </span>
               </div>
             )}
+            {(() => {
+              const activeStreams = (workspace.chaosStreams ?? []).filter((s) => s.is_active);
+              if (activeStreams.length === 0) return null;
+              const matchedStream = resolveChaosStreamForCard(activeStreams, {
+                game: row.result.game,
+                marketPrice: row.result.marketPrice ?? null,
+                finish: row.result.finish,
+                isGraded: false,
+              });
+              if (!matchedStream) return null;
+              const chaosCode = formatChaosCode(
+                matchedStream.prefix,
+                matchedStream.current_box_number,
+                matchedStream.current_bin_number,
+                matchedStream.bin_padding,
+              );
+              return (
+                <div className="flex flex-wrap items-center gap-1.5 px-1">
+                  <span className="inline-flex items-center rounded-md border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 font-mono-tabular text-[11px] font-semibold text-emerald-800">
+                    {chaosCode}
+                  </span>
+                </div>
+              );
+            })()}
             {row.sorterBinCode && (
               <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500 tabular-nums px-1">
                 <span

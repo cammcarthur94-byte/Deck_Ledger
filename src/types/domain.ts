@@ -248,12 +248,42 @@ export interface OrgMember {
   updated_at: string;
 }
 
+export interface ChaosRoutingRules {
+  games?: string[];
+  minMarket?: number | null;
+  maxMarket?: number | null;
+  finishes?: string[];
+  isGraded?: boolean | null;
+  isDefault?: boolean;
+}
+
+export interface ChaosStream {
+  id: string;
+  org_id: string;
+  prefix: string;
+  name: string;
+  current_box_number: number;
+  current_bin_number: number;
+  bin_padding: number;
+  max_cards_per_bin: number;
+  max_bins_per_box: number | null;
+  routing_rules: ChaosRoutingRules;
+  priority: number;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface StorageLocation {
   id: string;
   org_id: string;
   name: string;
   prefix: string;
   zone: string;
+  stream_id?: string | null;
+  box_number?: number | null;
+  bin_number?: number | null;
+  is_closed?: boolean;
   pick_sequence?: number;
   slot_capacity?: number | null;
   current_slot_count?: number;
@@ -885,6 +915,7 @@ export interface TenantWorkspace {
   organization: Organization;
   members: OrgMember[];
   storageLocations: StorageLocation[];
+  chaosStreams?: ChaosStream[];
   inventoryItems: InventoryItem[];
   inventoryTotalCount?: number;
   marketplaceConnections: MarketplaceConnectionSafe[];
@@ -917,6 +948,7 @@ export interface TenantWorkspace {
 export interface WorkspaceDiff {
   organization?: Organization;
   storageLocations?: {upserts?: StorageLocation[]; deleteIds?: string[]};
+  chaosStreams?: {upserts?: ChaosStream[]; deleteIds?: string[]};
   siftRuleSets?: {upserts?: SiftRuleSet[]; deleteIds?: string[]};
   siftBins?: {upserts?: SiftBin[]; deleteIds?: string[]};
   siftRules?: {upserts?: SiftRule[]; deleteIds?: string[]};

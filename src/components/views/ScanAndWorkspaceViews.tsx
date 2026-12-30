@@ -38,6 +38,10 @@ import {
   SUPPORTED_CURRENCIES,
 } from '@/src/lib/currency';
 import {formatCurrency} from '@/src/lib/formatters';
+import {
+  buildPutAwayItemsFromScanItems,
+  groupPutAwayByLocation,
+} from '@/src/lib/locations/putAwaySummary';
 import {getClosedSessions} from '@/src/lib/scanning/sessions';
 import {
   getRuntimeMode,
@@ -49,6 +53,7 @@ import {
   type ActivityLogEntry,
   type FxRatesMap,
   type PlanTier,
+  type ScanSession,
   type SupportedCurrency,
   type TenantWorkspace,
 } from '@/src/types/domain';
@@ -67,6 +72,7 @@ interface ScanAndWorkspaceViewsProps {
   settingsTab?: SettingsHubTab;
   onSettingsTabChange?: (tab: SettingsHubTab) => void;
   onReopenSession?: (sessionId: string) => Promise<void>;
+  onOpenPutAwaySummary?: (session: ScanSession) => void;
   onCreateScanSession: (name: string, mode: 'scan' | 'scan_and_sift') => Promise<void>;
   onCommitScanItem: (scanItemId: string) => Promise<void>;
   onUpdateOrgName: (name: string) => Promise<void>;
@@ -127,6 +133,7 @@ export function ScanAndWorkspaceViews({
   settingsTab = 'general',
   onSettingsTabChange,
   onReopenSession,
+  onOpenPutAwaySummary,
   onCreateScanSession,
   onCommitScanItem: _onCommitScanItem,
   onUpdateOrgName,
@@ -217,6 +224,16 @@ export function ScanAndWorkspaceViews({
               const closedAtLabel = new Date(
                 sess.closed_at ?? sess.updated_at,
               ).toLocaleString();
+              const putAwayGroups =
+                addedCount > 0
+                  ? groupPutAwayByLocation(
+                      buildPutAwayItemsFromScanItems({
+                        scanItems: sessItems,
+                        inventoryItems: workspace.inventoryItems,
+                        storageLocations: workspace.storageLocations,
+                      }),
+                    )
+                  : [];
 
               return (
                 <div
@@ -247,29 +264,59 @@ export function ScanAndWorkspaceViews({
                       <span aria-hidden="true">·</span>
                       <span>Closed {closedAtLabel}</span>
                     </div>
+                    {putAwayGroups.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                        {putAwayGroups.slice(0, 4).map((g) => (
+                          <span
+                            key={g.locationCode}
+                            className="inline-flex items-center gap-1 rounded-md border border-emerald-200/80 bg-emerald-50/60 px-2 py-0.5 font-mono text-[11px] font-semibold text-emerald-800 tabular-nums"
+                          >
+                            <span>{g.locationCode}</span>
+                            <span className="text-emerald-600/70">·</span>
+                            <span>{g.totalQty}</span>
+                          </span>
+                        ))}
+                        {putAwayGroups.length > 4 && (
+                          <span className="text-[11px] font-medium text-slate-500">
+                            +{putAwayGroups.length - 4} more
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
 
-                  {!isCompleted && onReopenSession && (
-                    <button
-                      type="button"
-                      disabled={reopeningId === sess.id}
-                      onClick={() => {
-                        setReopeningId(sess.id);
-                        void onReopenSession(sess.id)
-                          .then(() =>
-                            showToast(
-                              `Reopened "${sess.name}" — moved back to Continue Previous Scan Session.`,
-                              'success',
-                            ),
-                          )
-                          .finally(() => setReopeningId(null));
-                      }}
-                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/40 hover:text-emerald-800 disabled:opacity-50 whitespace-nowrap motion-safe:transition-colors"
-                    >
-                      <RotateCcw className="h-3.5 w-3.5" />
-                      <span>{reopeningId === sess.id ? 'Reopening...' : 'Reopen Session'}</span>
-                    </button>
-                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    {addedCount > 0 && onOpenPutAwaySummary && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenPutAwaySummary(sess)}
+                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap motion-safe:transition-colors"
+                      >
+                        <span>Put-Away Summary</span>
+                      </button>
+                    )}
+                    {!isCompleted && onReopenSession && (
+                      <button
+                        type="button"
+                        disabled={reopeningId === sess.id}
+                        onClick={() => {
+                          setReopeningId(sess.id);
+                          void onReopenSession(sess.id)
+                            .then(() =>
+                              showToast(
+                                `Reopened "${sess.name}" — moved back to Continue Previous Scan Session.`,
+                                'success',
+                              ),
+                            )
+                            .finally(() => setReopeningId(null));
+                        }}
+                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/40 hover:text-emerald-800 disabled:opacity-50 whitespace-nowrap motion-safe:transition-colors"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        <span>{reopeningId === sess.id ? 'Reopening...' : 'Reopen Session'}</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
               );
             })}

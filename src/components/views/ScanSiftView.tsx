@@ -548,16 +548,7 @@ export function ScanSiftView({
               }))
             : undefined;
         await onBinItemAction(item, action, channelSelections);
-        if (action === 'add_to_inventory') {
-          showToast(`Added "${item.title}" to Inventory`, 'success');
-        } else if (action === 'add_and_list') {
-          showToast(
-            `Added & listed "${item.title}" (${listChannels.length} channel${listChannels.length === 1 ? '' : 's'})`,
-            'success',
-          );
-        } else if (action === 'mark_bulk') {
-          showToast(`Marked "${item.title}" as Bulk`, 'info');
-        } else if (action === 'skip') {
+        if (action === 'skip') {
           showToast(`Skipped "${item.title}"`, 'info');
         }
       } finally {

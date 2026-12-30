@@ -137,11 +137,13 @@
     display: none !important;
   }
 
-  body.deckledger-has-pull-sheet #root {
+  body.deckledger-has-pull-sheet #root,
+  body.deckledger-has-put-away-slip #root {
     display: none !important;
   }
 
-  #deckledger-pull-sheet-print {
+  #deckledger-pull-sheet-print,
+  #deckledger-put-away-slip-print {
     display: block !important;
     visibility: visible !important;
     position: static !important;

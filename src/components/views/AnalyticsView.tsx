@@ -67,6 +67,8 @@ export interface NavigationPresetFilter {
   ordersStatus?: string;
   inventoryStatus?: string;
   inventoryCategory?: string;
+  inventoryItemIds?: string[];
+  inventoryLocationIds?: string[];
   openImportCsv?: boolean;
   openNewLocation?: boolean;
   scanningNeedsReview?: boolean;

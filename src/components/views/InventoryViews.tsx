@@ -156,6 +156,7 @@ import {
   restoreInventoryItem,
 } from '@/src/lib/inventory/trash';
 import type {
+  ChaosStream,
   InventoryItem,
   MarketplacePlatform,
   NavViewId,
@@ -169,6 +170,9 @@ interface InventoryViewsProps {
   categories: string[];
   initialStatusFilter?: string;
   initialCategoryFilter?: string;
+  initialBatchItemIds?: string[];
+  initialLocationIds?: string[];
+  onBatchFilterConsumed?: () => void;
   initialOpenImportCsv?: boolean;
   onImportCsvPresetConsumed?: () => void;
   initialOpenNewLocation?: boolean;
@@ -199,6 +203,8 @@ interface InventoryViewsProps {
     locationId: string,
     destinationLocationId?: string | null,
   ) => Promise<void>;
+  onSaveChaosStream?: (stream: ChaosStream) => Promise<void>;
+  onDeleteChaosStream?: (streamId: string) => Promise<void>;
   onMergeDuplicateGroup: (items: InventoryItem[]) => Promise<void>;
   onImportCsvRows: (rows: ParsedCsvImportRow[], locationId: string | null) => Promise<void>;
   onLoadMoreInventory?: () => Promise<void>;
@@ -235,6 +241,9 @@ export function InventoryViews({
   categories,
   initialStatusFilter,
   initialCategoryFilter,
+  initialBatchItemIds,
+  initialLocationIds,
+  onBatchFilterConsumed,
   initialOpenImportCsv,
   onImportCsvPresetConsumed,
   initialOpenNewLocation,
@@ -256,6 +265,8 @@ export function InventoryViews({
   onCreateLocation,
   onUpdateLocation,
   onDeleteLocation,
+  onSaveChaosStream,
+  onDeleteChaosStream,
   onMergeDuplicateGroup,
   onImportCsvRows: _onImportCsvRows,
   onLoadMoreInventory,
@@ -279,6 +290,10 @@ export function InventoryViews({
   const [quickFilter, setQuickFilter] = useState<
     'all' | 'listed' | 'unlisted' | 'needs_price' | 'aging_90' | 'low_value_bulk' | 'price_alert'
   >('all');
+  const [batchFilter, setBatchFilter] = useState<{
+    itemIds?: string[];
+    locationIds?: string[];
+  } | null>(null);
   const [splitPriceCost, setSplitPriceCost] = useState<boolean>(() => {
     if (typeof window !== 'undefined' && window.localStorage) {
       try {
@@ -487,6 +502,20 @@ export function InventoryViews({
     }
   }, [view, initialStatusFilter]);
 
+  useEffect(() => {
+    if (
+      view === 'inventory' &&
+      ((initialBatchItemIds && initialBatchItemIds.length > 0) ||
+        (initialLocationIds && initialLocationIds.length > 0))
+    ) {
+      setBatchFilter({
+        itemIds: initialBatchItemIds,
+        locationIds: initialLocationIds,
+      });
+      onBatchFilterConsumed?.();
+    }
+  }, [view, initialBatchItemIds, initialLocationIds, onBatchFilterConsumed]);
+
   const initialInventoryFilters = useMemo(() => {
     const next: Record<string, string> = {};
     if (initialStatusFilter && initialStatusFilter !== 'unpriced' && initialStatusFilter !== 'needs_price') {
@@ -653,16 +682,26 @@ export function InventoryViews({
   }, [workspace.inventoryItems, currencyCtx, activeListingsByItemId]);
 
   const quickFilteredInventory = useMemo(() => {
+    let base = workspace.inventoryItems;
+    if (batchFilter) {
+      const itemIdSet = new Set(batchFilter.itemIds ?? []);
+      const locIdSet = new Set(batchFilter.locationIds ?? []);
+      base = base.filter(
+        (i) =>
+          (itemIdSet.size > 0 && itemIdSet.has(i.id)) ||
+          (locIdSet.size > 0 && Boolean(i.location_id && locIdSet.has(i.location_id))),
+      );
+    }
     if (quickFilter === 'all') {
-      return workspace.inventoryItems;
+      return base;
     }
     if (quickFilter === 'listed') {
-      return workspace.inventoryItems.filter(
+      return base.filter(
         (i) => (activeListingsByItemId.get(i.id)?.length ?? 0) > 0 || i.status === 'listed',
       );
     }
     if (quickFilter === 'unlisted') {
-      return workspace.inventoryItems.filter(
+      return base.filter(
         (i) =>
           (activeListingsByItemId.get(i.id)?.length ?? 0) === 0 &&
           i.status !== 'listed' &&
@@ -670,7 +709,7 @@ export function InventoryViews({
       );
     }
     if (quickFilter === 'needs_price') {
-      return workspace.inventoryItems.filter(
+      return base.filter(
         (i) =>
           !i.is_bulk &&
           !i.exclude_from_listing &&
@@ -680,15 +719,15 @@ export function InventoryViews({
       );
     }
     if (quickFilter === 'aging_90') {
-      return workspace.inventoryItems.filter(
+      return base.filter(
         (i) => getDaysInInventory(i) >= DEFAULT_AGING_DAYS_THRESHOLD && i.quantity > 0,
       );
     }
     if (quickFilter === 'low_value_bulk') {
-      return workspace.inventoryItems.filter((i) => isLowValueBulkItem(i, 1));
+      return base.filter((i) => isLowValueBulkItem(i, 1));
     }
-    return workspace.inventoryItems.filter((i) => Boolean(priceOutliers[i.id]));
-  }, [workspace.inventoryItems, quickFilter, activeListingsByItemId, currencyCtx, priceOutliers]);
+    return base.filter((i) => Boolean(priceOutliers[i.id]));
+  }, [workspace.inventoryItems, batchFilter, quickFilter, activeListingsByItemId, currencyCtx, priceOutliers]);
 
   const {groupedInventory, lotsByPrimaryId} = useMemo(
     () => groupInventoryItems(quickFilteredInventory),
@@ -2112,7 +2151,7 @@ export function InventoryViews({
             selectedIds: selectedInvIds,
             onChangeSelectedIds: setSelectedInvIds,
           }}
-          externalActiveFilterCount={quickFilter !== 'all' ? 1 : 0}
+          externalActiveFilterCount={(quickFilter !== 'all' ? 1 : 0) + (batchFilter ? 1 : 0)}
           sidebarQuickFilters={
             <div className="space-y-1.5">
               <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
@@ -2183,8 +2222,11 @@ export function InventoryViews({
           searchPlaceholder="Search cards, SKU, set, or slot..."
           filters={invFilters}
           initialFilterValues={initialInventoryFilters}
-          hasExternalFilter={quickFilter !== 'all'}
-          onClearExternalFilters={() => setQuickFilter('all')}
+          hasExternalFilter={quickFilter !== 'all' || Boolean(batchFilter)}
+          onClearExternalFilters={() => {
+            setQuickFilter('all');
+            setBatchFilter(null);
+          }}
           initialSort={{columnId: 'slot', direction: 'asc'}}
           defaultDensity="comfortable"
           defaultPageSize={25}
@@ -2711,6 +2753,8 @@ export function InventoryViews({
         onCreateLocation={onCreateLocation}
         onUpdateLocation={onUpdateLocation}
         onDeleteLocation={onDeleteLocation}
+        onSaveChaosStream={onSaveChaosStream}
+        onDeleteChaosStream={onDeleteChaosStream}
       />
     );
   }

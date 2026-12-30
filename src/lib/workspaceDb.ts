@@ -337,6 +337,7 @@ export async function loadTenantWorkspace(
     priceRulesRes,
     pendingPriceChangesRes,
     priceChangeLogsRes,
+    chaosStreamsRes,
   ] = await Promise.all([
     supabase.from('organizations').select('*').eq('id', orgId).single(),
     supabase.from('org_members').select('*').eq('org_id', orgId).order('created_at', {ascending: true}),
@@ -397,6 +398,7 @@ export async function loadTenantWorkspace(
     supabase.from('price_rules').select('*').eq('org_id', orgId).order('priority', {ascending: true}),
     supabase.from('pending_price_changes').select('*').eq('org_id', orgId).order('created_at', {ascending: false}).limit(250),
     supabase.from('price_change_log').select('*').eq('org_id', orgId).order('applied_at', {ascending: false}).limit(200),
+    supabase.from('chaos_streams').select('*').eq('org_id', orgId).order('priority', {ascending: true}),
   ]);
 
   assertOk(orgRes, 'Failed to load organization');
@@ -459,6 +461,9 @@ export async function loadTenantWorkspace(
     organization: orgRes.data as Organization,
     members: (membersRes.data ?? []) as TenantWorkspace['members'],
     storageLocations: (locationsRes.data ?? []) as TenantWorkspace['storageLocations'],
+    chaosStreams: (!chaosStreamsRes.error ? (chaosStreamsRes.data ?? []) : []) as NonNullable<
+      TenantWorkspace['chaosStreams']
+    >,
     inventoryItems: mappedInventoryItems,
     inventoryTotalCount:
       typeof (inventoryRes as {count?: number | null}).count === 'number'
@@ -597,6 +602,9 @@ export async function persistWorkspaceDiff(
     }
     if (diff.storageLocations) {
       store.storageLocations = mergeById(store.storageLocations, diff.storageLocations.upserts, diff.storageLocations.deleteIds);
+    }
+    if (diff.chaosStreams) {
+      store.chaosStreams = mergeById(store.chaosStreams ?? [], diff.chaosStreams.upserts, diff.chaosStreams.deleteIds);
     }
     if (diff.siftRuleSets) {
       store.siftRuleSets = mergeById(store.siftRuleSets, diff.siftRuleSets.upserts, diff.siftRuleSets.deleteIds);
@@ -738,6 +746,13 @@ export async function persistWorkspaceDiff(
       .from('storage_locations')
       .upsert(diff.storageLocations.upserts.map((r) => ({...r, org_id: orgId})), {onConflict: 'id'});
     assertOk(res, 'Failed to upsert storage_locations');
+  }
+
+  if (diff.chaosStreams?.upserts?.length) {
+    const res = await supabase
+      .from('chaos_streams')
+      .upsert(diff.chaosStreams.upserts.map((r) => ({...r, org_id: orgId})), {onConflict: 'id'});
+    assertOk(res, 'Failed to upsert chaos_streams');
   }
 
   if (diff.siftRuleSets?.upserts?.length) {
@@ -1137,6 +1152,7 @@ function normalizeInventoryCondition(
     ['listing_templates', diff.listingTemplates?.deleteIds],
     ['inventory_items', diff.inventoryItems?.deleteIds],
     ['storage_locations', diff.storageLocations?.deleteIds],
+    ['chaos_streams', diff.chaosStreams?.deleteIds],
   ];
 
   for (const [table, ids] of deleteSteps) {

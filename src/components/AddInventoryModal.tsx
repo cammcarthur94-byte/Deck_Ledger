@@ -1,15 +1,20 @@
 import {X} from 'lucide-react';
-import {useEffect, useState, type FormEvent} from 'react';
+import {useEffect, useMemo, useState, type FormEvent} from 'react';
 import {createPortal} from 'react-dom';
 import {getCurrencySymbol, type SupportedCurrency} from '@/src/lib/currency';
 import {formatCurrency} from '@/src/lib/formatters';
-import type {InventoryItem, StorageLocation} from '@/src/types/domain';
+import {
+  formatChaosCode,
+  resolveChaosStreamForCard,
+} from '@/src/lib/locations/chaosAllocator';
+import type {ChaosStream, InventoryItem, StorageLocation} from '@/src/types/domain';
 
 interface AddInventoryModalProps {
   open: boolean;
   orgId: string;
   categories: string[];
   locations: StorageLocation[];
+  chaosStreams?: ChaosStream[];
   currency?: SupportedCurrency;
   onClose: () => void;
   onAdd: (payload: {
@@ -22,10 +27,15 @@ export function AddInventoryModal({
   open,
   categories,
   locations,
+  chaosStreams = [],
   currency = 'CAD',
   onClose,
   onAdd,
 }: AddInventoryModalProps) {
+  const activeStreams = useMemo(
+    () => chaosStreams.filter((s) => s.is_active),
+    [chaosStreams],
+  );
   const [sku, setSku] = useState('');
   const [category, setCategory] = useState(categories[0] ?? 'Pokémon');
   const [title, setTitle] = useState('');
@@ -38,7 +48,9 @@ export function AddInventoryModal({
   const [costBasis, setCostBasis] = useState('0.00');
   const [marketPrice, setMarketPrice] = useState('0.00');
   const [listPrice, setListPrice] = useState('0.00');
-  const [locationId, setLocationId] = useState(locations[0]?.id ?? '');
+  const [locationId, setLocationId] = useState(
+    activeStreams.length > 0 ? 'chaos:auto' : (locations[0]?.id ?? ''),
+  );
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -287,6 +299,25 @@ export function AddInventoryModal({
                 onChange={(e) => setLocationId(e.target.value)}
                 className="w-full min-h-[44px] sm:min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
               >
+                {activeStreams.length > 0 && (
+                  <optgroup label="Chaos Streams">
+                    <option value="chaos:auto">
+                      Auto-Assign by Chaos Rules
+                    </option>
+                    {activeStreams.map((stream) => (
+                      <option key={stream.id} value={`chaos:${stream.id}`}>
+                        {stream.prefix} — {stream.name} (Active:{' '}
+                        {formatChaosCode(
+                          stream.prefix,
+                          stream.current_box_number,
+                          stream.current_bin_number,
+                          stream.bin_padding,
+                        )}
+                        )
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
                 <option value="">Unassigned</option>
                 {locations.map((loc) => (
                   <option key={loc.id} value={loc.id}>
@@ -294,6 +325,28 @@ export function AddInventoryModal({
                   </option>
                 ))}
               </select>
+              {locationId === 'chaos:auto' && activeStreams.length > 0 && (() => {
+                const matched = resolveChaosStreamForCard(activeStreams, {
+                  game: category,
+                  marketPrice: Number.parseFloat(marketPrice) || 0,
+                  finish,
+                  isGraded: false,
+                });
+                if (!matched) return null;
+                return (
+                  <p className="mt-1 text-[11px] font-medium text-emerald-700">
+                    Routes to{' '}
+                    <span className="font-mono-tabular font-semibold">
+                      {formatChaosCode(
+                        matched.prefix,
+                        matched.current_box_number,
+                        matched.current_bin_number,
+                        matched.bin_padding,
+                      )}
+                    </span>
+                  </p>
+                );
+              })()}
             </div>
             <label className="flex min-h-[44px] items-center gap-2.5 rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 cursor-pointer">
               <input

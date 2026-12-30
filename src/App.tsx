@@ -5,6 +5,7 @@
 
 import {useCallback, useEffect, useMemo, useState} from 'react';
 import {AddInventoryModal} from '@/src/components/AddInventoryModal';
+import {PutAwaySummaryModal} from '@/src/components/inventory/PutAwaySummaryModal';
 import {AuthPlanModal} from '@/src/components/AuthPlanModal';
 import {LandingPage} from '@/src/components/landing/LandingPage';
 import {FEATURES} from '@/src/config/features';
@@ -107,6 +108,15 @@ import {
   mergeDuplicateGroup,
 } from '@/src/lib/inventory/cleanup';
 import {computeDefaultIntakeListPrice} from '@/src/lib/pricing/calculateListingPrice';
+import {
+  allocateChaosSlot,
+  resolveChaosStreamForCard,
+} from '@/src/lib/locations/chaosAllocator';
+import {
+  buildPutAwayItemsFromScanItems,
+  formatSingleCardPutAwayToastTitle,
+  type PutAwayItemInput,
+} from '@/src/lib/locations/putAwaySummary';
 import {planDeleteLocationWithReassignment} from '@/src/lib/locations/helpers';
 import {buildCrossChannelSyncJobs} from '@/src/lib/marketplaces/syncQueue';
 import {generateRepricingProposals} from '@/src/lib/repricing/engine';
@@ -382,6 +392,12 @@ export default function App() {
   const [navPreset, setNavPreset] = useState<NavigationPresetFilter>({});
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [addModalOpen, setAddModalOpen] = useState(false);
+  const [putAwaySummaryState, setPutAwaySummaryState] = useState<{
+    open: boolean;
+    items: PutAwayItemInput[];
+    title?: string;
+    subtitle?: string;
+  }>({open: false, items: []});
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authModalInitialTab, setAuthModalInitialTab] = useState<'signin' | 'signup'>('signin');
   const [authModalInitialPlan, setAuthModalInitialPlan] = useState<PlanTier | undefined>(undefined);
@@ -859,6 +875,59 @@ export default function App() {
     setWorkspace(fresh);
   };
 
+  const presentPutAwayOutcome = useCallback(
+    (
+      committedItems: PutAwayItemInput[],
+      options?: {title?: string; subtitle?: string},
+    ) => {
+      if (committedItems.length === 0) return;
+      const totalQty = committedItems.reduce(
+        (sum, item) => sum + Math.max(1, item.quantity),
+        0,
+      );
+      if (committedItems.length === 1 && totalQty <= 1) {
+        const single = committedItems[0];
+        const title = formatSingleCardPutAwayToastTitle({
+          cardName: single.cardName,
+          locationCode: single.locationCode,
+          binCurrentCount: single.binCurrentCount,
+          binCapacity: single.binCapacity,
+        });
+        pushToast({
+          tone: 'success',
+          groupKey: 'put-away-single',
+          title,
+          action: {
+            label: 'View',
+            onClick: () => {
+              setNavPreset({
+                inventoryItemIds: single.inventoryItemId
+                  ? [single.inventoryItemId]
+                  : undefined,
+                inventoryLocationIds: single.locationId
+                  ? [single.locationId]
+                  : undefined,
+              });
+              setActiveView('inventory');
+              if (typeof window !== 'undefined' && window.history?.pushState) {
+                window.history.pushState(null, '', '/inventory');
+              }
+            },
+          },
+        });
+        return;
+      }
+
+      setPutAwaySummaryState({
+        open: true,
+        items: committedItems,
+        title: options?.title,
+        subtitle: options?.subtitle,
+      });
+    },
+    [pushToast],
+  );
+
   const handleAddInventory = async (payload: {
     item: Omit<InventoryItem, 'id' | 'org_id' | 'created_at' | 'updated_at' | 'location_id' | 'location_slot'>;
     locationId: string | null;
@@ -876,14 +945,76 @@ export default function App() {
     }
     let assignedLocationId = payload.locationId;
     let assignedSlot: string | null = null;
+    const now = new Date().toISOString();
 
-    if (payload.locationId) {
+    if (payload.locationId && payload.locationId.startsWith('chaos:')) {
+      const streams = workspace.chaosStreams ?? [];
+      const targetStream =
+        payload.locationId === 'chaos:auto'
+          ? resolveChaosStreamForCard(streams, {
+              game: payload.item.category,
+              marketPrice: payload.item.market_price,
+              finish: payload.item.finish,
+              isGraded: Boolean(payload.item.grading_company),
+            })
+          : streams.find((s) => `chaos:${s.id}` === payload.locationId) ?? null;
+
+      if (targetStream) {
+        const chaosAlloc = allocateChaosSlot({
+          stream: targetStream,
+          locations: workspace.storageLocations,
+          incomingQty: Math.max(1, payload.item.quantity),
+          now,
+        });
+        const createdItems: InventoryItem[] = chaosAlloc.allocations.map((chunk, idx) => ({
+          ...payload.item,
+          source_currency: payload.item.source_currency ?? 'USD',
+          market_price_usd:
+            payload.item.market_price_usd !== undefined
+              ? payload.item.market_price_usd
+              : payload.item.market_price,
+          id: crypto.randomUUID(),
+          org_id: orgId,
+          sku: idx === 0 ? payload.item.sku : `${payload.item.sku}-${idx + 1}`,
+          quantity: chunk.quantity,
+          location_id: chunk.bin.id,
+          location_slot: chunk.slotCode,
+          created_at: now,
+          updated_at: now,
+        }));
+        await persistWorkspaceDiff(orgId, {
+          chaosStreams: {upserts: [chaosAlloc.updatedStream]},
+          storageLocations: {upserts: chaosAlloc.upsertedBins},
+          inventoryItems: {upserts: createdItems},
+        });
+        await reloadCurrentOrg();
+        const putAwayItems: PutAwayItemInput[] = chaosAlloc.allocations.map(
+          (chunk, idx) => ({
+            id: createdItems[idx].id,
+            inventoryItemId: createdItems[idx].id,
+            cardName: createdItems[idx].title,
+            setName: createdItems[idx].set_name,
+            cardNumber: createdItems[idx].card_number,
+            finish: createdItems[idx].finish,
+            condition: createdItems[idx].condition,
+            quantity: chunk.quantity,
+            imageUrl: createdItems[idx].image_url,
+            locationId: chunk.bin.id,
+            locationCode: chunk.slotCode,
+            binCurrentCount: chunk.bin.current_slot_count ?? null,
+            binCapacity: chunk.bin.slot_capacity ?? chunk.bin.max_capacity ?? null,
+          }),
+        );
+        presentPutAwayOutcome(putAwayItems);
+        return;
+      }
+      assignedLocationId = null;
+    } else if (payload.locationId) {
       const alloc = await allocateLocationSlot(orgId, payload.locationId);
       assignedLocationId = alloc.locationId;
       assignedSlot = alloc.slotCode;
     }
 
-    const now = new Date().toISOString();
     const newItem: InventoryItem = {
       ...payload.item,
       source_currency: payload.item.source_currency ?? 'USD',
@@ -920,6 +1051,35 @@ export default function App() {
     });
 
     await reloadCurrentOrg();
+
+    const assignedLoc = assignedLocationId
+      ? workspace.storageLocations.find((l) => l.id === assignedLocationId)
+      : undefined;
+    const binCapacity = assignedLoc
+      ? (assignedLoc.slot_capacity ?? assignedLoc.max_capacity ?? null)
+      : null;
+    const binCurrentCount = assignedLoc
+      ? (assignedLoc.current_slot_count ?? assignedLoc.last_sequence_num ?? 0) +
+        Math.max(1, newItem.quantity)
+      : null;
+
+    presentPutAwayOutcome([
+      {
+        id: newItem.id,
+        inventoryItemId: newItem.id,
+        cardName: newItem.title,
+        setName: newItem.set_name,
+        cardNumber: newItem.card_number,
+        finish: newItem.finish,
+        condition: newItem.condition,
+        quantity: Math.max(1, newItem.quantity),
+        imageUrl: newItem.image_url,
+        locationId: assignedLocationId,
+        locationCode: assignedSlot,
+        binCurrentCount,
+        binCapacity,
+      },
+    ]);
   };
 
   const handleUpdateInventoryItem = async (item: InventoryItem) => {
@@ -1060,6 +1220,22 @@ export default function App() {
     }
     await persistWorkspaceDiff(workspace.organization.id, {
       storageLocations: {upserts: [location]},
+    });
+    await reloadCurrentOrg();
+  };
+
+  const handleSaveChaosStream = async (stream: import('@/src/types/domain').ChaosStream) => {
+    if (!workspace) return;
+    await persistWorkspaceDiff(workspace.organization.id, {
+      chaosStreams: {upserts: [stream]},
+    });
+    await reloadCurrentOrg();
+  };
+
+  const handleDeleteChaosStream = async (streamId: string) => {
+    if (!workspace) return;
+    await persistWorkspaceDiff(workspace.organization.id, {
+      chaosStreams: {deleteIds: [streamId]},
     });
     await reloadCurrentOrg();
   };
@@ -1443,6 +1619,16 @@ export default function App() {
       }
     }
 
+    const assignedLoc = alloc?.locationId
+      ? workspace.storageLocations.find((l) => l.id === alloc.locationId)
+      : undefined;
+    const binCapacity = assignedLoc
+      ? (assignedLoc.slot_capacity ?? assignedLoc.max_capacity ?? null)
+      : null;
+    const binCurrentCount = assignedLoc
+      ? (assignedLoc.current_slot_count ?? assignedLoc.last_sequence_num ?? 0) + 1
+      : null;
+
     await persistWorkspaceDiff(orgId, {
       inventoryItems: {upserts: [newItem]},
       marketplaceListings: newListings.length > 0 ? {upserts: newListings} : undefined,
@@ -1453,6 +1639,21 @@ export default function App() {
             ...scanItem,
             inventory_item_id: newInvId,
             status: 'committed',
+            raw_ai_payload: {
+              ...(scanItem.raw_ai_payload && typeof scanItem.raw_ai_payload === 'object'
+                ? scanItem.raw_ai_payload
+                : {}),
+              location_code: alloc?.slotCode ?? null,
+              location_id: alloc?.locationId ?? null,
+              bin_current_count: binCurrentCount,
+              bin_capacity: binCapacity,
+              location_summary: {
+                location_code: alloc?.slotCode ?? null,
+                location_id: alloc?.locationId ?? null,
+                bin_current_count: binCurrentCount,
+                bin_capacity: binCapacity,
+              },
+            },
             updated_at: now,
           },
         ],
@@ -1475,6 +1676,24 @@ export default function App() {
       },
     });
     await reloadCurrentOrg();
+
+    presentPutAwayOutcome([
+      {
+        id: newItem.id,
+        inventoryItemId: newItem.id,
+        cardName: newItem.title,
+        setName: newItem.set_name,
+        cardNumber: newItem.card_number,
+        finish: newItem.finish,
+        condition: newItem.condition,
+        quantity: 1,
+        imageUrl: newItem.image_url,
+        locationId: alloc?.locationId ?? null,
+        locationCode: alloc?.slotCode ?? null,
+        binCurrentCount,
+        binCapacity,
+      },
+    ]);
   };
 
   const handleSavePriceRule = async (rule: PriceRule) => {
@@ -1743,7 +1962,9 @@ export default function App() {
     const orgId = workspace.organization.id;
     const defaultLoc = workspace.storageLocations[0];
     const workingLocations = workspace.storageLocations.map((l) => ({...l}));
+    const workingStreams = (workspace.chaosStreams ?? []).map((s) => ({...s}));
     const updatedLocationIds = new Set<string>();
+    const updatedStreamIds = new Set<string>();
     const alloc = defaultLoc ? await allocateLocationSlot(orgId, defaultLoc.id) : null;
     const now = new Date().toISOString();
     const newInvId = crypto.randomUUID();
@@ -1797,6 +2018,16 @@ export default function App() {
       });
     }
 
+    const assignedLoc = alloc?.locationId
+      ? workspace.storageLocations.find((l) => l.id === alloc.locationId)
+      : undefined;
+    const binCapacity = assignedLoc
+      ? (assignedLoc.slot_capacity ?? assignedLoc.max_capacity ?? null)
+      : null;
+    const binCurrentCount = assignedLoc
+      ? (assignedLoc.current_slot_count ?? assignedLoc.last_sequence_num ?? 0) + 1
+      : null;
+
     await persistWorkspaceDiff(orgId, {
       inventoryItems: {
         upserts: [newItem],
@@ -1807,12 +2038,45 @@ export default function App() {
             ...scanItem,
             inventory_item_id: newInvId,
             status: 'committed',
+            raw_ai_payload: {
+              ...(scanItem.raw_ai_payload && typeof scanItem.raw_ai_payload === 'object'
+                ? scanItem.raw_ai_payload
+                : {}),
+              location_code: alloc?.slotCode ?? null,
+              location_id: alloc?.locationId ?? null,
+              bin_current_count: binCurrentCount,
+              bin_capacity: binCapacity,
+              location_summary: {
+                location_code: alloc?.slotCode ?? null,
+                location_id: alloc?.locationId ?? null,
+                bin_current_count: binCurrentCount,
+                bin_capacity: binCapacity,
+              },
+            },
             updated_at: now,
           },
         ],
       },
     });
     await reloadCurrentOrg();
+
+    presentPutAwayOutcome([
+      {
+        id: newItem.id,
+        inventoryItemId: newItem.id,
+        cardName: newItem.title,
+        setName: newItem.set_name,
+        cardNumber: newItem.card_number,
+        finish: newItem.finish,
+        condition: newItem.condition,
+        quantity: 1,
+        imageUrl: newItem.image_url,
+        locationId: alloc?.locationId ?? null,
+        locationCode: alloc?.slotCode ?? null,
+        binCurrentCount,
+        binCapacity,
+      },
+    ]);
   };
 
   const handleUpdateListingPrice = async (listing: MarketplaceListing, newPrice: number) => {
@@ -3828,10 +4092,17 @@ export default function App() {
     const orgId = workspace.organization.id;
     const defaultLoc = workspace.storageLocations[0];
     const workingLocations = workspace.storageLocations.map((l) => ({...l}));
+    const workingStreams = (workspace.chaosStreams ?? []).map((s) => ({...s}));
     const updatedLocationIds = new Set<string>();
+    const updatedStreamIds = new Set<string>();
     const now = new Date().toISOString();
     const upsertedInventoryItems: InventoryItem[] = [];
     const committedScanItems: ScanItem[] = [];
+    const putAwayDrafts: Array<{
+      entry: ScanQueueItem;
+      invItem: InventoryItem;
+      scanIndex: number;
+    }> = [];
 
     const buildMatchKey = (params: {
       game: string;
@@ -3924,27 +4195,74 @@ export default function App() {
           upsertedInventoryItems.push(updatedItem);
         }
         targetInvId = updatedItem.id;
+        putAwayDrafts.push({
+          entry,
+          invItem: updatedItem,
+          scanIndex: addedCopyCount + 1,
+        });
       } else {
         const targetLocId = entry.destinationLocationId || defaultLoc?.id || null;
-        const targetLoc = targetLocId
-          ? workingLocations.find((l) => l.id === targetLocId) ?? null
-          : null;
-        const chaosAssign = targetLoc
-          ? assignNextChaosSlot({targetLocation: targetLoc, allLocations: workingLocations})
-          : null;
-        const resolvedLocId = chaosAssign?.location.id ?? targetLocId;
-        if (chaosAssign) {
-          const locIdx = workingLocations.findIndex((l) => l.id === chaosAssign.location.id);
-          if (locIdx >= 0) {
-            workingLocations[locIdx] = {
-              ...workingLocations[locIdx],
-              current_slot_count: chaosAssign.slotPosition,
-              updated_at: now,
+        let alloc: {locationId: string; slotCode: string} | null = null;
+        let chaosAssign: ReturnType<typeof assignNextChaosSlot> | null = null;
+
+        if (targetLocId && targetLocId.startsWith('chaos:')) {
+          const targetStream =
+            targetLocId === 'chaos:auto'
+              ? resolveChaosStreamForCard(workingStreams, {
+                  game: res.game,
+                  marketPrice: res.marketPrice ?? null,
+                  finish: res.finish,
+                  isGraded: false,
+                })
+              : workingStreams.find((s) => `chaos:${s.id}` === targetLocId) ?? null;
+
+          if (targetStream) {
+            const chaosAlloc = allocateChaosSlot({
+              stream: targetStream,
+              locations: workingLocations,
+              incomingQty: 1,
+              now,
+            });
+            const sIdx = workingStreams.findIndex((s) => s.id === targetStream.id);
+            if (sIdx >= 0) {
+              workingStreams[sIdx] = chaosAlloc.updatedStream;
+              updatedStreamIds.add(targetStream.id);
+            }
+            for (const bin of chaosAlloc.upsertedBins) {
+              const bIdx = workingLocations.findIndex((l) => l.id === bin.id);
+              if (bIdx >= 0) {
+                workingLocations[bIdx] = bin;
+              } else {
+                workingLocations.push(bin);
+              }
+              updatedLocationIds.add(bin.id);
+            }
+            alloc = {
+              locationId: chaosAlloc.primaryBin.id,
+              slotCode: chaosAlloc.primarySlotCode,
             };
-            updatedLocationIds.add(chaosAssign.location.id);
           }
+        } else {
+          const targetLoc = targetLocId
+            ? workingLocations.find((l) => l.id === targetLocId) ?? null
+            : null;
+          chaosAssign = targetLoc
+            ? assignNextChaosSlot({targetLocation: targetLoc, allLocations: workingLocations})
+            : null;
+          const resolvedLocId = chaosAssign?.location.id ?? targetLocId;
+          if (chaosAssign) {
+            const locIdx = workingLocations.findIndex((l) => l.id === chaosAssign!.location.id);
+            if (locIdx >= 0) {
+              workingLocations[locIdx] = {
+                ...workingLocations[locIdx],
+                current_slot_count: chaosAssign.slotPosition,
+                updated_at: now,
+              };
+              updatedLocationIds.add(chaosAssign.location.id);
+            }
+          }
+          alloc = resolvedLocId ? await allocateLocationSlot(orgId, resolvedLocId) : null;
         }
-        const alloc = resolvedLocId ? await allocateLocationSlot(orgId, resolvedLocId) : null;
         const newInvId = crypto.randomUUID();
         const resolvedMarket =
           typeof res.marketPrice === 'number' && res.marketPrice > 0 ? res.marketPrice : null;
@@ -4026,26 +4344,88 @@ export default function App() {
         matchByKey.set(matchKey, createdItem);
         upsertedInventoryItems.push(createdItem);
         targetInvId = newInvId;
+        putAwayDrafts.push({
+          entry,
+          invItem: createdItem,
+          scanIndex: addedCopyCount + 1,
+        });
       }
 
       addedCopyCount += 1;
-      if (entry.scanItemId) {
-        const existingScan = workspace.scanItems.find((s) => s.id === entry.scanItemId);
-        if (existingScan) {
-          committedScanItems.push({
-            ...existingScan,
-            inventory_item_id: targetInvId,
-            status: 'committed',
-            updated_at: now,
-          });
-        }
-      }
     }
 
+    const workingLocById = new Map(workingLocations.map((l) => [l.id, l]));
+    const putAwayItems: PutAwayItemInput[] = putAwayDrafts.map(
+      ({entry, invItem, scanIndex}) => {
+        const loc = invItem.location_id
+          ? workingLocById.get(invItem.location_id)
+          : undefined;
+        const binCurrentCount = loc
+          ? (loc.current_slot_count ?? loc.last_sequence_num ?? null)
+          : null;
+        const binCapacity = loc
+          ? (loc.slot_capacity ?? loc.max_capacity ?? null)
+          : null;
+
+        if (entry.scanItemId) {
+          const existingScan = workspace.scanItems.find(
+            (s) => s.id === entry.scanItemId,
+          );
+          if (existingScan) {
+            committedScanItems.push({
+              ...existingScan,
+              inventory_item_id: invItem.id,
+              status: 'committed',
+              raw_ai_payload: {
+                ...(existingScan.raw_ai_payload &&
+                typeof existingScan.raw_ai_payload === 'object'
+                  ? existingScan.raw_ai_payload
+                  : {}),
+                location_code: invItem.location_slot ?? null,
+                location_id: invItem.location_id ?? null,
+                bin_current_count: binCurrentCount,
+                bin_capacity: binCapacity,
+                scan_index: scanIndex,
+                finish: invItem.finish,
+                quantity: 1,
+                location_summary: {
+                  location_code: invItem.location_slot ?? null,
+                  location_id: invItem.location_id ?? null,
+                  bin_current_count: binCurrentCount,
+                  bin_capacity: binCapacity,
+                  scan_index: scanIndex,
+                },
+              },
+              updated_at: now,
+            });
+          }
+        }
+
+        return {
+          id: entry.id || invItem.id,
+          inventoryItemId: invItem.id,
+          cardName: invItem.card_name || invItem.title,
+          setName: invItem.set_name,
+          cardNumber: invItem.collector_number || invItem.card_number,
+          finish: invItem.finish,
+          condition: invItem.condition,
+          quantity: 1,
+          imageUrl: invItem.image_url,
+          locationId: invItem.location_id,
+          locationCode: invItem.location_slot,
+          binCurrentCount,
+          binCapacity,
+          scanIndex,
+        };
+      },
+    );
+
     const changedLocations = workingLocations.filter((l) => updatedLocationIds.has(l.id));
+    const changedStreams = workingStreams.filter((s) => updatedStreamIds.has(s.id));
     await persistWorkspaceDiff(orgId, {
       inventoryItems: {upserts: upsertedInventoryItems},
       storageLocations: changedLocations.length > 0 ? {upserts: changedLocations} : undefined,
+      chaosStreams: changedStreams.length > 0 ? {upserts: changedStreams} : undefined,
       scanItems: committedScanItems.length > 0 ? {upserts: committedScanItems} : undefined,
       activityLog: {
         inserts: [
@@ -4065,6 +4445,7 @@ export default function App() {
       },
     });
     await reloadCurrentOrg();
+    presentPutAwayOutcome(putAwayItems);
   };
 
   const decodedPublicBinder = useMemo(() => {
@@ -4452,6 +4833,15 @@ export default function App() {
                   categories={categories}
                   initialStatusFilter={navPreset.inventoryStatus}
                   initialCategoryFilter={navPreset.inventoryCategory}
+                  initialBatchItemIds={navPreset.inventoryItemIds}
+                  initialLocationIds={navPreset.inventoryLocationIds}
+                  onBatchFilterConsumed={() =>
+                    setNavPreset((prev) => ({
+                      ...prev,
+                      inventoryItemIds: undefined,
+                      inventoryLocationIds: undefined,
+                    }))
+                  }
                   initialOpenImportCsv={navPreset.openImportCsv}
                   onImportCsvPresetConsumed={() =>
                     setNavPreset((prev) => ({...prev, openImportCsv: undefined}))
@@ -4485,6 +4875,8 @@ export default function App() {
                   onCreateLocation={handleCreateLocation}
                   onUpdateLocation={handleUpdateLocation}
                   onDeleteLocation={handleDeleteLocation}
+                  onSaveChaosStream={handleSaveChaosStream}
+                  onDeleteChaosStream={handleDeleteChaosStream}
                   onMergeDuplicateGroup={handleMergeDuplicateGroup}
                   onImportCsvRows={handleImportCsvRows}
                   mode={runtimeMode}
@@ -4638,6 +5030,21 @@ export default function App() {
                       onCreateScanSession={handleCreateScanSession}
                       onCommitScanItem={handleConfirmScanItem}
                       onReopenSession={handleReopenScanningSession}
+                      onOpenPutAwaySummary={(sess) => {
+                        const sessItems = workspace.scanItems.filter(
+                          (i) => i.session_id === sess.id,
+                        );
+                        const items = buildPutAwayItemsFromScanItems({
+                          scanItems: sessItems,
+                          inventoryItems: workspace.inventoryItems,
+                          storageLocations: workspace.storageLocations,
+                        });
+                        setPutAwaySummaryState({
+                          open: true,
+                          items,
+                          subtitle: `Put-away summary for "${sess.name}"`,
+                        });
+                      }}
                       onUpdateOrgName={handleUpdateOrgName}
                       onUpdateOrgCurrency={handleUpdateOrgCurrency}
                       onChangePlan={handleChangePlan}
@@ -4718,9 +5125,29 @@ export default function App() {
           orgId={workspace.organization.id}
           categories={categories}
           locations={workspace.storageLocations}
+          chaosStreams={workspace.chaosStreams}
           currency={getOrgCurrencyContext(workspace.organization).baseCurrency}
           onClose={() => setAddModalOpen(false)}
           onAdd={handleAddInventory}
+        />
+      )}
+
+      {workspace && (
+        <PutAwaySummaryModal
+          open={putAwaySummaryState.open}
+          items={putAwaySummaryState.items}
+          title={putAwaySummaryState.title}
+          subtitle={putAwaySummaryState.subtitle}
+          onClose={() =>
+            setPutAwaySummaryState((prev) => ({...prev, open: false}))
+          }
+          onViewInInventory={({itemIds, locationIds}) => {
+            navigateToView('inventory', {
+              inventoryItemIds: itemIds.length > 0 ? itemIds : undefined,
+              inventoryLocationIds:
+                locationIds.length > 0 ? locationIds : undefined,
+            });
+          }}
         />
       )}
 
