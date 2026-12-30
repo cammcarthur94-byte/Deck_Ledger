@@ -1,5 +1,6 @@
 import {describe, expect, it} from 'vitest';
 import {escapeCsv} from '../../server-api/scan-corrections/export';
+import {computeChannelBreakdown} from '@/src/lib/analytics/metrics';
 import {DEFAULT_FX_RATES, type OrgCurrencyContext} from '@/src/lib/currency';
 import {computeDashboardKpis} from '@/src/lib/dashboard/metrics';
 import {createDemoWorkspace} from '@/src/lib/demoData';
@@ -28,6 +29,35 @@ describe('Post-Launch Polish Batch (N-03, F-31, F-36)', () => {
       orders: [openOrder],
     });
     expect(kpis.openOrdersValue).toBe(140);
+  });
+
+  it('N-03: computeChannelBreakdown converts foreign-currency activeValue to org baseCurrency', () => {
+    const demo = createDemoWorkspace();
+    const org = {
+      ...demo.organization,
+      base_currency: 'CAD' as const,
+      fx_rates_json: {...DEFAULT_FX_RATES, CAD: 1.4, USD: 1},
+    };
+    const activeUsdListing = {
+      ...demo.marketplaceListings[0],
+      id: 'listing-active-fx',
+      platform: 'ebay' as const,
+      status: 'active' as const,
+      listed_price: 10,
+      listed_quantity: 2,
+      currency: 'USD' as const,
+    };
+    const rows = computeChannelBreakdown(
+      {
+        ...demo,
+        organization: org,
+        marketplaceListings: [activeUsdListing],
+      },
+      [],
+    );
+    const ebayRow = rows.find((r) => r.platformKey === 'ebay');
+    // 10 USD * 2 = 20 USD -> 28 CAD at 1.4
+    expect(ebayRow?.activeValue).toBe(28);
   });
 
   it('N-03: marketplace CSV exports convert list_price from CAD baseCurrency to USD / EUR', () => {

@@ -121,7 +121,8 @@ export async function runTcgcsvSchedule(
         try {
           const catSummary = await runTcgcsvSync({
             categoryIds: [categoryId],
-            concurrency: 3,
+            concurrency: 4,
+            batchSize: 1000,
           });
           summary.categoriesSynced += catSummary.categoriesSynced;
           summary.groupsFetched += catSummary.groupsFetched;

@@ -842,6 +842,13 @@ export function OverviewViews({
                                   title: `Dropped price -10% on ${items.length} cards`,
                                 });
                               })
+                              .catch((err) =>
+                                pushToast({
+                                  tone: 'error',
+                                  title: 'Failed to apply bulk markdown',
+                                  description: err instanceof Error ? err.message : 'Please try again.',
+                                }),
+                              )
                               .finally(() => setBulkBusy(false));
                           }}
                           className="rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100"
@@ -875,6 +882,13 @@ export function OverviewViews({
                                   description: 'Applied -20% liquidation markdown and queued tag.',
                                 });
                               })
+                              .catch((err) =>
+                                pushToast({
+                                  tone: 'error',
+                                  title: 'Failed to move cards to liquidation',
+                                  description: err instanceof Error ? err.message : 'Please try again.',
+                                }),
+                              )
                               .finally(() => setBulkBusy(false));
                           }}
                           className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-800 hover:bg-amber-100"
@@ -962,13 +976,21 @@ export function OverviewViews({
                           <button
                             type="button"
                             onClick={() => {
-                              void onAgingStockAction(entry.item, 'step_down_15').then(() =>
-                                pushToast({
-                                  tone: 'success',
-                                  title: 'Markdown applied (-15%)',
-                                  description: `${entry.item.title} updated to ${formatMoney(entry.suggestedStepDown15, currency)}.`,
-                                }),
-                              );
+                              void onAgingStockAction(entry.item, 'step_down_15')
+                                .then(() =>
+                                  pushToast({
+                                    tone: 'success',
+                                    title: 'Markdown applied (-15%)',
+                                    description: `${entry.item.title} updated to ${formatMoney(entry.suggestedStepDown15, currency)}.`,
+                                  }),
+                                )
+                                .catch((err) =>
+                                  pushToast({
+                                    tone: 'error',
+                                    title: 'Failed to apply markdown',
+                                    description: err instanceof Error ? err.message : 'Please try again.',
+                                  }),
+                                );
                             }}
                             className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
                           >
@@ -977,13 +999,21 @@ export function OverviewViews({
                           <button
                             type="button"
                             onClick={() => {
-                              void onAgingStockAction(entry.item, 'bundle_lot').then(() =>
-                                pushToast({
-                                  tone: 'info',
-                                  title: 'Bundled into lot',
-                                  description: `${entry.item.title} marked for bulk lot clearance.`,
-                                }),
-                              );
+                              void onAgingStockAction(entry.item, 'bundle_lot')
+                                .then(() =>
+                                  pushToast({
+                                    tone: 'info',
+                                    title: 'Bundled into lot',
+                                    description: `${entry.item.title} marked for bulk lot clearance.`,
+                                  }),
+                                )
+                                .catch((err) =>
+                                  pushToast({
+                                    tone: 'error',
+                                    title: 'Failed to bundle lot',
+                                    description: err instanceof Error ? err.message : 'Please try again.',
+                                  }),
+                                );
                             }}
                             className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
                           >
@@ -994,13 +1024,21 @@ export function OverviewViews({
                             <button
                               type="button"
                               onClick={() => {
-                                void onAgingStockAction(entry.item, 'move_trade_in').then(() =>
-                                  pushToast({
-                                    tone: 'info',
-                                    title: 'Moved to Trade-In Stack',
-                                    description: `${entry.item.title} reserved for buylist / trade-in.`,
-                                  }),
-                                );
+                                void onAgingStockAction(entry.item, 'move_trade_in')
+                                  .then(() =>
+                                    pushToast({
+                                      tone: 'info',
+                                      title: 'Moved to Trade-In Stack',
+                                      description: `${entry.item.title} reserved for buylist / trade-in.`,
+                                    }),
+                                  )
+                                  .catch((err) =>
+                                    pushToast({
+                                      tone: 'error',
+                                      title: 'Failed to move to Trade-In Stack',
+                                      description: err instanceof Error ? err.message : 'Please try again.',
+                                    }),
+                                  );
                               }}
                               className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
                             >
@@ -1051,10 +1089,22 @@ export function OverviewViews({
                     ? {
                         label: 'Undo',
                         onClick: () => {
-                          void onUndoApprovedPriceChanges(undoRecords);
+                          void onUndoApprovedPriceChanges(undoRecords).catch((err) =>
+                            pushToast({
+                              tone: 'error',
+                              title: 'Failed to undo price changes',
+                              description: err instanceof Error ? err.message : 'Please try again.',
+                            }),
+                          );
                         },
                       }
                     : undefined,
+              });
+            } catch (err) {
+              pushToast({
+                tone: 'error',
+                title: 'Failed to approve price changes',
+                description: err instanceof Error ? err.message : 'Please try again.',
               });
             } finally {
               setPendingBusy(false);
@@ -1075,6 +1125,12 @@ export function OverviewViews({
                 tone: 'info',
                 title: `Rejected ${ids.length} price ${ids.length === 1 ? 'change' : 'changes'}`,
                 description: 'List prices left unchanged.',
+              });
+            } catch (err) {
+              pushToast({
+                tone: 'error',
+                title: 'Failed to reject price changes',
+                description: err instanceof Error ? err.message : 'Please try again.',
               });
             } finally {
               setPendingBusy(false);

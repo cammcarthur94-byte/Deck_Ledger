@@ -12,7 +12,7 @@ import {
 
 export const TCGCSV_BASE_URL = 'https://tcgcsv.com/tcgplayer';
 export const DEFAULT_GROUP_CONCURRENCY = 3;
-export const DEFAULT_UPSERT_BATCH_SIZE = 500;
+export const DEFAULT_UPSERT_BATCH_SIZE = 1000;
 
 export type TcgcsvFetchFn = typeof fetch;
 export type CatalogUpsertBatchFn = (rows: CardCatalogCacheRow[]) => Promise<void>;
@@ -220,19 +220,32 @@ function createSupabaseServiceUpserter(): CatalogUpsertBatchFn {
 
   const client = createClient(supabaseUrl, serviceRoleKey, {
     auth: {persistSession: false, autoRefreshToken: false},
+    global: {
+      fetch: (input, init) =>
+        fetch(input, {
+          ...init,
+          signal: init?.signal ?? AbortSignal.timeout(25_000),
+        }),
+    },
   });
 
   return async (rows: CardCatalogCacheRow[]) => {
     if (rows.length === 0) {
       return;
     }
-    const {error} = await client
-      .from('card_catalog_cache')
-      .upsert(rows as never, {onConflict: 'source,tcgplayer_product_id,finish'});
+    let lastMsg = '';
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const {error} = await client
+        .from('card_catalog_cache')
+        .upsert(rows as never, {onConflict: 'source,tcgplayer_product_id,finish'});
 
-    if (error) {
-      throw new Error(`Supabase card_catalog_cache upsert failed: ${error.message}`);
+      if (!error) {
+        return;
+      }
+      lastMsg = error.message;
+      await sleep(300 * (attempt + 1));
     }
+    throw new Error(`Supabase card_catalog_cache upsert failed: ${lastMsg}`);
   };
 }
 
