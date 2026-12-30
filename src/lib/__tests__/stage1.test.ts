@@ -93,7 +93,7 @@ describe('DeckLedger Stage 1 Domain & Formatting', () => {
       ['business', 99],
       ['scale', 249],
     ]);
-    expect(DEFAULT_CARD_CATEGORIES.length).toBe(14);
+    expect(DEFAULT_CARD_CATEGORIES.length).toBe(16);
     expect(SIDEBAR_SECTIONS).toHaveLength(4);
     expect(SIDEBAR_SECTIONS.every((s) => s.items.length >= 2)).toBe(true);
     const allSidebarItems = SIDEBAR_SECTIONS.flatMap((s) => s.items);

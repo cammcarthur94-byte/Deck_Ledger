@@ -233,8 +233,13 @@ export const CARD_SCAN_PASS1_INSTRUCTION = [
   '  5) beside_artwork_edges: MTG middle-right expansion symbol, vintage Pokémon right-edge set symbol, vertical card codes.',
   '  6) bottom_center: Flesh and Blood set+collector code, Lorcana rarity ink icon, copyright year & trademark line.',
   'If the primary zone for the detected game is blurry, glared, or blank, explicitly inspect the remaining zones before returning null.',
-  'Classify game from frame layout & copyright before title (MTG Universes Beyond = "Magic: The Gathering").',
-  'Supported games: Pokémon, Magic: The Gathering, Yu-Gi-Oh!, Disney Lorcana, One Piece, Riftbound, Dragon Ball Super, Star Wars: Unlimited, Union Arena, Gundam, Naruto, Flesh and Blood, Digimon, Sports Cards.',
+  'Classify game from frame layout & copyright before title (MTG Universes Beyond = "Magic: The Gathering"; Square Enix Opus cards = "Final Fantasy TCG").',
+  'STEP 0 GAME ROUTING & CROSS-GAME DISAMBIGUATION:',
+  '  - Gundam Card Game: Bandai mecha/sci-fi layout (UNIT, PILOT, COMMAND, BASE, RESOURCE), card code & rarity in TOP-RIGHT corner (GD##-###, ST##-###, EB##-###, EXBP-###, EXB-###, EXR-###). Never confuse with One Piece (OP##-### bottom-right) or Digimon (BT##-### bottom-right).',
+  '  - Union Arena: Bandai anime layout with Required Energy top-left, BP bottom-right, Trigger strip on right edge (or ACTION POINT card), and code in BOTTOM-LEFT (UE##BT/XXX-#-###, UE##ST/..., UP##BT/...). Never confuse with Weiß Schwarz (XXX/W##-E### with Level/Cost/Soul icons) or Naruto (###/140 + 1st Edition bottom-right).',
+  '  - Grand Archive: Element icon upper-right, yellow Reserve Cost or blue Memory Cost upper-left, bottom-left strip with 3-letter set code + edition (1st/Alter) + card number + colored rarity badge (C/U/R/SR/UR/CSR/CUR/CPR).',
+  '  - Final Fantasy TCG: Elemental CP crystal upper-left, card type (Forward, Backup, Summon, Monster), Power bottom-right on Forwards, and fused Opus-number-rarity code at BOTTOM-CENTER (1-001H, 22-045L, PR-001).',
+  'Supported games: Pokémon, Magic: The Gathering, Yu-Gi-Oh!, Disney Lorcana, One Piece, Riftbound, Dragon Ball Super, Star Wars: Unlimited, Union Arena, Gundam Card Game, Grand Archive, Final Fantasy TCG, Naruto, Flesh and Blood, Digimon, Sports Cards.',
   'Extract: game (or null if uncertain), cardName, printed_set_code, printed_card_number (preserve exact slash e.g. "232/091"), printed_copyright_year, raw_set_code, raw_collector_number, raw_set_total, raw_copyright_year, raw_set_symbol_description, set_identifier_zone, setCode, collectorNumber, rarity, year, finish (normal|holo|reverse_holo|etched|unknown), language (EN|JP|KR|ZH-CN|ZH-TW|FR|DE|ES|IT|PT|OTHER|UNKNOWN), languageConfidence (0-100), conditionEstimate, imageQuality (good|glare|blur|tilt), confidence (0-100 or 0-1).',
   'For language: default to "EN" unless non-Latin script (Japanese kanji/hiragana/katakana, Korean hangul, Chinese hanzi) or explicit non-English rules/title text is clearly printed on the card. Never infer "JP" just because a set name or art style is recognized. Return "UNKNOWN" only if text is unreadable.',
   'Return raw_set_symbol_description: null whenever raw_set_code is clearly read (saves output tokens). Return raw visual facts for symbols only when raw_set_code is blank or illegible. Ignore copyright years (save as printed_copyright_year) and gameplay stats (HP, ATK, DEF, Power, Cost, Mana, CP, DP, Level, jersey numbers).',
@@ -331,7 +336,7 @@ export const CARD_SCAN_SYSTEM_INSTRUCTION = [
   'STEP 1 — GAME-FIRST CLASSIFICATION & CROSSOVER RULE:',
   '- Classify game strictly from the card frame layout, mana/energy icons, card back/template style, and publisher copyright line BEFORE reading the card title.',
   '- Crossover rule: Magic: The Gathering *Universes Beyond* cards (Lord of the Rings, Warhammer 40,000, Doctor Who, Fallout, Assassin\'s Creed, Marvel, Final Fantasy, Jurassic World, Transformers) MUST be classified as "Magic: The Gathering" based on MTG mana symbols, frame, P/T box, and Wizards of the Coast copyright.',
-  '- Supported canonical game categories: Pokémon, Magic: The Gathering, Yu-Gi-Oh!, Disney Lorcana, One Piece, Riftbound, Dragon Ball Super, Star Wars: Unlimited, Union Arena, Gundam, Naruto, Flesh and Blood, Digimon, Sports Cards.',
+  '- Supported canonical game categories: Pokémon, Magic: The Gathering, Yu-Gi-Oh!, Disney Lorcana, One Piece, Riftbound, Dragon Ball Super, Star Wars: Unlimited, Union Arena, Gundam Card Game, Grand Archive, Final Fantasy TCG, Naruto, Flesh and Blood, Digimon, Sports Cards.',
   '',
   'STEP 2 — PER-GAME VISUAL INDICATOR RULES (READ THE LABELED REGIONS EXPLICITLY):',
   '- When a zoomed bottomStrip / BOTTOM ROI image is attached, use that zoomed bottom strip strictly to read the exact set symbol/code, collector number (XXX/YYY), regulation mark, and copyright/language text.',
@@ -340,7 +345,11 @@ export const CARD_SCAN_SYSTEM_INSTRUCTION = [
   '- Yu-Gi-Oh!: Inspect MID-R below artwork for set code (e.g. LOB-EN001), title lettering & artwork foil for rarity (Common, Rare, Super Rare, Ultra Rare, Secret Rare, Quarter Century Secret Rare), and BR for copyright year.',
   '- Disney Lorcana: Inspect BL for collector number + set number icon (e.g. 207/204 · EN · 1), BOTTOM center for rarity shape/hexagon, and BR for copyright year.',
   '- One Piece: Inspect BR for card code (e.g. OP05-119), block icon, rarity code (C/UC/R/SR/SEC/L/SP), and copyright year.',
-  '- Other TCGs (Riftbound, Dragon Ball Super, Star Wars: Unlimited, Union Arena, Gundam, Naruto, Flesh and Blood, Digimon): Scan BL, BR, MID-R, and BOTTOM for alphanumeric set codes, rarity codes, language tags, and copyright years.',
+  '- Gundam Card Game: ROI focus on TOP-RIGHT corner (card code, rarity, +/++, and β Edition Beta symbol) + card title bar (UNIT, PILOT, COMMAND, BASE, RESOURCE). Keep full code (GD01-001, ST02-001, EB01-001, EXBP-001). Inspect closely for + or ++ next to rarity (C+, U+, R+, LR+, LR++) and report the β symbol as "Edition Beta" in identifiersRead.setSymbolDescription/diagnosticReason. Never confuse with One Piece (OP##-### bottom-right) or Digimon (BT##-### bottom-right).',
+  '- Union Arena: ROI focus on BOTTOM-LEFT corner (full set/IP code e.g. UE01BT/BLC-1-085, UE##ST/..., UP##BT/..., rarity letter, and exact star count) + art/signature area. Explicitly count stars next to rarity (0, 1=★, 2=★★, 3=★★★, e.g., SR, SR★, SR★★, SR★★★, PcSR★★★, AP★). Flag foil signatures and serial numbers (e.g. 01/50) as variant cues. Never misclassify as Weiß Schwarz or Naruto.',
+  '- Grand Archive: ROI focus on BOTTOM-LEFT metadata strip (3-letter set code, 1st vs Alter edition mark, card number, colored rarity badge C/U/R/SR/UR/CSR/CUR/CPR) + full art frame. Detect over-frame art + gold artist signature (CSR, CPR) or engraved serial number (CUR e.g. 1/70). Extract 1st Edition vs Alter Edition whenever visible, and detect Foil vs Normal finish independently of rarity.',
+  '- Final Fantasy TCG: ROI focus on BOTTOM-CENTER code strip + top card name bar + border area. Read exact fused code (22-045L, 1-001H, PR-001) as collectorNumber and map trailing letter (C=Common, R=Rare, H=Hero, L=Legend, S=Starter, B=Boss, PR=Promo). Explicitly check whether artwork is borderless behind floating text (Full Art) and whether surface is Foil vs Normal. Distinguish from MTG Universes Beyond (MTG mana symbols, P/T box, WOTC copyright).',
+  '- Other TCGs (Riftbound, Dragon Ball Super, Star Wars: Unlimited, Naruto, Flesh and Blood, Digimon): Scan BL, BR, MID-R, and BOTTOM for alphanumeric set codes, rarity codes, language tags, and copyright years.',
   '- Sports Cards: Read player name, brand/set, year, card number, parallel/refractor/serial numbering cues (e.g. /99), and finish (normal, holo, etched).',
   '',
   'STEP 3 — STRICT LANGUAGE & SCRIPT DETECTION:',
@@ -773,9 +782,37 @@ export function postProcessGeminiScanResult(
     matchedRecord?.collectorNumber ??
     (literalCardNumberNull ? null : rawCombinedCollector);
 
+  let effectiveRawRarity = resolvedRarity;
+  if (game === 'Final Fantasy TCG' && resolvedCollectorNumber) {
+    const fftcgMap: Record<string, string> = {
+      C: 'Common',
+      R: 'Rare',
+      H: 'Hero',
+      L: 'Legend',
+      S: 'Starter',
+      B: 'Boss',
+    };
+    const upperCode = resolvedCollectorNumber.trim().toUpperCase();
+    if (/^PR-\d+/i.test(upperCode) && !effectiveRawRarity) {
+      effectiveRawRarity = 'Promo';
+    } else {
+      const suffixMatch = upperCode.match(/^\d+-\d+([CRHLSB])$/);
+      if (suffixMatch) {
+        const mapped = fftcgMap[suffixMatch[1]];
+        if (
+          mapped &&
+          (!effectiveRawRarity ||
+            effectiveRawRarity.trim().toUpperCase() === suffixMatch[1])
+        ) {
+          effectiveRawRarity = mapped;
+        }
+      }
+    }
+  }
+
   const decoded = decodeCardIdentifiers({
     game,
-    rawRarity: resolvedRarity,
+    rawRarity: effectiveRawRarity,
     rarityIndicatorDescription: identifiers.rarityIndicatorDescription,
     rawCollectorNumber: resolvedCollectorNumber,
     rawFinish: raw.finish,

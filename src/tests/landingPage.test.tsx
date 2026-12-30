@@ -108,6 +108,52 @@ describe('LandingPage', () => {
     });
     expect(faqButtons[0].getAttribute('aria-expanded')).toBe('true');
 
+    // Book a Demo section: calendar, time selection, name & email
+    expect(container.textContent).toContain('Book a Demo');
+    const calendarGrid = container.querySelector('[role="grid"][aria-label="Demo date calendar"]');
+    expect(calendarGrid).not.toBeNull();
+    const enabledDayBtns = Array.from(calendarGrid!.querySelectorAll('button:not([disabled])'));
+    expect(enabledDayBtns.length).toBeGreaterThan(0);
+    act(() => {
+      (enabledDayBtns[enabledDayBtns.length - 1] as HTMLButtonElement).click();
+    });
+
+    const timeBtn = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === '2:30 PM',
+    );
+    expect(timeBtn).toBeDefined();
+    act(() => {
+      timeBtn!.click();
+    });
+    expect(timeBtn!.getAttribute('aria-pressed')).toBe('true');
+
+    const nameInput = container.querySelector('#demo-name') as HTMLInputElement;
+    const emailInput = container.querySelector('#demo-email') as HTMLInputElement;
+    expect(nameInput).not.toBeNull();
+    expect(emailInput).not.toBeNull();
+
+    const setNativeValue = (el: HTMLInputElement, value: string) => {
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+      setter?.call(el, value);
+      el.dispatchEvent(new Event('input', {bubbles: true}));
+    };
+
+    act(() => {
+      setNativeValue(nameInput, 'Alex Rivera');
+      setNativeValue(emailInput, 'alex@cardshop.com');
+    });
+
+    const submitBtn = Array.from(container.querySelectorAll('button[type="submit"]')).find((b) =>
+      b.textContent?.includes('Confirm Demo Booking'),
+    ) as HTMLButtonElement | undefined;
+    expect(submitBtn).toBeDefined();
+    act(() => {
+      submitBtn!.click();
+    });
+    expect(container.textContent).toContain('Demo Request Confirmed');
+    expect(container.textContent).toContain('Alex Rivera');
+    expect(container.textContent).toContain('2:30 PM');
+
     act(() => {
       root.unmount();
     });

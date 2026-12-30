@@ -8,7 +8,7 @@ import {decodeCardIdentifiers} from '@/src/lib/scanning/decode-card-identifiers'
 
 describe('12-Game Card Identifiers Cheat Sheet & Deterministic Decoder', () => {
   it('1. contains all 12 games plus Pokémon era zones and injects ONLY the detected game section + global_rules', () => {
-    expect(Object.keys(CARD_IDENTIFIERS_CHEAT_SHEET.games)).toHaveLength(12);
+    expect(Object.keys(CARD_IDENTIFIERS_CHEAT_SHEET.games)).toHaveLength(16);
     expect(CARD_IDENTIFIERS_CHEAT_SHEET.games.pokemon.era_zones?.length).toBe(4);
     expect(CARD_IDENTIFIERS_CHEAT_SHEET.games.pokemon.reprint_tie_breakers).toEqual([
       'first_edition_stamp',

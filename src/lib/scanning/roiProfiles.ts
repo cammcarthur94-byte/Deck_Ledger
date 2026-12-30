@@ -266,6 +266,110 @@ export const GAME_ROI_PROFILES: Record<string, GameRoiProfile> = {
       },
     ],
   },
+  'Gundam Card Game': {
+    canonicalGame: 'Gundam Card Game',
+    regions: [
+      {
+        id: 'gundam_top_right_code_rarity',
+        regionKey: 'topRight',
+        label: 'Gundam Top-Right Code, Rarity & Edition Beta',
+        xMin: 0.58,
+        xMax: 0.99,
+        yMin: 0.02,
+        yMax: 0.22,
+        mode: 'both',
+        note: 'Top-right card code (GD##-###, ST##-###, EB##-###, EXBP-###, EXB-###, EXR-###), rarity (+/++), and β Edition Beta symbol',
+      },
+      {
+        id: 'gundam_top_title_bar',
+        regionKey: 'topLeft',
+        label: 'Gundam Top Title & Card Type Bar',
+        xMin: 0.02,
+        xMax: 0.65,
+        yMin: 0.02,
+        yMax: 0.16,
+        mode: 'escalation',
+      },
+    ],
+  },
+  'Union Arena': {
+    canonicalGame: 'Union Arena',
+    regions: [
+      {
+        id: 'union_arena_bottom_left_code',
+        regionKey: 'bottomLeft',
+        label: 'Union Arena Bottom-Left Code, Rarity & Stars',
+        xMin: 0.01,
+        xMax: 0.55,
+        yMin: 0.84,
+        yMax: 0.99,
+        mode: 'both',
+        note: 'Bottom-left code (UE##BT/XXX-#-###, UE##ST/..., UP##BT/...), rarity letter, and exact star count (★/★★/★★★)',
+      },
+      {
+        id: 'union_arena_art_signature_strip',
+        regionKey: 'bottomStrip',
+        label: 'Union Arena Signature & Serial Strip',
+        xMin: 0.02,
+        xMax: 0.98,
+        yMin: 0.72,
+        yMax: 0.99,
+        mode: 'escalation',
+      },
+    ],
+  },
+  'Grand Archive': {
+    canonicalGame: 'Grand Archive',
+    regions: [
+      {
+        id: 'grand_archive_bottom_left_strip',
+        regionKey: 'bottomLeft',
+        label: 'Grand Archive Bottom-Left Set, Edition & Rarity',
+        xMin: 0.01,
+        xMax: 0.55,
+        yMin: 0.84,
+        yMax: 0.99,
+        mode: 'both',
+        note: '3-letter set code, 1st vs Alter edition mark, card number, and colored rarity badge (C/U/R/SR/UR/CSR/CUR/CPR)',
+      },
+      {
+        id: 'grand_archive_bottom_signature_serial',
+        regionKey: 'bottomStrip',
+        label: 'Grand Archive Serial & Signature Strip',
+        xMin: 0.02,
+        xMax: 0.98,
+        yMin: 0.78,
+        yMax: 0.99,
+        mode: 'escalation',
+      },
+    ],
+  },
+  'Final Fantasy TCG': {
+    canonicalGame: 'Final Fantasy TCG',
+    regions: [
+      {
+        id: 'fftcg_bottom_center_code',
+        regionKey: 'bottomStrip',
+        label: 'Final Fantasy TCG Bottom-Center Opus Code',
+        xMin: 0.25,
+        xMax: 0.75,
+        yMin: 0.88,
+        yMax: 0.99,
+        mode: 'both',
+        note: 'Fused Opus-number-rarity code at bottom-center (e.g. 22-045L, 1-001H, PR-001)',
+      },
+      {
+        id: 'fftcg_top_name_bar',
+        regionKey: 'topLeft',
+        label: 'Final Fantasy TCG Top Name & Element Bar',
+        xMin: 0.04,
+        xMax: 0.96,
+        yMin: 0.02,
+        yMax: 0.14,
+        mode: 'escalation',
+      },
+    ],
+  },
   'Sports Cards': {
     canonicalGame: 'Sports Cards',
     diagnosticNote: 'Front-only sports scan may not have a printed front card number.',
@@ -335,6 +439,18 @@ export function resolveRoiProfileKey(game: string | null | undefined): string {
   }
   if (lower === 'sports') {
     return 'Sports Cards';
+  }
+  if (lower === 'gundam' || lower === 'gundam_card_game') {
+    return 'Gundam Card Game';
+  }
+  if (lower === 'union_arena' || lower === 'union-arena') {
+    return 'Union Arena';
+  }
+  if (lower === 'grand_archive' || lower === 'grand-archive') {
+    return 'Grand Archive';
+  }
+  if (lower === 'fftcg' || lower === 'final_fantasy_tcg' || lower === 'final-fantasy-tcg') {
+    return 'Final Fantasy TCG';
   }
 
   const normalized = normalizeGameClassification({rawGame: raw});

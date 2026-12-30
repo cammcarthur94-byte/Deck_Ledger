@@ -19,7 +19,7 @@ import {runTcgcsvSync, type TcgcsvFetchFn} from '@/src/lib/catalog/tcgcsvSync';
 
 describe('TCGCSV Catalog & Price Mapper', () => {
   it('enables the Big 5 games by default in the configurable category map', () => {
-    expect(DEFAULT_TCGCSV_CATEGORY_IDS).toEqual([3, 1, 2, 71, 68, 81]);
+    expect(DEFAULT_TCGCSV_CATEGORY_IDS).toEqual([3, 1, 2, 71, 68, 81, 86, 74, 24]);
   });
 
   it('normalizeSubTypeToFinish maps Normal, Holofoil, Reverse Holofoil, Etched Foil, and unknown variants accurately', () => {
@@ -316,7 +316,7 @@ describe('TCGCSV Sync Engine & Cron Auth', () => {
 
   it('registers all 14 active TCGCSV categories on the Vercel Schedule and skips duplicate executionId deliveries', async () => {
     expect(ACTIVE_SCHEDULE_TCGCSV_CATEGORY_IDS).toEqual([
-      1, 2, 3, 62, 63, 68, 71, 79, 80, 81, 85, 86, 89, 93,
+      1, 2, 3, 24, 62, 63, 68, 71, 74, 79, 80, 81, 85, 86, 89, 93,
     ]);
     resetScheduleSyncStateForTest();
 
@@ -348,8 +348,8 @@ describe('TCGCSV Sync Engine & Cron Auth', () => {
         scheduledAt: new Date('2026-12-28T05:00:00-05:00'),
       });
       expect(first.skipped).toBe(false);
-      expect(first.summary?.categoriesSynced).toBe(14);
-      expect(spy).toHaveBeenCalledTimes(14);
+      expect(first.summary?.categoriesSynced).toBe(16);
+      expect(spy).toHaveBeenCalledTimes(16);
 
       const duplicate = await executeScheduledTcgcsvSync({
         executionId: 'exec-123',
@@ -358,7 +358,7 @@ describe('TCGCSV Sync Engine & Cron Auth', () => {
       });
       expect(duplicate.skipped).toBe(true);
       expect(duplicate.reason).toBe('duplicate_execution_id');
-      expect(spy).toHaveBeenCalledTimes(14);
+      expect(spy).toHaveBeenCalledTimes(16);
     } finally {
       spy.mockRestore();
       fxSpy.mockRestore();
@@ -400,7 +400,7 @@ describe('TCGCSV Sync Engine & Cron Auth', () => {
         scheduledAt: new Date('2026-12-28T05:00:00-05:00'),
       });
       expect(res.skipped).toBe(false);
-      expect(res.summary?.categoriesSynced).toBe(13);
+      expect(res.summary?.categoriesSynced).toBe(15);
       expect(res.summary?.errors).toEqual(['Category 2: Upstream TCGCSV 502']);
     } finally {
       spy.mockRestore();

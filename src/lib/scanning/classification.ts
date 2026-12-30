@@ -169,12 +169,29 @@ export function normalizeGameClassification(params: {
     .join(' ')
     .toLowerCase();
 
+  const raw = (params.rawGame ?? '').trim().toLowerCase();
+  const isExplicitMtg =
+    raw.includes('magic') ||
+    raw === 'mtg' ||
+    combined.includes('wizards of the coast') ||
+    combined.includes('wotc') ||
+    combined.includes('universes beyond') ||
+    combined.includes('deckmaster');
+  const isFinalFantasyTcg =
+    !isExplicitMtg &&
+    (raw === 'fftcg' ||
+      raw.includes('final fantasy tcg') ||
+      combined.includes('square enix') ||
+      (raw.includes('final fantasy') && !combined.includes('magic')));
+
+  if (isFinalFantasyTcg) {
+    return 'Final Fantasy TCG';
+  }
+
   // Crossover routing: MTG Universes Beyond stays Magic: The Gathering
   if (MTG_CROSSOVER_HINTS.some((hint) => combined.includes(hint))) {
     return 'Magic: The Gathering';
   }
-
-  const raw = (params.rawGame ?? '').trim().toLowerCase();
   if (
     raw.includes('pokemon') ||
     raw.includes('pokémon') ||
@@ -212,7 +229,10 @@ export function normalizeGameClassification(params: {
     return 'Union Arena';
   }
   if (raw.includes('gundam')) {
-    return 'Gundam';
+    return 'Gundam Card Game';
+  }
+  if (raw.includes('grand archive') || combined.includes('weebs of the shore')) {
+    return 'Grand Archive';
   }
   if (raw.includes('naruto')) {
     return 'Naruto';

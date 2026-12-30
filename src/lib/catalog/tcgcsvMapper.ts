@@ -83,9 +83,21 @@ export const TCGCSV_CATEGORY_CONFIGS: TcgcsvCategoryConfig[] = [
   },
   {
     categoryId: 86,
-    game: 'Gundam',
+    game: 'Gundam Card Game',
     matchNames: ['gundam', 'gundam card game'],
-    enabledByDefault: false,
+    enabledByDefault: true,
+  },
+  {
+    categoryId: 74,
+    game: 'Grand Archive',
+    matchNames: ['grand archive', 'grand archive tcg'],
+    enabledByDefault: true,
+  },
+  {
+    categoryId: 24,
+    game: 'Final Fantasy TCG',
+    matchNames: ['final fantasy tcg', 'final fantasy', 'fftcg'],
+    enabledByDefault: true,
   },
   {
     categoryId: 89,

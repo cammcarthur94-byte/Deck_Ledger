@@ -144,6 +144,10 @@ const SHORT_GAME_NAMES: Record<string, string> = {
   'Yu-Gi-Oh!': 'Yu-Gi-Oh!',
   'Union Arena': 'Union',
   'One Piece': 'One Piece',
+  'Gundam Card Game': 'Gundam',
+  Gundam: 'Gundam',
+  'Grand Archive': 'Grand Archive',
+  'Final Fantasy TCG': 'FFTCG',
 };
 
 function abbreviateCategory(name: string): string {

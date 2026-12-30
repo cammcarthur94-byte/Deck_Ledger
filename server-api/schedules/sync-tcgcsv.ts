@@ -14,7 +14,7 @@ if (
 }
 
 export const ACTIVE_SCHEDULE_TCGCSV_CATEGORY_IDS = [
-  1, 2, 3, 62, 63, 68, 71, 79, 80, 81, 85, 86, 89, 93,
+  1, 2, 3, 24, 62, 63, 68, 71, 74, 79, 80, 81, 85, 86, 89, 93,
 ] as const;
 
 const completedExecutionIds = new Set<string>();

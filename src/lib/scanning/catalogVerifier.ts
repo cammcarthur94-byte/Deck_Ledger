@@ -1590,7 +1590,13 @@ export async function findCandidatePrintingsByName(params: {
   const candidates: CandidatePrinting[] = [];
   const seen = new Set<string>();
   const pushUnique = (c: CandidatePrinting) => {
-    const key = `${normalizeCodeToken(c.setCode)}:${normalizeCollectorNumber(c.collectorNumber)}`;
+    const key = [
+      normalizeCodeToken(c.setCode),
+      normalizeCollectorNumber(c.collectorNumber),
+      (c.rarity ?? '').trim().toUpperCase(),
+      (c.finish ?? '').trim().toLowerCase(),
+      (c.setName ?? '').trim().toLowerCase(),
+    ].join(':');
     if (seen.has(key)) return;
     seen.add(key);
     candidates.push(c);

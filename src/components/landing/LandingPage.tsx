@@ -14,7 +14,9 @@ import {
   X,
 } from 'lucide-react';
 import {useEffect, useState} from 'react';
+import {BookDemoSection} from '@/src/components/landing/BookDemoSection';
 import {RevealOnScroll} from '@/src/components/landing/RevealOnScroll';
+import {MarketplaceLogo} from '@/src/components/ui/MarketplaceLogo';
 import {
   ScreenshotFrame,
   type ScreenshotHotspot,
@@ -36,15 +38,15 @@ interface LandingPageProps {
 }
 
 const SUPPORTED_MARKETPLACES = [
-  'Shopify',
-  'eBay',
-  'TCGplayer',
-  'Cardmarket',
-  'Mana Pool',
-  'Square',
-  'Wix',
-  'WooCommerce',
-];
+  {name: 'Shopify', platform: 'shopify'},
+  {name: 'eBay', platform: 'ebay'},
+  {name: 'TCGplayer', platform: 'tcgplayer'},
+  {name: 'Cardmarket', platform: 'cardmarket'},
+  {name: 'Mana Pool', platform: 'mana_pool'},
+  {name: 'Square', platform: 'square'},
+  {name: 'Wix', platform: 'wix'},
+  {name: 'WooCommerce', platform: 'woocommerce'},
+] as const;
 
 const SUPPORTED_GAMES = [
   'Magic: The Gathering',
@@ -58,7 +60,9 @@ const SUPPORTED_GAMES = [
   'Digimon',
   'Dragon Ball Super',
   'Union Arena',
-  'Gundam',
+  'Gundam Card Game',
+  'Grand Archive',
+  'Final Fantasy TCG',
   'Riftbound',
   'Naruto',
   'Sports Cards',
@@ -305,7 +309,7 @@ const COMPARISON_ROWS: ComparisonRow[] = [
 const FAQ_ITEMS = [
   {
     q: 'Which trading card and sports card games are supported?',
-    a: 'DeckLedger supports 14+ games including Magic: The Gathering, Pokémon, Pokémon Japan, Yu-Gi-Oh!, Disney Lorcana, One Piece, Star Wars: Unlimited, Flesh and Blood, Digimon, Dragon Ball Super, Union Arena, Gundam, Riftbound, Naruto, and Sports Cards.',
+    a: 'DeckLedger supports 16+ games including Magic: The Gathering, Pokémon, Pokémon Japan, Yu-Gi-Oh!, Disney Lorcana, One Piece, Star Wars: Unlimited, Flesh and Blood, Digimon, Dragon Ball Super, Union Arena, Gundam Card Game, Grand Archive, Final Fantasy TCG, Riftbound, Naruto, and Sports Cards.',
   },
   {
     q: 'How does mobile QR, desktop, and USB sorter scanning work?',
@@ -416,6 +420,13 @@ export function LandingPage({
             >
               Pricing
             </button>
+            <button
+              type="button"
+              onClick={() => scrollToSection('book-demo')}
+              className="hover:text-slate-900 motion-safe:transition-colors"
+            >
+              Book a Demo
+            </button>
           </nav>
 
           <div className="hidden md:flex items-center gap-3">
@@ -477,6 +488,13 @@ export function LandingPage({
               className="block w-full rounded-xl px-3 py-2.5 text-left text-sm font-medium text-slate-700 hover:bg-slate-50"
             >
               Pricing
+            </button>
+            <button
+              type="button"
+              onClick={() => scrollToSection('book-demo')}
+              className="block w-full rounded-xl px-3 py-2.5 text-left text-sm font-medium text-slate-700 hover:bg-slate-50"
+            >
+              Book a Demo
             </button>
             <div className="pt-2 border-t border-slate-100 flex flex-col gap-2">
               <button
@@ -594,13 +612,18 @@ export function LandingPage({
               <span className="shrink-0 text-[11px] font-bold uppercase tracking-wider text-slate-500">
                 8 Sales Channels
               </span>
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2.5">
                 {SUPPORTED_MARKETPLACES.map((mp) => (
                   <span
-                    key={mp}
-                    className="rounded-lg border border-slate-200 bg-white px-3 py-1 text-xs font-semibold text-slate-700"
+                    key={mp.platform}
+                    className="inline-flex items-center gap-2.5 rounded-xl border border-slate-200/90 bg-white px-3.5 py-2 text-xs sm:text-sm font-semibold text-slate-800 shadow-2xs"
                   >
-                    {mp}
+                    <MarketplaceLogo
+                      platform={mp.platform}
+                      size="sm"
+                      className="border-0 bg-transparent p-0"
+                    />
+                    <span>{mp.name}</span>
                   </span>
                 ))}
               </div>
@@ -1038,8 +1061,17 @@ export function LandingPage({
           </div>
         </section>
 
-        {/* 10. Final Conversion Banner */}
-        <section className="py-16 sm:py-20">
+        {/* 10. Book A Demo Section */}
+        <section id="book-demo" className="py-16 sm:py-20 scroll-mt-16">
+          <div className="px-4 sm:px-6">
+            <RevealOnScroll>
+              <BookDemoSection />
+            </RevealOnScroll>
+          </div>
+        </section>
+
+        {/* 11. Final Conversion Banner */}
+        <section className="pb-16 sm:pb-20">
           <div className="mx-auto max-w-5xl px-4 sm:px-6">
             <RevealOnScroll>
               <div className="rounded-3xl border border-emerald-200 bg-gradient-to-br from-emerald-50 via-white to-emerald-50/60 px-6 py-12 sm:px-12 text-center shadow-xs">
@@ -1057,6 +1089,13 @@ export function LandingPage({
                   >
                     <span>Start Free</span>
                     <ArrowRight className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => scrollToSection('book-demo')}
+                    className="inline-flex min-h-[48px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-5 py-3 text-sm font-semibold text-slate-700 hover:border-slate-300 hover:bg-slate-50 motion-safe:transition-colors"
+                  >
+                    <span>Book a Demo</span>
                   </button>
                 </div>
               </div>

@@ -934,7 +934,7 @@ export function createDemoWorkspace(): TenantWorkspace {
         session_id: 'sess-1',
         inventory_item_id: null,
         assigned_bin_id: 'bin-rev',
-        category: 'Gundam',
+        category: 'Gundam Card Game',
         title: 'RX-78-2 Gundam Parallel',
         set_name: 'Edition Beta',
         card_number: 'GD01-001',

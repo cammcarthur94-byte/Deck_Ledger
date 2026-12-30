@@ -9,6 +9,10 @@ export type CheatSheetGameKey =
   | 'digimon'
   | 'dragon_ball_super'
   | 'star_wars_unlimited'
+  | 'union_arena'
+  | 'gundam_card_game'
+  | 'grand_archive'
+  | 'final_fantasy_tcg'
   | 'naruto'
   | 'sports';
 
@@ -373,6 +377,117 @@ export const CARD_IDENTIFIERS_CHEAT_SHEET: CardIdentifiersCheatSheet = {
         'Return null for back-only fields when only the front is visible.',
       ],
     },
+    union_arena: {
+      key: 'union_arena',
+      canonical_name: 'Union Arena',
+      identifier_zones: [
+        'Bottom-left corner (full set/IP code e.g. UE01BT/BLC-1-085, UE##ST/..., UP##BT/..., rarity letter, and exact star count)',
+        'Art/signature area (foil signatures and serial numbers e.g. 01/50)',
+      ],
+      collector_number_format: 'UE##BT/XXX-#-###, UE##ST/XXX-#-###, or UP##BT/XXX-#-###',
+      rarity_decoder: {
+        'c': 'Common',
+        'c★': 'C★',
+        'u': 'Uncommon',
+        'u★': 'U★',
+        'r': 'Rare',
+        'r★': 'R★',
+        'r★★': 'R★★',
+        'sr': 'Super Rare',
+        'sr★': 'SR★',
+        'sr★★': 'SR★★',
+        'sr★★★': 'SR★★★',
+        'pcc': 'PcC',
+        'pcr': 'PcR',
+        'pcsr': 'PcSR',
+        'pcsr★★★': 'PcSR★★★',
+        'ap': 'AP',
+        'ap★': 'AP★',
+      },
+      always_foil_rarities: ['Super Rare', 'SR★', 'SR★★', 'SR★★★', 'PcSR', 'PcSR★★★', 'AP', 'AP★'],
+      transcription_rules: [
+        'Preserve the full Union Arena code including slashes and hyphens (e.g. UE01BT/BLC-1-085).',
+        'Explicitly count stars next to rarity (0, 1=★, 2=★★, 3=★★★, e.g. SR, SR★, SR★★, SR★★★, PcSR★★★, AP★).',
+        'Flag foil signatures and serial numbers (e.g. 01/50) as variant cues. Never misclassify as Weiß Schwarz or Naruto.',
+      ],
+    },
+    gundam_card_game: {
+      key: 'gundam_card_game',
+      canonical_name: 'Gundam Card Game',
+      identifier_zones: [
+        'Top-right corner (card code GD##-###, ST##-###, EB##-###, EXBP-###, EXB-###, EXR-###, rarity, +/++, and β Edition Beta symbol)',
+        'Top card title bar (UNIT, PILOT, COMMAND, BASE, RESOURCE)',
+      ],
+      collector_number_format: 'GD##-###, ST##-###, EB##-###, EXBP-###, EXB-###, or EXR-###',
+      rarity_decoder: {
+        'c': 'Common',
+        'c+': 'C+',
+        'u': 'Uncommon',
+        'u+': 'U+',
+        'r': 'Rare',
+        'r+': 'R+',
+        'lr': 'LR',
+        'lr+': 'LR+',
+        'lr++': 'LR++',
+        'sp': 'SP',
+        'p': 'Promo',
+      },
+      always_foil_rarities: ['LR', 'LR+', 'LR++', 'C+', 'U+', 'R+', 'SP'],
+      transcription_rules: [
+        'Distinguish Gundam Card Game (top-right GD##-###, ST##-###, EB##-###, EXBP-###) from One Piece (OP##-### bottom-right) and Digimon (BT##-### bottom-right).',
+        'Inspect closely for + or ++ next to rarity (C+, U+, R+, LR+, LR++) and report the β symbol as Edition Beta.',
+      ],
+    },
+    grand_archive: {
+      key: 'grand_archive',
+      canonical_name: 'Grand Archive',
+      identifier_zones: [
+        'Bottom-left metadata strip (3-letter set code, 1st vs Alter edition mark, card number, colored rarity badge)',
+        'Full art frame (over-frame art, gold artist signature for CSR/CPR, engraved serial number for CUR e.g. 1/70)',
+      ],
+      collector_number_format: 'SET ### or SET-###',
+      rarity_decoder: {
+        'c': 'Common',
+        'u': 'Uncommon',
+        'r': 'Rare',
+        'sr': 'Super Rare',
+        'ur': 'Ultra Rare',
+        'csr': 'CSR',
+        'cur': 'CUR',
+        'cpr': 'CPR',
+        'a-csr': 'A-CSR',
+        'b-csr': 'B-CSR',
+        'pr': 'Promo',
+      },
+      always_foil_rarities: ['CSR', 'CUR', 'CPR', 'A-CSR', 'B-CSR'],
+      transcription_rules: [
+        'Detect over-frame art + gold artist signature (CSR, CPR) or engraved serial number (CUR e.g. 1/70).',
+        'Extract 1st Edition vs Alter Edition whenever visible, and detect Foil vs Normal finish independently of rarity.',
+      ],
+    },
+    final_fantasy_tcg: {
+      key: 'final_fantasy_tcg',
+      canonical_name: 'Final Fantasy TCG',
+      identifier_zones: [
+        'Bottom-center code strip (exact fused Opus-number-rarity code e.g. 22-045L, 1-001H, PR-001)',
+        'Top card name bar & border area (check borderless Full Art behind floating text and Foil vs Normal)',
+      ],
+      collector_number_format: 'Opus-Number+RarityLetter (e.g. 22-045L, 1-001H, PR-001)',
+      rarity_decoder: {
+        'c': 'Common',
+        'r': 'Rare',
+        'h': 'Hero',
+        'l': 'Legend',
+        's': 'Starter',
+        'b': 'Boss',
+        'pr': 'Promo',
+      },
+      always_foil_rarities: [],
+      transcription_rules: [
+        'Read the exact fused code at bottom-center (22-045L, 1-001H, PR-001) as collectorNumber and map trailing letter (C/R/H/L/S/B/PR).',
+        'Explicitly check whether artwork is borderless behind floating text (Full Art) and whether surface is Foil vs Normal.',
+      ],
+    },
   },
 };
 
@@ -391,6 +506,10 @@ export function resolveCheatSheetGameKey(
   if (g.includes('digimon')) return 'digimon';
   if (g.includes('dragon ball')) return 'dragon_ball_super';
   if (g.includes('star wars') || g === 'swu') return 'star_wars_unlimited';
+  if (g.includes('union arena')) return 'union_arena';
+  if (g.includes('gundam')) return 'gundam_card_game';
+  if (g.includes('grand archive')) return 'grand_archive';
+  if (g.includes('final fantasy') || g === 'fftcg') return 'final_fantasy_tcg';
   if (g.includes('naruto')) return 'naruto';
   if (g.includes('sport')) return 'sports';
   return null;

@@ -71,7 +71,25 @@ const UPPERCASE_RARITY_ACRONYMS = new Set([
   'AR',
   'CHR',
   'CSR',
-  'CSR',
+  'CUR',
+  'CPR',
+  'A-CSR',
+  'B-CSR',
+  'LR',
+  'LR+',
+  'LR++',
+  'C+',
+  'U+',
+  'R+',
+  'C★',
+  'U★',
+  'R★',
+  'R★★',
+  'SR★',
+  'SR★★',
+  'SR★★★',
+  'AP',
+  'AP★',
   'SEC',
   'SP',
   'L',
@@ -86,6 +104,15 @@ const UPPERCASE_RARITY_ACRONYMS = new Set([
   'P',
   'AA',
 ]);
+
+const EXACT_MIXED_CASE_RARITIES: Record<string, string> = {
+  pcc: 'PcC',
+  pcr: 'PcR',
+  pcsr: 'PcSR',
+  'pcsr★★★': 'PcSR★★★',
+  'a-csr': 'A-CSR',
+  'b-csr': 'B-CSR',
+};
 
 const RARITY_ALIAS_MAP: Record<string, string> = {
   c: 'Common',
@@ -152,6 +179,10 @@ export function formatRarityDisplayLabel(raw: string | null | undefined): string
   const lower = trimmed.toLowerCase();
   if (lower === 'rarity' || lower === 'unknown' || lower === 'n/a' || lower === 'none' || lower === '—') {
     return null;
+  }
+  const exactMixed = EXACT_MIXED_CASE_RARITIES[lower];
+  if (exactMixed) {
+    return exactMixed;
   }
   if (trimmed.includes('_') || trimmed.includes('-') || /^[a-z0-9]+(?:[_-][a-z0-9]+)+$/.test(trimmed)) {
     return trimmed

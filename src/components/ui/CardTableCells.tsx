@@ -40,6 +40,10 @@ const SHORT_GAME_LABELS: Record<string, string> = {
   'Flesh and Blood': 'FaB',
   'Sports Cards': 'Sports',
   'Union Arena': 'Union Arena',
+  'Gundam Card Game': 'Gundam',
+  Gundam: 'Gundam',
+  'Grand Archive': 'Grand Archive',
+  'Final Fantasy TCG': 'FFTCG',
 };
 
 const GAME_PILL_STYLES: Record<string, string> = {
@@ -50,6 +54,10 @@ const GAME_PILL_STYLES: Record<string, string> = {
   'Yu-Gi-Oh!': 'bg-orange-50 text-orange-800 border-orange-200/80',
   'Star Wars': 'bg-sky-50 text-sky-700 border-sky-200/80',
   Sports: 'bg-emerald-50 text-emerald-700 border-emerald-200/80',
+  'Union Arena': 'bg-fuchsia-50 text-fuchsia-700 border-fuchsia-200/80',
+  Gundam: 'bg-cyan-50 text-cyan-800 border-cyan-200/80',
+  'Grand Archive': 'bg-teal-50 text-teal-800 border-teal-200/80',
+  FFTCG: 'bg-blue-50 text-blue-700 border-blue-200/80',
 };
 
 const RARITY_STYLES: Array<{match: RegExp; className: string}> = [

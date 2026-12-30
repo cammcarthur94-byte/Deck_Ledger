@@ -1492,9 +1492,21 @@ var TCGCSV_CATEGORY_CONFIGS = [
   },
   {
     categoryId: 86,
-    game: "Gundam",
+    game: "Gundam Card Game",
     matchNames: ["gundam", "gundam card game"],
-    enabledByDefault: false
+    enabledByDefault: true
+  },
+  {
+    categoryId: 74,
+    game: "Grand Archive",
+    matchNames: ["grand archive", "grand archive tcg"],
+    enabledByDefault: true
+  },
+  {
+    categoryId: 24,
+    game: "Final Fantasy TCG",
+    matchNames: ["final fantasy tcg", "final fantasy", "fftcg"],
+    enabledByDefault: true
   },
   {
     categoryId: 89,
@@ -3628,6 +3640,117 @@ var CARD_IDENTIFIERS_CHEAT_SHEET = {
         "Never confuse jersey numbers with the printed card number.",
         "Return null for back-only fields when only the front is visible."
       ]
+    },
+    union_arena: {
+      key: "union_arena",
+      canonical_name: "Union Arena",
+      identifier_zones: [
+        "Bottom-left corner (full set/IP code e.g. UE01BT/BLC-1-085, UE##ST/..., UP##BT/..., rarity letter, and exact star count)",
+        "Art/signature area (foil signatures and serial numbers e.g. 01/50)"
+      ],
+      collector_number_format: "UE##BT/XXX-#-###, UE##ST/XXX-#-###, or UP##BT/XXX-#-###",
+      rarity_decoder: {
+        "c": "Common",
+        "c\u2605": "C\u2605",
+        "u": "Uncommon",
+        "u\u2605": "U\u2605",
+        "r": "Rare",
+        "r\u2605": "R\u2605",
+        "r\u2605\u2605": "R\u2605\u2605",
+        "sr": "Super Rare",
+        "sr\u2605": "SR\u2605",
+        "sr\u2605\u2605": "SR\u2605\u2605",
+        "sr\u2605\u2605\u2605": "SR\u2605\u2605\u2605",
+        "pcc": "PcC",
+        "pcr": "PcR",
+        "pcsr": "PcSR",
+        "pcsr\u2605\u2605\u2605": "PcSR\u2605\u2605\u2605",
+        "ap": "AP",
+        "ap\u2605": "AP\u2605"
+      },
+      always_foil_rarities: ["Super Rare", "SR\u2605", "SR\u2605\u2605", "SR\u2605\u2605\u2605", "PcSR", "PcSR\u2605\u2605\u2605", "AP", "AP\u2605"],
+      transcription_rules: [
+        "Preserve the full Union Arena code including slashes and hyphens (e.g. UE01BT/BLC-1-085).",
+        "Explicitly count stars next to rarity (0, 1=\u2605, 2=\u2605\u2605, 3=\u2605\u2605\u2605, e.g. SR, SR\u2605, SR\u2605\u2605, SR\u2605\u2605\u2605, PcSR\u2605\u2605\u2605, AP\u2605).",
+        "Flag foil signatures and serial numbers (e.g. 01/50) as variant cues. Never misclassify as Wei\xDF Schwarz or Naruto."
+      ]
+    },
+    gundam_card_game: {
+      key: "gundam_card_game",
+      canonical_name: "Gundam Card Game",
+      identifier_zones: [
+        "Top-right corner (card code GD##-###, ST##-###, EB##-###, EXBP-###, EXB-###, EXR-###, rarity, +/++, and \u03B2 Edition Beta symbol)",
+        "Top card title bar (UNIT, PILOT, COMMAND, BASE, RESOURCE)"
+      ],
+      collector_number_format: "GD##-###, ST##-###, EB##-###, EXBP-###, EXB-###, or EXR-###",
+      rarity_decoder: {
+        "c": "Common",
+        "c+": "C+",
+        "u": "Uncommon",
+        "u+": "U+",
+        "r": "Rare",
+        "r+": "R+",
+        "lr": "LR",
+        "lr+": "LR+",
+        "lr++": "LR++",
+        "sp": "SP",
+        "p": "Promo"
+      },
+      always_foil_rarities: ["LR", "LR+", "LR++", "C+", "U+", "R+", "SP"],
+      transcription_rules: [
+        "Distinguish Gundam Card Game (top-right GD##-###, ST##-###, EB##-###, EXBP-###) from One Piece (OP##-### bottom-right) and Digimon (BT##-### bottom-right).",
+        "Inspect closely for + or ++ next to rarity (C+, U+, R+, LR+, LR++) and report the \u03B2 symbol as Edition Beta."
+      ]
+    },
+    grand_archive: {
+      key: "grand_archive",
+      canonical_name: "Grand Archive",
+      identifier_zones: [
+        "Bottom-left metadata strip (3-letter set code, 1st vs Alter edition mark, card number, colored rarity badge)",
+        "Full art frame (over-frame art, gold artist signature for CSR/CPR, engraved serial number for CUR e.g. 1/70)"
+      ],
+      collector_number_format: "SET ### or SET-###",
+      rarity_decoder: {
+        "c": "Common",
+        "u": "Uncommon",
+        "r": "Rare",
+        "sr": "Super Rare",
+        "ur": "Ultra Rare",
+        "csr": "CSR",
+        "cur": "CUR",
+        "cpr": "CPR",
+        "a-csr": "A-CSR",
+        "b-csr": "B-CSR",
+        "pr": "Promo"
+      },
+      always_foil_rarities: ["CSR", "CUR", "CPR", "A-CSR", "B-CSR"],
+      transcription_rules: [
+        "Detect over-frame art + gold artist signature (CSR, CPR) or engraved serial number (CUR e.g. 1/70).",
+        "Extract 1st Edition vs Alter Edition whenever visible, and detect Foil vs Normal finish independently of rarity."
+      ]
+    },
+    final_fantasy_tcg: {
+      key: "final_fantasy_tcg",
+      canonical_name: "Final Fantasy TCG",
+      identifier_zones: [
+        "Bottom-center code strip (exact fused Opus-number-rarity code e.g. 22-045L, 1-001H, PR-001)",
+        "Top card name bar & border area (check borderless Full Art behind floating text and Foil vs Normal)"
+      ],
+      collector_number_format: "Opus-Number+RarityLetter (e.g. 22-045L, 1-001H, PR-001)",
+      rarity_decoder: {
+        "c": "Common",
+        "r": "Rare",
+        "h": "Hero",
+        "l": "Legend",
+        "s": "Starter",
+        "b": "Boss",
+        "pr": "Promo"
+      },
+      always_foil_rarities: [],
+      transcription_rules: [
+        "Read the exact fused code at bottom-center (22-045L, 1-001H, PR-001) as collectorNumber and map trailing letter (C/R/H/L/S/B/PR).",
+        "Explicitly check whether artwork is borderless behind floating text (Full Art) and whether surface is Foil vs Normal."
+      ]
     }
   }
 };
@@ -3644,6 +3767,10 @@ function resolveCheatSheetGameKey(game) {
   if (g2.includes("digimon")) return "digimon";
   if (g2.includes("dragon ball")) return "dragon_ball_super";
   if (g2.includes("star wars") || g2 === "swu") return "star_wars_unlimited";
+  if (g2.includes("union arena")) return "union_arena";
+  if (g2.includes("gundam")) return "gundam_card_game";
+  if (g2.includes("grand archive")) return "grand_archive";
+  if (g2.includes("final fantasy") || g2 === "fftcg") return "final_fantasy_tcg";
   if (g2.includes("naruto")) return "naruto";
   if (g2.includes("sport")) return "sports";
   return null;
@@ -5359,7 +5486,13 @@ async function findCandidatePrintingsByName(params) {
   const candidates = [];
   const seen = /* @__PURE__ */ new Set();
   const pushUnique = (c) => {
-    const key = `${normalizeCodeToken(c.setCode)}:${normalizeCollectorNumber(c.collectorNumber)}`;
+    const key = [
+      normalizeCodeToken(c.setCode),
+      normalizeCollectorNumber(c.collectorNumber),
+      (c.rarity ?? "").trim().toUpperCase(),
+      (c.finish ?? "").trim().toLowerCase(),
+      (c.setName ?? "").trim().toLowerCase()
+    ].join(":");
     if (seen.has(key)) return;
     seen.add(key);
     candidates.push(c);
@@ -5624,7 +5757,25 @@ var UPPERCASE_RARITY_ACRONYMS = /* @__PURE__ */ new Set([
   "AR",
   "CHR",
   "CSR",
-  "CSR",
+  "CUR",
+  "CPR",
+  "A-CSR",
+  "B-CSR",
+  "LR",
+  "LR+",
+  "LR++",
+  "C+",
+  "U+",
+  "R+",
+  "C\u2605",
+  "U\u2605",
+  "R\u2605",
+  "R\u2605\u2605",
+  "SR\u2605",
+  "SR\u2605\u2605",
+  "SR\u2605\u2605\u2605",
+  "AP",
+  "AP\u2605",
   "SEC",
   "SP",
   "L",
@@ -5639,6 +5790,14 @@ var UPPERCASE_RARITY_ACRONYMS = /* @__PURE__ */ new Set([
   "P",
   "AA"
 ]);
+var EXACT_MIXED_CASE_RARITIES = {
+  pcc: "PcC",
+  pcr: "PcR",
+  pcsr: "PcSR",
+  "pcsr\u2605\u2605\u2605": "PcSR\u2605\u2605\u2605",
+  "a-csr": "A-CSR",
+  "b-csr": "B-CSR"
+};
 var RARITY_ALIAS_MAP = {
   c: "Common",
   common: "Common",
@@ -5694,6 +5853,10 @@ function formatRarityDisplayLabel(raw) {
   const lower = trimmed.toLowerCase();
   if (lower === "rarity" || lower === "unknown" || lower === "n/a" || lower === "none" || lower === "\u2014") {
     return null;
+  }
+  const exactMixed = EXACT_MIXED_CASE_RARITIES[lower];
+  if (exactMixed) {
+    return exactMixed;
   }
   if (trimmed.includes("_") || trimmed.includes("-") || /^[a-z0-9]+(?:[_-][a-z0-9]+)+$/.test(trimmed)) {
     return trimmed.split(/[-_\s]+/).filter(Boolean).map((part) => {
@@ -9239,7 +9402,9 @@ var DEFAULT_CARD_CATEGORIES = [
   "Dragon Ball Super",
   "Star Wars: Unlimited",
   "Union Arena",
-  "Gundam",
+  "Gundam Card Game",
+  "Grand Archive",
+  "Final Fantasy TCG",
   "Naruto",
   "Flesh and Blood",
   "Digimon",
@@ -9288,10 +9453,15 @@ function normalizeGameClassification(params) {
     params.copyrightLine,
     params.setSymbolDescription
   ].filter(Boolean).join(" ").toLowerCase();
+  const raw = (params.rawGame ?? "").trim().toLowerCase();
+  const isExplicitMtg = raw.includes("magic") || raw === "mtg" || combined.includes("wizards of the coast") || combined.includes("wotc") || combined.includes("universes beyond") || combined.includes("deckmaster");
+  const isFinalFantasyTcg = !isExplicitMtg && (raw === "fftcg" || raw.includes("final fantasy tcg") || combined.includes("square enix") || raw.includes("final fantasy") && !combined.includes("magic"));
+  if (isFinalFantasyTcg) {
+    return "Final Fantasy TCG";
+  }
   if (MTG_CROSSOVER_HINTS.some((hint) => combined.includes(hint))) {
     return "Magic: The Gathering";
   }
-  const raw = (params.rawGame ?? "").trim().toLowerCase();
   if (raw.includes("pokemon") || raw.includes("pok\xE9mon") || combined.includes("creatures/game freak")) {
     return "Pok\xE9mon";
   }
@@ -9320,7 +9490,10 @@ function normalizeGameClassification(params) {
     return "Union Arena";
   }
   if (raw.includes("gundam")) {
-    return "Gundam";
+    return "Gundam Card Game";
+  }
+  if (raw.includes("grand archive") || combined.includes("weebs of the shore")) {
+    return "Grand Archive";
   }
   if (raw.includes("naruto")) {
     return "Naruto";
@@ -30304,6 +30477,110 @@ var GAME_ROI_PROFILES = {
       }
     ]
   },
+  "Gundam Card Game": {
+    canonicalGame: "Gundam Card Game",
+    regions: [
+      {
+        id: "gundam_top_right_code_rarity",
+        regionKey: "topRight",
+        label: "Gundam Top-Right Code, Rarity & Edition Beta",
+        xMin: 0.58,
+        xMax: 0.99,
+        yMin: 0.02,
+        yMax: 0.22,
+        mode: "both",
+        note: "Top-right card code (GD##-###, ST##-###, EB##-###, EXBP-###, EXB-###, EXR-###), rarity (+/++), and \u03B2 Edition Beta symbol"
+      },
+      {
+        id: "gundam_top_title_bar",
+        regionKey: "topLeft",
+        label: "Gundam Top Title & Card Type Bar",
+        xMin: 0.02,
+        xMax: 0.65,
+        yMin: 0.02,
+        yMax: 0.16,
+        mode: "escalation"
+      }
+    ]
+  },
+  "Union Arena": {
+    canonicalGame: "Union Arena",
+    regions: [
+      {
+        id: "union_arena_bottom_left_code",
+        regionKey: "bottomLeft",
+        label: "Union Arena Bottom-Left Code, Rarity & Stars",
+        xMin: 0.01,
+        xMax: 0.55,
+        yMin: 0.84,
+        yMax: 0.99,
+        mode: "both",
+        note: "Bottom-left code (UE##BT/XXX-#-###, UE##ST/..., UP##BT/...), rarity letter, and exact star count (\u2605/\u2605\u2605/\u2605\u2605\u2605)"
+      },
+      {
+        id: "union_arena_art_signature_strip",
+        regionKey: "bottomStrip",
+        label: "Union Arena Signature & Serial Strip",
+        xMin: 0.02,
+        xMax: 0.98,
+        yMin: 0.72,
+        yMax: 0.99,
+        mode: "escalation"
+      }
+    ]
+  },
+  "Grand Archive": {
+    canonicalGame: "Grand Archive",
+    regions: [
+      {
+        id: "grand_archive_bottom_left_strip",
+        regionKey: "bottomLeft",
+        label: "Grand Archive Bottom-Left Set, Edition & Rarity",
+        xMin: 0.01,
+        xMax: 0.55,
+        yMin: 0.84,
+        yMax: 0.99,
+        mode: "both",
+        note: "3-letter set code, 1st vs Alter edition mark, card number, and colored rarity badge (C/U/R/SR/UR/CSR/CUR/CPR)"
+      },
+      {
+        id: "grand_archive_bottom_signature_serial",
+        regionKey: "bottomStrip",
+        label: "Grand Archive Serial & Signature Strip",
+        xMin: 0.02,
+        xMax: 0.98,
+        yMin: 0.78,
+        yMax: 0.99,
+        mode: "escalation"
+      }
+    ]
+  },
+  "Final Fantasy TCG": {
+    canonicalGame: "Final Fantasy TCG",
+    regions: [
+      {
+        id: "fftcg_bottom_center_code",
+        regionKey: "bottomStrip",
+        label: "Final Fantasy TCG Bottom-Center Opus Code",
+        xMin: 0.25,
+        xMax: 0.75,
+        yMin: 0.88,
+        yMax: 0.99,
+        mode: "both",
+        note: "Fused Opus-number-rarity code at bottom-center (e.g. 22-045L, 1-001H, PR-001)"
+      },
+      {
+        id: "fftcg_top_name_bar",
+        regionKey: "topLeft",
+        label: "Final Fantasy TCG Top Name & Element Bar",
+        xMin: 0.04,
+        xMax: 0.96,
+        yMin: 0.02,
+        yMax: 0.14,
+        mode: "escalation"
+      }
+    ]
+  },
   "Sports Cards": {
     canonicalGame: "Sports Cards",
     diagnosticNote: "Front-only sports scan may not have a printed front card number.",
@@ -30373,6 +30650,18 @@ function resolveRoiProfileKey(game) {
   if (lower === "sports") {
     return "Sports Cards";
   }
+  if (lower === "gundam" || lower === "gundam_card_game") {
+    return "Gundam Card Game";
+  }
+  if (lower === "union_arena" || lower === "union-arena") {
+    return "Union Arena";
+  }
+  if (lower === "grand_archive" || lower === "grand-archive") {
+    return "Grand Archive";
+  }
+  if (lower === "fftcg" || lower === "final_fantasy_tcg" || lower === "final-fantasy-tcg") {
+    return "Final Fantasy TCG";
+  }
   const normalized = normalizeGameClassification({ rawGame: raw });
   return GAME_ROI_PROFILES[normalized] ? normalized : "default";
 }
@@ -30421,8 +30710,13 @@ var CARD_SCAN_PASS1_INSTRUCTION = [
   "  5) beside_artwork_edges: MTG middle-right expansion symbol, vintage Pok\xE9mon right-edge set symbol, vertical card codes.",
   "  6) bottom_center: Flesh and Blood set+collector code, Lorcana rarity ink icon, copyright year & trademark line.",
   "If the primary zone for the detected game is blurry, glared, or blank, explicitly inspect the remaining zones before returning null.",
-  'Classify game from frame layout & copyright before title (MTG Universes Beyond = "Magic: The Gathering").',
-  "Supported games: Pok\xE9mon, Magic: The Gathering, Yu-Gi-Oh!, Disney Lorcana, One Piece, Riftbound, Dragon Ball Super, Star Wars: Unlimited, Union Arena, Gundam, Naruto, Flesh and Blood, Digimon, Sports Cards.",
+  'Classify game from frame layout & copyright before title (MTG Universes Beyond = "Magic: The Gathering"; Square Enix Opus cards = "Final Fantasy TCG").',
+  "STEP 0 GAME ROUTING & CROSS-GAME DISAMBIGUATION:",
+  "  - Gundam Card Game: Bandai mecha/sci-fi layout (UNIT, PILOT, COMMAND, BASE, RESOURCE), card code & rarity in TOP-RIGHT corner (GD##-###, ST##-###, EB##-###, EXBP-###, EXB-###, EXR-###). Never confuse with One Piece (OP##-### bottom-right) or Digimon (BT##-### bottom-right).",
+  "  - Union Arena: Bandai anime layout with Required Energy top-left, BP bottom-right, Trigger strip on right edge (or ACTION POINT card), and code in BOTTOM-LEFT (UE##BT/XXX-#-###, UE##ST/..., UP##BT/...). Never confuse with Wei\xDF Schwarz (XXX/W##-E### with Level/Cost/Soul icons) or Naruto (###/140 + 1st Edition bottom-right).",
+  "  - Grand Archive: Element icon upper-right, yellow Reserve Cost or blue Memory Cost upper-left, bottom-left strip with 3-letter set code + edition (1st/Alter) + card number + colored rarity badge (C/U/R/SR/UR/CSR/CUR/CPR).",
+  "  - Final Fantasy TCG: Elemental CP crystal upper-left, card type (Forward, Backup, Summon, Monster), Power bottom-right on Forwards, and fused Opus-number-rarity code at BOTTOM-CENTER (1-001H, 22-045L, PR-001).",
+  "Supported games: Pok\xE9mon, Magic: The Gathering, Yu-Gi-Oh!, Disney Lorcana, One Piece, Riftbound, Dragon Ball Super, Star Wars: Unlimited, Union Arena, Gundam Card Game, Grand Archive, Final Fantasy TCG, Naruto, Flesh and Blood, Digimon, Sports Cards.",
   'Extract: game (or null if uncertain), cardName, printed_set_code, printed_card_number (preserve exact slash e.g. "232/091"), printed_copyright_year, raw_set_code, raw_collector_number, raw_set_total, raw_copyright_year, raw_set_symbol_description, set_identifier_zone, setCode, collectorNumber, rarity, year, finish (normal|holo|reverse_holo|etched|unknown), language (EN|JP|KR|ZH-CN|ZH-TW|FR|DE|ES|IT|PT|OTHER|UNKNOWN), languageConfidence (0-100), conditionEstimate, imageQuality (good|glare|blur|tilt), confidence (0-100 or 0-1).',
   'For language: default to "EN" unless non-Latin script (Japanese kanji/hiragana/katakana, Korean hangul, Chinese hanzi) or explicit non-English rules/title text is clearly printed on the card. Never infer "JP" just because a set name or art style is recognized. Return "UNKNOWN" only if text is unreadable.',
   "Return raw_set_symbol_description: null whenever raw_set_code is clearly read (saves output tokens). Return raw visual facts for symbols only when raw_set_code is blank or illegible. Ignore copyright years (save as printed_copyright_year) and gameplay stats (HP, ATK, DEF, Power, Cost, Mana, CP, DP, Level, jersey numbers).",
@@ -30510,7 +30804,7 @@ var CARD_SCAN_SYSTEM_INSTRUCTION = [
   "STEP 1 \u2014 GAME-FIRST CLASSIFICATION & CROSSOVER RULE:",
   "- Classify game strictly from the card frame layout, mana/energy icons, card back/template style, and publisher copyright line BEFORE reading the card title.",
   `- Crossover rule: Magic: The Gathering *Universes Beyond* cards (Lord of the Rings, Warhammer 40,000, Doctor Who, Fallout, Assassin's Creed, Marvel, Final Fantasy, Jurassic World, Transformers) MUST be classified as "Magic: The Gathering" based on MTG mana symbols, frame, P/T box, and Wizards of the Coast copyright.`,
-  "- Supported canonical game categories: Pok\xE9mon, Magic: The Gathering, Yu-Gi-Oh!, Disney Lorcana, One Piece, Riftbound, Dragon Ball Super, Star Wars: Unlimited, Union Arena, Gundam, Naruto, Flesh and Blood, Digimon, Sports Cards.",
+  "- Supported canonical game categories: Pok\xE9mon, Magic: The Gathering, Yu-Gi-Oh!, Disney Lorcana, One Piece, Riftbound, Dragon Ball Super, Star Wars: Unlimited, Union Arena, Gundam Card Game, Grand Archive, Final Fantasy TCG, Naruto, Flesh and Blood, Digimon, Sports Cards.",
   "",
   "STEP 2 \u2014 PER-GAME VISUAL INDICATOR RULES (READ THE LABELED REGIONS EXPLICITLY):",
   "- When a zoomed bottomStrip / BOTTOM ROI image is attached, use that zoomed bottom strip strictly to read the exact set symbol/code, collector number (XXX/YYY), regulation mark, and copyright/language text.",
@@ -30519,7 +30813,11 @@ var CARD_SCAN_SYSTEM_INSTRUCTION = [
   "- Yu-Gi-Oh!: Inspect MID-R below artwork for set code (e.g. LOB-EN001), title lettering & artwork foil for rarity (Common, Rare, Super Rare, Ultra Rare, Secret Rare, Quarter Century Secret Rare), and BR for copyright year.",
   "- Disney Lorcana: Inspect BL for collector number + set number icon (e.g. 207/204 \xB7 EN \xB7 1), BOTTOM center for rarity shape/hexagon, and BR for copyright year.",
   "- One Piece: Inspect BR for card code (e.g. OP05-119), block icon, rarity code (C/UC/R/SR/SEC/L/SP), and copyright year.",
-  "- Other TCGs (Riftbound, Dragon Ball Super, Star Wars: Unlimited, Union Arena, Gundam, Naruto, Flesh and Blood, Digimon): Scan BL, BR, MID-R, and BOTTOM for alphanumeric set codes, rarity codes, language tags, and copyright years.",
+  '- Gundam Card Game: ROI focus on TOP-RIGHT corner (card code, rarity, +/++, and \u03B2 Edition Beta symbol) + card title bar (UNIT, PILOT, COMMAND, BASE, RESOURCE). Keep full code (GD01-001, ST02-001, EB01-001, EXBP-001). Inspect closely for + or ++ next to rarity (C+, U+, R+, LR+, LR++) and report the \u03B2 symbol as "Edition Beta" in identifiersRead.setSymbolDescription/diagnosticReason. Never confuse with One Piece (OP##-### bottom-right) or Digimon (BT##-### bottom-right).',
+  "- Union Arena: ROI focus on BOTTOM-LEFT corner (full set/IP code e.g. UE01BT/BLC-1-085, UE##ST/..., UP##BT/..., rarity letter, and exact star count) + art/signature area. Explicitly count stars next to rarity (0, 1=\u2605, 2=\u2605\u2605, 3=\u2605\u2605\u2605, e.g., SR, SR\u2605, SR\u2605\u2605, SR\u2605\u2605\u2605, PcSR\u2605\u2605\u2605, AP\u2605). Flag foil signatures and serial numbers (e.g. 01/50) as variant cues. Never misclassify as Wei\xDF Schwarz or Naruto.",
+  "- Grand Archive: ROI focus on BOTTOM-LEFT metadata strip (3-letter set code, 1st vs Alter edition mark, card number, colored rarity badge C/U/R/SR/UR/CSR/CUR/CPR) + full art frame. Detect over-frame art + gold artist signature (CSR, CPR) or engraved serial number (CUR e.g. 1/70). Extract 1st Edition vs Alter Edition whenever visible, and detect Foil vs Normal finish independently of rarity.",
+  "- Final Fantasy TCG: ROI focus on BOTTOM-CENTER code strip + top card name bar + border area. Read exact fused code (22-045L, 1-001H, PR-001) as collectorNumber and map trailing letter (C=Common, R=Rare, H=Hero, L=Legend, S=Starter, B=Boss, PR=Promo). Explicitly check whether artwork is borderless behind floating text (Full Art) and whether surface is Foil vs Normal. Distinguish from MTG Universes Beyond (MTG mana symbols, P/T box, WOTC copyright).",
+  "- Other TCGs (Riftbound, Dragon Ball Super, Star Wars: Unlimited, Naruto, Flesh and Blood, Digimon): Scan BL, BR, MID-R, and BOTTOM for alphanumeric set codes, rarity codes, language tags, and copyright years.",
   "- Sports Cards: Read player name, brand/set, year, card number, parallel/refractor/serial numbering cues (e.g. /99), and finish (normal, holo, etched).",
   "",
   "STEP 3 \u2014 STRICT LANGUAGE & SCRIPT DETECTION:",
@@ -30848,9 +31146,32 @@ function postProcessGeminiScanResult(raw, catalogFinishes, catalogMatch) {
   const literalCardNumberNull = raw.printed_card_number === null && !raw.raw_collector_number;
   const resolvedSetCode = matchedRecord?.setCode ?? (literalSetCodeNull ? null : localResolvedSet?.setCode ?? (raw.setCode?.trim() || raw.raw_set_code?.trim() || raw.printed_set_code?.trim() || null));
   const resolvedCollectorNumber = matchedRecord?.collectorNumber ?? (literalCardNumberNull ? null : rawCombinedCollector);
+  let effectiveRawRarity = resolvedRarity;
+  if (game === "Final Fantasy TCG" && resolvedCollectorNumber) {
+    const fftcgMap = {
+      C: "Common",
+      R: "Rare",
+      H: "Hero",
+      L: "Legend",
+      S: "Starter",
+      B: "Boss"
+    };
+    const upperCode = resolvedCollectorNumber.trim().toUpperCase();
+    if (/^PR-\d+/i.test(upperCode) && !effectiveRawRarity) {
+      effectiveRawRarity = "Promo";
+    } else {
+      const suffixMatch = upperCode.match(/^\d+-\d+([CRHLSB])$/);
+      if (suffixMatch) {
+        const mapped = fftcgMap[suffixMatch[1]];
+        if (mapped && (!effectiveRawRarity || effectiveRawRarity.trim().toUpperCase() === suffixMatch[1])) {
+          effectiveRawRarity = mapped;
+        }
+      }
+    }
+  }
   const decoded = decodeCardIdentifiers({
     game,
-    rawRarity: resolvedRarity,
+    rawRarity: effectiveRawRarity,
     rarityIndicatorDescription: identifiers.rarityIndicatorDescription,
     rawCollectorNumber: resolvedCollectorNumber,
     rawFinish: raw.finish,
