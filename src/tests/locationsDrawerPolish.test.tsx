@@ -25,6 +25,7 @@ function makeLocationsWorkspace(): TenantWorkspace {
         name: 'Singles Cabinet A',
         prefix: 'A',
         zone: 'Floor Vault',
+        pick_sequence: 1000,
         max_capacity: 500,
         last_sequence_num: 51,
         next_prefix: 'B',
@@ -32,8 +33,75 @@ function makeLocationsWorkspace(): TenantWorkspace {
         created_at: now,
         updated_at: now,
       },
+      {
+        id: 'loc-2',
+        org_id: 'org-1',
+        name: 'Binder Vault B',
+        prefix: 'B',
+        zone: 'overstock',
+        pick_sequence: 1010,
+        max_capacity: 500,
+        last_sequence_num: 6,
+        next_prefix: 'C',
+        is_active: true,
+        created_at: now,
+        updated_at: now,
+      },
     ],
-    inventoryItems: [],
+    inventoryItems: [
+      {
+        id: 'inv-a1',
+        org_id: 'org-1',
+        sku: 'PKM-PRE-161',
+        category: 'Pokémon',
+        title: 'Umbreon ex SIR',
+        set_name: 'Prismatic Evolutions',
+        card_number: '161/131',
+        condition: 'NM',
+        finish: 'Holo',
+        rarity: 'Special Illustration Rare',
+        grading_company: null,
+        grade_value: null,
+        quantity: 2,
+        is_bulk: false,
+        cost_basis: 480,
+        market_price: 825,
+        list_price: 850,
+        location_id: 'loc-1',
+        location_slot: 'A-049',
+        image_url: null,
+        status: 'listed',
+        notes: '',
+        created_at: now,
+        updated_at: now,
+      },
+      {
+        id: 'inv-b1',
+        org_id: 'org-1',
+        sku: 'PKM-OBF-125',
+        category: 'Pokémon',
+        title: 'Charizard ex',
+        set_name: 'Obsidian Flames',
+        card_number: '125/197',
+        condition: 'NM',
+        finish: 'Holo',
+        rarity: 'Double Rare',
+        grading_company: null,
+        grade_value: null,
+        quantity: 1,
+        is_bulk: false,
+        cost_basis: 12,
+        market_price: 19.5,
+        list_price: 21,
+        location_id: 'loc-2',
+        location_slot: 'B-006',
+        image_url: null,
+        status: 'in_stock',
+        notes: '',
+        created_at: now,
+        updated_at: now,
+      },
+    ],
     marketplaceConnections: [],
     marketplaceListings: [],
     listingTemplates: [],
@@ -110,6 +178,56 @@ describe('Locations slide-over drawer polish', () => {
       expect(reopened).toBeTruthy();
       act(() => {
         reopened?.click();
+      });
+      expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+    } finally {
+      act(() => {
+        root.unmount();
+      });
+      container.remove();
+    }
+  });
+
+  it('opens a large location inventory modal filtered strictly to the selected location when clicking View Cards', () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    try {
+      act(() => {
+        root.render(
+          <ToastProvider>
+            <LocationsView
+              workspace={makeLocationsWorkspace()}
+              onAllocateNextSlot={vi.fn(async () => 'A-052')}
+              onCreateLocation={vi.fn(async () => {})}
+              onUpdateLocation={vi.fn(async () => {})}
+              onDeleteLocation={vi.fn(async () => {})}
+            />
+          </ToastProvider>,
+        );
+      });
+
+      const viewCardsButtons = Array.from(container.querySelectorAll('button')).filter((b) =>
+        b.textContent?.includes('View Cards'),
+      );
+      expect(viewCardsButtons.length).toBeGreaterThanOrEqual(2);
+
+      // Click View Cards on Singles Cabinet A (loc-1)
+      act(() => {
+        viewCardsButtons[0].click();
+      });
+
+      const dialog = document.body.querySelector<HTMLElement>('[role="dialog"]');
+      expect(dialog).toBeTruthy();
+      expect(dialog?.textContent).toContain('Singles Cabinet A');
+      expect(dialog?.textContent).toContain('Location Inventory');
+      expect(dialog?.textContent).toContain('Umbreon ex SIR');
+      expect(dialog?.textContent).not.toContain('Charizard ex');
+
+      // Pressing Escape closes the modal
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape'}));
       });
       expect(document.body.querySelector('[role="dialog"]')).toBeNull();
     } finally {

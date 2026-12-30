@@ -1,0 +1,274 @@
+import {Layers, MapPin, X} from 'lucide-react';
+import {useEffect, useMemo} from 'react';
+import {createPortal} from 'react-dom';
+import {
+  CardThumbnailCell,
+  extractCardMetadata,
+  FinishBadge,
+  RarityBadge,
+  resolveInventoryThumbnailUrl,
+} from '@/src/components/ui/CardTableCells';
+import {DataTable, type DataTableColumn} from '@/src/components/ui/DataTable';
+import {
+  formatMoney,
+  getDisplayMarketPrice,
+  getOrgCurrencyContext,
+} from '@/src/lib/currency';
+import {groupInventoryItems} from '@/src/lib/inventory/grouping';
+import {
+  getInventoryCardName,
+  getInventoryCollectorNumber,
+  stripTrailingSetCode,
+} from '@/src/lib/inventory/normalize';
+import {
+  formatInventorySlotLabel,
+  parseSlotPositionFromCode,
+} from '@/src/lib/locations/chaosInventory';
+import type {InventoryItem, StorageLocation, TenantWorkspace} from '@/src/types/domain';
+
+interface LocationCardsModalProps {
+  location: StorageLocation | null;
+  workspace: TenantWorkspace;
+  onClose: () => void;
+}
+
+export function LocationCardsModal({
+  location,
+  workspace,
+  onClose,
+}: LocationCardsModalProps) {
+  useEffect(() => {
+    if (!location) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [location, onClose]);
+
+  const currencyCtx = useMemo(
+    () => getOrgCurrencyContext(workspace.organization),
+    [workspace.organization],
+  );
+  const currency = currencyCtx.baseCurrency;
+
+  const locationItems = useMemo(() => {
+    if (!location) return [];
+    const matching = workspace.inventoryItems.filter(
+      (item) => !item.deleted_at && item.location_id === location.id,
+    );
+    return groupInventoryItems(matching).groupedInventory;
+  }, [location, workspace.inventoryItems]);
+
+  const totalCopies = useMemo(
+    () => locationItems.reduce((sum, item) => sum + Math.max(0, item.quantity), 0),
+    [locationItems],
+  );
+
+  const columns: DataTableColumn<InventoryItem>[] = useMemo(
+    () => [
+      {
+        id: 'image',
+        header: 'Image',
+        sortable: false,
+        className: '!px-2 w-[52px]',
+        headerClassName: '!px-2 w-[52px]',
+        render: (item) => (
+          <CardThumbnailCell
+            src={resolveInventoryThumbnailUrl(item)}
+            title={getInventoryCardName(item)}
+            category={item.category}
+            density="compact"
+          />
+        ),
+      },
+      {
+        id: 'name',
+        header: 'Card',
+        hideable: false,
+        accessor: (item) =>
+          `${getInventoryCardName(item)} ${item.set_name} ${getInventoryCollectorNumber(item)} ${item.sku}`,
+        sortValue: (item) => getInventoryCardName(item),
+        render: (item) => {
+          const meta = extractCardMetadata(item);
+          const displayNum = getInventoryCollectorNumber(item);
+          const cleanSet = stripTrailingSetCode(item.set_name) || item.set_name || 'Unknown Set';
+          return (
+            <div className="min-w-[180px] max-w-[280px] space-y-0.5">
+              <div className="font-semibold text-slate-900 leading-snug truncate">
+                {getInventoryCardName(item)}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+                <span className="truncate">
+                  {cleanSet}
+                  {meta.setCode ? ` (${meta.setCode})` : ''}
+                  {displayNum ? ` · #${displayNum}` : ''}
+                </span>
+                {meta.rarity && <RarityBadge rarity={meta.rarity} />}
+              </div>
+            </div>
+          );
+        },
+      },
+      {
+        id: 'finish',
+        header: 'Finish',
+        accessor: (item) => item.finish,
+        render: (item) => <FinishBadge finish={item.finish} />,
+      },
+      {
+        id: 'condition',
+        header: 'Condition',
+        accessor: (item) => item.condition,
+        render: (item) => (
+          <span className="inline-flex items-center rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs font-semibold text-slate-800">
+            {item.condition}
+          </span>
+        ),
+      },
+      {
+        id: 'quantity',
+        header: 'Qty',
+        align: 'right',
+        sortType: 'number',
+        sortValue: (item) => item.quantity,
+        render: (item) => (
+          <span className="font-semibold tabular-nums text-slate-900">
+            {item.quantity}
+          </span>
+        ),
+      },
+      {
+        id: 'slot',
+        header: 'Slot',
+        sortType: 'slot',
+        accessor: (item) => {
+          const pos = item.slot_position ?? parseSlotPositionFromCode(item.location_slot);
+          return [
+            formatInventorySlotLabel(item, location),
+            item.location_slot,
+            pos != null ? `#${String(pos).padStart(3, '0')}` : null,
+          ]
+            .filter(Boolean)
+            .join(' ');
+        },
+        render: (item) => (
+          <span className="inline-flex items-center rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs font-medium tabular-nums text-slate-700 whitespace-nowrap">
+            {formatInventorySlotLabel(item, location)}
+          </span>
+        ),
+      },
+      {
+        id: 'market_price',
+        header: 'Market',
+        align: 'right',
+        sortType: 'number',
+        sortValue: (item) => getDisplayMarketPrice(item, currencyCtx).amount ?? -1,
+        render: (item) => {
+          const market = getDisplayMarketPrice(item, currencyCtx);
+          return (
+            <span className="tabular-nums text-xs font-medium text-slate-700 whitespace-nowrap">
+              {market.amount != null ? formatMoney(market.amount, currency) : '—'}
+            </span>
+          );
+        },
+      },
+      {
+        id: 'list_price',
+        header: 'List Price',
+        align: 'right',
+        sortType: 'number',
+        sortValue: (item) => item.list_price,
+        render: (item) =>
+          item.status === 'listed' || item.list_price > 0 ? (
+            <span className="tabular-nums text-xs font-semibold text-slate-900 whitespace-nowrap">
+              {formatMoney(item.list_price, currency)}
+            </span>
+          ) : (
+            <span className="inline-flex items-center rounded-full border border-slate-200 bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 whitespace-nowrap">
+              Unlisted
+            </span>
+          ),
+      },
+    ],
+    [currency, currencyCtx, location],
+  );
+
+  if (!location) return null;
+
+  const modalContent = (
+    <div
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/40 backdrop-blur-[2px] sm:p-6"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="location-cards-modal-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) {
+          onClose();
+        }
+      }}
+    >
+      <div className="animate-sheet-up sm:animate-modal-in flex max-h-[90vh] w-full sm:max-w-5xl flex-col rounded-t-2xl sm:rounded-2xl border border-slate-200 bg-white shadow-2xl overflow-hidden overscroll-contain-strict">
+        <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-6 py-4">
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-700">
+              <Layers className="h-5 w-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2
+                  id="location-cards-modal-title"
+                  className="text-base font-bold text-slate-900 leading-snug truncate"
+                >
+                  {location.name}
+                </h2>
+                <span className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono-tabular text-xs font-semibold text-slate-700">
+                  <MapPin className="h-3 w-3 text-emerald-600" />
+                  {location.prefix}
+                </span>
+              </div>
+              <p className="mt-0.5 text-xs text-slate-500 tabular-nums">
+                {locationItems.length} {locationItems.length === 1 ? 'title' : 'titles'} ·{' '}
+                {totalCopies.toLocaleString('en-US')} total{' '}
+                {totalCopies === 1 ? 'copy' : 'copies'} stored in this location
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={`Close ${location.name} inventory`}
+            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition-colors"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-4 sm:p-5 bg-slate-50/50">
+          <DataTable
+            title="Location Inventory"
+            subtitle={`Showing only cards assigned to ${location.name}.`}
+            rows={locationItems}
+            columns={columns}
+            getRowId={(item) => item.id}
+            searchPlaceholder={`Search cards in ${location.name}...`}
+            initialSort={{columnId: 'slot', direction: 'asc'}}
+            defaultDensity="compact"
+            defaultPageSize={25}
+            emptyTitle={`No cards in ${location.name}`}
+            emptyDescription="Assign cards to this box or binder from Shop Inventory or Quick Scan to see them listed here."
+            emptySearchTitle="No matching cards in this location"
+            emptySearchDescription="Try another card name, set, or slot code."
+          />
+        </div>
+      </div>
+    </div>
+  );
+
+  return typeof document !== 'undefined'
+    ? createPortal(modalContent, document.body)
+    : modalContent;
+}
