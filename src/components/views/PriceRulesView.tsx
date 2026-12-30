@@ -4,6 +4,7 @@ import {
   ArrowUp,
   Check,
   Eye,
+  Pencil,
   Play,
   Plus,
   ShieldCheck,
@@ -104,39 +105,32 @@ const ROUNDING_LABELS: Record<RepricingRoundingMode, string> = {
   exact: 'Exact $0.01',
 };
 
-function formatRulePlainSummary(
+function formatRuleActionParts(
   rule: RepricingRule,
   currency: SupportedCurrency,
-): string {
-  const targets = getRulePlatforms(rule);
-  const targetLabel =
-    targets.length === 0
-      ? 'any channel'
-      : targets
-          .map((p) => (p === 'manual' ? 'In-Store' : PLATFORM_NAMES[p]))
-          .join(' / ');
+): {actionLabel: string; roundLabel: string} {
   const adj = Number(rule.adjustment_value) || 0;
-  let formula = 'Match Market';
+  let actionLabel = 'Match Market';
   if (rule.strategy === 'fee_offset') {
-    formula = `Keep ${adj || 100}% Net after fees`;
+    actionLabel = `Keep ${adj || 100}% Net`;
   } else if (rule.strategy === 'pct_above' || rule.strategy === 'markup_percent') {
-    formula = `Market × ${(1 + adj / 100).toFixed(2)}`;
+    actionLabel = adj === 0 ? 'Match Market' : `Market + ${adj}%`;
   } else if (rule.strategy === 'pct_below' || rule.strategy === 'undercut_percent') {
-    formula = `Market × ${(1 - adj / 100).toFixed(2)}`;
+    actionLabel = adj === 0 ? 'Match Market' : `Market − ${adj}%`;
   } else if (rule.strategy === 'flat_above') {
-    formula = `Market + ${formatMoneyOrDash(adj, currency)}`;
+    actionLabel = adj === 0 ? 'Match Market' : `Market + ${formatMoneyOrDash(adj, currency)}`;
   } else if (rule.strategy === 'flat_below') {
-    formula = `Market − ${formatMoneyOrDash(adj, currency)}`;
+    actionLabel = adj === 0 ? 'Match Market' : `Market − ${formatMoneyOrDash(adj, currency)}`;
   }
-  const roundText =
+  const roundLabel =
     rule.rounding_mode === 'nearest_dollar'
-      ? '.00'
+      ? 'Round .00'
       : rule.rounding_mode === 'quarter'
-        ? '$0.25'
+        ? 'Nearest $0.25'
         : rule.rounding_mode === 'exact'
-          ? '$0.01'
-          : '.99 / .49';
-  return `If listed on ${targetLabel} → ${formula} · Floor ${formatMoneyOrDash(rule.floor_price, currency)} · Round to ${roundText}`;
+          ? 'Exact $0.01'
+          : 'Round .99 / .49';
+  return {actionLabel, roundLabel};
 }
 
 export function PriceRulesView({
@@ -157,6 +151,7 @@ export function PriceRulesView({
 }: PriceRulesViewProps) {
   const {showToast} = useToast();
   const [confirmDeleteRuleId, setConfirmDeleteRuleId] = useState<string | null>(null);
+  const [editingRule, setEditingRule] = useState<RepricingRule | null>(null);
   const [name, setName] = useState('');
   const [platform, setPlatform] = useState<'all' | MarketplacePlatform | 'manual'>('all');
   const [channelFilter, setChannelFilter] = useState<'all' | MarketplacePlatform | 'manual'>('all');
@@ -488,6 +483,30 @@ export function PriceRulesView({
     currencyCtx,
   ]);
 
+  const openEditRepricingRule = (rule: RepricingRule) => {
+    setEditingRule(rule);
+    setCreateRuleKind('channel_markup');
+    setName(rule.name);
+    const targets = getRulePlatforms(rule);
+    setPlatform(targets.length === 1 ? targets[0] : rule.platform ?? 'all');
+    setCategory(rule.category ?? 'all');
+    setConditionFilter(rule.condition_filter ?? 'all');
+    setLanguageFilter(rule.language_filter ? normalizeLanguage(rule.language_filter) : 'ALL');
+    setMinMarketPrice(rule.min_market_price != null ? String(rule.min_market_price) : '');
+    setSkipNonEnglish(rule.skip_non_english ?? false);
+    setStrategy(rule.strategy);
+    setAdjustmentValue(String(rule.adjustment_value ?? 0));
+    setFeePctOverride(rule.fee_percent_override != null ? String(rule.fee_percent_override) : '');
+    setFixedFeeOverride(rule.fixed_fee_override != null ? String(rule.fixed_fee_override) : '');
+    setMinMarginPercent(String(rule.min_margin_percent ?? 15));
+    setFloorPrice(String(rule.floor_price ?? 0.99));
+    setCeilingPrice(rule.ceiling_price != null ? String(rule.ceiling_price) : '');
+    setRoundingMode(rule.rounding_mode ?? 'charm');
+    setAutoApply(rule.auto_apply ?? false);
+    setRuleNameError(null);
+    setCreateModalOpen(true);
+  };
+
   const handleCreateRule = async (e: FormEvent) => {
     e.preventDefault();
     const ruleName = name.trim();
@@ -504,7 +523,7 @@ export function PriceRulesView({
       const parsedFeePct = Number.parseFloat(feePctOverride);
       const parsedFixedFee = Number.parseFloat(fixedFeeOverride);
       await onSaveRepricingRule({
-        id: crypto.randomUUID(),
+        id: editingRule ? editingRule.id : crypto.randomUUID(),
         org_id: workspace.organization.id,
         name: ruleName,
         platform: platform === 'all' || platform === 'manual' ? null : platform,
@@ -525,12 +544,13 @@ export function PriceRulesView({
         floor_price: Math.max(0.01, Number.parseFloat(floorPrice) || 0.99),
         ceiling_price: Number.isFinite(parsedCeil) && parsedCeil > 0 ? parsedCeil : null,
         rounding_mode: roundingMode,
-        priority: (workspace.repricingRules.length + 1) * 10,
+        priority: editingRule ? editingRule.priority : (workspace.repricingRules.length + 1) * 10,
         auto_apply: autoApply,
-        is_active: true,
-        created_at: now,
+        is_active: editingRule ? editingRule.is_active : true,
+        created_at: editingRule ? editingRule.created_at : now,
         updated_at: now,
       });
+      setEditingRule(null);
       setName('');
       setCreateModalOpen(false);
       showToast(`Saved price rule "${ruleName}".`, 'success');
@@ -673,7 +693,7 @@ export function PriceRulesView({
                 <span className="font-semibold text-slate-900">{r.name}</span>
               </div>
               <div className="text-[11px] text-slate-500">
-                {r.platform ? PLATFORM_NAMES[r.platform] : 'All Channels'} · {r.category || 'All Games'}
+                {r.category || 'All Games'}
                 {r.condition_filter ? ` · ${r.condition_filter}` : ''} ·{' '}
                 {r.auto_apply ? 'Auto-Apply' : 'Manual Approval'}
               </div>
@@ -704,10 +724,17 @@ export function PriceRulesView({
       sortable: true,
       render: (row) => {
         if (row.kind === 'channel_markup') {
+          const {actionLabel, roundLabel} = formatRuleActionParts(
+            row.rule,
+            currencyCtx.baseCurrency,
+          );
           return (
-            <span className="text-xs text-slate-700 tabular-nums">
-              {formatRulePlainSummary(row.rule, currencyCtx.baseCurrency)}
-            </span>
+            <div className="space-y-0.5">
+              <span className="inline-flex items-center rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs font-semibold text-slate-800 tabular-nums whitespace-nowrap">
+                {actionLabel}
+              </span>
+              <div className="text-[11px] text-slate-500 whitespace-nowrap">{roundLabel}</div>
+            </div>
           );
         }
         const r = row.rule;
@@ -779,39 +806,48 @@ export function PriceRulesView({
       align: 'center',
       render: (row) => {
         const idx = unifiedRules.findIndex((u) => u.id === row.id);
-        const movePriority = (delta: number) => {
-          const nextPrio = Math.max(1, row.priority + delta);
-          if (row.kind === 'channel_markup') {
-            void onSaveRepricingRule({
-              ...row.rule,
-              priority: nextPrio,
-              updated_at: new Date().toISOString(),
-            });
-          } else if (onSavePriceRule) {
-            void onSavePriceRule({
-              ...row.rule,
-              priority: nextPrio,
-              updated_at: new Date().toISOString(),
-            });
-          }
+        const rank = idx >= 0 ? idx + 1 : 1;
+        const swapWithNeighbor = (offset: -1 | 1) => {
+          const neighbor = unifiedRules[idx + offset];
+          if (!neighbor) return;
+          const now = new Date().toISOString();
+          const currentPrio = (idx + 1) * 10;
+          const neighborPrio = (idx + offset + 1) * 10;
+          const saveRow = (target: UnifiedRuleRow, nextPrio: number) => {
+            if (target.kind === 'channel_markup') {
+              void onSaveRepricingRule({
+                ...target.rule,
+                priority: nextPrio,
+                updated_at: now,
+              });
+            } else if (onSavePriceRule) {
+              void onSavePriceRule({
+                ...target.rule,
+                priority: nextPrio,
+                updated_at: now,
+              });
+            }
+          };
+          saveRow(row, neighborPrio);
+          saveRow(neighbor, currentPrio);
         };
         return (
           <div className="inline-flex items-center gap-1 tabular-nums text-xs text-slate-600">
             <button
               type="button"
               disabled={idx <= 0}
-              onClick={() => movePriority(-15)}
+              onClick={() => swapWithNeighbor(-1)}
               title="Move higher priority"
               aria-label={`Increase priority for ${row.rule.name}`}
               className="rounded-md border border-slate-200 p-1 text-slate-500 hover:bg-slate-50 disabled:opacity-30"
             >
               <ArrowUp className="h-3 w-3" />
             </button>
-            <span className="w-7 text-center font-medium">{row.priority}</span>
+            <span className="w-7 text-center font-semibold text-slate-700">#{rank}</span>
             <button
               type="button"
               disabled={idx < 0 || idx >= unifiedRules.length - 1}
-              onClick={() => movePriority(15)}
+              onClick={() => swapWithNeighbor(1)}
               title="Move lower priority"
               aria-label={`Decrease priority for ${row.rule.name}`}
               className="rounded-md border border-slate-200 p-1 text-slate-500 hover:bg-slate-50 disabled:opacity-30"
@@ -861,6 +897,17 @@ export function PriceRulesView({
           >
             {row.rule.is_active ? 'Active' : 'Paused'}
           </button>
+          {row.kind === 'channel_markup' && (
+            <button
+              type="button"
+              onClick={() => openEditRepricingRule(row.rule)}
+              title={`Edit ${row.rule.name}`}
+              aria-label={`Edit ${row.rule.name}`}
+              className="inline-flex items-center justify-center rounded-md border border-slate-200 bg-white p-1.5 text-slate-500 hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-700"
+            >
+              <Pencil className="h-3.5 w-3.5" />
+            </button>
+          )}
           {confirmDeleteRuleId === row.rule.id ? (
             <div className="inline-flex items-center gap-1">
               <button
@@ -1121,6 +1168,8 @@ export function PriceRulesView({
             <button
               type="button"
               onClick={() => {
+                setEditingRule(null);
+                setName('');
                 setCreateRuleKind('channel_markup');
                 setCreateModalOpen(true);
               }}
@@ -1392,6 +1441,8 @@ export function PriceRulesView({
             rows={unifiedRules}
             rowKey={(r) => r.id}
             columns={ruleColumns}
+            showControlsBar={unifiedRules.length > 25}
+            hidePagination={unifiedRules.length <= 25}
             searchPlaceholder="Search rules by name, type, channel, or game..."
             searchAccessor={(row) =>
               row.kind === 'channel_markup'
@@ -1419,7 +1470,7 @@ export function PriceRulesView({
                 <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
                   <div>
                     <h3 id="create-price-rule-title" className="text-base font-bold text-slate-900">
-                      New Price Rule
+                      {editingRule ? 'Edit Price Rule' : 'New Price Rule'}
                     </h3>
                     <p className="text-xs text-slate-500 mt-0.5">
                       Choose between a channel listing markup rule or an automatic repricing rule.

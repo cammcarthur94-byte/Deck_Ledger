@@ -112,6 +112,15 @@ describe('Consolidated PriceRulesView', () => {
     const ebayMatches = tableRows.filter((tr) => tr.textContent?.includes('eBay Custom Rule'));
     expect(ebayMatches).toHaveLength(1);
 
+    // Plain-English formula badge, no raw "Market ×" / "If listed on", sequential #1/#2 ranks, and hidden pagination for <=25 rules
+    expect(container.textContent).toContain('Market + 15%');
+    expect(container.textContent).toContain('#1');
+    expect(container.textContent).toContain('#2');
+    expect(container.textContent).not.toContain('Market ×');
+    expect(container.textContent).not.toContain('If listed on');
+    expect(container.querySelectorAll('[aria-label="Rows per page"]')).toHaveLength(1);
+    expect(container.querySelector('button[aria-label="Edit eBay Custom Rule"]')).toBeTruthy();
+
     // Permanently expanded form is not on page before clicking + New Rule
     expect(container.textContent).not.toContain('Add a New Price Rule');
 

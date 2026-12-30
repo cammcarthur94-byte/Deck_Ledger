@@ -236,6 +236,7 @@ export function CardThumbnailCell({
   src,
   title,
   subtitle,
+  category,
   density,
   onOpenLightbox,
   tabIndex,
@@ -243,6 +244,7 @@ export function CardThumbnailCell({
   src: string | null;
   title: string;
   subtitle?: string;
+  category?: string;
   density: TableDensity;
   onOpenLightbox?: (target: LightboxImageTarget) => void;
   tabIndex?: number;
@@ -256,12 +258,18 @@ export function CardThumbnailCell({
   const sizeClass = density === 'compact' ? 'h-[44px] w-[32px]' : 'h-[56px] w-[40px]';
 
   if (!src || imgFailed) {
+    const shortGame = category ? shortenGameName(category) : null;
     return (
       <div
-        className={`${sizeClass} shrink-0 rounded-lg border border-dashed border-slate-200 bg-slate-50/80 flex flex-col items-center justify-center text-slate-300`}
-        title="No card image yet"
+        className={`${sizeClass} shrink-0 rounded-lg border border-slate-200 bg-slate-100 flex flex-col items-center justify-center gap-0.5 px-0.5 text-slate-400 select-none`}
+        title={shortGame ? `${shortGame} · No card image yet` : 'No card image yet'}
       >
-        <ImageIcon className="h-3.5 w-3.5" />
+        <ImageIcon className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+        {shortGame && (
+          <span className="max-w-full truncate text-[8px] font-semibold tracking-tight text-slate-500 leading-none">
+            {shortGame}
+          </span>
+        )}
       </div>
     );
   }

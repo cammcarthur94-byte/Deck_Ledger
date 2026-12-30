@@ -3,6 +3,7 @@ import {
   Boxes,
   Check,
   ChevronDown,
+  ChevronRight,
   Download,
   GitMerge,
   HelpCircle,
@@ -106,6 +107,11 @@ import {
   type PriceDriftListingItem,
 } from '@/src/lib/pricing/calculateListingPrice';
 import {
+  buildDeduplicatedLocationsMap,
+  getInventoryGroupKey,
+  groupInventoryItems,
+} from '@/src/lib/inventory/grouping';
+import {
   formatInternalCopySku,
   formatInventorySlotLabel,
   isLowValueBulkItem,
@@ -143,6 +149,7 @@ import {
 import {
   getInventoryCardName,
   getInventoryCollectorNumber,
+  stripTrailingSetCode,
 } from '@/src/lib/inventory/normalize';
 import {
   filterTrashedInventory,
@@ -294,6 +301,7 @@ export function InventoryViews({
   } | null>(null);
   const [invDraftText, setInvDraftText] = useState('');
   const [invDraftCardNum, setInvDraftCardNum] = useState('');
+  const [expandedGroupIds, setExpandedGroupIds] = useState<Record<string, boolean>>({});
   const [inlineConfirmState, setInlineConfirmState] = useState<{
     payload: BulkEditApplyPayload;
     targetRows: InventoryItem[];
@@ -421,20 +429,10 @@ export function InventoryViews({
     return resolved;
   };
 
-  const locationsByCardKey = useMemo(() => {
-    const map = new Map<string, Array<{itemId: string; label: string}>>();
-    for (const i of workspace.inventoryItems) {
-      if (i.deleted_at || i.quantity <= 0) continue;
-      const key = `${i.title}::${i.set_name}::${i.condition}::${i.finish}`;
-      const loc = workspace.storageLocations.find((l) => l.id === i.location_id);
-      if (!loc && !i.location_slot && i.slot_position == null) continue;
-      const label = formatInventorySlotLabel(i, loc);
-      const list = map.get(key) ?? [];
-      list.push({itemId: i.id, label});
-      map.set(key, list);
-    }
-    return map;
-  }, [workspace.inventoryItems, workspace.storageLocations]);
+  const locationsByCardKey = useMemo(
+    () => buildDeduplicatedLocationsMap(workspace.inventoryItems, workspace.storageLocations),
+    [workspace.inventoryItems, workspace.storageLocations],
+  );
 
 
   // Export CSV modal state
@@ -691,6 +689,11 @@ export function InventoryViews({
     }
     return workspace.inventoryItems.filter((i) => Boolean(priceOutliers[i.id]));
   }, [workspace.inventoryItems, quickFilter, activeListingsByItemId, currencyCtx, priceOutliers]);
+
+  const {groupedInventory, lotsByPrimaryId} = useMemo(
+    () => groupInventoryItems(quickFilteredInventory),
+    [quickFilteredInventory],
+  );
 
   if (view === 'inventory') {
     const renderRepricingRuleHint = (item: InventoryItem) => {
@@ -1140,6 +1143,7 @@ export function InventoryViews({
               src={resolveItemThumbUrl(item)}
               title={displayName}
               subtitle={`${displaySetName || meta.setCode || 'Unknown Set'} · #${displayNum || '—'}`}
+              category={item.category}
               density={tableDensity}
               onOpenLightbox={setLightboxTarget}
             />
@@ -1148,20 +1152,30 @@ export function InventoryViews({
       },
       {
         id: 'name',
-        header: 'Name',
+        header: 'Card',
         className: '!px-2.5',
         headerClassName: '!px-2.5',
-        accessor: (item) =>
-          `${getInventoryCardName(item)} ${item.sku} ${getInventoryCollectorNumber(item)}`,
+        accessor: (item) => {
+          const {displaySetName, displayCode} = resolveItemSetDisplay(item);
+          return `${getInventoryCardName(item)} ${item.sku} ${getInventoryCollectorNumber(item)} ${displaySetName} ${displayCode ?? ''}`;
+        },
         sortValue: (item) => getInventoryCardName(item),
         hideable: false,
         render: (item) => {
           const warn = priceOutliers[item.id];
           const isEditingName =
             editingInvCell?.id === item.id && editingInvCell.field === 'name';
+          const {displaySetName, displayCode, setIcon, meta} = resolveItemSetDisplay(item);
+          const displayNum = getInventoryCollectorNumber(item);
+          const showCodeSuffix =
+            Boolean(displayCode) &&
+            !displaySetName.toUpperCase().includes(`(${displayCode!.toUpperCase()})`) &&
+            displaySetName.toUpperCase() !== displayCode!.toUpperCase();
+          const lots = lotsByPrimaryId.get(item.id);
+          const isExpanded = Boolean(expandedGroupIds[item.id]);
 
           return (
-            <div className="min-w-[130px] max-w-[200px]">
+            <div className="min-w-[180px] max-w-[270px]">
               {isEditingName ? (
                 <div
                   className="space-y-1.5"
@@ -1251,282 +1265,84 @@ export function InventoryViews({
                   </div>
                 </div>
               ) : (
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setInvDraftText(getInventoryCardName(item));
-                      setInvDraftCardNum(getInventoryCollectorNumber(item));
-                      setEditingInvCell({id: item.id, field: 'name'});
-                    }}
-                    title="Click to edit card name & number"
-                    className="text-left group min-w-0 truncate"
-                  >
-                    <span className="font-semibold text-slate-900 leading-snug group-hover:text-emerald-700 group-hover:underline truncate">
-                      {getInventoryCardName(item)}
-                    </span>
-                  </button>
-                  {warn && (
-                    <span
-                      title={warn.message}
-                      aria-label={warn.message}
-                      className="group/warn relative inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-amber-800 whitespace-nowrap cursor-help"
-                    >
-                      <AlertTriangle className="h-2.5 w-2.5 shrink-0" />
-                      <span>{`${warn.direction === 'above' ? '+' : '-'}${warn.variancePct}% vs. Market`}</span>
-                      <span
-                        role="tooltip"
-                        className="pointer-events-none invisible opacity-0 group-hover/warn:visible group-hover/warn:opacity-100 transition-opacity absolute left-0 bottom-full z-40 mb-1.5 w-60 whitespace-normal rounded-lg border border-amber-200 bg-slate-900 px-2.5 py-1.5 text-[11px] font-medium leading-snug text-white shadow-lg"
-                      >
-                        {warn.message}
-                      </span>
-                    </span>
-                  )}
-                </div>
-              )}
-            </div>
-          );
-        },
-      },
-      {
-        id: 'set',
-        header: 'Set',
-        className: '!px-2.5',
-        headerClassName: '!px-2.5',
-        accessor: (item) => {
-          const {displaySetName, displayCode} = resolveItemSetDisplay(item);
-          return `${item.set_name} ${displaySetName} ${displayCode ?? ''}`;
-        },
-        sortValue: (item) => resolveItemSetDisplay(item).displaySetName,
-        render: (item) => {
-          const isEditingSet =
-            editingInvCell?.id === item.id && editingInvCell.field === 'set';
-          const {displaySetName, displayCode, setIcon} = resolveItemSetDisplay(item);
-          const showCodeSuffix =
-            Boolean(displayCode) &&
-            !displaySetName.toUpperCase().includes(`(${displayCode!.toUpperCase()})`) &&
-            displaySetName.toUpperCase() !== displayCode!.toUpperCase();
-
-          return (
-            <div className="min-w-[110px] max-w-[165px]">
-              {isEditingSet ? (
-                <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
-                  <input
-                    type="text"
-                    autoFocus
-                    aria-label={`Edit set for ${item.title}`}
-                    value={invDraftText}
-                    onChange={(e) => setInvDraftText(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        const nextSet = invDraftText.trim();
-                        setEditingInvCell(null);
-                        if (nextSet !== item.set_name) {
-                          void onUpdateInventoryItem({...item, set_name: nextSet}).then(() =>
-                            flashSaved(`${item.id}:set`, 'Set updated', nextSet),
-                          );
-                        }
-                      } else if (e.key === 'Escape') {
-                        setEditingInvCell(null);
-                      }
-                    }}
-                    onBlur={() => {
-                      const nextSet = invDraftText.trim();
-                      setEditingInvCell(null);
-                      if (nextSet && nextSet !== item.set_name) {
-                        void onUpdateInventoryItem({...item, set_name: nextSet}).then(() =>
-                          flashSaved(`${item.id}:set`, 'Set updated', nextSet),
-                        );
-                      }
-                    }}
-                    className="w-40 rounded-lg border border-emerald-500 bg-white px-2 py-0.5 text-xs font-medium text-slate-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
-                  />
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setInvDraftText(item.set_name || '');
-                    setEditingInvCell({id: item.id, field: 'set'});
-                  }}
-                  title="Click to edit set name"
-                  className="flex items-center gap-1.5 text-left text-xs text-slate-600 hover:text-emerald-700 hover:underline max-w-full"
-                >
-                  {setIcon && (
-                    <img
-                      src={setIcon.iconUrl}
-                      alt=""
-                      className="h-[18px] w-[18px] shrink-0 object-contain"
-                      onError={(e) => {
-                        e.currentTarget.style.display = 'none';
+                <div className="space-y-0.5">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setInvDraftText(getInventoryCardName(item));
+                        setInvDraftCardNum(getInventoryCollectorNumber(item));
+                        setEditingInvCell({id: item.id, field: 'name'});
                       }}
-                    />
-                  )}
-                  <span className="truncate">
-                    {displaySetName}
-                    {showCodeSuffix ? ` (${displayCode})` : ''}
-                  </span>
-                </button>
+                      title="Click to edit card name & number"
+                      className="text-left group min-w-0 truncate"
+                    >
+                      <span className="font-semibold text-slate-900 leading-snug group-hover:text-emerald-700 group-hover:underline truncate">
+                        {getInventoryCardName(item)}
+                      </span>
+                    </button>
+                    {lots && lots.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setExpandedGroupIds((prev) => ({
+                            ...prev,
+                            [item.id]: !prev[item.id],
+                          }));
+                        }}
+                        aria-expanded={isExpanded}
+                        aria-label={`${isExpanded ? 'Collapse' : 'Expand'} ${lots.length} lots for ${getInventoryCardName(item)}`}
+                        className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-700 whitespace-nowrap"
+                      >
+                        {isExpanded ? (
+                          <ChevronDown className="h-2.5 w-2.5" />
+                        ) : (
+                          <ChevronRight className="h-2.5 w-2.5" />
+                        )}
+                        <span>{lots.length} lots</span>
+                      </button>
+                    )}
+                    {warn && (
+                      <span
+                        title={warn.message}
+                        aria-label={warn.message}
+                        className="group/warn relative inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-amber-800 whitespace-nowrap cursor-help"
+                      >
+                        <AlertTriangle className="h-2.5 w-2.5 shrink-0" />
+                        <span>{`${warn.direction === 'above' ? '+' : '-'}${warn.variancePct}% vs. Market`}</span>
+                        <span
+                          role="tooltip"
+                          className="pointer-events-none invisible opacity-0 group-hover/warn:visible group-hover/warn:opacity-100 transition-opacity absolute left-0 bottom-full z-40 mb-1.5 w-60 whitespace-normal rounded-lg border border-amber-200 bg-slate-900 px-2.5 py-1.5 text-[11px] font-medium leading-snug text-white shadow-lg"
+                        >
+                          {warn.message}
+                        </span>
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+                    {setIcon && (
+                      <img
+                        src={setIcon.iconUrl}
+                        alt=""
+                        className="h-3.5 w-3.5 shrink-0 object-contain"
+                        onError={(e) => {
+                          e.currentTarget.style.display = 'none';
+                        }}
+                      />
+                    )}
+                    <span className="truncate">
+                      {displaySetName}
+                      {showCodeSuffix ? ` (${displayCode})` : ''}
+                      {displayNum ? ` · #${displayNum}` : ''}
+                    </span>
+                    {meta.rarity && <RarityBadge rarity={meta.rarity} />}
+                  </div>
+                </div>
               )}
             </div>
           );
-        },
-      },
-      {
-        id: 'card_number',
-        header: 'Card #',
-        className: '!px-2',
-        headerClassName: '!px-2',
-        accessor: (item) => item.card_number ?? '',
-        sortValue: (item) => item.card_number ?? '',
-        render: (item) => {
-          const isEditingNum =
-            editingInvCell?.id === item.id && editingInvCell.field === 'card_number';
-          if (isEditingNum) {
-            return (
-              <div className="min-w-[76px]" onClick={(e) => e.stopPropagation()}>
-                <input
-                  type="text"
-                  autoFocus
-                  aria-label={`Edit card number for ${item.title}`}
-                  value={invDraftCardNum}
-                  onChange={(e) => setInvDraftCardNum(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      const nextNum = invDraftCardNum.trim();
-                      setEditingInvCell(null);
-                      if (nextNum !== (item.card_number ?? '')) {
-                        void onUpdateInventoryItem({...item, card_number: nextNum}).then(() =>
-                          flashSaved(`${item.id}:num`, 'Card # updated', `#${nextNum || '—'}`),
-                        );
-                      }
-                    } else if (e.key === 'Escape') {
-                      setEditingInvCell(null);
-                    }
-                  }}
-                  onBlur={() => {
-                    const nextNum = invDraftCardNum.trim();
-                    setEditingInvCell(null);
-                    if (nextNum !== (item.card_number ?? '')) {
-                      void onUpdateInventoryItem({...item, card_number: nextNum}).then(() =>
-                        flashSaved(`${item.id}:num`, 'Card # updated', `#${nextNum || '—'}`),
-                      );
-                    }
-                  }}
-                  className="w-24 rounded-lg border border-emerald-500 bg-white px-2 py-1 text-xs tabular-nums font-medium text-slate-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
-                />
-              </div>
-            );
-          }
-          return (
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setInvDraftCardNum(item.card_number ?? '');
-                setEditingInvCell({id: item.id, field: 'card_number'});
-              }}
-              title="Click to edit card #"
-              className="min-w-[52px] text-left text-xs font-medium tabular-nums text-slate-700 hover:text-emerald-700 hover:underline whitespace-nowrap"
-            >
-              {item.card_number ? `#${item.card_number}` : '—'}
-            </button>
-          );
-        },
-      },
-      {
-        id: 'rarity',
-        header: 'Rarity',
-        className: '!px-2',
-        headerClassName: '!px-2',
-        accessor: (item) => extractCardMetadata(item).rarity ?? '',
-        sortValue: (item) => extractCardMetadata(item).rarity ?? '',
-        render: (item) => {
-          const meta = extractCardMetadata(item);
-          const isYugioh = isYugiohGame(item.category);
-          if (isYugioh) {
-            const pill = formatYugiohRarityEditionPill({
-              rarity: meta.rarity,
-              edition: meta.edition,
-              hintText: item.notes,
-            });
-            if (pill) {
-              return (
-                <span className="inline-flex items-center rounded-md border border-orange-200/80 bg-orange-50/70 px-2 py-0.5 text-[11px] font-semibold text-orange-800 whitespace-nowrap">
-                  {pill}
-                </span>
-              );
-            }
-          }
-          if (isDigimonGame(item.category)) {
-            const pill = formatDigimonRarityAltArtPill({
-              rarity: meta.rarity,
-              finish: item.finish,
-              hintText: item.notes,
-            });
-            if (pill) {
-              return (
-                <span className="inline-flex items-center rounded-md border border-cyan-200/80 bg-cyan-50/70 px-2 py-0.5 text-[11px] font-semibold text-cyan-800 whitespace-nowrap">
-                  {pill}
-                </span>
-              );
-            }
-          }
-          if (isOnePieceGame(item.category)) {
-            const pill = formatOnePieceRarityPill(meta.rarity, item.notes);
-            if (pill) {
-              return (
-                <span className="inline-flex items-center rounded-md border border-rose-200/80 bg-rose-50/70 px-2 py-0.5 text-[11px] font-semibold text-rose-800 whitespace-nowrap">
-                  {pill}
-                </span>
-              );
-            }
-          }
-          if (isDbsGame(item.category)) {
-            const pill = formatDbsRarityPill({
-              rarity: meta.rarity,
-              finish: item.finish,
-              hintText: item.notes,
-            });
-            if (pill) {
-              return (
-                <span className="inline-flex items-center rounded-md border border-sky-200/80 bg-sky-50/70 px-2 py-0.5 text-[11px] font-semibold text-sky-800 whitespace-nowrap">
-                  {pill}
-                </span>
-              );
-            }
-          }
-          if (isFabGame(item.category)) {
-            const pill = formatFabTraitPill({
-              cardName: item.title,
-              finish: item.finish,
-              notes: item.notes,
-            });
-            if (pill) {
-              return (
-                <span className="inline-flex items-center rounded-md border border-amber-200/80 bg-amber-50/70 px-2 py-0.5 text-[11px] font-semibold text-amber-800 whitespace-nowrap">
-                  {pill}
-                </span>
-              );
-            }
-          }
-          if (isNarutoGame(item.category)) {
-            const pill = formatNarutoRarityFoilPill({
-              rarity: meta.rarity,
-              finish: item.finish,
-              hintText: item.notes,
-            });
-            if (pill) {
-              return (
-                <span className="inline-flex items-center rounded-md border border-amber-300/80 bg-amber-50/80 px-2 py-0.5 text-[11px] font-semibold text-amber-900 whitespace-nowrap">
-                  {pill}
-                </span>
-              );
-            }
-          }
-          return <RarityBadge rarity={meta.rarity} />;
         },
       },
       {
@@ -1549,29 +1365,39 @@ export function InventoryViews({
               ? 'holo'
               : allowed[0];
           const options = allowed.length > 0 ? allowed : NORMALIZED_FINISH_OPTIONS;
+          const compactFinishLabel = (f: string) =>
+            f === 'normal'
+              ? 'Non-Foil'
+              : FINISH_LABELS[f as keyof typeof FINISH_LABELS] ?? f;
           return (
-            <select
-              aria-label={`Finish for ${item.title}`}
-              value={effectiveFinish}
-              onClick={(e) => e.stopPropagation()}
-              onChange={(e) => {
-                const nextFinish = e.target.value;
-                void onUpdateInventoryItem({...item, finish: nextFinish}).then(() =>
-                  flashSaved(
-                    `${item.id}:finish`,
-                    'Finish updated',
-                    `${item.title} → ${FINISH_LABELS[nextFinish as keyof typeof FINISH_LABELS] ?? nextFinish}`,
-                  ),
-                );
-              }}
-              className="h-8 max-w-[104px] rounded-lg border border-slate-200 bg-white px-1.5 text-xs font-medium text-slate-700 hover:border-slate-300 focus:border-emerald-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 cursor-pointer transition-colors"
-            >
-              {options.map((f) => (
-                <option key={f} value={f}>
-                  {FINISH_LABELS[f]}
-                </option>
-              ))}
-            </select>
+            <div className="relative inline-flex items-center group/sel">
+              <select
+                aria-label={`Finish for ${item.title}`}
+                value={effectiveFinish}
+                onClick={(e) => e.stopPropagation()}
+                onChange={(e) => {
+                  const nextFinish = e.target.value;
+                  void onUpdateInventoryItem({...item, finish: nextFinish}).then(() =>
+                    flashSaved(
+                      `${item.id}:finish`,
+                      'Finish updated',
+                      `${item.title} → ${compactFinishLabel(nextFinish)}`,
+                    ),
+                  );
+                }}
+                className="h-7 max-w-[104px] appearance-none rounded-lg border border-transparent bg-transparent pl-1.5 pr-5 text-xs font-medium text-slate-700 hover:border-slate-300 hover:bg-white focus:border-emerald-600 focus:bg-white focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 cursor-pointer transition-colors"
+              >
+                {options.map((f) => (
+                  <option key={f} value={f}>
+                    {compactFinishLabel(f)}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown
+                aria-hidden="true"
+                className="pointer-events-none absolute right-1.5 h-3 w-3 text-slate-400 opacity-0 group-hover/sel:opacity-100 group-focus-within/sel:opacity-100 transition-opacity"
+              />
+            </div>
           );
         },
       },
@@ -1613,7 +1439,7 @@ export function InventoryViews({
                 value={item.quantity}
                 onFocus={() => setQtyPopoverId(item.id)}
                 onCommit={(nextQty) => updateQty(nextQty)}
-                className="h-8 w-12 rounded-lg border border-slate-200 bg-white px-1.5 text-right text-xs tabular-nums font-semibold text-slate-900 focus:border-emerald-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+                className="h-7 w-12 rounded-lg border border-transparent bg-transparent px-1.5 text-right text-xs tabular-nums font-semibold text-slate-900 hover:border-slate-300 hover:bg-white focus:border-emerald-600 focus:bg-white focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 transition-colors"
                 aria-label={`Quantity for ${item.title}`}
               />
               {popoverOpen && (
@@ -1655,27 +1481,34 @@ export function InventoryViews({
         headerClassName: '!px-2',
         accessor: (item) => item.condition,
         render: (item) => (
-          <select
-            aria-label={`Condition for ${item.title}`}
-            value={item.condition}
-            onChange={(e) => {
-              const nextCond = e.target.value;
-              void onUpdateInventoryItem({...item, condition: nextCond}).then(() =>
-                flashSaved(
-                  `${item.id}:cond`,
-                  'Condition saved',
-                  `${item.title} updated to ${nextCond}.`,
-                ),
-              );
-            }}
-            className="h-8 rounded-lg border border-slate-200 bg-white px-1.5 text-xs font-semibold text-slate-800 focus:border-emerald-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 cursor-pointer"
-          >
-            <option value="NM">NM</option>
-            <option value="LP">LP</option>
-            <option value="MP">MP</option>
-            <option value="HP">HP</option>
-            <option value="DMG">DMG</option>
-          </select>
+          <div className="relative inline-flex items-center group/sel">
+            <select
+              aria-label={`Condition for ${item.title}`}
+              value={item.condition}
+              onClick={(e) => e.stopPropagation()}
+              onChange={(e) => {
+                const nextCond = e.target.value;
+                void onUpdateInventoryItem({...item, condition: nextCond}).then(() =>
+                  flashSaved(
+                    `${item.id}:cond`,
+                    'Condition saved',
+                    `${item.title} updated to ${nextCond}.`,
+                  ),
+                );
+              }}
+              className="h-7 appearance-none rounded-lg border border-transparent bg-transparent pl-1.5 pr-5 text-xs font-semibold text-slate-800 hover:border-slate-300 hover:bg-white focus:border-emerald-600 focus:bg-white focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 cursor-pointer transition-colors"
+            >
+              <option value="NM">NM</option>
+              <option value="LP">LP</option>
+              <option value="MP">MP</option>
+              <option value="HP">HP</option>
+              <option value="DMG">DMG</option>
+            </select>
+            <ChevronDown
+              aria-hidden="true"
+              className="pointer-events-none absolute right-1 h-3 w-3 text-slate-400 opacity-0 group-hover/sel:opacity-100 group-focus-within/sel:opacity-100 transition-opacity"
+            />
+          </div>
         ),
       },
       {
@@ -1700,22 +1533,26 @@ export function InventoryViews({
         render: (item) => {
           const loc = workspace.storageLocations.find((l) => l.id === item.location_id);
           const primaryLabel = formatInventorySlotLabel(item, loc);
-          const cardKey = `${item.title}::${item.set_name}::${item.condition}::${item.finish}`;
+          const lots = lotsByPrimaryId.get(item.id);
+          const cardKey = getInventoryGroupKey(item);
           const extraLocs = (locationsByCardKey.get(cardKey) ?? []).filter(
-            (entry) => entry.itemId !== item.id,
+            (entry) => entry.itemId !== item.id && entry.label !== primaryLabel,
           );
+          const allSameLoc =
+            Boolean(lots && lots.length > 1) && extraLocs.length === 0 && (loc || item.location_slot);
+          const displayLabel = allSameLoc ? `${primaryLabel} (×${item.quantity})` : primaryLabel;
           return (
             <div className="space-y-1 whitespace-nowrap">
               <div className="flex items-center gap-1">
                 <span
-                  title={loc ? `${loc.name} (${loc.prefix})` : primaryLabel}
-                  className={`inline-flex max-w-[128px] truncate items-center rounded-md border px-1.5 py-0.5 text-xs font-medium tabular-nums ${
+                  title={loc ? `${loc.name} (${loc.prefix})` : displayLabel}
+                  className={`inline-flex max-w-[140px] truncate items-center rounded-md border px-1.5 py-0.5 text-xs font-medium tabular-nums ${
                     loc || item.location_slot
                       ? 'border-slate-200 bg-slate-50 text-slate-700'
                       : 'border-slate-200/70 bg-white text-slate-400'
                   }`}
                 >
-                  {primaryLabel}
+                  {displayLabel}
                 </span>
                 {item.internal_sku && (
                   <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono-tabular text-[10px] font-semibold text-slate-600">
@@ -2143,8 +1980,118 @@ export function InventoryViews({
         <DataTable
           title="Shop Inventory"
           subtitle="Search, customize columns, edit quantities or prices inline, and publish directly to your storefronts."
-          rows={quickFilteredInventory}
+          rows={groupedInventory}
           columns={invColumns}
+          expandedRowIds={expandedGroupIds}
+          renderExpandedRow={(item) => {
+            const lots = lotsByPrimaryId.get(item.id);
+            if (!lots || lots.length <= 1) return null;
+            return (
+              <div className="space-y-1.5 py-1 pl-8 pr-4">
+                <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                  Intake Lots ({lots.length})
+                </div>
+                <div className="grid gap-1.5">
+                  {lots.map((lot) => {
+                    const loc = workspace.storageLocations.find((l) => l.id === lot.location_id);
+                    const slotLabel = formatInventorySlotLabel(lot, loc);
+                    return (
+                      <div
+                        key={lot.id}
+                        className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-medium tabular-nums text-slate-700">
+                            {slotLabel}
+                          </span>
+                          <span className="font-mono text-[11px] text-slate-500">{lot.sku}</span>
+                          {lot.notes && (
+                            <span className="truncate text-slate-500">{lot.notes}</span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-3 tabular-nums text-slate-700">
+                          <label className="inline-flex items-center gap-1">
+                            <span className="text-slate-500">Qty:</span>
+                            <CommitNumberInput
+                              integer
+                              min={0}
+                              value={lot.quantity}
+                              onCommit={(nextQty) => {
+                                const safeQty = Math.max(0, nextQty);
+                                void onUpdateInventoryItem({
+                                  ...lot,
+                                  quantity: safeQty,
+                                  status:
+                                    safeQty === 0
+                                      ? 'sold_out'
+                                      : lot.status === 'sold_out'
+                                        ? 'in_stock'
+                                        : lot.status,
+                                }).then(() =>
+                                  flashSaved(
+                                    `${lot.id}:qty`,
+                                    'Lot quantity saved',
+                                    `${lot.title} (${slotLabel}) → ${safeQty}`,
+                                  ),
+                                );
+                              }}
+                              aria-label={`Lot quantity for ${lot.title} (${slotLabel})`}
+                              className="h-6 w-11 rounded border border-transparent bg-transparent px-1 text-right text-xs font-semibold text-slate-900 hover:border-slate-300 hover:bg-white focus:border-emerald-600 focus:bg-white focus:outline-none"
+                            />
+                          </label>
+                          <label className="inline-flex items-center gap-1">
+                            <span className="text-slate-500">Cost:</span>
+                            <CommitNumberInput
+                              step="0.01"
+                              min={0}
+                              value={lot.cost_basis}
+                              onCommit={(nextCost) => {
+                                void onUpdateInventoryItem({
+                                  ...lot,
+                                  cost_basis: nextCost,
+                                }).then(() =>
+                                  flashSaved(
+                                    `${lot.id}:cost`,
+                                    'Lot cost saved',
+                                    `${lot.title} (${slotLabel}) → ${formatMoney(nextCost, currency)}`,
+                                  ),
+                                );
+                              }}
+                              aria-label={`Lot cost for ${lot.title} (${slotLabel})`}
+                              className="h-6 w-16 rounded border border-transparent bg-transparent px-1 text-right text-xs font-medium text-slate-700 hover:border-slate-300 hover:bg-white focus:border-emerald-600 focus:bg-white focus:outline-none"
+                            />
+                          </label>
+                          <label className="inline-flex items-center gap-1">
+                            <span className="text-slate-500">List:</span>
+                            <CommitNumberInput
+                              step="0.01"
+                              min={0}
+                              value={lot.list_price}
+                              onCommit={(nextPrice) => {
+                                void onUpdateInventoryItem({
+                                  ...lot,
+                                  list_price: nextPrice,
+                                  manual_price_override: true,
+                                }).then(() =>
+                                  flashSaved(
+                                    `${lot.id}:price`,
+                                    'Lot price saved',
+                                    `${lot.title} (${slotLabel}) → ${formatMoney(nextPrice, currency)}`,
+                                  ),
+                                );
+                              }}
+                              aria-label={`Lot list price for ${lot.title} (${slotLabel})`}
+                              className="h-6 w-16 rounded border border-transparent bg-transparent px-1 text-right text-xs font-semibold text-slate-900 hover:border-slate-300 hover:bg-white focus:border-emerald-600 focus:bg-white focus:outline-none"
+                            />
+                          </label>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          }}
           storageKey="deckledger_inventory_table_v2"
           onDensityChange={setTableDensity}
           flashedRowId={flashedRowId}

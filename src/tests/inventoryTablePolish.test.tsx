@@ -9,6 +9,11 @@ import {
 import {ToastProvider} from '@/src/components/ui/ToastProvider';
 import {InventoryViews} from '@/src/components/views/InventoryViews';
 import {createDemoWorkspace} from '@/src/lib/demoData';
+import {
+  buildDeduplicatedLocationsMap,
+  getInventoryGroupKey,
+  groupInventoryItems,
+} from '@/src/lib/inventory/grouping';
 import {resolveReadableSetInfo} from '@/src/lib/scanning/printingDisplay';
 
 function mount(ui: React.ReactElement) {
@@ -53,13 +58,14 @@ describe('Inventory Table Polish & Data Mapping', () => {
       title: 'Mega Charizard X ex',
       set_name: 'Prismatic Evolutions',
       card_number: '013/094',
+      rarity: null,
       notes: '',
       tcgplayer_id: null,
       image_url: null,
     };
 
     expect(extractCardMetadata(umbreon).rarity).toBe('Special Illustration Rare');
-    expect(extractCardMetadata(ulamog).rarity).toBe('Mythic Rare');
+    expect(extractCardMetadata(ulamog).rarity).toBe('Mythic');
     expect(extractCardMetadata(megaCharizard).rarity).toBe('Double Rare');
 
     expect(resolveInventoryThumbnailUrl(umbreon)).toBe(
@@ -80,6 +86,7 @@ describe('Inventory Table Polish & Data Mapping', () => {
       set_name: 'Prismatic Evolutions',
       card_number: '013/094',
       finish: 'Holo',
+      rarity: null,
       notes: '',
       tcgplayer_id: null,
       image_url: null,
@@ -110,10 +117,10 @@ describe('Inventory Table Polish & Data Mapping', () => {
       th.textContent?.trim(),
     );
     expect(headers).toContain('Image');
-    expect(headers).toContain('Name');
-    expect(headers).toContain('Set');
-    expect(headers).toContain('Card #');
-    expect(headers).toContain('Rarity');
+    expect(headers).toContain('Card');
+    expect(headers).not.toContain('Set');
+    expect(headers).not.toContain('Card #');
+    expect(headers).not.toContain('Rarity');
     expect(headers).toContain('Finish');
     expect(headers).toContain('Qty');
     expect(headers).toContain('Condition');
@@ -125,8 +132,22 @@ describe('Inventory Table Polish & Data Mapping', () => {
     expect(headers).not.toContain('Language');
     expect(headers).not.toContain('Days in Stock');
 
-    // Mega Charizard X ex resolves to Phantasmal Flames (PFL)
-    expect(container.textContent).toContain('Phantasmal Flames (PFL)');
+    // Mega Charizard X ex resolves to Phantasmal Flames (PFL) + #013/094 + Double Rare inside Card cell
+    expect(container.textContent).toContain('Phantasmal Flames (PFL) · #013/094');
+    expect(container.textContent).toContain('Double Rare');
+
+    // Identical Charizard ex rows merge into 1 row with "2 lots", summed Qty 3, and deduplicated B-#006 (×3)
+    const charizardRows = Array.from(container.querySelectorAll('tbody tr')).filter((tr) =>
+      tr.textContent?.includes('Charizard ex'),
+    );
+    expect(charizardRows).toHaveLength(1);
+    expect(charizardRows[0].textContent).toContain('2 lots');
+    expect(charizardRows[0].textContent).toContain('B · #006 (×3)');
+
+    // Shortened Non-Foil label and styled missing-art placeholder with subtle game label
+    expect(container.textContent).toContain('Non-Foil');
+    expect(container.textContent).not.toContain('Normal (Non-Foil)');
+    expect(container.textContent).toContain('Sports');
 
     // Compact price warning pill + hidden-by-default tooltip
     expect(container.textContent).toContain('+41% vs. Market');
@@ -166,5 +187,67 @@ describe('Inventory Table Polish & Data Mapping', () => {
     expect(container.textContent).toContain('Bulk Edit');
 
     unmount();
+  });
+
+  it('4. ensures every Cobalt Crown Cards demo item has a non-empty canonical rarity', () => {
+    const demo = createDemoWorkspace();
+    expect(demo.organization.name).toBe('Cobalt Crown Cards');
+    expect(demo.inventoryItems).toHaveLength(11);
+
+    for (const item of demo.inventoryItems) {
+      expect(item.rarity?.trim()).toBeTruthy();
+      expect(extractCardMetadata(item).rarity).toBeTruthy();
+    }
+
+    const byId = new Map(demo.inventoryItems.map((i) => [i.id, i]));
+    expect(byId.get('inv-1')?.rarity).toBe('Special Illustration Rare');
+    expect(byId.get('inv-2')?.rarity).toBe('Mythic Rare');
+    expect(byId.get('inv-3')?.rarity).toBe('Manga Rare');
+    expect(byId.get('inv-4')?.rarity).toBe('Enchanted');
+    expect(byId.get('inv-5')?.rarity).toBe('Silver Prizm');
+    expect(byId.get('inv-6')?.rarity).toBe('Legendary');
+    expect(byId.get('inv-7')?.rarity).toBe('Majestic');
+    expect(byId.get('inv-8')?.rarity).toBe('Common');
+    expect(byId.get('inv-9')?.rarity).toBe('Mythic Rare');
+    expect(byId.get('inv-10')?.rarity).toBe('Double Rare');
+    expect(byId.get('inv-11')?.rarity).toBe('Double Rare');
+  });
+
+  it('5. merges identical Charizard ex rows into Qty 3 with deduplicated slot pills and keeps distinct lots expandable', () => {
+    const demo = createDemoWorkspace();
+    const charA = demo.inventoryItems.find((i) => i.id === 'inv-10')!;
+    const charB = demo.inventoryItems.find((i) => i.id === 'inv-11')!;
+
+    // Case A: identical card + finish + condition + location + cost/list -> single merged row, no lot toggle
+    const identicalB = {
+      ...charB,
+      cost_basis: charA.cost_basis,
+      list_price: charA.list_price,
+    };
+    const identicalGrouped = groupInventoryItems([charA, identicalB]);
+    expect(identicalGrouped.groupedInventory).toHaveLength(1);
+    expect(identicalGrouped.groupedInventory[0].quantity).toBe(3);
+    expect(identicalGrouped.lotsByPrimaryId.size).toBe(0);
+
+    const locMapSame = buildDeduplicatedLocationsMap([charA, identicalB], demo.storageLocations);
+    expect(locMapSame.get(getInventoryGroupKey(charA))).toEqual([
+      {itemId: charA.id, label: 'B · #006'},
+    ]);
+
+    // Case B: distinct cost/list lots or distinct locations -> single parent row with Qty 3 + 2 expandable lots
+    const distinctLocB = {
+      ...charB,
+      location_slot: 'B-007',
+    };
+    const distinctGrouped = groupInventoryItems([charA, distinctLocB]);
+    expect(distinctGrouped.groupedInventory).toHaveLength(1);
+    expect(distinctGrouped.groupedInventory[0].quantity).toBe(3);
+    expect(distinctGrouped.lotsByPrimaryId.get(charA.id)).toHaveLength(2);
+
+    const locMapDistinct = buildDeduplicatedLocationsMap([charA, distinctLocB], demo.storageLocations);
+    expect(locMapDistinct.get(getInventoryGroupKey(charA))).toEqual([
+      {itemId: charA.id, label: 'B · #006'},
+      {itemId: distinctLocB.id, label: 'B · #007'},
+    ]);
   });
 });

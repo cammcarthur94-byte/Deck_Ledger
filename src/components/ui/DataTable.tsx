@@ -95,6 +95,7 @@ export interface DataTableProps<T> {
   title?: string;
   subtitle?: string;
   showControlsBar?: boolean;
+  hidePagination?: boolean;
   activeRowId?: string | null;
   flashedRowId?: string | null;
   onRowClick?: (row: T) => void;
@@ -237,6 +238,7 @@ export function DataTable<T>({
   title,
   subtitle,
   showControlsBar = true,
+  hidePagination = false,
   activeRowId = null,
   flashedRowId = null,
   onRowClick,
@@ -1568,7 +1570,7 @@ export function DataTable<T>({
         </>
       )}
 
-      {totalCount > 0 && (
+      {totalCount > 0 && !hidePagination && (
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-white px-4 sm:px-5 py-3 text-xs text-slate-600">
           <div className="tabular-nums">
             Showing <span className="font-semibold text-slate-900">{startIndex}</span>–
