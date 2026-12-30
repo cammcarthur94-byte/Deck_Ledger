@@ -1,6 +1,6 @@
 // server-api/_vercelRawWebhook.ts
 function createRawPostWebhookHandler(expressHandler) {
-  return async function POST2(request) {
+  return async function POST3(request) {
     const rawBody = Buffer.from(await request.arrayBuffer());
     const headers = {};
     request.headers.forEach((value, key) => {
@@ -2089,17 +2089,13 @@ async function handleMarketplaceOrderWebhook(platform, req, res) {
 }
 
 // server-api/webhooks/ebay/orders.ts
-var config = {
-  api: {
-    bodyParser: false
-  }
-};
 async function handler(req, res) {
   await handleMarketplaceOrderWebhook("ebay", req, res);
 }
 var POST = createRawPostWebhookHandler(handler);
+
+// server-api/vercel-webhooks/ebay.ts
+var POST2 = createRawPostWebhookHandler(handler);
 export {
-  POST,
-  config,
-  handler as default
+  POST2 as POST
 };

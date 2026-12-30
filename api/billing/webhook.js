@@ -1,6 +1,6 @@
 // server-api/_vercelRawWebhook.ts
 function createRawPostWebhookHandler(expressHandler) {
-  return async function POST2(request) {
+  return async function POST3(request) {
     const rawBody = Buffer.from(await request.arrayBuffer());
     const headers = {};
     request.headers.forEach((value, key) => {
@@ -561,11 +561,6 @@ function getStripeWebhookSecret() {
 }
 
 // server-api/billing/webhook.ts
-var config = {
-  api: {
-    bodyParser: false
-  }
-};
 async function readRawBody(req) {
   const rawProp = req.rawBody;
   if (Buffer.isBuffer(rawProp)) {
@@ -627,8 +622,9 @@ async function handler(req, res) {
   }
 }
 var POST = createRawPostWebhookHandler(handler);
+
+// server-api/vercel-webhooks/billing.ts
+var POST2 = createRawPostWebhookHandler(handler);
 export {
-  POST,
-  config,
-  handler as default
+  POST2 as POST
 };
