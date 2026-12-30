@@ -765,9 +765,11 @@ export function postProcessGeminiScanResult(
   const mergedCatalogFinishes =
     catalogFinishes && catalogFinishes.length > 0
       ? catalogFinishes
-      : matchedRecord?.allowedFinishes && matchedRecord.allowedFinishes.length > 0
-        ? matchedRecord.allowedFinishes
-        : null;
+      : matchedRecord?.validFinishes && matchedRecord.validFinishes.length > 0
+        ? matchedRecord.validFinishes
+        : matchedRecord?.allowedFinishes && matchedRecord.allowedFinishes.length > 0
+          ? matchedRecord.allowedFinishes
+          : null;
 
   const literalSetCodeNull = raw.printed_set_code === null && !raw.raw_set_code;
   const literalCardNumberNull =
@@ -883,6 +885,9 @@ export function postProcessGeminiScanResult(
     rarity: inferredExRarity,
     finish: finishResolution.finish,
     allowedFinishes: finishResolution.allowedFinishes,
+    ...(matchedRecord?.validFinishes?.length
+      ? {validFinishes: matchedRecord.validFinishes}
+      : {}),
     autoLocked: finishResolution.autoLocked,
     needsFinishReview: finishResolution.needsFinishReview,
     language: normalizedLang,
@@ -2095,7 +2100,13 @@ export async function resolveCatalogAndVisualVerification(params: {
         ? rawCurCol
         : rawCandCol || rawCurCol;
     const parsedNum = parseCollectorNumber(preferredCollectorStr);
-    const sanitizedCandRarity = sanitizeRarityValue(current.rarity, autoResolvedCandidate.rarity);
+    const prefersCatalogMeta =
+      !current.rarity ||
+      current.rarity.trim().toLowerCase() === 'unknown' ||
+      current.confidence < 0.85;
+    const sanitizedCandRarity = prefersCatalogMeta
+      ? sanitizeRarityValue(autoResolvedCandidate.rarity, current.rarity)
+      : sanitizeRarityValue(current.rarity, autoResolvedCandidate.rarity);
     const resolvedSet = resolveReadableSetInfo({
       game: current.game,
       setCode: autoResolvedCandidate.setCode || current.setCode,
@@ -2109,12 +2120,15 @@ export async function resolveCatalogAndVisualVerification(params: {
       cardName: autoResolvedCandidate.cardName || current.cardName,
       rawFinish: current.finish,
       imageQuality: current.imageQuality,
-      catalogFinishes: autoResolvedCandidate.allowedFinishes ?? params.catalogFinishes,
+      catalogFinishes:
+        autoResolvedCandidate.validFinishes ??
+        autoResolvedCandidate.allowedFinishes ??
+        params.catalogFinishes,
     });
     current = {
       ...current,
       cardName: autoResolvedCandidate.cardName || current.cardName,
-      setCode: resolvedSet.setCode || autoResolvedCandidate.setCode || current.setCode,
+      setCode: autoResolvedCandidate.setCode || resolvedSet.setCode || current.setCode,
       setName: resolvedSet.setName || autoResolvedCandidate.setName || current.setName,
       collectorNumber: parsedNum.collector_number,
       cardNumberNumerator: parsedNum.card_number_numerator,
@@ -2126,6 +2140,9 @@ export async function resolveCatalogAndVisualVerification(params: {
         : current.language,
       finish: finishLock.finish,
       allowedFinishes: finishLock.allowedFinishes,
+      ...(autoResolvedCandidate.validFinishes?.length
+        ? {validFinishes: autoResolvedCandidate.validFinishes}
+        : {}),
       autoLocked: finishLock.autoLocked,
       needsFinishReview: finishLock.needsFinishReview,
       marketPrice: autoResolvedCandidate.marketPrice ?? current.marketPrice,
@@ -2413,12 +2430,13 @@ export async function resolveCatalogAndVisualVerification(params: {
           cardName: chosen.cardName || current.cardName,
           rawFinish: current.finish,
           imageQuality: current.imageQuality,
-          catalogFinishes: chosen.allowedFinishes ?? params.catalogFinishes,
+          catalogFinishes:
+            chosen.validFinishes ?? chosen.allowedFinishes ?? params.catalogFinishes,
         });
         current = {
           ...current,
           cardName: chosen.cardName || current.cardName,
-          setCode: resolvedSet.setCode || chosen.setCode || current.setCode,
+          setCode: chosen.setCode || resolvedSet.setCode || current.setCode,
           setName: resolvedSet.setName || chosen.setName || current.setName,
           collectorNumber: parsedNum.collector_number,
           cardNumberNumerator: parsedNum.card_number_numerator,
@@ -2428,6 +2446,7 @@ export async function resolveCatalogAndVisualVerification(params: {
           language: chosen.language ? normalizeLanguage(chosen.language) : current.language,
           finish: finishLock.finish,
           allowedFinishes: finishLock.allowedFinishes,
+          ...(chosen.validFinishes?.length ? {validFinishes: chosen.validFinishes} : {}),
           autoLocked: finishLock.autoLocked,
           needsFinishReview: finishLock.needsFinishReview,
           marketPrice: chosen.marketPrice ?? current.marketPrice,

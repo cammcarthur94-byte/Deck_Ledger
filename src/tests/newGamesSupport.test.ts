@@ -231,22 +231,22 @@ describe('4 new TCGs support (Gundam Card Game, Union Arena, Grand Archive, Fina
 
     const fakeSupabase = {
       from: () => ({
-        select: () => ({
-          eq: (_col: string, val: string) => {
-            if (_col === 'collector_number') {
-              queriedNumbers.push(val);
-            }
-            const matchedNum = val;
-            return {
-              limit: () => ({
-                eq: async (_gameCol: string, _gameVal: string) => ({
-                  data: mockRows[matchedNum] ?? [],
-                  error: null,
-                }),
-              }),
-            };
-          },
-        }),
+        select: () => {
+          let matchedNum = '';
+          const chain: Record<string, unknown> = {
+            eq: (col: string, val: string) => {
+              if (col === 'collector_number') {
+                queriedNumbers.push(val);
+                matchedNum = val;
+              }
+              return chain;
+            },
+            limit: () => chain,
+            then: (resolve: (v: unknown) => void) =>
+              resolve({data: mockRows[matchedNum] ?? [], error: null}),
+          };
+          return chain;
+        },
       }),
     };
 
@@ -282,8 +282,8 @@ describe('4 new TCGs support (Gundam Card Game, Union Arena, Grand Archive, Fina
         game: 'Union Arena',
         set_code: 'UE01BT',
         set_name: 'BLEACH: Thousand-Year Blood War',
-        collector_number: 'UE01BT/BLC-1-085',
-        card_name: 'Ichigo Kurosaki',
+        collector_number: 'UE01BT/BLC-1-999',
+        card_name: 'Test Ichigo',
         rarity: 'SR',
         finish: 'holo',
         market_price_usd: 3.5,
@@ -293,8 +293,8 @@ describe('4 new TCGs support (Gundam Card Game, Union Arena, Grand Archive, Fina
         game: 'Union Arena',
         set_code: 'UE01BT',
         set_name: 'BLEACH: Thousand-Year Blood War',
-        collector_number: 'UE01BT/BLC-1-085',
-        card_name: 'Ichigo Kurosaki',
+        collector_number: 'UE01BT/BLC-1-999',
+        card_name: 'Test Ichigo',
         rarity: 'SR★★',
         finish: 'holo',
         market_price_usd: 145.0,
@@ -304,27 +304,22 @@ describe('4 new TCGs support (Gundam Card Game, Union Arena, Grand Archive, Fina
 
     const fakeSupabase = {
       from: () => ({
-        select: () => ({
-          ilike: () => ({
-            limit: () => ({
-              eq: async () => ({data: sharedRows, error: null}),
-            }),
-          }),
-          eq: () => ({
-            eq: () => ({
-              eq: () => ({
-                limit: async () => ({data: sharedRows, error: null}),
-              }),
-            }),
-          }),
-        }),
+        select: () => {
+          const chain: Record<string, unknown> = {
+            eq: () => chain,
+            ilike: () => chain,
+            limit: () => chain,
+            then: (resolve: (v: unknown) => void) => resolve({data: sharedRows, error: null}),
+          };
+          return chain;
+        },
       }),
     };
 
     const candidates = await findCandidatePrintingsByName({
       game: 'Union Arena',
-      cardName: 'Ichigo Kurosaki',
-      collectorNumber: 'UE01BT/BLC-1-085',
+      cardName: 'Test Ichigo',
+      collectorNumber: 'UE01BT/BLC-1-999',
       setCode: 'UE01BT',
       supabase: fakeSupabase as never,
     });
@@ -333,9 +328,9 @@ describe('4 new TCGs support (Gundam Card Game, Union Arena, Grand Archive, Fina
 
     const pass1Result = postProcessGeminiScanResult({
       game: 'Union Arena',
-      cardName: 'Ichigo Kurosaki',
+      cardName: 'Test Ichigo',
       setCode: 'UE01BT',
-      collectorNumber: 'UE01BT/BLC-1-085',
+      collectorNumber: 'UE01BT/BLC-1-999',
       rarity: null,
       finish: 'holo',
       language: 'EN',
@@ -358,6 +353,7 @@ describe('4 new TCGs support (Gundam Card Game, Union Arena, Grand Archive, Fina
       result: pass1Result,
       crops: [{region: 'full', mimeType: 'image/jpeg', base64Data: 'AAAA', byteLength: 3}],
       supabase: fakeSupabase as never,
+      catalogTimeoutMs: 50,
       visualChoiceInvoker,
     });
 

@@ -179,6 +179,8 @@ export interface CardCatalogCacheRow {
   release_year: number | null;
   finish: NormalizedFinish;
   allowed_finishes: NormalizedFinish[];
+  valid_finishes: string[];
+  is_sealed: boolean;
   image_url: string | null;
   market_price_usd: number | null;
   low_price_usd: number | null;
@@ -387,11 +389,11 @@ export function extractExtendedData(product: TcgcsvProduct): ExtractedProductExt
   const title = (product.name || product.cleanName || '').trim();
   const titleLooksSealed = SEALED_TITLE_PATTERNS.some((pattern) => pattern.test(title));
 
-  // Products with a real collector number and rarity are cards unless the title is unmistakably sealed with no card metadata.
-  // Products with no card metadata and sealed keywords (or UPC/MSRP-only extendedData) are sealed merchandise.
-  const isSealed =
-    (titleLooksSealed && !collectorNumber) ||
-    (!hasCardIndicator && (titleLooksSealed || hasNonCardOnlyKey || entries.length === 0));
+  // Mark is_sealed = true only when extendedData lacks BOTH a card Number and a Rarity
+  // AND the product title matches sealed indicators (or has non-card-only keys like UPC/MSRP),
+  // so singles without numbers (promo tokens, sports cards) are not accidentally excluded.
+  const lacksNumberAndRarity = !collectorNumber && !rarity;
+  const isSealed = lacksNumberAndRarity && (titleLooksSealed || hasNonCardOnlyKey);
 
   return {
     collectorNumber,
@@ -418,7 +420,7 @@ function parseReleaseYear(publishedOn: string | null | undefined): number | null
     return null;
   }
   const year = new Date(parsed).getUTCFullYear();
-  return year >= 1990 && year <= 2100 ? year : null;
+  return year >= 1990 && year <= 2035 ? year : null;
 }
 
 function pickPreferredPrice(
@@ -512,6 +514,16 @@ export function buildCatalogRows(
       : ext.rarity;
     const productPrices = pricesByProductId.get(product.productId) ?? [];
 
+    // Collect distinct non-empty subTypeName values per productId for valid_finishes
+    const validFinishesSet = new Set<string>();
+    for (const p of productPrices) {
+      const subType = cleanStringValue(p.subTypeName);
+      if (subType) {
+        validFinishesSet.add(subType);
+      }
+    }
+    const validFinishes = Array.from(validFinishesSet);
+
     // Deduplicate per normalized finish so (source, tcgplayer_product_id, finish) is strictly unique
     const finishPriceMap = new Map<NormalizedFinish, TcgcsvPrice>();
     for (const p of productPrices) {
@@ -540,6 +552,8 @@ export function buildCatalogRows(
         release_year: releaseYear,
         finish: 'unknown',
         allowed_finishes: [],
+        valid_finishes: validFinishes,
+        is_sealed: ext.isSealed,
         image_url: cleanStringValue(product.imageUrl),
         market_price_usd: null,
         low_price_usd: null,
@@ -573,6 +587,8 @@ export function buildCatalogRows(
         release_year: releaseYear,
         finish,
         allowed_finishes: allowedFinishes,
+        valid_finishes: validFinishes,
+        is_sealed: ext.isSealed,
         image_url: cleanStringValue(product.imageUrl),
         market_price_usd: normalizeNullableUsdPrice(price.marketPrice),
         low_price_usd: normalizeNullableUsdPrice(price.lowPrice),

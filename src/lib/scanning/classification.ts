@@ -50,6 +50,7 @@ export interface CandidatePrinting {
   year?: number | null;
   imageUrl?: string | null;
   allowedFinishes?: NormalizedFinish[];
+  validFinishes?: string[];
   marketPrice: number | null;
   source: string;
 }
@@ -78,6 +79,7 @@ export interface GeminiCardScanResult {
   rarity: string | null;
   finish: NormalizedFinish;
   allowedFinishes: NormalizedFinish[];
+  validFinishes?: string[];
   autoLocked: boolean;
   needsFinishReview: boolean;
   language: string;

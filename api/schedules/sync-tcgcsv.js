@@ -362,7 +362,8 @@ function extractExtendedData(product) {
   }
   const title = (product.name || product.cleanName || "").trim();
   const titleLooksSealed = SEALED_TITLE_PATTERNS.some((pattern) => pattern.test(title));
-  const isSealed = titleLooksSealed && !collectorNumber || !hasCardIndicator && (titleLooksSealed || hasNonCardOnlyKey || entries.length === 0);
+  const lacksNumberAndRarity = !collectorNumber && !rarity;
+  const isSealed = lacksNumberAndRarity && (titleLooksSealed || hasNonCardOnlyKey);
   return {
     collectorNumber,
     rarity,
@@ -386,7 +387,7 @@ function parseReleaseYear(publishedOn) {
     return null;
   }
   const year = new Date(parsed).getUTCFullYear();
-  return year >= 1990 && year <= 2100 ? year : null;
+  return year >= 1990 && year <= 2035 ? year : null;
 }
 function pickPreferredPrice(existing, incoming) {
   const existingHasMarket = typeof existing.marketPrice === "number" && Number.isFinite(existing.marketPrice);
@@ -442,6 +443,14 @@ function buildCatalogRows(game, group, products, prices, options) {
     const isUnionArena = game.toLowerCase().includes("union arena") || categoryId === 81;
     const normalizedRarity = isUnionArena ? normalizeUnionArenaRarity(ext.rarity, product.name).canonicalRarity ?? ext.rarity : ext.rarity;
     const productPrices = pricesByProductId.get(product.productId) ?? [];
+    const validFinishesSet = /* @__PURE__ */ new Set();
+    for (const p of productPrices) {
+      const subType = cleanStringValue(p.subTypeName);
+      if (subType) {
+        validFinishesSet.add(subType);
+      }
+    }
+    const validFinishes = Array.from(validFinishesSet);
     const finishPriceMap = /* @__PURE__ */ new Map();
     for (const p of productPrices) {
       const normalizedFinish = normalizeSubTypeToFinish(p.subTypeName);
@@ -467,6 +476,8 @@ function buildCatalogRows(game, group, products, prices, options) {
         release_year: releaseYear,
         finish: "unknown",
         allowed_finishes: [],
+        valid_finishes: validFinishes,
+        is_sealed: ext.isSealed,
         image_url: cleanStringValue(product.imageUrl),
         market_price_usd: null,
         low_price_usd: null,
@@ -497,6 +508,8 @@ function buildCatalogRows(game, group, products, prices, options) {
         release_year: releaseYear,
         finish,
         allowed_finishes: allowedFinishes,
+        valid_finishes: validFinishes,
+        is_sealed: ext.isSealed,
         image_url: cleanStringValue(product.imageUrl),
         market_price_usd: normalizeNullableUsdPrice(price.marketPrice),
         low_price_usd: normalizeNullableUsdPrice(price.lowPrice),

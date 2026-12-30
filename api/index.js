@@ -1644,7 +1644,8 @@ function extractExtendedData(product) {
   }
   const title = (product.name || product.cleanName || "").trim();
   const titleLooksSealed = SEALED_TITLE_PATTERNS.some((pattern) => pattern.test(title));
-  const isSealed = titleLooksSealed && !collectorNumber || !hasCardIndicator && (titleLooksSealed || hasNonCardOnlyKey || entries.length === 0);
+  const lacksNumberAndRarity = !collectorNumber && !rarity;
+  const isSealed = lacksNumberAndRarity && (titleLooksSealed || hasNonCardOnlyKey);
   return {
     collectorNumber,
     rarity,
@@ -1668,7 +1669,7 @@ function parseReleaseYear(publishedOn) {
     return null;
   }
   const year = new Date(parsed).getUTCFullYear();
-  return year >= 1990 && year <= 2100 ? year : null;
+  return year >= 1990 && year <= 2035 ? year : null;
 }
 function pickPreferredPrice(existing, incoming) {
   const existingHasMarket = typeof existing.marketPrice === "number" && Number.isFinite(existing.marketPrice);
@@ -1724,6 +1725,14 @@ function buildCatalogRows(game, group, products, prices, options) {
     const isUnionArena = game.toLowerCase().includes("union arena") || categoryId === 81;
     const normalizedRarity = isUnionArena ? normalizeUnionArenaRarity(ext.rarity, product.name).canonicalRarity ?? ext.rarity : ext.rarity;
     const productPrices = pricesByProductId.get(product.productId) ?? [];
+    const validFinishesSet = /* @__PURE__ */ new Set();
+    for (const p of productPrices) {
+      const subType = cleanStringValue(p.subTypeName);
+      if (subType) {
+        validFinishesSet.add(subType);
+      }
+    }
+    const validFinishes = Array.from(validFinishesSet);
     const finishPriceMap = /* @__PURE__ */ new Map();
     for (const p of productPrices) {
       const normalizedFinish = normalizeSubTypeToFinish(p.subTypeName);
@@ -1749,6 +1758,8 @@ function buildCatalogRows(game, group, products, prices, options) {
         release_year: releaseYear,
         finish: "unknown",
         allowed_finishes: [],
+        valid_finishes: validFinishes,
+        is_sealed: ext.isSealed,
         image_url: cleanStringValue(product.imageUrl),
         market_price_usd: null,
         low_price_usd: null,
@@ -1779,6 +1790,8 @@ function buildCatalogRows(game, group, products, prices, options) {
         release_year: releaseYear,
         finish,
         allowed_finishes: allowedFinishes,
+        valid_finishes: validFinishes,
+        is_sealed: ext.isSealed,
         image_url: cleanStringValue(product.imageUrl),
         market_price_usd: normalizeNullableUsdPrice(price.marketPrice),
         low_price_usd: normalizeNullableUsdPrice(price.lowPrice),
@@ -4832,7 +4845,13 @@ async function findUniqueCatalogMatchByNameAndNumber(params) {
   const matches = [];
   const seen = /* @__PURE__ */ new Set();
   const addMatch = (rec) => {
-    const key = `${normalizeCodeToken(rec.setCode)}:${normalizeCollectorNumber(rec.collectorNumber)}`;
+    const key = [
+      normalizeCodeToken(rec.setCode),
+      normalizeCollectorNumber(rec.collectorNumber),
+      (rec.rarity ?? "").trim().toUpperCase(),
+      (rec.allowedFinishes ?? []).join(","),
+      (rec.setName ?? "").trim().toLowerCase()
+    ].join(":");
     if (seen.has(key)) return;
     seen.add(key);
     matches.push(rec);
@@ -4846,16 +4865,20 @@ async function findUniqueCatalogMatchByNameAndNumber(params) {
   if (params.supabase && matches.length <= 1) {
     try {
       let query = params.supabase.from("card_catalog_cache").select(
-        "game, set_code, set_name, collector_number, card_name, rarity, release_year, finish, language, market_price_usd, allowed_finishes, metadata_updated_at, price_updated_at"
-      ).eq("collector_number", targetNum).limit(5);
+        "game, set_code, set_name, collector_number, card_name, rarity, release_year, finish, language, market_price_usd, allowed_finishes, valid_finishes, is_sealed, metadata_updated_at, price_updated_at"
+      ).eq("is_sealed", false).eq("collector_number", targetNum).limit(5);
       if (params.game?.trim()) {
         query = query.eq("game", params.game.trim());
       }
       const { data } = await query;
       if (Array.isArray(data)) {
         for (const row of data) {
+          if (row.is_sealed === true) continue;
           const rowName = typeof row.card_name === "string" ? row.card_name : "";
           if (!cardNamesFuzzyMatch(targetName, rowName)) continue;
+          const rawValidFinishes = Array.isArray(row.valid_finishes) ? row.valid_finishes.filter((v) => typeof v === "string" && v.trim().length > 0) : [];
+          const normalizedFromValid = rawValidFinishes.map((v) => normalizeFinish(v)).filter((f) => f !== "unknown");
+          const allowedFinishes = Array.isArray(row.allowed_finishes) && row.allowed_finishes.length > 0 ? row.allowed_finishes : normalizedFromValid.length > 0 ? Array.from(new Set(normalizedFromValid)) : ["normal"];
           addMatch({
             game: typeof row.game === "string" ? row.game : params.game || "Trading Cards",
             setCode: typeof row.set_code === "string" ? row.set_code : "",
@@ -4866,7 +4889,8 @@ async function findUniqueCatalogMatchByNameAndNumber(params) {
             year: typeof row.release_year === "number" ? row.release_year : null,
             language: typeof row.language === "string" ? row.language : "EN",
             marketPrice: typeof row.market_price_usd === "number" ? row.market_price_usd : null,
-            allowedFinishes: Array.isArray(row.allowed_finishes) ? row.allowed_finishes : ["normal"]
+            allowedFinishes,
+            validFinishes: rawValidFinishes.length > 0 ? rawValidFinishes : void 0
           });
         }
       }
@@ -5130,8 +5154,8 @@ async function lookupSupabaseCatalogCache(query, nowMs) {
       auth: { persistSession: false, autoRefreshToken: false }
     });
     let sbQuery = client.from("card_catalog_cache").select(
-      "game, set_code, set_name, collector_number, card_name, rarity, release_year, finish, language, market_price_usd, allowed_finishes, metadata_updated_at, price_updated_at"
-    ).eq("game", targetGame).eq("set_code", targetSet).eq("collector_number", targetNum);
+      "game, set_code, set_name, collector_number, card_name, rarity, release_year, finish, language, market_price_usd, allowed_finishes, valid_finishes, is_sealed, metadata_updated_at, price_updated_at"
+    ).eq("is_sealed", false).eq("game", targetGame).eq("set_code", targetSet).eq("collector_number", targetNum);
     if (queryLang && queryLang !== "UNKNOWN") {
       sbQuery = sbQuery.eq("language", queryLang);
     }
@@ -5139,7 +5163,10 @@ async function lookupSupabaseCatalogCache(query, nowMs) {
     if (error || !data || data.length === 0) {
       return { record: null, priceStale: false };
     }
-    const rows = data;
+    const rows = data.filter((r) => r.is_sealed !== true);
+    if (rows.length === 0) {
+      return { record: null, priceStale: false };
+    }
     const sortedRows = [...rows].sort((a, b) => {
       const aHasPrice = a.market_price_usd !== null && a.market_price_usd !== void 0 ? 1 : 0;
       const bHasPrice = b.market_price_usd !== null && b.market_price_usd !== void 0 ? 1 : 0;
@@ -5154,12 +5181,18 @@ async function lookupSupabaseCatalogCache(query, nowMs) {
       return { record: null, priceStale: true };
     }
     const priceFresh = isFresh(row.price_updated_at, CATALOG_PRICE_TTL_MS, nowMs);
+    const rawValidFinishes = Array.from(
+      new Set(
+        rows.flatMap((r) => r.valid_finishes ?? []).filter((v) => typeof v === "string" && v.trim().length > 0)
+      )
+    );
     const combinedFinishes = Array.from(
       new Set(
         rows.flatMap((r) => {
+          const fromValid = (r.valid_finishes ?? []).map((v) => normalizeFinish(v));
           const fromArray = r.allowed_finishes ?? [];
-          const fromFinish = r.finish ? [r.finish] : [];
-          return [...fromArray, ...fromFinish];
+          const fromFinish = r.finish ? [normalizeFinish(r.finish)] : [];
+          return [...fromValid, ...fromArray, ...fromFinish];
         })
       )
     ).filter((f) => f !== "unknown");
@@ -5175,6 +5208,7 @@ async function lookupSupabaseCatalogCache(query, nowMs) {
         language: row.language ?? "EN",
         marketPrice: priceFresh && row.market_price_usd !== null ? Number(row.market_price_usd) : null,
         allowedFinishes: combinedFinishes.length > 0 ? combinedFinishes : row.allowed_finishes ?? [],
+        validFinishes: rawValidFinishes.length > 0 ? rawValidFinishes : void 0,
         metadataUpdatedAt: row.metadata_updated_at,
         priceUpdatedAt: row.price_updated_at
       },
@@ -5499,21 +5533,32 @@ async function findCandidatePrintingsByName(params) {
   };
   if (params.supabase) {
     try {
-      let query = params.supabase.from("card_catalog_cache").select("game, set_code, set_name, collector_number, card_name, rarity, finish, market_price_usd, source").ilike("card_name", `%${targetName}%`).limit(50);
+      let query = params.supabase.from("card_catalog_cache").select("game, set_code, set_name, collector_number, card_name, rarity, release_year, finish, allowed_finishes, valid_finishes, is_sealed, market_price_usd, source").eq("is_sealed", false).ilike("card_name", `%${targetName}%`).limit(50);
       if (params.game?.trim()) {
         query = query.eq("game", params.game.trim());
       }
       const { data } = await query;
       if (Array.isArray(data)) {
         for (const row of data) {
+          if (row.is_sealed === true) continue;
           if (!cardNamesFuzzyMatch(targetName, row.card_name)) continue;
+          const rawValid = Array.isArray(row.valid_finishes) ? row.valid_finishes.filter((v) => typeof v === "string" && v.trim().length > 0) : [];
+          const normalizedAllowed = Array.from(
+            /* @__PURE__ */ new Set([
+              ...rawValid.map((v) => normalizeFinish(v)),
+              ...row.allowed_finishes ?? []
+            ])
+          ).filter((f) => f !== "unknown");
           pushUnique({
             cardName: row.card_name,
             setCode: row.set_code ?? "",
             setName: row.set_name ?? "",
             collectorNumber: row.collector_number ?? "",
             rarity: row.rarity ?? null,
+            year: typeof row.release_year === "number" ? row.release_year : null,
             finish: row.finish ?? "normal",
+            allowedFinishes: normalizedAllowed.length > 0 ? normalizedAllowed : void 0,
+            validFinishes: rawValid.length > 0 ? rawValid : void 0,
             marketPrice: row.market_price_usd !== null && row.market_price_usd !== void 0 ? Number(row.market_price_usd) : null,
             source: row.source ?? "card_catalog_cache"
           });
@@ -31141,7 +31186,7 @@ function postProcessGeminiScanResult(raw, catalogFinishes, catalogMatch) {
     /(19\d{2}|20\d{2})/
   );
   const resolvedYear = matchedRecord?.year ?? (typeof raw.year === "number" && Number.isFinite(raw.year) ? raw.year : rawYearMatch ? Number.parseInt(rawYearMatch[1], 10) : null);
-  const mergedCatalogFinishes = catalogFinishes && catalogFinishes.length > 0 ? catalogFinishes : matchedRecord?.allowedFinishes && matchedRecord.allowedFinishes.length > 0 ? matchedRecord.allowedFinishes : null;
+  const mergedCatalogFinishes = catalogFinishes && catalogFinishes.length > 0 ? catalogFinishes : matchedRecord?.validFinishes && matchedRecord.validFinishes.length > 0 ? matchedRecord.validFinishes : matchedRecord?.allowedFinishes && matchedRecord.allowedFinishes.length > 0 ? matchedRecord.allowedFinishes : null;
   const literalSetCodeNull = raw.printed_set_code === null && !raw.raw_set_code;
   const literalCardNumberNull = raw.printed_card_number === null && !raw.raw_collector_number;
   const resolvedSetCode = matchedRecord?.setCode ?? (literalSetCodeNull ? null : localResolvedSet?.setCode ?? (raw.setCode?.trim() || raw.raw_set_code?.trim() || raw.printed_set_code?.trim() || null));
@@ -31208,6 +31253,7 @@ function postProcessGeminiScanResult(raw, catalogFinishes, catalogMatch) {
     rarity: inferredExRarity,
     finish: finishResolution.finish,
     allowedFinishes: finishResolution.allowedFinishes,
+    ...matchedRecord?.validFinishes?.length ? { validFinishes: matchedRecord.validFinishes } : {},
     autoLocked: finishResolution.autoLocked,
     needsFinishReview: finishResolution.needsFinishReview,
     language: normalizedLang,
@@ -32138,7 +32184,8 @@ async function resolveCatalogAndVisualVerification(params) {
     const rawCurCol = (current.collectorNumber ?? "").trim();
     const preferredCollectorStr = !rawCandCol.includes("/") && rawCurCol.includes("/") ? rawCurCol : rawCandCol || rawCurCol;
     const parsedNum = parseCollectorNumber(preferredCollectorStr);
-    const sanitizedCandRarity = sanitizeRarityValue(current.rarity, autoResolvedCandidate.rarity);
+    const prefersCatalogMeta = !current.rarity || current.rarity.trim().toLowerCase() === "unknown" || current.confidence < 0.85;
+    const sanitizedCandRarity = prefersCatalogMeta ? sanitizeRarityValue(autoResolvedCandidate.rarity, current.rarity) : sanitizeRarityValue(current.rarity, autoResolvedCandidate.rarity);
     const resolvedSet = resolveReadableSetInfo({
       game: current.game,
       setCode: autoResolvedCandidate.setCode || current.setCode,
@@ -32152,12 +32199,12 @@ async function resolveCatalogAndVisualVerification(params) {
       cardName: autoResolvedCandidate.cardName || current.cardName,
       rawFinish: current.finish,
       imageQuality: current.imageQuality,
-      catalogFinishes: autoResolvedCandidate.allowedFinishes ?? params.catalogFinishes
+      catalogFinishes: autoResolvedCandidate.validFinishes ?? autoResolvedCandidate.allowedFinishes ?? params.catalogFinishes
     });
     current = {
       ...current,
       cardName: autoResolvedCandidate.cardName || current.cardName,
-      setCode: resolvedSet.setCode || autoResolvedCandidate.setCode || current.setCode,
+      setCode: autoResolvedCandidate.setCode || resolvedSet.setCode || current.setCode,
       setName: resolvedSet.setName || autoResolvedCandidate.setName || current.setName,
       collectorNumber: parsedNum.collector_number,
       cardNumberNumerator: parsedNum.card_number_numerator,
@@ -32167,6 +32214,7 @@ async function resolveCatalogAndVisualVerification(params) {
       language: autoResolvedCandidate.language ? normalizeLanguage(autoResolvedCandidate.language) : current.language,
       finish: finishLock.finish,
       allowedFinishes: finishLock.allowedFinishes,
+      ...autoResolvedCandidate.validFinishes?.length ? { validFinishes: autoResolvedCandidate.validFinishes } : {},
       autoLocked: finishLock.autoLocked,
       needsFinishReview: finishLock.needsFinishReview,
       marketPrice: autoResolvedCandidate.marketPrice ?? current.marketPrice,
@@ -32405,12 +32453,12 @@ async function resolveCatalogAndVisualVerification(params) {
           cardName: chosen.cardName || current.cardName,
           rawFinish: current.finish,
           imageQuality: current.imageQuality,
-          catalogFinishes: chosen.allowedFinishes ?? params.catalogFinishes
+          catalogFinishes: chosen.validFinishes ?? chosen.allowedFinishes ?? params.catalogFinishes
         });
         current = {
           ...current,
           cardName: chosen.cardName || current.cardName,
-          setCode: resolvedSet.setCode || chosen.setCode || current.setCode,
+          setCode: chosen.setCode || resolvedSet.setCode || current.setCode,
           setName: resolvedSet.setName || chosen.setName || current.setName,
           collectorNumber: parsedNum.collector_number,
           cardNumberNumerator: parsedNum.card_number_numerator,
@@ -32420,6 +32468,7 @@ async function resolveCatalogAndVisualVerification(params) {
           language: chosen.language ? normalizeLanguage(chosen.language) : current.language,
           finish: finishLock.finish,
           allowedFinishes: finishLock.allowedFinishes,
+          ...chosen.validFinishes?.length ? { validFinishes: chosen.validFinishes } : {},
           autoLocked: finishLock.autoLocked,
           needsFinishReview: finishLock.needsFinishReview,
           marketPrice: chosen.marketPrice ?? current.marketPrice,

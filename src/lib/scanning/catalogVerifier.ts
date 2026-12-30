@@ -5,7 +5,7 @@ import {
   stripTrailingSetCode,
 } from '@/src/lib/inventory/normalize';
 import type {CandidatePrinting} from '@/src/lib/scanning/classification';
-import {getAllowedFinishes, type NormalizedFinish} from '@/src/lib/scanning/foil-detection';
+import {getAllowedFinishes, normalizeFinish, type NormalizedFinish} from '@/src/lib/scanning/foil-detection';
 import {normalizeLanguage} from '@/src/lib/scanning/language';
 import {
   isDigitalSetForGame,
@@ -29,6 +29,7 @@ export interface CatalogCardRecord {
   imageUrl?: string | null;
   marketPrice: number | null;
   allowedFinishes: NormalizedFinish[];
+  validFinishes?: string[];
   metadataUpdatedAt?: string | null;
   priceUpdatedAt?: string | null;
 }
@@ -751,7 +752,13 @@ export async function findUniqueCatalogMatchByNameAndNumber(params: {
   const matches: CatalogCardRecord[] = [];
   const seen = new Set<string>();
   const addMatch = (rec: CatalogCardRecord) => {
-    const key = `${normalizeCodeToken(rec.setCode)}:${normalizeCollectorNumber(rec.collectorNumber)}`;
+    const key = [
+      normalizeCodeToken(rec.setCode),
+      normalizeCollectorNumber(rec.collectorNumber),
+      (rec.rarity ?? '').trim().toUpperCase(),
+      (rec.allowedFinishes ?? []).join(','),
+      (rec.setName ?? '').trim().toLowerCase(),
+    ].join(':');
     if (seen.has(key)) return;
     seen.add(key);
     matches.push(rec);
@@ -769,8 +776,9 @@ export async function findUniqueCatalogMatchByNameAndNumber(params: {
       let query = params.supabase
         .from('card_catalog_cache')
         .select(
-          'game, set_code, set_name, collector_number, card_name, rarity, release_year, finish, language, market_price_usd, allowed_finishes, metadata_updated_at, price_updated_at',
+          'game, set_code, set_name, collector_number, card_name, rarity, release_year, finish, language, market_price_usd, allowed_finishes, valid_finishes, is_sealed, metadata_updated_at, price_updated_at',
         )
+        .eq('is_sealed', false)
         .eq('collector_number', targetNum)
         .limit(5);
       if (params.game?.trim()) {
@@ -779,8 +787,21 @@ export async function findUniqueCatalogMatchByNameAndNumber(params: {
       const {data} = await query;
       if (Array.isArray(data)) {
         for (const row of data as Array<Record<string, unknown>>) {
+          if (row.is_sealed === true) continue;
           const rowName = typeof row.card_name === 'string' ? row.card_name : '';
           if (!cardNamesFuzzyMatch(targetName, rowName)) continue;
+          const rawValidFinishes = Array.isArray(row.valid_finishes)
+            ? row.valid_finishes.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+            : [];
+          const normalizedFromValid = rawValidFinishes
+            .map((v) => normalizeFinish(v))
+            .filter((f): f is NormalizedFinish => f !== 'unknown');
+          const allowedFinishes =
+            Array.isArray(row.allowed_finishes) && row.allowed_finishes.length > 0
+              ? (row.allowed_finishes as NormalizedFinish[])
+              : normalizedFromValid.length > 0
+                ? Array.from(new Set(normalizedFromValid))
+                : ['normal' as NormalizedFinish];
           addMatch({
             game: typeof row.game === 'string' ? row.game : params.game || 'Trading Cards',
             setCode: typeof row.set_code === 'string' ? row.set_code : '',
@@ -793,9 +814,8 @@ export async function findUniqueCatalogMatchByNameAndNumber(params: {
             language: typeof row.language === 'string' ? row.language : 'EN',
             marketPrice:
               typeof row.market_price_usd === 'number' ? row.market_price_usd : null,
-            allowedFinishes: Array.isArray(row.allowed_finishes)
-              ? (row.allowed_finishes as NormalizedFinish[])
-              : ['normal'],
+            allowedFinishes,
+            validFinishes: rawValidFinishes.length > 0 ? rawValidFinishes : undefined,
           });
         }
       }
@@ -1111,8 +1131,9 @@ async function lookupSupabaseCatalogCache(
     let sbQuery = client
       .from('card_catalog_cache')
       .select(
-        'game, set_code, set_name, collector_number, card_name, rarity, release_year, finish, language, market_price_usd, allowed_finishes, metadata_updated_at, price_updated_at',
+        'game, set_code, set_name, collector_number, card_name, rarity, release_year, finish, language, market_price_usd, allowed_finishes, valid_finishes, is_sealed, metadata_updated_at, price_updated_at',
       )
+      .eq('is_sealed', false)
       .eq('game', targetGame)
       .eq('set_code', targetSet)
       .eq('collector_number', targetNum);
@@ -1139,11 +1160,16 @@ async function lookupSupabaseCatalogCache(
       language: string | null;
       market_price_usd: number | null;
       allowed_finishes: string[] | null;
+      valid_finishes: string[] | null;
+      is_sealed?: boolean | null;
       metadata_updated_at: string | null;
       price_updated_at: string | null;
     };
 
-    const rows = data as CacheRow[];
+    const rows = (data as CacheRow[]).filter((r) => r.is_sealed !== true);
+    if (rows.length === 0) {
+      return {record: null, priceStale: false};
+    }
     // Prefer a row with a non-null USD market price (preferring normal/holo over unknown)
     const sortedRows = [...rows].sort((a, b) => {
       const aHasPrice = a.market_price_usd !== null && a.market_price_usd !== undefined ? 1 : 0;
@@ -1164,12 +1190,19 @@ async function lookupSupabaseCatalogCache(
 
     const priceFresh = isFresh(row.price_updated_at, CATALOG_PRICE_TTL_MS, nowMs);
 
+    const rawValidFinishes = Array.from(
+      new Set(
+        rows.flatMap((r) => r.valid_finishes ?? []).filter((v) => typeof v === 'string' && v.trim().length > 0),
+      ),
+    );
+
     const combinedFinishes = Array.from(
       new Set<NormalizedFinish>(
         rows.flatMap((r) => {
+          const fromValid = (r.valid_finishes ?? []).map((v) => normalizeFinish(v));
           const fromArray = (r.allowed_finishes ?? []) as NormalizedFinish[];
-          const fromFinish = r.finish ? [r.finish as NormalizedFinish] : [];
-          return [...fromArray, ...fromFinish];
+          const fromFinish = r.finish ? [normalizeFinish(r.finish)] : [];
+          return [...fromValid, ...fromArray, ...fromFinish];
         }),
       ),
     ).filter((f) => f !== 'unknown');
@@ -1189,6 +1222,7 @@ async function lookupSupabaseCatalogCache(
           combinedFinishes.length > 0
             ? combinedFinishes
             : ((row.allowed_finishes ?? []) as NormalizedFinish[]),
+        validFinishes: rawValidFinishes.length > 0 ? rawValidFinishes : undefined,
         metadataUpdatedAt: row.metadata_updated_at,
         priceUpdatedAt: row.price_updated_at,
       },
@@ -1606,7 +1640,8 @@ export async function findCandidatePrintingsByName(params: {
     try {
       let query = params.supabase
         .from('card_catalog_cache')
-        .select('game, set_code, set_name, collector_number, card_name, rarity, finish, market_price_usd, source')
+        .select('game, set_code, set_name, collector_number, card_name, rarity, release_year, finish, allowed_finishes, valid_finishes, is_sealed, market_price_usd, source')
+        .eq('is_sealed', false)
         .ilike('card_name', `%${targetName}%`)
         .limit(50);
       if (params.game?.trim()) {
@@ -1620,18 +1655,35 @@ export async function findCandidatePrintingsByName(params: {
           collector_number: string | null;
           card_name: string;
           rarity: string | null;
+          release_year?: number | null;
           finish: string | null;
+          allowed_finishes?: string[] | null;
+          valid_finishes?: string[] | null;
+          is_sealed?: boolean | null;
           market_price_usd: number | null;
           source: string | null;
         }>) {
+          if (row.is_sealed === true) continue;
           if (!cardNamesFuzzyMatch(targetName, row.card_name)) continue;
+          const rawValid = Array.isArray(row.valid_finishes)
+            ? row.valid_finishes.filter((v) => typeof v === 'string' && v.trim().length > 0)
+            : [];
+          const normalizedAllowed = Array.from(
+            new Set<NormalizedFinish>([
+              ...rawValid.map((v) => normalizeFinish(v)),
+              ...((row.allowed_finishes ?? []) as NormalizedFinish[]),
+            ]),
+          ).filter((f) => f !== 'unknown');
           pushUnique({
             cardName: row.card_name,
             setCode: row.set_code ?? '',
             setName: row.set_name ?? '',
             collectorNumber: row.collector_number ?? '',
             rarity: row.rarity ?? null,
+            year: typeof row.release_year === 'number' ? row.release_year : null,
             finish: row.finish ?? 'normal',
+            allowedFinishes: normalizedAllowed.length > 0 ? normalizedAllowed : undefined,
+            validFinishes: rawValid.length > 0 ? rawValid : undefined,
             marketPrice:
               row.market_price_usd !== null && row.market_price_usd !== undefined
                 ? Number(row.market_price_usd)
