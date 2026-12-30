@@ -79,7 +79,7 @@ var BILLING_PLANS = [
     activeCardsCap: 250,
     features: [
       "50 AI card scans (hard cap)",
-      "1 team seat \xB7 All 14 games included",
+      "1 team seat \xB7 All 16+ games included",
       "Up to 250 active cards \xB7 1 marketplace",
       "Pull sheets, shelf slots & price rules"
     ]
@@ -103,7 +103,7 @@ var BILLING_PLANS = [
       "QR mobile scanning",
       "CSV Hub (exports & templates for all marketplaces)",
       "Basic storage locations",
-      "Market repricing across all 14 games"
+      "Market repricing across all 16+ games"
     ]
   },
   {

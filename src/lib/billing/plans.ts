@@ -88,7 +88,7 @@ export const BILLING_PLANS: BillingPlanConfig[] = [
     activeCardsCap: 250,
     features: [
       '50 AI card scans (hard cap)',
-      '1 team seat · All 14 games included',
+      '1 team seat · All 16+ games included',
       'Up to 250 active cards · 1 marketplace',
       'Pull sheets, shelf slots & price rules',
     ],
@@ -112,7 +112,7 @@ export const BILLING_PLANS: BillingPlanConfig[] = [
       'QR mobile scanning',
       'CSV Hub (exports & templates for all marketplaces)',
       'Basic storage locations',
-      'Market repricing across all 14 games',
+      'Market repricing across all 16+ games',
     ],
   },
   {

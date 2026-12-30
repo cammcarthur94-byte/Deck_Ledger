@@ -101,6 +101,16 @@ function readDemoStore(): TenantWorkspace {
         if (!parsed.organization.fx_rates_json) {
           parsed.organization.fx_rates_json = {USD: 1, CAD: 1.38, EUR: 0.92};
         }
+        if (Array.isArray(parsed.inventoryItems)) {
+          const seedImages = new Map(
+            createDemoWorkspace().inventoryItems.map((item) => [item.id, item.image_url]),
+          );
+          parsed.inventoryItems = parsed.inventoryItems.map((item) =>
+            !item.image_url && seedImages.get(item.id)
+              ? {...item, image_url: seedImages.get(item.id) ?? null}
+              : item,
+          );
+        }
         return parsed;
       }
     } catch {
@@ -128,7 +138,16 @@ export function resetDemoStore(): TenantWorkspace {
   return fresh;
 }
 
+let demoSandboxOverride = false;
+
+export function setDemoSandboxOverride(active: boolean): void {
+  demoSandboxOverride = active;
+}
+
 function resolveClient(client?: SupabaseClient | null): SupabaseClient | null {
+  if (demoSandboxOverride) {
+    return null;
+  }
   if (client) {
     return client;
   }
@@ -1327,5 +1346,5 @@ export async function processMarketplaceOrder(
 }
 
 export function isDemoPersistenceActive(): boolean {
-  return !isSupabaseConfigured();
+  return demoSandboxOverride || !isSupabaseConfigured();
 }

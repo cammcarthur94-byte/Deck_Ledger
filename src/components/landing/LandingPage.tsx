@@ -5,6 +5,7 @@ import {
   Camera,
   Check,
   ChevronDown,
+  Clock,
   Layers,
   Menu,
   Minus,
@@ -21,7 +22,7 @@ import {
   ScreenshotFrame,
   type ScreenshotHotspot,
 } from '@/src/components/landing/ScreenshotFrame';
-import {TimeProfitCalculator} from '@/src/components/landing/TimeProfitCalculator';
+import {InteractivePlayground} from '@/src/components/landing/InteractivePlayground';
 import {
   EXTRA_SEAT_MONTHLY_PRICE_USD,
   PAID_SUBSCRIPTION_PLANS,
@@ -102,22 +103,22 @@ const SHOWCASE_TABS: ShowcaseTab[] = [
     hotspots: [
       {
         id: 'scan-methods',
-        xPct: 24,
-        yPct: 30,
+        xPct: 42,
+        yPct: 29,
         label: '3 Intake Modes',
         detail: 'Switch seamlessly between computer batch upload, live mobile QR streaming, and USB camera sorters.',
       },
       {
         id: 'scan-verify',
-        xPct: 58,
-        yPct: 54,
+        xPct: 69,
+        yPct: 29,
         label: 'Catalog Verification',
         detail: 'Every scan cross-checks set symbols, collector numbers, and rarity against 358,000+ cached records.',
       },
       {
         id: 'scan-resume',
-        xPct: 82,
-        yPct: 68,
+        xPct: 92,
+        yPct: 54,
         label: 'Resume & Review',
         detail: 'Pause and resume active stacks anytime without losing partially scanned batches.',
       },
@@ -142,22 +143,22 @@ const SHOWCASE_TABS: ShowcaseTab[] = [
     hotspots: [
       {
         id: 'inv-filters',
-        xPct: 16,
-        yPct: 38,
+        xPct: 29,
+        yPct: 27,
         label: 'Instant Sidebar Filters',
         detail: 'Isolate Needs Price, Unlisted, Aging, or specific games in a single click.',
       },
       {
         id: 'inv-slots',
-        xPct: 72,
-        yPct: 52,
+        xPct: 83,
+        yPct: 27,
         label: 'Chaos Slot Codes',
         detail: 'Every copy maps to an exact bin/slot like A-#011 so you never hunt through longboxes.',
       },
       {
         id: 'inv-prices',
-        xPct: 88,
-        yPct: 52,
+        xPct: 57,
+        yPct: 11,
         label: 'Live Market vs. List Price',
         detail: 'Spot price variance outliers immediately with inline editing and lock controls.',
       },
@@ -182,22 +183,22 @@ const SHOWCASE_TABS: ShowcaseTab[] = [
     hotspots: [
       {
         id: 'rep-tiers',
-        xPct: 30,
-        yPct: 36,
+        xPct: 27,
+        yPct: 44,
         label: 'Unified Rules Table',
         detail: 'Manage channel markups, aging markdowns, and market-change rules with strict priority order.',
       },
       {
         id: 'rep-guardrails',
-        xPct: 68,
-        yPct: 48,
+        xPct: 82,
+        yPct: 40,
         label: 'Profit Guardrails',
         detail: 'Enforce min price floors, min margin over cost basis, cooldown days, and bulk exclusions.',
       },
       {
         id: 'rep-preview',
-        xPct: 84,
-        yPct: 22,
+        xPct: 81,
+        yPct: 10,
         label: 'Dry-Run & Approval Queue',
         detail: 'Preview every proposed change before applying, or route updates to Action Center for review.',
       },
@@ -222,22 +223,22 @@ const SHOWCASE_TABS: ShowcaseTab[] = [
     hotspots: [
       {
         id: 'ana-kpis',
-        xPct: 42,
-        yPct: 28,
+        xPct: 56,
+        yPct: 25,
         label: 'True Net Margin KPIs',
         detail: 'See Gross Sales vs. Take-Home Profit after marketplace fees, shipping, and card cost.',
       },
       {
         id: 'ana-trend',
-        xPct: 36,
-        yPct: 64,
+        xPct: 66,
+        yPct: 41,
         label: 'Sales & Profit Trend',
         detail: 'Compare gross revenue against net profit over 7D, 30D, 90D, YTD, or All Time.',
       },
       {
         id: 'ana-channels',
-        xPct: 80,
-        yPct: 64,
+        xPct: 96,
+        yPct: 41,
         label: 'Channel Revenue Split',
         detail: 'Pinpoint which marketplaces drive the highest take-home margin, not just volume.',
       },
@@ -275,7 +276,7 @@ interface ComparisonRow {
 
 const COMPARISON_ROWS: ComparisonRow[] = [
   {
-    feature: 'Multi-game AI + catalog verification (14 games)',
+    feature: 'Multi-game AI + catalog verification (16+ games)',
     deckledger: true,
     spreadsheets: false,
     singleChannel: '1–2 games max',
@@ -529,7 +530,7 @@ export function LandingPage({
             <div className="mx-auto max-w-3xl text-center">
               <div className="inline-flex items-center gap-2 rounded-full border border-emerald-200 bg-emerald-50/80 px-3.5 py-1 text-xs font-semibold text-emerald-800">
                 <Sparkles className="h-3.5 w-3.5 text-emerald-600" />
-                <span>Built for TCG &amp; Sports Card Sellers · 14 Games Supported</span>
+                <span>Built for TCG &amp; Sports Card Sellers · 16+ Games Supported</span>
               </div>
 
               <h1 className="mt-5 font-['Plus_Jakarta_Sans','Inter',system-ui,sans-serif] text-3xl sm:text-5xl lg:text-[52px] font-extrabold tracking-tight text-slate-900 leading-[1.1]">
@@ -548,13 +549,13 @@ export function LandingPage({
                   onClick={() => onGetStarted()}
                   className="inline-flex min-h-[48px] items-center gap-2 rounded-xl bg-emerald-600 px-6 py-3 text-sm font-semibold text-white shadow-sm hover:bg-emerald-700 motion-safe:transition-colors"
                 >
-                  <span>Start Free</span>
+                  <span>Start 7-Day Free Trial</span>
                   <ArrowRight className="h-4 w-4" />
                 </button>
                 <button
                   type="button"
                   onClick={() => {
-                    if (onEnterDemo && runtimeMode === 'demo') {
+                    if (onEnterDemo) {
                       onEnterDemo();
                     } else {
                       scrollToSection('features');
@@ -567,26 +568,12 @@ export function LandingPage({
               </div>
 
               <p className="mt-4 text-xs font-medium text-slate-500">
-                No credit card required · Free starter scans included · Cancel anytime
+                7-day free trial · No credit card required · Free starter scans included
               </p>
             </div>
 
             {/* Hero Visual */}
-            <div className="relative mx-auto mt-10 sm:mt-12 max-w-6xl">
-              {/* Floating outcome pills (desktop) */}
-              <div className="hidden xl:flex items-center gap-1.5 absolute -left-4 top-12 z-10 rounded-full border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-800 shadow-md">
-                <span className="h-2 w-2 rounded-full bg-emerald-500" />
-                <span>Real-time Market Sync</span>
-              </div>
-              <div className="hidden xl:flex items-center gap-1.5 absolute -right-4 top-20 z-10 rounded-full border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-800 shadow-md">
-                <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
-                <span>Auto-Applied Price Rules</span>
-              </div>
-              <div className="hidden xl:flex items-center gap-1.5 absolute -right-2 bottom-10 z-10 rounded-full border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-800 shadow-md">
-                <Layers className="h-3.5 w-3.5 text-emerald-600" />
-                <span>8 Connected Channels</span>
-              </div>
-
+            <div className="relative mx-auto mt-10 sm:mt-12 max-w-6xl space-y-4">
               <ScreenshotFrame
                 src="/images/landing/dashboard.png"
                 alt="DeckLedger Dashboard showing KPIs, Action Queue, and Sales Trend"
@@ -601,6 +588,22 @@ export function LandingPage({
                   })
                 }
               />
+
+              {/* Crisp 3-item highlight strip beneath the browser frame */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div className="flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 shadow-2xs">
+                  <span className="h-2 w-2 rounded-full bg-emerald-500" />
+                  <span>Real-time Market Sync</span>
+                </div>
+                <div className="flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 shadow-2xs">
+                  <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
+                  <span>Auto-Applied Price Rules</span>
+                </div>
+                <div className="flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 shadow-2xs">
+                  <Layers className="h-3.5 w-3.5 text-emerald-600" />
+                  <span>8 Connected Channels</span>
+                </div>
+              </div>
             </div>
           </div>
         </section>
@@ -612,11 +615,11 @@ export function LandingPage({
               <span className="shrink-0 text-[11px] font-bold uppercase tracking-wider text-slate-500">
                 8 Sales Channels
               </span>
-              <div className="flex flex-wrap items-center gap-2.5">
+              <div className="grid flex-1 grid-cols-2 sm:grid-cols-4 gap-2.5">
                 {SUPPORTED_MARKETPLACES.map((mp) => (
                   <span
                     key={mp.platform}
-                    className="inline-flex items-center gap-2.5 rounded-xl border border-slate-200/90 bg-white px-3.5 py-2 text-xs sm:text-sm font-semibold text-slate-800 shadow-2xs"
+                    className="inline-flex items-center justify-center sm:justify-start gap-2.5 rounded-xl border border-slate-200/90 bg-white px-3.5 py-2 text-xs sm:text-sm font-semibold text-slate-800 shadow-2xs"
                   >
                     <MarketplaceLogo
                       platform={mp.platform}
@@ -631,7 +634,7 @@ export function LandingPage({
 
             <div className="flex flex-col md:flex-row md:items-center gap-3 md:gap-6">
               <span className="shrink-0 text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                14+ Card Games
+                16+ Card Games
               </span>
               <div className="flex flex-wrap items-center gap-1.5">
                 {SUPPORTED_GAMES.map((game) => (
@@ -755,11 +758,11 @@ export function LandingPage({
           </div>
         </section>
 
-        {/* 5. Interactive Time & Profit Calculator */}
+        {/* 5. Interactive 4-Tab Playground */}
         <section className="bg-slate-50/70 py-14 sm:py-16 border-y border-slate-200/70">
           <div className="mx-auto max-w-6xl px-4 sm:px-6">
             <RevealOnScroll>
-              <TimeProfitCalculator onStartSaving={() => onGetStarted()} />
+              <InteractivePlayground onStartSaving={(planTier) => onGetStarted(planTier)} />
             </RevealOnScroll>
           </div>
         </section>
@@ -886,7 +889,7 @@ export function LandingPage({
                   Start with a 7-Day Free Trial. Scale when you grow.
                 </h2>
                 <p className="mx-auto mt-3 max-w-[65ch] text-sm sm:text-base text-slate-600 leading-[1.6]">
-                  Every plan includes all 14+ games, catalog price sync, and repricing guardrails.
+                  Every plan includes all 16+ games, catalog price sync, and repricing guardrails.
                 </p>
 
                 {/* Monthly / Annual Toggle */}
@@ -896,7 +899,7 @@ export function LandingPage({
                     onClick={() => setBillingInterval('monthly')}
                     className={`rounded-full px-4 py-1.5 text-xs font-semibold motion-safe:transition-colors ${
                       billingInterval === 'monthly'
-                        ? 'bg-white text-slate-900 shadow-xs'
+                        ? 'bg-white text-slate-900 shadow-sm ring-1 ring-slate-200'
                         : 'text-slate-600 hover:text-slate-900'
                     }`}
                   >
@@ -907,7 +910,7 @@ export function LandingPage({
                     onClick={() => setBillingInterval('annual')}
                     className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold motion-safe:transition-colors ${
                       billingInterval === 'annual'
-                        ? 'bg-white text-slate-900 shadow-xs'
+                        ? 'bg-white text-slate-900 shadow-sm ring-1 ring-slate-200'
                         : 'text-slate-600 hover:text-slate-900'
                     }`}
                   >
@@ -981,8 +984,13 @@ export function LandingPage({
                       ))}
                       {plan.comingSoonFeatures?.map((feat) => (
                         <li key={feat} className="flex items-start gap-2 text-slate-500">
-                          <Check className="h-3.5 w-3.5 shrink-0 text-slate-400 mt-0.5" />
-                          <span>{feat} (Coming Soon)</span>
+                          <Clock className="h-3.5 w-3.5 shrink-0 text-slate-400 mt-0.5" />
+                          <span className="flex flex-wrap items-center gap-1.5">
+                            <span>{feat}</span>
+                            <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
+                              Coming Soon
+                            </span>
+                          </span>
                         </li>
                       ))}
                     </ul>
@@ -1079,7 +1087,7 @@ export function LandingPage({
                   Ready to scan, price, and list without spreadsheets?
                 </h2>
                 <p className="mx-auto mt-3 max-w-[55ch] text-sm sm:text-base text-slate-600 leading-[1.6]">
-                  Create your shop workspace in 30 seconds and get 50 free starter AI scans across all 14+ games.
+                  Create your shop workspace in 30 seconds and get 50 free starter AI scans across all 16+ games.
                 </p>
                 <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
                   <button

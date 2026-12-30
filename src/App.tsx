@@ -144,6 +144,7 @@ import {
   persistWorkspaceDiff,
   processMarketplaceOrder,
   resetDemoStore,
+  setDemoSandboxOverride,
 } from '@/src/lib/workspaceDb';
 import {createDemoWorkspace} from '@/src/lib/demoData';
 import {
@@ -336,7 +337,34 @@ function isLandingPathname(): {isLandingRoute: boolean; isExplicitLanding: boole
 
 export default function App() {
   const {pushToast} = useToast();
-  const runtimeMode = getRuntimeMode();
+  const baseRuntimeMode = getRuntimeMode();
+  const pairRoute = useMemo(() => getPairRouteState(), []);
+  const landingRoute = useMemo(() => isLandingPathname(), []);
+  const initialRoute = useMemo(() => getInitialRouteState(), []);
+  const initialDemoSandbox = useMemo(() => {
+    if (baseRuntimeMode === 'demo' || typeof window === 'undefined') {
+      return false;
+    }
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('demo') === '1') {
+      return true;
+    }
+    if (!landingRoute.isExplicitLanding) {
+      try {
+        return window.sessionStorage.getItem('deckledger_demo_sandbox') === '1';
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  }, [baseRuntimeMode, landingRoute.isExplicitLanding]);
+  const [demoSandboxActive, setDemoSandboxActive] = useState<boolean>(() => {
+    if (initialDemoSandbox) {
+      setDemoSandboxOverride(true);
+    }
+    return initialDemoSandbox;
+  });
+  const runtimeMode: 'demo' | 'supabase' = demoSandboxActive ? 'demo' : baseRuntimeMode;
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -345,10 +373,9 @@ export default function App() {
       window.location.replace(`/api/marketplaces/oauth/callback${window.location.search}`);
     }
   }, []);
-  const pairRoute = useMemo(() => getPairRouteState(), []);
-  const landingRoute = useMemo(() => isLandingPathname(), []);
-  const initialRoute = useMemo(() => getInitialRouteState(), []);
-  const [showLanding, setShowLanding] = useState<boolean>(landingRoute.isLandingRoute);
+  const [showLanding, setShowLanding] = useState<boolean>(
+    landingRoute.isLandingRoute && !initialDemoSandbox,
+  );
   const [activeView, setActiveView] = useState<NavViewId>(initialRoute.view);
   const [hubTab, setHubTab] = useState<string | null>(initialRoute.tab);
   const [scanSessionId, setScanSessionId] = useState<string | null>(initialRoute.sessionId);
@@ -402,6 +429,7 @@ export default function App() {
         setIsAuthenticated(true);
         if (previewParam) {
           setUserEmail('owner@cobaltcrowncards.com');
+          document.documentElement.classList.add('preview-no-scrollbar');
         }
         setLoading(false);
         return;
@@ -530,9 +558,67 @@ export default function App() {
     if (error) {
       throw error;
     }
+    setDemoSandboxOverride(false);
+    setDemoSandboxActive(false);
+    if (typeof window !== 'undefined') {
+      try {
+        window.sessionStorage.removeItem('deckledger_demo_sandbox');
+      } catch {
+        // Ignore storage errors
+      }
+    }
     setAuthModalOpen(false);
     await hydrateWorkspace();
   };
+
+  const handleEnterDemo = useCallback(async () => {
+    setDemoSandboxOverride(true);
+    setDemoSandboxActive(true);
+    if (typeof window !== 'undefined') {
+      try {
+        window.sessionStorage.setItem('deckledger_demo_sandbox', '1');
+      } catch {
+        // Ignore storage errors
+      }
+      if (window.history?.pushState) {
+        window.history.pushState(null, '', '/dashboard?demo=1');
+      }
+    }
+    setShowLanding(false);
+    setActiveView('dashboard');
+    setAuthModalOpen(false);
+    setLoadError(null);
+    setLoading(true);
+    try {
+      const demo = await loadTenantWorkspace('11111111-1111-4111-8111-111111111111');
+      setWorkspace(demo);
+      setIsAuthenticated(true);
+      setUserEmail('demo-owner@cobaltcrowncards.com');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  const handleExitDemo = useCallback((openSignup = false) => {
+    setDemoSandboxOverride(false);
+    setDemoSandboxActive(false);
+    if (typeof window !== 'undefined') {
+      try {
+        window.sessionStorage.removeItem('deckledger_demo_sandbox');
+      } catch {
+        // Ignore storage errors
+      }
+      if (window.history?.pushState) {
+        window.history.pushState(null, '', '/');
+      }
+    }
+    setShowLanding(true);
+    if (openSignup) {
+      setAuthModalInitialTab('signup');
+      setAuthModalInitialPlan(undefined);
+      setAuthModalOpen(true);
+    }
+  }, []);
 
   const handleSignUp = async (email: string, password: string) => {
     const supabase = getSupabaseClient();
@@ -4038,11 +4124,7 @@ export default function App() {
             setAuthModalOpen(true);
           }}
           onEnterDemo={() => {
-            setShowLanding(false);
-            setActiveView('dashboard');
-            if (typeof window !== 'undefined' && window.history?.pushState) {
-              window.history.pushState(null, '', '/dashboard');
-            }
+            void handleEnterDemo();
           }}
         />
         {workspace && (
@@ -4097,6 +4179,41 @@ export default function App() {
       />
 
       <div className="flex-1 flex flex-col min-w-0">
+        {demoSandboxActive && (
+          <div className="bg-emerald-950 text-emerald-50 px-3 sm:px-6 py-2 text-xs flex flex-wrap items-center justify-between gap-2 print:hidden">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="inline-flex items-center rounded-full bg-emerald-500/20 border border-emerald-400/30 px-2 py-0.5 text-[11px] font-semibold text-emerald-200 shrink-0">
+                Interactive Demo Sandbox
+              </span>
+              <span className="text-emerald-100/90 truncate">
+                Exploring Cobalt Crown Cards with sample inventory, card images, orders &amp; price rules. Changes stay in your browser.
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleResetDemo}
+                className="rounded-lg border border-emerald-700 bg-emerald-900/70 px-2.5 py-1 font-medium text-emerald-100 hover:bg-emerald-800 transition-colors"
+              >
+                Reset Demo
+              </button>
+              <button
+                type="button"
+                onClick={() => handleExitDemo(true)}
+                className="rounded-lg bg-emerald-500 px-2.5 py-1 font-semibold text-slate-950 hover:bg-emerald-400 transition-colors"
+              >
+                Start 7-Day Free Trial →
+              </button>
+              <button
+                type="button"
+                onClick={() => handleExitDemo(false)}
+                className="rounded-lg px-2 py-1 font-medium text-emerald-200 hover:text-white hover:bg-emerald-900 transition-colors"
+              >
+                Exit Demo
+              </button>
+            </div>
+          </div>
+        )}
         <TopBar
           activeView={activeView}
           runtimeMode={runtimeMode}

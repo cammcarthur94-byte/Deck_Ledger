@@ -26,6 +26,15 @@
     overflow-x: clip;
   }
 
+  html.preview-no-scrollbar,
+  html.preview-no-scrollbar * {
+    scrollbar-width: none;
+  }
+  html.preview-no-scrollbar::-webkit-scrollbar,
+  html.preview-no-scrollbar *::-webkit-scrollbar {
+    display: none;
+  }
+
   body {
     font-family: var(--font-sans);
     font-size: 14px;

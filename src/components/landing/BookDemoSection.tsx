@@ -20,6 +20,8 @@ const TIME_SLOTS = [
   '4:30 PM',
 ];
 
+const DEMO_SLOT_BUFFER_MINUTES = 60;
+
 function startOfDay(date: Date): Date {
   return new Date(date.getFullYear(), date.getMonth(), date.getDate());
 }
@@ -30,6 +32,50 @@ function isSameDay(a: Date, b: Date): boolean {
     a.getMonth() === b.getMonth() &&
     a.getDate() === b.getDate()
   );
+}
+
+function parseSlotMinutes(slot: string): number {
+  const match = slot.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
+  if (!match) return 0;
+  let hours = Number(match[1]);
+  const minutes = Number(match[2]);
+  const period = match[3].toUpperCase();
+  if (period === 'PM' && hours !== 12) hours += 12;
+  if (period === 'AM' && hours === 12) hours = 0;
+  return hours * 60 + minutes;
+}
+
+export interface DemoTimeSlotState {
+  slot: string;
+  disabled: boolean;
+}
+
+export function getDemoTimeSlotStates(
+  selectedDate: Date,
+  now: Date = new Date(),
+): DemoTimeSlotState[] {
+  const isToday = isSameDay(selectedDate, now);
+  const cutoffMs = now.getTime() + DEMO_SLOT_BUFFER_MINUTES * 60_000;
+
+  return TIME_SLOTS.map((slot) => {
+    if (!isToday) {
+      return {slot, disabled: false};
+    }
+    const mins = parseSlotMinutes(slot);
+    const slotDate = new Date(
+      selectedDate.getFullYear(),
+      selectedDate.getMonth(),
+      selectedDate.getDate(),
+      Math.floor(mins / 60),
+      mins % 60,
+      0,
+      0,
+    );
+    return {
+      slot,
+      disabled: slotDate.getTime() <= cutoffMs,
+    };
+  });
 }
 
 function isSelectableDemoDate(date: Date, today: Date): boolean {
@@ -50,15 +96,37 @@ function getNextSelectableDate(from: Date): Date {
   return startOfDay(from);
 }
 
+export function getInitialDemoDateAndTime(now: Date = new Date()): {
+  date: Date;
+  time: string;
+} {
+  const today = startOfDay(now);
+  const firstCandidate = getNextSelectableDate(today);
+  const slots = getDemoTimeSlotStates(firstCandidate, now);
+  const firstOpen = slots.find((s) => !s.disabled);
+  if (firstOpen) {
+    return {date: firstCandidate, time: firstOpen.slot};
+  }
+  const tomorrow = new Date(today);
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  const nextWeekday = getNextSelectableDate(tomorrow);
+  const nextSlots = getDemoTimeSlotStates(nextWeekday, now);
+  return {
+    date: nextWeekday,
+    time: nextSlots.find((s) => !s.disabled)?.slot ?? TIME_SLOTS[0],
+  };
+}
+
 export function BookDemoSection() {
-  const today = useMemo(() => startOfDay(new Date()), []);
-  const initialDate = useMemo(() => getNextSelectableDate(today), [today]);
+  const now = useMemo(() => new Date(), []);
+  const today = useMemo(() => startOfDay(now), [now]);
+  const initialSelection = useMemo(() => getInitialDemoDateAndTime(now), [now]);
 
   const [viewMonth, setViewMonth] = useState<Date>(
-    () => new Date(initialDate.getFullYear(), initialDate.getMonth(), 1),
+    () => new Date(initialSelection.date.getFullYear(), initialSelection.date.getMonth(), 1),
   );
-  const [selectedDate, setSelectedDate] = useState<Date>(initialDate);
-  const [selectedTime, setSelectedTime] = useState<string>('10:00 AM');
+  const [selectedDate, setSelectedDate] = useState<Date>(initialSelection.date);
+  const [selectedTime, setSelectedTime] = useState<string>(initialSelection.time);
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -101,6 +169,22 @@ export function BookDemoSection() {
     }
     return cells;
   }, [viewMonth]);
+
+  const slotStates = useMemo(
+    () => getDemoTimeSlotStates(selectedDate, new Date()),
+    [selectedDate],
+  );
+
+  const handleSelectDate = (date: Date) => {
+    const normalized = startOfDay(date);
+    setSelectedDate(normalized);
+    const nextStates = getDemoTimeSlotStates(normalized, new Date());
+    const currentStillOpen = nextStates.some((s) => s.slot === selectedTime && !s.disabled);
+    if (!currentStillOpen) {
+      const firstOpen = nextStates.find((s) => !s.disabled);
+      setSelectedTime(firstOpen?.slot ?? '');
+    }
+  };
 
   const canGoPrevMonth =
     viewMonth.getFullYear() > today.getFullYear() ||
@@ -252,7 +336,7 @@ export function BookDemoSection() {
                       disabled={!selectable}
                       aria-label={label}
                       aria-pressed={isSelected}
-                      onClick={() => setSelectedDate(startOfDay(date))}
+                      onClick={() => handleSelectDate(date)}
                       className={`h-10 rounded-xl text-xs font-semibold tabular-nums motion-safe:transition-colors ${
                         isSelected
                           ? 'bg-emerald-600 text-white shadow-xs'
@@ -280,18 +364,21 @@ export function BookDemoSection() {
               <p className="text-xs font-medium text-slate-500">{selectedDateLabel}</p>
 
               <div className="grid grid-cols-2 gap-2 max-h-[296px] overflow-y-auto pr-1">
-                {TIME_SLOTS.map((slot) => {
-                  const active = selectedTime === slot;
+                {slotStates.map(({slot, disabled}) => {
+                  const active = selectedTime === slot && !disabled;
                   return (
                     <button
                       key={slot}
                       type="button"
+                      disabled={disabled}
                       aria-pressed={active}
                       onClick={() => setSelectedTime(slot)}
                       className={`rounded-xl border px-2.5 py-2 text-xs font-semibold tabular-nums motion-safe:transition-colors ${
-                        active
-                          ? 'border-emerald-600 bg-emerald-50 text-emerald-800 ring-1 ring-emerald-600'
-                          : 'border-slate-200 bg-white text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/40'
+                        disabled
+                          ? 'border-slate-100 bg-slate-50 text-slate-300 line-through cursor-not-allowed'
+                          : active
+                            ? 'border-emerald-600 bg-emerald-50 text-emerald-800 ring-1 ring-emerald-600'
+                            : 'border-slate-200 bg-white text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/40'
                       }`}
                     >
                       {slot}

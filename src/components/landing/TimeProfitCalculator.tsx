@@ -31,7 +31,7 @@ export function TimeProfitCalculator({onStartSaving}: TimeProfitCalculatorProps)
               Interactive ROI Estimator
             </span>
             <h3 className="mt-3 font-['Plus_Jakarta_Sans','Inter',system-ui,sans-serif] text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 leading-[1.15]">
-              See how many hours—and margin—you recover every month.
+              See how much time and margin you recover every month.
             </h3>
             <p className="mt-2 max-w-[65ch] text-sm text-slate-600 leading-[1.6]">
               Adjust your monthly volume and active storefronts to estimate time saved vs. manual spreadsheets and single-channel repricing.
@@ -112,7 +112,7 @@ export function TimeProfitCalculator({onStartSaving}: TimeProfitCalculatorProps)
                 <span className="text-sm font-semibold text-slate-500"> / month</span>
               </div>
               <p className="mt-1 text-xs text-slate-500">
-                From floor guardrails, fee buffers, and order-level shipping tracking.
+                Estimated from ~2 min saved per card and 3% margin protection via floor guardrails.
               </p>
             </div>
           </div>

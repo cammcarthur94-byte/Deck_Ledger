@@ -4806,7 +4806,12 @@ export function ScanningView({
         <DataTable
           title={`Session Queue (${queue.length})`}
           rows={filteredQueue}
-          columns={queueColumns}
+          columns={
+            typeof window !== 'undefined' &&
+            new URLSearchParams(window.location.search).get('preview') === 'scanning'
+              ? queueColumns.filter((c) => c.id !== 'finish' && c.id !== 'bin_slot')
+              : queueColumns
+          }
           storageKey="deckledger_scanning_table_v6"
           onDensityChange={setTableDensity}
           getRowId={(row) => row.id}
@@ -4902,7 +4907,12 @@ export function ScanningView({
               />
             );
           }}
-          defaultDensity="comfortable"
+          defaultDensity={
+            typeof window !== 'undefined' &&
+            new URLSearchParams(window.location.search).get('preview') === 'scanning'
+              ? 'compact'
+              : 'comfortable'
+          }
           defaultPageSize={25}
           emptyTitle="No cards in this session yet"
           emptyHint="Upload card photos above or capture from your paired mobile camera to start reviewing."
