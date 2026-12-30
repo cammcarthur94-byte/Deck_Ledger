@@ -87,8 +87,63 @@ const UPPERCASE_RARITY_ACRONYMS = new Set([
   'AA',
 ]);
 
+const RARITY_ALIAS_MAP: Record<string, string> = {
+  c: 'Common',
+  common: 'Common',
+  u: 'Uncommon',
+  uncommon: 'Uncommon',
+  r: 'Rare',
+  rare: 'Rare',
+  'rare holo': 'Rare Holo',
+  mythic: 'Mythic',
+  'mythic rare': 'Mythic',
+  'super rare': 'Super Rare',
+  ir: 'Illustration Rare',
+  ar: 'Illustration Rare',
+  '1 gold star': 'Illustration Rare',
+  '1 gold stars': 'Illustration Rare',
+  'single gold star': 'Illustration Rare',
+  'illustration rare': 'Illustration Rare',
+  'art rare': 'Illustration Rare',
+  sir: 'Special Illustration Rare',
+  sar: 'Special Illustration Rare',
+  '2 gold stars': 'Special Illustration Rare',
+  '2 gold star': 'Special Illustration Rare',
+  'two gold stars': 'Special Illustration Rare',
+  'special illustration rare': 'Special Illustration Rare',
+  'special art rare': 'Special Illustration Rare',
+  hr: 'Hyper Rare',
+  '3 gold stars': 'Hyper Rare',
+  '3 gold star': 'Hyper Rare',
+  'three gold stars': 'Hyper Rare',
+  'hyper rare': 'Hyper Rare',
+  ur: 'Ultra Rare',
+  'ultra rare': 'Ultra Rare',
+  rr: 'Double Rare',
+  'double rare': 'Double Rare',
+  'ace spec rare': 'ACE SPEC Rare',
+  'ace spec': 'ACE SPEC Rare',
+  acespec: 'ACE SPEC Rare',
+  'futuristic rare': 'Futuristic Rare',
+  sr: 'Secret Rare',
+  'secret rare': 'Secret Rare',
+  sec: 'Secret Rare',
+  promo: 'Promo',
+  'black star promo': 'Promo',
+  pr: 'Promo',
+  p: 'Promo',
+};
+
+function normalizeRarityLookupKey(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[-_]+/g, ' ')
+    .replace(/\s+/g, ' ');
+}
+
 /**
- * Formats snake_case or internal rarity strings (e.g. "rare_holo_gx" -> "Rare Holo GX")
+ * Formats snake_case, kebab-case, or internal rarity strings (e.g. "rare_holo_gx" -> "Rare Holo GX")
  * into clean human-readable labels.
  */
 export function formatRarityDisplayLabel(raw: string | null | undefined): string | null {
@@ -98,9 +153,9 @@ export function formatRarityDisplayLabel(raw: string | null | undefined): string
   if (lower === 'rarity' || lower === 'unknown' || lower === 'n/a' || lower === 'none' || lower === '—') {
     return null;
   }
-  if (trimmed.includes('_') || /^[a-z0-9]+(?:_[a-z0-9]+)+$/.test(trimmed)) {
+  if (trimmed.includes('_') || trimmed.includes('-') || /^[a-z0-9]+(?:[_-][a-z0-9]+)+$/.test(trimmed)) {
     return trimmed
-      .split('_')
+      .split(/[-_\s]+/)
       .filter(Boolean)
       .map((part) => {
         const upper = part.toUpperCase();
@@ -120,23 +175,41 @@ export function formatRarityDisplayLabel(raw: string | null | undefined): string
       })
       .join(' ');
   }
-  return trimmed;
+  return trimmed.replace(/\s+/g, ' ');
+}
+
+function resolveSingleRarity(raw: string | null | undefined): string | null {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return null;
+  const normalizedKey = normalizeRarityLookupKey(trimmed);
+  const aliased = RARITY_ALIAS_MAP[normalizedKey];
+  if (aliased) {
+    return aliased;
+  }
+  if (RAW_SYMBOL_WORDS.has(normalizedKey)) return null;
+  if (/^\d*\s*(black|white|silver|gold|orange|purple)\s*(circle|diamond|star|stars|pentagon|gem)s?$/i.test(normalizedKey)) {
+    return null;
+  }
+  const cleaned = formatRarityDisplayLabel(trimmed);
+  if (cleaned) {
+    console.info('[DeckLedger:RarityReview] Unmapped rarity label:', {
+      raw: trimmed,
+      cleaned,
+    });
+  }
+  return cleaned;
 }
 
 /**
- * Prevents raw transcriber symbol colors/shapes (e.g. "white", "black", "gold star")
- * from leaking into the displayed `rarity` column when not decoded to a real rarity,
- * and formats snake_case rarity tokens cleanly.
+ * Normalizes vision and catalog rarity strings via alias mapping and separator cleanup,
+ * falling back to `catalogRarity` when the vision output is blank or a raw symbol color,
+ * and preserving unknown non-empty rarity labels instead of coercing them to null.
  */
-export function sanitizeRarityValue(raw: string | null | undefined): string | null {
-  const trimmed = (raw ?? '').trim();
-  if (!trimmed) return null;
-  const lower = trimmed.toLowerCase();
-  if (RAW_SYMBOL_WORDS.has(lower)) return null;
-  if (/^\d*\s*(black|white|silver|gold|orange|purple)\s*(circle|diamond|star|stars|pentagon|gem)s?$/i.test(lower)) {
-    return null;
-  }
-  return formatRarityDisplayLabel(trimmed);
+export function sanitizeRarityValue(
+  raw: string | null | undefined,
+  catalogRarity?: string | null | undefined,
+): string | null {
+  return resolveSingleRarity(raw) ?? resolveSingleRarity(catalogRarity);
 }
 
 function normalizeDecoderToken(raw: string | null | undefined): string {

@@ -1,4 +1,4 @@
-import {describe, expect, it} from 'vitest';
+import {describe, expect, it, vi} from 'vitest';
 import {
   decodeCardIdentifiers,
   sanitizeRarityValue,
@@ -120,5 +120,41 @@ describe('subset resolution, rarity sanitization, and confirm printing tightenin
 
     expect(crossCheck.status).toBe('matched');
     expect(crossCheck.candidatePrintings).toHaveLength(0);
+  });
+
+  it('normalizes rarity aliases, separators, catalog fallbacks, and preserves unknown labels', () => {
+    expect(sanitizeRarityValue('Illustration Rare')).toBe('Illustration Rare');
+    expect(sanitizeRarityValue('IR')).toBe('Illustration Rare');
+    expect(sanitizeRarityValue('ar')).toBe('Illustration Rare');
+    expect(sanitizeRarityValue('1 gold star')).toBe('Illustration Rare');
+    expect(sanitizeRarityValue('illustration_rare')).toBe('Illustration Rare');
+    expect(sanitizeRarityValue('Special Illustration Rare')).toBe('Special Illustration Rare');
+    expect(sanitizeRarityValue('sir')).toBe('Special Illustration Rare');
+    expect(sanitizeRarityValue('sar')).toBe('Special Illustration Rare');
+    expect(sanitizeRarityValue('2  gold-stars')).toBe('Special Illustration Rare');
+    expect(sanitizeRarityValue('special-illustration_rare')).toBe('Special Illustration Rare');
+    expect(sanitizeRarityValue('hr')).toBe('Hyper Rare');
+    expect(sanitizeRarityValue('3 gold stars')).toBe('Hyper Rare');
+    expect(sanitizeRarityValue('ur')).toBe('Ultra Rare');
+    expect(sanitizeRarityValue('rr')).toBe('Double Rare');
+    expect(sanitizeRarityValue('ace_spec_rare')).toBe('ACE SPEC Rare');
+    expect(sanitizeRarityValue('futuristic-rare')).toBe('Futuristic Rare');
+    expect(sanitizeRarityValue('sr')).toBe('Secret Rare');
+    expect(sanitizeRarityValue('promo')).toBe('Promo');
+
+    // Blank / raw symbol vision output falls back to card_catalog_cache rarity
+    expect(sanitizeRarityValue(null, 'Illustration Rare')).toBe('Illustration Rare');
+    expect(sanitizeRarityValue('', 'sir')).toBe('Special Illustration Rare');
+    expect(sanitizeRarityValue('white star', '1 gold star')).toBe('Illustration Rare');
+
+    // Unknown future label returns cleaned string instead of null and logs for review
+    const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => {});
+    expect(sanitizeRarityValue('Mega Hyper Rare')).toBe('Mega Hyper Rare');
+    expect(sanitizeRarityValue('mega_hyper-rare')).toBe('Mega Hyper Rare');
+    expect(infoSpy).toHaveBeenCalledWith(
+      '[DeckLedger:RarityReview] Unmapped rarity label:',
+      expect.objectContaining({cleaned: 'Mega Hyper Rare'}),
+    );
+    infoSpy.mockRestore();
   });
 });

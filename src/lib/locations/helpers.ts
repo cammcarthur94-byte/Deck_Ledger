@@ -1,4 +1,8 @@
 import {computeNextLocationSlot, formatSlotCode} from '@/src/lib/formatters';
+import {
+  formatInternalCopySku,
+  parseSlotPositionFromCode,
+} from '@/src/lib/locations/chaosInventory';
 import type {InventoryItem, StorageLocation} from '@/src/types/domain';
 
 export type LocationContainerType = 'Cabinet' | 'Binder' | 'Row Box' | 'Bulk Crate';
@@ -353,6 +357,8 @@ export function planDeleteLocationWithReassignment(params: {
       ...item,
       location_id: null,
       location_slot: null,
+      slot_position: null,
+      internal_sku: null,
       updated_at: now,
     }));
     return {
@@ -373,10 +379,17 @@ export function planDeleteLocationWithReassignment(params: {
     if (alloc.createdLocation) {
       touchedLocationIds.add(alloc.createdLocation.id);
     }
+    const targetLoc = workingLocations.find((l) => l.id === alloc.targetLocationId);
+    const parsedPos = parseSlotPositionFromCode(alloc.slotCode);
     updatedItems.push({
       ...item,
       location_id: alloc.targetLocationId,
       location_slot: alloc.slotCode,
+      slot_position: parsedPos,
+      internal_sku:
+        parsedPos != null
+          ? formatInternalCopySku(targetLoc?.prefix || targetLoc?.name || destination.prefix || 'LOC', parsedPos)
+          : null,
       updated_at: now,
     });
   }

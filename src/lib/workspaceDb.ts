@@ -14,6 +14,7 @@ import {
   writeLocalMarketplaceSettings,
 } from '@/src/lib/marketplaces/settings';
 import {getSupabaseClient, isSupabaseConfigured} from '@/src/lib/supabaseClient';
+import {normalizeInventoryItemForWrite} from '@/src/lib/inventory/normalize';
 import {buildDefaultTemplateForPlatform} from '@/src/lib/templates/defaults';
 import type {
   ActivityLogEntry,
@@ -31,7 +32,7 @@ import type {
 const DEMO_STORAGE_KEY = 'deckledger_demo_workspace_v1';
 export const WORKSPACE_INITIAL_PAGE_SIZE = 500;
 export const INVENTORY_ITEMS_LIST_COLUMNS =
-  'id,org_id,sku,internal_sku,slot_position,category,title,set_name,card_number,condition,finish,language,grading_company,grade_value,quantity,is_bulk,cost_basis,purchase_cost,market_price,market_price_usd,source_currency,list_price,location_id,location_slot,image_url,status,notes,tcgplayer_id,tcgplayer_match_meta,manual_price_override,deleted_at,created_at,updated_at';
+  'id,org_id,sku,internal_sku,slot_position,category,title,card_name,set_name,card_number,collector_number,rarity,condition,finish,language,grading_company,grade_value,quantity,is_bulk,cost_basis,purchase_cost,market_price,market_price_usd,source_currency,list_price,location_id,location_slot,image_url,status,notes,tcgplayer_id,tcgplayer_match_meta,manual_price_override,deleted_at,created_at,updated_at';
 export const ORDERS_LIST_COLUMNS =
   'id,org_id,platform,external_order_id,buyer_name,buyer_email,status,subtotal,shipping_amount,shipping_cost,platform_fees,net_payout,fee_amount,total_amount,product_weight_oz,value_of_products,tracking_number,carrier,shipping_address,tracking_exported_at,confirmed_shipped_at,tracking_export_batch_id,fulfillment_note,import_meta,ordered_at,created_at,updated_at';
 export const ORDER_ITEMS_LIST_COLUMNS =
@@ -782,7 +783,8 @@ function normalizeInventoryCondition(
 
   if (diff.inventoryItems?.upserts?.length) {
     const sanitizedInventory = diff.inventoryItems.upserts.map((r) => {
-      const {tcgplayer_id: tcgId, ...dbRow} = r;
+      const normalized = normalizeInventoryItemForWrite(r);
+      const {tcgplayer_id: tcgId, ...dbRow} = normalized;
       const cleanTcgId = tcgId?.trim();
       const hasTag = cleanTcgId && dbRow.notes?.includes(`TCGPLAYER:${cleanTcgId}`);
       const notes =
@@ -905,13 +907,23 @@ function normalizeInventoryCondition(
     let res = await supabase
       .from('repricing_rules')
       .upsert(payload, {onConflict: 'id'});
-    if (res.error && /condition_filter|language_filter|min_market_price|skip_non_english|fee_percent_override|fixed_fee_override|platforms|priority|schema cache/i.test(res.error.message)) {
+    if (res.error && /set_filter|condition_filter|language_filter|min_market_price|max_market_price|ceiling_price|rounding_mode|repricing_rules_rounding_mode_check|skip_non_english|fee_percent_override|fixed_fee_override|platforms|priority|schema cache/i.test(res.error.message)) {
       const legacyPayload = payload.map((row) => {
         const clone = {...row} as Record<string, unknown>;
         delete clone.platforms;
+        delete clone.set_filter;
         delete clone.condition_filter;
         delete clone.language_filter;
         delete clone.min_market_price;
+        delete clone.max_market_price;
+        delete clone.ceiling_price;
+        if (
+          clone.rounding_mode !== 'charm' &&
+          clone.rounding_mode !== 'quarter' &&
+          clone.rounding_mode !== 'exact'
+        ) {
+          clone.rounding_mode = 'charm';
+        }
         delete clone.skip_non_english;
         delete clone.fee_percent_override;
         delete clone.fixed_fee_override;

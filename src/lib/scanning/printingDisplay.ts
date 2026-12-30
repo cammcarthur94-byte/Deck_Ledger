@@ -98,6 +98,8 @@ export const POKEMON_RAW_SET_CODE_NAMES: Record<string, string> = {
   XY1: 'XY',
   XY2: 'Flashfire',
   XY3: 'Furious Fists',
+  '30C': '30th Celebration',
+  C864: '30th Celebration',
   XY4: 'Phantom Forces',
   XY5: 'Primal Clash',
   XY6: 'Roaring Skies',
@@ -313,7 +315,8 @@ export function resolveReadableSetInfo(params: {
 
   // 1. Pokémon
   if (gameLower.includes('pok')) {
-    const cleanedCode = rawCode ? rawCode.replace(/^([A-Z0-9]{2,5})EN$/, '$1') : null;
+    const rawUpper = rawCode ? rawCode.replace(/^([A-Z0-9]{2,5})EN$/, '$1') : null;
+    const cleanedCode = rawUpper === 'C864' ? '30C' : rawUpper;
     const denom = colNum.includes('/') ? colNum.split('/')[1]?.trim().replace(/^0+(?=\d)/, '') ?? '' : '';
     const POKEMON_DENOM_TO_SET: Record<string, {name: string; code: string}> = {
       '91': {name: 'Paldean Fates', code: 'PAF'},

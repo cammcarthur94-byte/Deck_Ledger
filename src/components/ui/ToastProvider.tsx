@@ -104,33 +104,33 @@ export function ToastProvider({children}: {children: ReactNode}) {
       <div
         aria-live="polite"
         aria-atomic="false"
-        className="fixed bottom-[calc(1rem+env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 sm:left-auto sm:translate-x-0 sm:right-6 z-50 flex flex-col gap-2.5 max-w-md w-[calc(100vw-1.5rem)] pointer-events-none"
+        className="fixed top-[calc(3.75rem+env(safe-area-inset-top,0px))] sm:top-[4.25rem] left-1/2 -translate-x-1/2 z-50 flex flex-col gap-2.5 max-w-md w-[calc(100vw-1.5rem)] pointer-events-none"
       >
         {toasts.map((toast) => {
           const toneClasses =
             toast.tone === 'success'
-              ? 'border-emerald-200 bg-white text-slate-900'
+              ? 'border-emerald-200 bg-white/95 backdrop-blur-sm text-slate-900'
               : toast.tone === 'warning'
-                ? 'border-amber-200 bg-white text-slate-900'
+                ? 'border-amber-200 bg-white/95 backdrop-blur-sm text-slate-900'
                 : toast.tone === 'error'
-                  ? 'border-red-200 bg-white text-slate-900'
-                  : 'border-blue-200 bg-white text-slate-900';
+                  ? 'border-rose-200 bg-white/95 backdrop-blur-sm text-slate-900'
+                  : 'border-slate-200 bg-white/95 backdrop-blur-sm text-slate-900';
           const icon =
             toast.tone === 'success' ? (
               <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />
             ) : toast.tone === 'warning' ? (
               <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
             ) : toast.tone === 'error' ? (
-              <AlertTriangle className="h-4 w-4 text-red-600 shrink-0 mt-0.5" />
+              <AlertTriangle className="h-4 w-4 text-rose-600 shrink-0 mt-0.5" />
             ) : (
-              <Info className="h-4 w-4 text-blue-600 shrink-0 mt-0.5" />
+              <Info className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />
             );
 
           return (
             <div
               key={toast.id}
               role={toast.tone === 'error' ? 'alert' : 'status'}
-              className={`pointer-events-auto animate-toast-in flex items-start gap-3 rounded-2xl border px-4 py-3 shadow-lg ${toneClasses}`}
+              className={`pointer-events-auto animate-toast-in flex items-start gap-3 rounded-2xl border px-4 py-3 shadow-xl ${toneClasses}`}
             >
               {icon}
               <div className="min-w-0 flex-1">

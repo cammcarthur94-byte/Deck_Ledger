@@ -1,4 +1,4 @@
-import {ArrowRightLeft, CheckCircle2, Download, Printer, X} from 'lucide-react';
+import {ArrowRightLeft, CheckCircle2, Download, Printer, Search, X} from 'lucide-react';
 import {useEffect, useMemo, useState} from 'react';
 import {createPortal} from 'react-dom';
 import {
@@ -6,6 +6,7 @@ import {
   triggerTextDownload,
   type TransferManifest,
 } from '@/src/lib/catalog/intelligence';
+import {getLocationStatus} from '@/src/lib/locations/helpers';
 import type {TenantWorkspace} from '@/src/types/domain';
 
 interface LocationTransferModalProps {
@@ -27,9 +28,10 @@ export function LocationTransferModal({
   onExecuteTransfer,
 }: LocationTransferModalProps) {
   const locations = workspace.storageLocations;
-  const [fromLocationId, setFromLocationId] = useState(locations[0]?.id ?? '');
-  const [toLocationId, setToLocationId] = useState(locations[1]?.id ?? '');
+  const [fromLocationId, setFromLocationId] = useState(locations[0]?.id ?? 'unassigned');
+  const [toLocationId, setToLocationId] = useState(locations[1]?.id ?? 'unassigned');
   const [transferLabel, setTransferLabel] = useState('Weekend Card Show Binder Kit');
+  const [searchQuery, setSearchQuery] = useState('');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -46,6 +48,28 @@ export function LocationTransferModal({
       ),
     [workspace.inventoryItems, fromLocationId],
   );
+
+  const filteredSourceItems = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) {
+      return sourceItems;
+    }
+    return sourceItems.filter(
+      (item) =>
+        item.title.toLowerCase().includes(q) ||
+        item.set_name.toLowerCase().includes(q) ||
+        (item.location_slot ?? '').toLowerCase().includes(q) ||
+        (item.internal_sku ?? '').toLowerCase().includes(q),
+    );
+  }, [sourceItems, searchQuery]);
+
+  const destinationLabel = useMemo(() => {
+    if (toLocationId === 'unassigned') {
+      return 'Unassigned Cards';
+    }
+    const loc = locations.find((l) => l.id === toLocationId);
+    return loc ? loc.name : 'Selected box';
+  }, [locations, toLocationId]);
 
   useEffect(() => {
     if (!open) return;
@@ -93,7 +117,7 @@ export function LocationTransferModal({
 
   const modalContent = (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 overflow-y-auto"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/40 backdrop-blur-[2px] sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Multi-Location Transfer Manifest"
@@ -104,16 +128,18 @@ export function LocationTransferModal({
         }
       }}
     >
-      <div className="animate-modal-in w-full max-w-3xl max-h-[90vh] flex flex-col rounded-xl border border-slate-200 bg-white shadow-xl overflow-hidden">
-        <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
-          <div className="flex items-center gap-2.5">
-            <ArrowRightLeft className="h-5 w-5 text-blue-600 shrink-0" />
-            <div>
-              <h2 className="text-base font-semibold text-slate-900">
+      <div className="animate-sheet-up sm:animate-modal-in w-full max-w-3xl max-h-[90vh] flex flex-col rounded-t-2xl sm:rounded-2xl border border-slate-200 bg-white shadow-2xl overflow-hidden">
+        <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-6 py-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-emerald-200/80 bg-emerald-50 text-emerald-600">
+              <ArrowRightLeft className="h-5 w-5" />
+            </div>
+            <div className="min-w-0">
+              <h2 className="text-base font-bold text-slate-900">
                 Multi-Location &amp; Event Kit Transfer
               </h2>
               <p className="text-xs text-slate-500">
-                Move cards between stockrooms, branches, or weekend show binders with automatic destination slot allocation.
+                Move cards between boxes, binders, or unassigned inventory with automatic slot tracking.
               </p>
             </div>
           </div>
@@ -123,27 +149,31 @@ export function LocationTransferModal({
               setCompletedManifest(null);
               onClose();
             }}
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+            className="flex min-h-[44px] min-w-[44px] sm:min-h-[36px] sm:min-w-[36px] shrink-0 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 transition-colors"
             aria-label="Close transfer modal"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-6 space-y-5">
+        <div className="flex-1 overflow-y-auto px-6 py-5 space-y-4">
           {completedManifest ? (
             <div className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3">
-                <div className="flex items-center gap-2.5 text-sm text-emerald-900">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-3.5">
+                <div className="flex items-center gap-2.5 text-sm text-emerald-950">
                   <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0" />
                   <div>
                     <div className="font-semibold">
-                      Manifest {completedManifest.id} Completed
+                      Manifest <span className="tabular-nums">{completedManifest.id}</span> Completed
                     </div>
                     <div className="text-xs text-emerald-800">
-                      Transferred {completedManifest.items.length}{' '}
+                      Transferred{' '}
+                      <span className="font-semibold tabular-nums">
+                        {completedManifest.items.length}
+                      </span>{' '}
                       {completedManifest.items.length === 1 ? 'card' : 'cards'} from{' '}
-                      {completedManifest.fromLocationName} to {completedManifest.toLocationName}.
+                      <strong>{completedManifest.fromLocationName}</strong> to{' '}
+                      <strong>{completedManifest.toLocationName}</strong>.
                     </div>
                   </div>
                 </div>
@@ -157,7 +187,7 @@ export function LocationTransferModal({
                         'text/csv;charset=utf-8;',
                       )
                     }
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                    className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap"
                   >
                     <Download className="h-3.5 w-3.5" />
                     <span>Download CSV</span>
@@ -165,7 +195,7 @@ export function LocationTransferModal({
                   <button
                     type="button"
                     onClick={() => window.print()}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 whitespace-nowrap"
+                    className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 transition-colors whitespace-nowrap"
                   >
                     <Printer className="h-3.5 w-3.5" />
                     <span>Print Manifest</span>
@@ -175,7 +205,7 @@ export function LocationTransferModal({
 
               <div className="rounded-xl border border-slate-200 overflow-x-auto">
                 <table className="w-full text-left text-sm">
-                  <thead className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
+                  <thead className="border-b border-slate-200 bg-slate-50/80 text-xs font-semibold text-slate-600">
                     <tr>
                       <th className="px-4 py-2.5 whitespace-nowrap">Card</th>
                       <th className="px-4 py-2.5 whitespace-nowrap">From Slot</th>
@@ -190,16 +220,16 @@ export function LocationTransferModal({
                           <div className="font-medium text-slate-900">{row.title}</div>
                           <div className="text-xs text-slate-500">
                             {row.setName} · {row.condition} ·{' '}
-                            <span className="font-mono-tabular">{row.sku}</span>
+                            <span className="tabular-nums">{row.sku}</span>
                           </div>
                         </td>
-                        <td className="px-4 py-2.5 font-mono-tabular text-xs text-slate-600 whitespace-nowrap">
+                        <td className="px-4 py-2.5 tabular-nums text-xs text-slate-600 whitespace-nowrap">
                           {row.fromSlot || 'Unassigned'}
                         </td>
-                        <td className="px-4 py-2.5 font-mono-tabular text-xs font-semibold text-blue-700 whitespace-nowrap">
+                        <td className="px-4 py-2.5 tabular-nums text-xs font-semibold text-emerald-700 whitespace-nowrap">
                           {row.toSlot}
                         </td>
-                        <td className="px-4 py-2.5 text-right font-mono-tabular text-xs text-slate-800">
+                        <td className="px-4 py-2.5 text-right tabular-nums text-xs text-slate-800">
                           {row.quantity}
                         </td>
                       </tr>
@@ -207,46 +237,43 @@ export function LocationTransferModal({
                   </tbody>
                 </table>
               </div>
-
-              <div className="flex justify-end">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCompletedManifest(null);
-                    onClose();
-                  }}
-                  className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
-                >
-                  Done
-                </button>
-              </div>
             </div>
           ) : (
             <>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  <label
+                    htmlFor="transfer-label-input"
+                    className="block text-xs font-semibold text-slate-700 mb-1.5"
+                  >
                     Transfer Label
                   </label>
                   <input
+                    id="transfer-label-input"
                     type="text"
                     value={transferLabel}
                     onChange={(e) => setTransferLabel(e.target.value)}
                     placeholder="e.g., Saturday Show Binder"
-                    className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+                    className="w-full min-h-[40px] rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 focus:outline-none transition-colors"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  <label
+                    htmlFor="transfer-from-select"
+                    className="block text-xs font-semibold text-slate-700 mb-1.5"
+                  >
                     From Location
                   </label>
                   <select
+                    id="transfer-from-select"
                     value={fromLocationId}
                     onChange={(e) => {
-                      setFromLocationId(e.target.value);
+                      const nextFrom = e.target.value;
+                      setFromLocationId(nextFrom);
                       setSelectedIds([]);
+                      setSearchQuery('');
                     }}
-                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+                    className="w-full min-h-[40px] rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 focus:outline-none transition-colors"
                   >
                     {locations.map((loc) => (
                       <option key={loc.id} value={loc.id}>
@@ -257,61 +284,87 @@ export function LocationTransferModal({
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  <label
+                    htmlFor="transfer-to-select"
+                    className="block text-xs font-semibold text-slate-700 mb-1.5"
+                  >
                     Destination Location
                   </label>
                   <select
+                    id="transfer-to-select"
                     value={toLocationId}
                     onChange={(e) => setToLocationId(e.target.value)}
-                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+                    className="w-full min-h-[40px] rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 focus:outline-none transition-colors"
                   >
-                    {locations.map((loc) => (
-                      <option key={loc.id} value={loc.id}>
-                        {loc.name} ({loc.prefix})
-                      </option>
-                    ))}
+                    {locations.map((loc) => {
+                      const st = getLocationStatus(loc);
+                      return (
+                        <option key={loc.id} value={loc.id}>
+                          {loc.name} ({loc.prefix}) —{' '}
+                          {st.openSlots > 0 ? `${st.openSlots} open` : 'Full'}
+                        </option>
+                      );
+                    })}
+                    <option value="unassigned">Unassigned Cards (No box)</option>
                   </select>
                 </div>
               </div>
 
-              <div>
-                <div className="flex items-center justify-between mb-2">
-                  <span className="text-xs font-semibold text-slate-700">
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-700 tabular-nums">
                     Cards in Source Location ({selectedIds.length} of {sourceItems.length} selected)
                   </span>
-                  <div className="flex items-center gap-2 text-xs">
+                  <div className="flex items-center gap-2.5 text-xs">
                     <button
                       type="button"
-                      onClick={() => setSelectedIds(sourceItems.map((i) => i.id))}
-                      className="font-semibold text-blue-600 hover:underline"
+                      onClick={() => setSelectedIds(filteredSourceItems.map((i) => i.id))}
+                      className="font-semibold text-emerald-600 hover:text-emerald-700 hover:underline"
                     >
-                      Select All
+                      {searchQuery.trim() ? `Select Matching (${filteredSourceItems.length})` : 'Select All'}
                     </button>
                     <span className="text-slate-300">|</span>
                     <button
                       type="button"
                       onClick={() => setSelectedIds([])}
-                      className="font-semibold text-slate-600 hover:underline"
+                      className="font-semibold text-slate-500 hover:text-slate-700 hover:underline"
                     >
                       Clear
                     </button>
                   </div>
                 </div>
 
-                {sourceItems.length === 0 ? (
-                  <div className="rounded-lg border border-slate-200 bg-slate-50 p-6 text-center text-sm text-slate-500">
-                    No in-stock cards currently stored in this location. Choose another source location above.
+                {sourceItems.length > 0 && (
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type="text"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Filter cards by name, set, or slot (e.g., A-026)..."
+                      className="w-full min-h-[38px] rounded-xl border border-slate-200 bg-slate-50/60 pl-9 pr-3 py-1.5 text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 focus:outline-none transition-colors"
+                    />
+                  </div>
+                )}
+
+                {filteredSourceItems.length === 0 ? (
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-6 text-center text-sm text-slate-500">
+                    {sourceItems.length === 0
+                      ? 'No in-stock cards currently stored in this location. Choose another source location above.'
+                      : 'No cards match your search filter.'}
                   </div>
                 ) : (
-                  <div className="max-h-64 overflow-y-auto rounded-lg border border-slate-200 divide-y divide-slate-100">
-                    {sourceItems.map((item) => {
+                  <div className="max-h-64 overflow-y-auto rounded-xl border border-slate-200 divide-y divide-slate-100">
+                    {filteredSourceItems.map((item) => {
                       const checked = selectedIds.includes(item.id);
                       return (
                         <label
                           key={item.id}
-                          className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-sm hover:bg-slate-50 cursor-pointer"
+                          className={`flex items-center justify-between gap-3 px-4 py-2.5 text-sm cursor-pointer transition-colors ${
+                            checked ? 'bg-emerald-50/40 hover:bg-emerald-50/60' : 'hover:bg-slate-50'
+                          }`}
                         >
-                          <span className="flex items-center gap-2.5 min-w-0">
+                          <span className="flex items-center gap-3 min-w-0">
                             <input
                               type="checkbox"
                               checked={checked}
@@ -322,16 +375,18 @@ export function LocationTransferModal({
                                     : prev.filter((id) => id !== item.id),
                                 )
                               }
-                              className="h-4 w-4 rounded border-slate-300 text-blue-600"
+                              className="h-4 w-4 shrink-0 rounded border-slate-300 text-emerald-600 accent-emerald-600 focus:ring-emerald-500/30"
                             />
                             <span className="min-w-0">
-                              <span className="font-medium text-slate-900">{item.title}</span>
-                              <span className="ml-2 text-xs text-slate-500">
+                              <span className="block truncate font-medium text-slate-900">
+                                {item.title}
+                              </span>
+                              <span className="block truncate text-xs text-slate-500 tabular-nums">
                                 {item.set_name} · {item.condition} · Qty {item.quantity}
                               </span>
                             </span>
                           </span>
-                          <span className="font-mono-tabular text-xs text-slate-600 whitespace-nowrap">
+                          <span className="shrink-0 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs font-medium tabular-nums text-slate-700 whitespace-nowrap">
                             {item.location_slot || 'Unassigned'}
                           </span>
                         </label>
@@ -342,16 +397,50 @@ export function LocationTransferModal({
               </div>
 
               {error && (
-                <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-xs text-red-700">
+                <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-medium text-rose-700">
                   {error}
                 </div>
               )}
+            </>
+          )}
+        </div>
 
-              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-slate-50/80 px-6 py-3.5 pb-safe">
+          {completedManifest ? (
+            <>
+              <span className="text-xs text-slate-500 tabular-nums">
+                {completedManifest.items.length}{' '}
+                {completedManifest.items.length === 1 ? 'card' : 'cards'} transferred
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setCompletedManifest(null);
+                  onClose();
+                }}
+                className="min-h-[44px] sm:min-h-[38px] rounded-xl bg-emerald-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 transition-colors"
+              >
+                Done
+              </button>
+            </>
+          ) : (
+            <>
+              <span className="text-xs text-slate-500 tabular-nums">
+                {selectedIds.length > 0 ? (
+                  <>
+                    <strong className="font-semibold text-slate-700">{selectedIds.length}</strong>{' '}
+                    {selectedIds.length === 1 ? 'card' : 'cards'} →{' '}
+                    <strong className="font-semibold text-slate-700">{destinationLabel}</strong>
+                  </>
+                ) : (
+                  'Select cards to transfer'
+                )}
+              </span>
+              <div className="flex items-center gap-2.5">
                 <button
                   type="button"
                   onClick={onClose}
-                  className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  className="min-h-[44px] sm:min-h-[38px] rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 transition-colors whitespace-nowrap"
                 >
                   Cancel
                 </button>
@@ -359,13 +448,15 @@ export function LocationTransferModal({
                   type="button"
                   disabled={submitting || selectedIds.length === 0}
                   onClick={() => void handleRunTransfer()}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap"
+                  className="min-h-[44px] sm:min-h-[38px] inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 disabled:opacity-50 transition-colors whitespace-nowrap"
                 >
-                  <ArrowRightLeft className="h-3.5 w-3.5" />
+                  <ArrowRightLeft className="h-4 w-4 shrink-0" />
                   <span>
                     {submitting
                       ? 'Transferring...'
-                      : `Transfer ${selectedIds.length} ${selectedIds.length === 1 ? 'Card' : 'Cards'} & Build Manifest`}
+                      : toLocationId === 'unassigned'
+                        ? `Unassign ${selectedIds.length} ${selectedIds.length === 1 ? 'Card' : 'Cards'}`
+                        : `Transfer ${selectedIds.length} ${selectedIds.length === 1 ? 'Card' : 'Cards'} & Build Manifest`}
                   </span>
                 </button>
               </div>

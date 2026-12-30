@@ -6,10 +6,19 @@ import {
   findAgingDeadStock,
   scanCatalogPriceOutliers,
 } from '@/src/lib/catalog/intelligence';
-import {roundMoney} from '@/src/lib/currency';
+import {roundMoney, getOrgCurrencyContext} from '@/src/lib/currency';
 import {findUnpricedItems} from '@/src/lib/inventory/cleanup';
+import {findPriceDriftListings} from '@/src/lib/pricing/calculateListingPrice';
 import type {NavigationPresetFilter} from '@/src/components/views/AnalyticsView';
-import type {NavViewId, PlanTier, TenantWorkspace} from '@/src/types/domain';
+import type {
+  InventoryItem,
+  ListingBatch,
+  MarketplacePlatform,
+  NavViewId,
+  PlanTier,
+  ScanItem,
+  TenantWorkspace,
+} from '@/src/types/domain';
 
 export type DashboardTimeframe = '7d' | '30d' | '90d';
 export type DashboardTrendMetric = 'revenue' | 'net_profit' | 'cards_added';
@@ -41,6 +50,8 @@ export interface DashboardKpiSummary {
   listedCopiesCount: number;
   connectedChannelsCount: number;
   listedStockPct: number;
+  readyToListCount: number;
+  driftedListingsCount: number;
   alertsTotal: number;
   needsReviewCount: number;
   missingPriceCount: number;
@@ -49,6 +60,21 @@ export interface DashboardKpiSummary {
   failedSyncCount: number;
   priceOutlierCount: number;
   otherAlertsCount: number;
+}
+
+export interface ChannelHealthItem {
+  connectionId: string;
+  platform: MarketplacePlatform;
+  label: string;
+  status: 'live' | 'attention' | 'disconnected';
+  issueCount: number;
+}
+
+export interface RecentActivityItem {
+  id: string;
+  summary: string;
+  timestamp: string;
+  category: 'scan' | 'pricing' | 'order' | 'listing' | 'system';
 }
 
 export interface TrendPoint {
@@ -86,6 +112,7 @@ export interface ActionQueueItem {
   title: string;
   detail: string;
   ctaLabel: string;
+  actionType?: 'navigate' | 'open_bulk_listing' | 'sync_price_drift';
   targetView: NavViewId;
   preset?: NavigationPresetFilter;
 }
@@ -139,6 +166,35 @@ function toDayKey(date: Date): string {
 
 function formatShortDay(date: Date): string {
   return date.toLocaleDateString('en-US', {month: 'short', day: 'numeric'});
+}
+
+export function countNeedsReviewScanItems(scanItems: ScanItem[]): number {
+  return scanItems.filter((i) => i.status === 'manual_review').length;
+}
+
+export function findReadyToListItems(workspace: TenantWorkspace): InventoryItem[] {
+  const activeListings = workspace.marketplaceListings.filter((l) => l.status === 'active');
+  const listedItemIds = new Set(activeListings.map((l) => l.inventory_item_id));
+  return workspace.inventoryItems.filter(
+    (item) =>
+      item.status !== 'archived' &&
+      item.status !== 'sold_out' &&
+      item.status !== 'listed' &&
+      item.quantity > 0 &&
+      item.list_price > 0 &&
+      !listedItemIds.has(item.id),
+  );
+}
+
+export function isValidStorageImageUrl(url?: string | null): boolean {
+  if (!url || typeof url !== 'string') {
+    return false;
+  }
+  const trimmed = url.trim();
+  if (!trimmed || /^data:image\//i.test(trimmed)) {
+    return false;
+  }
+  return /^https:\/\//i.test(trimmed);
 }
 
 export function computeDashboardKpis(
@@ -208,7 +264,15 @@ export function computeDashboardKpis(
       ? Math.min(100, Math.round((listedCopiesCount / activeStockCopies) * 100))
       : 0;
 
-  const needsReviewCount = workspace.scanItems.filter((i) => i.status === 'manual_review').length;
+  const needsReviewCount = countNeedsReviewScanItems(workspace.scanItems);
+  const readyToListCount = findReadyToListItems(workspace).length;
+  const driftedListingsCount = findPriceDriftListings({
+    listings: workspace.marketplaceListings,
+    inventoryItems: workspace.inventoryItems,
+    rules: workspace.repricingRules,
+    feeConfigs: workspace.platformFeeConfigs,
+    currencyCtx: getOrgCurrencyContext(workspace.organization),
+  }).length;
   const missingPriceCount = findUnpricedItems(workspace.inventoryItems).length;
   const aging90dCount = findAgingDeadStock(
     workspace.inventoryItems,
@@ -245,6 +309,8 @@ export function computeDashboardKpis(
     listedCopiesCount,
     connectedChannelsCount,
     listedStockPct,
+    readyToListCount,
+    driftedListingsCount,
     alertsTotal,
     needsReviewCount,
     missingPriceCount,
@@ -507,7 +573,7 @@ export function computeCardPipeline(workspace: TenantWorkspace): PipelineStage[]
     0,
   );
   const scannedCount = Math.max(workspace.scanItems.length, sessionScanTotal);
-  const needsReviewCount = workspace.scanItems.filter((i) => i.status === 'manual_review').length;
+  const needsReviewCount = countNeedsReviewScanItems(workspace.scanItems);
   const inStorageCount = workspace.inventoryItems
     .filter((i) => i.status === 'in_stock' || i.status === 'reserved')
     .reduce((sum, i) => sum + i.quantity, 0);
@@ -572,43 +638,7 @@ export function computeTodayActionQueue(
 ): ActionQueueItem[] {
   const queue: ActionQueueItem[] = [];
 
-  // 1. Failed marketplace syncs (highest urgency)
-  const failedSyncs = workspace.syncQueue.filter((q) => q.status === 'dead_letter');
-  for (const job of failedSyncs.slice(0, 2)) {
-    const channelName = job.platform.charAt(0).toUpperCase() + job.platform.slice(1);
-    queue.push({
-      id: `sync-${job.id}`,
-      severity: 'critical',
-      categoryLabel: 'Storefront Sync',
-      title: `${channelName} update failed`,
-      detail: job.last_error || 'Retry the channel update to keep stock counts aligned.',
-      ctaLabel: 'Fix Sync',
-      targetView: 'action_center',
-    });
-  }
-
-  // 2. Open orders waiting to ship
-  const openOrders = workspace.orders.filter(
-    (o) => o.status === 'pending' || o.status === 'paid',
-  );
-  if (openOrders.length > 0) {
-    const openTotal = roundMoney(openOrders.reduce((s, o) => s + o.total_amount, 0));
-    queue.push({
-      id: 'open-orders',
-      severity: 'action',
-      categoryLabel: 'Orders to Pull',
-      title:
-        openOrders.length === 1
-          ? `1 order waiting to ship (${formatCurrencyFn(openTotal)})`
-          : `${openOrders.length} orders waiting to ship (${formatCurrencyFn(openTotal)})`,
-      detail: `Latest from ${openOrders[0].buyer_name || 'customer'} · Ready for pull sheet.`,
-      ctaLabel: 'Open Pull Sheet',
-      targetView: 'orders',
-      preset: {ordersStatus: 'open'},
-    });
-  }
-
-  // 3. Cards missing a price
+  // 1. Missing Price
   const unpriced = findUnpricedItems(workspace.inventoryItems);
   if (unpriced.length > 0) {
     queue.push({
@@ -617,74 +647,243 @@ export function computeTodayActionQueue(
       categoryLabel: 'Missing Price',
       title:
         unpriced.length === 1
-          ? `1 card needs a list price`
-          : `${unpriced.length} cards need a list price`,
+          ? '1 card needs a list price'
+          : `${unpriced.length.toLocaleString('en-US')} cards need a list price`,
       detail: `Set a price for ${unpriced[0].title} and other unpriced stock before listing.`,
       ctaLabel: 'Set Prices',
+      actionType: 'navigate',
       targetView: 'action_center',
       preset: {tab: 'cleanup'},
     });
   }
 
-  // 4. Scans waiting for review
-  const reviewScans = workspace.scanItems.filter((s) => s.status === 'manual_review');
-  if (reviewScans.length > 0) {
+  // 2. Ready to List
+  const readyToList = findReadyToListItems(workspace);
+  if (readyToList.length > 0) {
     queue.push({
-      id: 'scan-review',
+      id: 'ready-to-list',
+      severity: 'action',
+      categoryLabel: 'Ready to List',
+      title:
+        readyToList.length === 1
+          ? '1 priced card ready to publish'
+          : `${readyToList.length.toLocaleString('en-US')} priced cards ready to publish`,
+      detail: `Includes ${readyToList[0].title} · Review channels and publish in bulk.`,
+      ctaLabel: 'Publish Batch',
+      actionType: 'open_bulk_listing',
+      targetView: 'inventory',
+    });
+  }
+
+  // 3. Price Out of Sync
+  const drifted = findPriceDriftListings({
+    listings: workspace.marketplaceListings,
+    inventoryItems: workspace.inventoryItems,
+    rules: workspace.repricingRules,
+    feeConfigs: workspace.platformFeeConfigs,
+    currencyCtx: getOrgCurrencyContext(workspace.organization),
+  });
+  if (drifted.length > 0) {
+    queue.push({
+      id: 'price-out-of-sync',
       severity: 'warning',
-      categoryLabel: 'Scan Review',
+      categoryLabel: 'Price Out of Sync',
       title:
-        reviewScans.length === 1
-          ? `1 scanned card waiting for confirmation`
-          : `${reviewScans.length} scanned cards waiting for confirmation`,
-      detail: `Check ${reviewScans[0].title} before adding it to live inventory.`,
-      ctaLabel: 'Review Scans',
+        drifted.length === 1
+          ? '1 live listing drifted from pricing rule'
+          : `${drifted.length.toLocaleString('en-US')} live listings drifted from pricing rule`,
+      detail: `Update ${drifted[0].item.title} and ${drifted.length === 1 ? 'its channel price' : 'matching listings'} to rule targets.`,
+      ctaLabel: 'Sync to Rule',
+      actionType: 'sync_price_drift',
+      targetView: 'listings',
+    });
+  }
+
+  // 4. Failed Sync Jobs / Aging 90+ Days (shown only when > 0)
+  const failedSyncs = workspace.syncQueue.filter((q) => q.status === 'dead_letter');
+  if (failedSyncs.length > 0 && queue.length < 4) {
+    queue.push({
+      id: 'failed-sync-jobs',
+      severity: 'critical',
+      categoryLabel: 'Failed Sync Jobs',
+      title:
+        failedSyncs.length === 1
+          ? '1 channel sync job failed'
+          : `${failedSyncs.length.toLocaleString('en-US')} channel sync jobs failed`,
+      detail: failedSyncs[0].last_error || 'Retry failed channel updates to keep stock aligned.',
+      ctaLabel: 'Fix Sync',
+      actionType: 'navigate',
       targetView: 'action_center',
     });
   }
 
-  // 5. Pending buylist quotes
-  const pendingBuylists = FEATURES.buylistEnabled
-    ? workspace.buylistSessions.filter(
-        (s) => s.status === 'draft' || s.status === 'quoted',
-      )
-    : [];
-  if (pendingBuylists.length > 0) {
-    const first = pendingBuylists[0];
+  const aging90d = findAgingDeadStock(
+    workspace.inventoryItems,
+    DEFAULT_AGING_DAYS_THRESHOLD,
+  );
+  if (aging90d.length > 0 && queue.length < 4) {
     queue.push({
-      id: `buylist-${first.id}`,
+      id: 'aging-90d',
       severity: 'info',
-      categoryLabel: 'Buylist Quote',
+      categoryLabel: 'Aging 90+ Days',
       title:
-        pendingBuylists.length === 1
-          ? `Pending trade-in quote ${first.reference_code}`
-          : `${pendingBuylists.length} pending trade-in quotes`,
-      detail: first.customer_name
-        ? `${first.customer_name} · Cash offer ${formatCurrencyFn(first.total_cash_offer)}`
-        : `Cash offer ${formatCurrencyFn(first.total_cash_offer)} awaiting counter approval.`,
-      ctaLabel: 'Open Buylist',
-      targetView: 'buylist',
-    });
-  }
-
-  // 6. Pending price suggestions (fill remaining slots up to 5)
-  const pendingProposals = workspace.repricingProposals.filter((p) => p.status === 'pending');
-  if (pendingProposals.length > 0 && queue.length < 5) {
-    queue.push({
-      id: 'price-proposals',
-      severity: 'info',
-      categoryLabel: 'Price Suggestions',
-      title:
-        pendingProposals.length === 1
-          ? '1 price suggestion ready to review'
-          : `${pendingProposals.length} price suggestions ready to review`,
-      detail: 'Approve fee-adjusted updates to stay competitive without cutting margin.',
-      ctaLabel: 'Review Prices',
+        aging90d.length === 1
+          ? '1 card aging 90+ days'
+          : `${aging90d.length.toLocaleString('en-US')} cards aging 90+ days`,
+      detail: `${aging90d[0].item.title} has been in stock 90+ days — consider stepping down price or bundling.`,
+      ctaLabel: 'Review Aging',
+      actionType: 'navigate',
       targetView: 'action_center',
+      preset: {tab: 'cleanup'},
     });
   }
 
-  return queue.slice(0, 5);
+  // Fallback to open orders or scan reviews only if fewer than 4 items
+  if (queue.length < 4) {
+    const openOrders = workspace.orders.filter(
+      (o) => o.status === 'pending' || o.status === 'paid',
+    );
+    if (openOrders.length > 0) {
+      const openTotal = roundMoney(openOrders.reduce((s, o) => s + o.total_amount, 0));
+      queue.push({
+        id: 'open-orders',
+        severity: 'action',
+        categoryLabel: 'Orders to Pull',
+        title:
+          openOrders.length === 1
+            ? `1 order waiting to ship (${formatCurrencyFn(openTotal)})`
+            : `${openOrders.length} orders waiting to ship (${formatCurrencyFn(openTotal)})`,
+        detail: `Latest from ${openOrders[0].buyer_name || 'customer'} · Ready for pull sheet.`,
+        ctaLabel: 'Open Pull Sheet',
+        actionType: 'navigate',
+        targetView: 'orders',
+        preset: {ordersStatus: 'open'},
+      });
+    }
+  }
+
+  return queue.slice(0, 4);
+}
+
+const CHANNEL_DISPLAY_NAMES: Record<MarketplacePlatform, string> = {
+  ebay: 'eBay',
+  shopify: 'Shopify',
+  square: 'Square',
+  wix: 'Wix',
+  mana_pool: 'Mana Pool',
+  woocommerce: 'WooCommerce',
+  tcgplayer: 'TCGplayer',
+  cardmarket: 'Cardmarket',
+};
+
+export function computeChannelHealth(workspace: TenantWorkspace): ChannelHealthItem[] {
+  return workspace.marketplaceConnections.map((conn) => {
+    const matchingJobs = workspace.syncQueue.filter(
+      (job) => job.connection_id === conn.id || job.platform === conn.platform,
+    );
+    const issueJobs = matchingJobs.filter(
+      (job) =>
+        job.status === 'dead_letter' ||
+        job.status === 'queued' ||
+        job.status === 'retrying' ||
+        job.status === 'processing',
+    );
+
+    let status: ChannelHealthItem['status'] = 'disconnected';
+    if (conn.status === 'error' || issueJobs.length > 0) {
+      status = 'attention';
+    } else if (conn.status === 'connected' && conn.mode === 'live') {
+      status = 'live';
+    }
+
+    return {
+      connectionId: conn.id,
+      platform: conn.platform,
+      label: CHANNEL_DISPLAY_NAMES[conn.platform] ?? conn.platform,
+      status,
+      issueCount: issueJobs.length,
+    };
+  });
+}
+
+export function computeActiveListingBatches(workspace: TenantWorkspace): ListingBatch[] {
+  return (workspace.listingBatches ?? [])
+    .filter(
+      (batch) =>
+        batch.status === 'queued' ||
+        batch.status === 'processing' ||
+        batch.status === 'partial_failure',
+    )
+    .sort((a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime());
+}
+
+export function computeRecentActivityFeed(
+  workspace: TenantWorkspace,
+  limit: number = 5,
+): RecentActivityItem[] {
+  const events: RecentActivityItem[] = [];
+
+  for (const entry of workspace.activityLog ?? []) {
+    if (!entry.summary) continue;
+    const actionLower = `${entry.action} ${entry.entity_type}`.toLowerCase();
+    let category: RecentActivityItem['category'] = 'system';
+    if (actionLower.includes('scan') || actionLower.includes('sift')) {
+      category = 'scan';
+    } else if (actionLower.includes('price') || actionLower.includes('rule')) {
+      category = 'pricing';
+    } else if (actionLower.includes('order')) {
+      category = 'order';
+    } else if (actionLower.includes('list') || actionLower.includes('batch')) {
+      category = 'listing';
+    }
+    events.push({
+      id: `log-${entry.id}`,
+      summary: entry.summary,
+      timestamp: entry.created_at,
+      category,
+    });
+  }
+
+  if (events.length < limit) {
+    for (const sess of workspace.scanSessions) {
+      if (sess.total_scanned <= 0) continue;
+      events.push({
+        id: `scan-sess-${sess.id}`,
+        summary: `Batch of ${sess.total_scanned} ${sess.total_scanned === 1 ? 'card' : 'cards'} scanned · ${sess.name || 'Scan session'}`,
+        timestamp: sess.updated_at || sess.created_at,
+        category: 'scan',
+      });
+    }
+    for (const batch of workspace.listingBatches ?? []) {
+      events.push({
+        id: `batch-${batch.id}`,
+        summary: batch.label
+          ? `${batch.label} · ${batch.published_jobs}/${batch.total_jobs} published`
+          : `Listing batch · ${batch.published_jobs}/${batch.total_jobs} published`,
+        timestamp: batch.updated_at || batch.created_at,
+        category: 'listing',
+      });
+    }
+    for (const order of workspace.orders) {
+      events.push({
+        id: `order-${order.id}`,
+        summary: `Order ${order.external_order_id || `#${order.id.slice(0, 6)}`} · ${order.status}`,
+        timestamp: order.ordered_at,
+        category: 'order',
+      });
+    }
+  }
+
+  const seen = new Set<string>();
+  return events
+    .filter((ev) => {
+      const key = `${ev.summary}|${ev.timestamp}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())
+    .slice(0, limit);
 }
 
 export function computeMonthlyScanAllowance(

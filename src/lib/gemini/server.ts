@@ -1,5 +1,10 @@
 import {GoogleGenAI} from '@google/genai';
 import {
+  cleanCollectorNumber,
+  stripTrailingCollectorNumber,
+  stripTrailingSetCode,
+} from '@/src/lib/inventory/normalize';
+import {
   estimateGeminiCostUsd,
   logScanTelemetry,
 } from '@/src/lib/gemini/telemetry';
@@ -1733,9 +1738,19 @@ export async function resolveCatalogAndVisualVerification(params: {
     ? normalizeGameCodeOcrLookalikes(params.result.game, params.result.collectorNumber)
     : null;
 
+  const rawColNum = normalizedOcrCollector || params.result.collectorNumber;
+  const cleanedColNum = rawColNum ? cleanCollectorNumber(rawColNum) || null : null;
+  const cleanedCardName =
+    stripTrailingCollectorNumber(params.result.cardName) || params.result.cardName;
+  const rawSetCodeUpper = params.result.setCode?.trim().toUpperCase() || null;
+  const canonicalSetCode = rawSetCodeUpper === 'C864' ? '30C' : params.result.setCode;
+
   let current = {
     ...params.result,
-    collectorNumber: normalizedOcrCollector || params.result.collectorNumber,
+    cardName: cleanedCardName,
+    setCode: canonicalSetCode,
+    setName: params.result.setName ? stripTrailingSetCode(params.result.setName) : null,
+    collectorNumber: cleanedColNum,
     rarity: sanitizeRarityValue(params.result.rarity),
   };
 
@@ -1889,9 +1904,10 @@ export async function resolveCatalogAndVisualVerification(params: {
   if (catalogVerification.matched && catalogVerification.record && sanityCheck.passed) {
     const rec = catalogVerification.record;
     const parsedNum = parseCollectorNumber(rec.collectorNumber || current.collectorNumber);
+    const resolvedRarity = sanitizeRarityValue(current.rarity, rec.rarity);
     const finishLock = resolveFinishLock({
       game: rec.game || current.game,
-      rarity: rec.rarity ?? current.rarity,
+      rarity: resolvedRarity,
       cardName: rec.cardName || current.cardName,
       rawFinish: current.finish,
       imageQuality: current.imageQuality,
@@ -1906,7 +1922,7 @@ export async function resolveCatalogAndVisualVerification(params: {
       collectorNumber: parsedNum.collector_number,
       cardNumberNumerator: parsedNum.card_number_numerator,
       cardNumberDenominator: parsedNum.card_number_denominator,
-      rarity: rec.rarity ?? current.rarity,
+      rarity: resolvedRarity,
       year: rec.year ?? current.year,
       language: rec.language ? normalizeLanguage(rec.language) : sanityCheck.sanitizedLanguage,
       finish: finishLock.finish,
@@ -2032,7 +2048,7 @@ export async function resolveCatalogAndVisualVerification(params: {
         ? rawCurCol
         : rawCandCol || rawCurCol;
     const parsedNum = parseCollectorNumber(preferredCollectorStr);
-    const sanitizedCandRarity = sanitizeRarityValue(autoResolvedCandidate.rarity) ?? current.rarity;
+    const sanitizedCandRarity = sanitizeRarityValue(current.rarity, autoResolvedCandidate.rarity);
     const resolvedSet = resolveReadableSetInfo({
       game: current.game,
       setCode: autoResolvedCandidate.setCode || current.setCode,

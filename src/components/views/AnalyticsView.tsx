@@ -41,7 +41,15 @@ import {
   computeTopMovers,
   type AnalyticsTimeframe,
 } from '@/src/lib/analytics/metrics';
-import {formatMoney, getCurrencySymbol, getOrgCurrencyContext, roundMoney} from '@/src/lib/currency';
+import {
+  convertAmount,
+  DEFAULT_FX_RATES,
+  formatMoney,
+  getCurrencySymbol,
+  getOrgCurrencyContext,
+  resolveItemMarketPriceUsd,
+  roundMoney,
+} from '@/src/lib/currency';
 import {getBillingUsageSummary, resolveWorkspaceBillingRecord} from '@/src/lib/billing/plans';
 import {serializeCsv} from '@/src/lib/exports/marketplaceCsv';
 import {getLanguageShortBadge, normalizeLanguage} from '@/src/lib/scanning/language';
@@ -514,6 +522,31 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
     () => roundMoney(categoryValuationData.reduce((s, c) => s + c.cost, 0)),
     [categoryValuationData],
   );
+  const {unpricedItemsCount, totalMarketValue} = useMemo(() => {
+    const ctx = getOrgCurrencyContext(workspace.organization);
+    let unpriced = 0;
+    let marketTotal = 0;
+    for (const item of workspace.inventoryItems) {
+      if (item.deleted_at || item.quantity <= 0) continue;
+      if (!item.list_price || item.list_price <= 0) unpriced += 1;
+      const usd = resolveItemMarketPriceUsd(item);
+      if (usd != null && usd > 0) {
+        const converted = convertAmount(
+          usd,
+          'USD',
+          currency,
+          ctx.fxRates ?? DEFAULT_FX_RATES,
+        );
+        if (converted != null) {
+          marketTotal += converted * item.quantity;
+        }
+      }
+    }
+    return {
+      unpricedItemsCount: unpriced,
+      totalMarketValue: roundMoney(marketTotal),
+    };
+  }, [workspace.inventoryItems, workspace.organization, currency]);
   const unrealizedMargin = roundMoney(totalCatalogValue - totalCatalogCost);
 
   const topMovers = useMemo(
@@ -737,7 +770,7 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
         <div
           role="tablist"
           aria-label="Analytics sections"
-          className="print:hidden flex flex-nowrap items-center gap-1.5 overflow-x-auto no-scrollbar border-t border-slate-100 pt-2.5"
+          className="print:hidden inline-flex flex-nowrap items-center gap-1 overflow-x-auto no-scrollbar rounded-xl bg-slate-100 p-1 self-start"
         >
           {ANALYTICS_TABS.map((tab) => {
             const active = activeTab === tab.id;
@@ -748,10 +781,10 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
                 role="tab"
                 aria-selected={active}
                 onClick={() => setActiveTab(tab.id)}
-                className={`min-h-[44px] sm:min-h-[38px] rounded-xl px-4 py-2 text-xs font-semibold whitespace-nowrap shrink-0 motion-safe:transition-all motion-safe:duration-150 ${
+                className={`min-h-[44px] sm:min-h-[36px] rounded-lg px-3.5 py-1.5 text-xs whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 motion-safe:transition-all motion-safe:duration-150 ${
                   active
-                    ? 'bg-emerald-600 text-white shadow-xs'
-                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                    ? 'bg-white text-slate-900 font-medium shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
                 {tab.label}
@@ -826,7 +859,9 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
                 <Boxes className="h-4 w-4" />
               </span>
               <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-xs font-semibold text-slate-600">Catalog Retail Value</span>
+                <span className="text-xs font-semibold text-slate-600">
+                  {totalCatalogValue > 0 ? 'Catalog Retail Value' : 'Est. Market Value'}
+                </span>
                 <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
                   Live total
                 </span>
@@ -835,10 +870,14 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
             <ArrowUpRight className="h-4 w-4 shrink-0 text-slate-400 group-hover:text-indigo-600 motion-safe:transition-colors" />
           </div>
           <div className="mt-3 text-2xl font-bold tabular-nums text-slate-900">
-            {formatMoney(totalCatalogValue, currency)}
+            {formatMoney(
+              totalCatalogValue > 0 ? totalCatalogValue : totalMarketValue,
+              currency,
+            )}
           </div>
           <div className="mt-2 text-xs text-slate-500 tabular-nums">
-            {workspace.inventoryItems.length} cards tracked · Current stock
+            {workspace.inventoryItems.length} cards tracked ·{' '}
+            {unpricedItemsCount > 0 ? `${unpricedItemsCount} unpriced` : 'Current stock'}
           </div>
         </button>
 
@@ -907,10 +946,13 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
                 </div>
               </div>
 
-              {salesTimelineData.length === 0 ? (
+              {salesTimelineData.length === 0 ||
+              salesTimelineData.every(
+                (d) => d.grossSales === 0 && d.takeHomeProfit === 0,
+              ) ? (
                 <AnalyticsEmptyCard
                   icon={BarChart3}
-                  title={`No sales recorded in ${timeframeLabel}`}
+                  title="No sales recorded in this period"
                   description="Once orders come in from your connected stores or counter checkout, daily sales and profit will chart here."
                   actionLabel="Connect Store"
                   onAction={() => onNavigate?.('marketplaces')}

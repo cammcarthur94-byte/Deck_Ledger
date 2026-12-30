@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ChevronRight,
   History,
+  ImageOff,
   Keyboard,
   LayoutGrid,
   Loader2,
@@ -698,6 +699,11 @@ export function ScanningView({
   const [newSessionExpanded, setNewSessionExpanded] = useState(true);
   const [resumeExpanded, setResumeExpanded] = useState(true);
   const [showEmptyDrafts, setShowEmptyDrafts] = useState(false);
+  const [confirmClearEmptyDrafts, setConfirmClearEmptyDrafts] = useState(false);
+  const [clearingEmptyDrafts, setClearingEmptyDrafts] = useState(false);
+  const [failedSessionThumbIds, setFailedSessionThumbIds] = useState<Set<string>>(
+    () => new Set(),
+  );
   const [renamingHubSessionId, setRenamingHubSessionId] = useState<string | null>(null);
   const [renamingHubSessionValue, setRenamingHubSessionValue] = useState('');
   const [showSorterPanel, setShowSorterPanel] = useState(false);
@@ -3577,6 +3583,127 @@ export function ScanningView({
     },
   ];
 
+  const closeSessionModal = closeModalSession ? (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 backdrop-blur-[1px] p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="close-session-title"
+      onClick={() => !closingBusy && setCloseModalSession(null)}
+    >
+      <div
+        className="animate-modal-in w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl space-y-4"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-50 text-amber-700">
+              <AlertTriangle className="h-4 w-4" />
+            </span>
+            <div>
+              <h3 id="close-session-title" className="text-base font-bold text-slate-900">
+                End &ldquo;{closeModalSession.session.name}&rdquo;?
+              </h3>
+              <p className="text-xs text-slate-600 mt-0.5 tabular-nums">
+                You still have {closeModalSession.unaddedItems.length}{' '}
+                {closeModalSession.unaddedItems.length === 1 ? 'scanned card' : 'scanned cards'}{' '}
+                not added to inventory.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={closingBusy}
+            onClick={() => setCloseModalSession(null)}
+            aria-label="Close modal"
+            className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-3 text-xs text-slate-600 leading-relaxed">
+          Ending the session moves it to <strong>Scan History</strong> and expires any active mobile QR link. Unadded cards are kept safely in history if you ever want to reopen this stack.
+        </div>
+
+        {closeModalSession.readyItems.length > 0 && (
+          <div className="space-y-1.5">
+            <label className="block text-xs font-semibold text-slate-700">
+              Inventory Location
+            </label>
+            <PortalSelect
+              value={defaultDestinationId}
+              options={locationSelectOptions}
+              ariaLabel="Inventory location for added cards"
+              placeholder={
+                locationSelectOptions.length > 0
+                  ? 'Select Inventory Location'
+                  : 'No locations created yet'
+              }
+              onChange={setDefaultDestinationId}
+              className="w-full"
+            />
+            {locationSelectOptions.length === 0 && (
+              <p className="text-[11px] text-slate-500">
+                No storage locations found. Cards will be added unassigned — you can create boxes in <strong>Locations</strong>.
+              </p>
+            )}
+          </div>
+        )}
+
+        <div className="flex flex-col gap-2 pt-1">
+          <button
+            type="button"
+            disabled={closingBusy || closeModalSession.readyItems.length === 0}
+            onClick={async () => {
+              const ready = closeModalSession.readyItems.map((q) => ({
+                ...q,
+                destinationLocationId: defaultDestinationId || q.destinationLocationId || null,
+              }));
+              if (ready.length === 0) {
+                return;
+              }
+              setClosingBusy(true);
+              try {
+                await onCommitScanQueue(ready);
+                if (closeModalSession.readyItems.length === closeModalSession.unaddedItems.length) {
+                  await executeCloseSession(closeModalSession.session, 'completed', false);
+                } else {
+                  await executeCloseSession(closeModalSession.session, 'manual_end', true);
+                }
+              } finally {
+                setClosingBusy(false);
+              }
+            }}
+            className="w-full min-h-[44px] rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-45 motion-safe:transition-colors"
+          >
+            Add Ready Cards &amp; Close ({closeModalSession.readyItems.length})
+          </button>
+
+          <button
+            type="button"
+            disabled={closingBusy}
+            onClick={() =>
+              void executeCloseSession(closeModalSession.session, 'manual_end', true)
+            }
+            className="w-full min-h-[44px] rounded-xl border border-red-200 bg-white px-4 py-2 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50 motion-safe:transition-colors"
+          >
+            End Session Anyway
+          </button>
+
+          <button
+            type="button"
+            disabled={closingBusy}
+            onClick={() => setCloseModalSession(null)}
+            className="w-full min-h-[44px] rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 motion-safe:transition-colors"
+          >
+            Keep Scanning
+          </button>
+        </div>
+      </div>
+    </div>
+  ) : null;
+
   // --- 1. Session Landing Hub (when no active session selected) ---
   if (!activeSession) {
     if (showSorterPanel) {
@@ -3665,15 +3792,36 @@ export function ScanningView({
                 className="hidden sm:flex shrink-0 items-center -space-x-2 pt-0.5"
                 aria-label="Batch card previews"
               >
-                {summary.thumbnails.map((thumb) => (
-                  <img
-                    key={thumb.id}
-                    src={thumb.imageUrl}
-                    alt={thumb.title}
-                    title={thumb.title}
-                    className="h-10 w-7 rounded-md border border-slate-200 bg-slate-100 object-cover shadow-2xs ring-2 ring-white"
-                  />
-                ))}
+                {summary.thumbnails.map((thumb) => {
+                  const isBroken =
+                    !thumb.imageUrl ||
+                    /^data:/i.test(thumb.imageUrl) ||
+                    failedSessionThumbIds.has(thumb.id);
+                  return (
+                    <div
+                      key={thumb.id}
+                      title={thumb.title}
+                      className="h-10 w-7 overflow-hidden rounded-md border border-slate-200 bg-slate-100 shadow-2xs ring-2 ring-white flex items-center justify-center shrink-0"
+                    >
+                      {isBroken ? (
+                        <ImageOff className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+                      ) : (
+                        <img
+                          src={thumb.imageUrl}
+                          alt={thumb.title}
+                          onError={() =>
+                            setFailedSessionThumbIds((prev) => {
+                              const next = new Set(prev);
+                              next.add(thumb.id);
+                              return next;
+                            })
+                          }
+                          className="h-full w-full object-cover"
+                        />
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             )}
 
@@ -3833,12 +3981,12 @@ export function ScanningView({
 
           {newSessionExpanded && (
             <div className="animate-page-enter pt-1">
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-stretch">
                 <button
                   type="button"
                   disabled={startingSessionMethod !== null}
                   onClick={() => void handleStartNewSession('computer')}
-                  className="group flex min-h-[112px] items-start gap-4 rounded-2xl border border-slate-200 bg-white p-5 text-left hover:border-emerald-400 hover:bg-emerald-50/30 hover:shadow-md disabled:opacity-60 disabled:cursor-wait motion-safe:hover:-translate-y-0.5 motion-safe:transition-all motion-safe:duration-200"
+                  className="group h-full flex min-h-[112px] items-start gap-4 rounded-2xl border border-slate-200 bg-white p-5 text-left hover:border-emerald-300 hover:bg-emerald-50/20 hover:shadow-md disabled:opacity-60 disabled:cursor-wait focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 motion-safe:hover:-translate-y-0.5 motion-safe:transition-all motion-safe:duration-200"
                 >
                   <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700 group-hover:bg-emerald-600 group-hover:text-white motion-safe:transition-colors">
                     {startingSessionMethod === 'computer' ? (
@@ -3863,7 +4011,7 @@ export function ScanningView({
                   type="button"
                   disabled={startingSessionMethod !== null}
                   onClick={() => void handleStartNewSession('mobile')}
-                  className="group flex min-h-[112px] items-start gap-4 rounded-2xl border border-slate-200 bg-white p-5 text-left hover:border-emerald-400 hover:bg-emerald-50/30 hover:shadow-md disabled:opacity-60 disabled:cursor-wait motion-safe:hover:-translate-y-0.5 motion-safe:transition-all motion-safe:duration-200"
+                  className="group h-full flex min-h-[112px] items-start gap-4 rounded-2xl border border-slate-200 bg-white p-5 text-left hover:border-emerald-300 hover:bg-emerald-50/20 hover:shadow-md disabled:opacity-60 disabled:cursor-wait focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 motion-safe:hover:-translate-y-0.5 motion-safe:transition-all motion-safe:duration-200"
                 >
                   <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700 group-hover:bg-emerald-600 group-hover:text-white motion-safe:transition-colors">
                     {startingSessionMethod === 'mobile' ? (
@@ -3887,7 +4035,7 @@ export function ScanningView({
                 <button
                   type="button"
                   onClick={() => setShowSorterPanel(true)}
-                  className="group flex min-h-[112px] items-start gap-4 rounded-2xl border border-slate-200 bg-white p-5 text-left hover:border-emerald-400 hover:bg-emerald-50/30 hover:shadow-md motion-safe:hover:-translate-y-0.5 motion-safe:transition-all motion-safe:duration-200"
+                  className="group h-full flex min-h-[112px] items-start gap-4 rounded-2xl border border-slate-200 bg-white p-5 text-left hover:border-emerald-300 hover:bg-emerald-50/20 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 motion-safe:hover:-translate-y-0.5 motion-safe:transition-all motion-safe:duration-200"
                 >
                   <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-700 group-hover:bg-emerald-600 group-hover:text-white motion-safe:transition-colors">
                     <Camera className="h-5 w-5" />
@@ -3964,21 +4112,71 @@ export function ScanningView({
 
               {emptyDraftSessions.length > 0 && (
                 <div className="space-y-2 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => setShowEmptyDrafts((v) => !v)}
-                    className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-semibold text-slate-500 hover:bg-slate-100 hover:text-slate-800 motion-safe:transition-colors"
-                  >
-                    <ChevronRight
-                      className={`h-3.5 w-3.5 motion-safe:transition-transform motion-safe:duration-150 ${
-                        showEmptyDrafts ? 'rotate-90' : ''
-                      }`}
-                    />
-                    <span>
-                      {showEmptyDrafts ? 'Hide' : 'Show'} {emptyDraftSessions.length} empty{' '}
-                      {emptyDraftSessions.length === 1 ? 'draft' : 'drafts'}
-                    </span>
-                  </button>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowEmptyDrafts((v) => !v)}
+                      className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-semibold text-slate-500 hover:bg-slate-100 hover:text-slate-800 motion-safe:transition-colors"
+                    >
+                      <ChevronRight
+                        className={`h-3.5 w-3.5 motion-safe:transition-transform motion-safe:duration-150 ${
+                          showEmptyDrafts ? 'rotate-90' : ''
+                        }`}
+                      />
+                      <span>
+                        {showEmptyDrafts ? 'Hide' : 'Show'} {emptyDraftSessions.length} empty{' '}
+                        {emptyDraftSessions.length === 1 ? 'draft' : 'drafts'}
+                      </span>
+                    </button>
+
+                    {onDeleteSession && (
+                      <div className="flex items-center gap-2">
+                        {confirmClearEmptyDrafts ? (
+                          <>
+                            <button
+                              type="button"
+                              disabled={clearingEmptyDrafts}
+                              onClick={async () => {
+                                setClearingEmptyDrafts(true);
+                                try {
+                                  for (const entry of emptyDraftSessions) {
+                                    await onDeleteSession(entry.session.id);
+                                  }
+                                  setConfirmClearEmptyDrafts(false);
+                                  setShowEmptyDrafts(false);
+                                } finally {
+                                  setClearingEmptyDrafts(false);
+                                }
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-60"
+                            >
+                              {clearingEmptyDrafts && (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              )}
+                              <span>Confirm clear ({emptyDraftSessions.length})</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={clearingEmptyDrafts}
+                              onClick={() => setConfirmClearEmptyDrafts(false)}
+                              className="rounded-lg px-2 py-1 text-xs font-medium text-slate-500 hover:text-slate-800"
+                            >
+                              Cancel
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmClearEmptyDrafts(true)}
+                            className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-slate-500 hover:bg-slate-100 hover:text-rose-600 motion-safe:transition-colors"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                            <span>Clear empty drafts</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
 
                   {showEmptyDrafts && (
                     <div className="divide-y divide-slate-100 rounded-2xl border border-dashed border-slate-200 bg-slate-50/40 overflow-hidden">
@@ -3990,6 +4188,7 @@ export function ScanningView({
             </div>
           )}
         </div>
+        {closeSessionModal}
       </div>
     );
   }
@@ -4693,126 +4892,7 @@ export function ScanningView({
         onClose={() => setShortcutSheetOpen(false)}
       />
 
-      {closeModalSession && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 backdrop-blur-[1px] p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="close-session-title"
-          onClick={() => !closingBusy && setCloseModalSession(null)}
-        >
-          <div
-            className="animate-modal-in w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl space-y-4"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-50 text-amber-700">
-                  <AlertTriangle className="h-4 w-4" />
-                </span>
-                <div>
-                  <h3 id="close-session-title" className="text-base font-bold text-slate-900">
-                    End &ldquo;{closeModalSession.session.name}&rdquo;?
-                  </h3>
-                  <p className="text-xs text-slate-600 mt-0.5 tabular-nums">
-                    You still have {closeModalSession.unaddedItems.length}{' '}
-                    {closeModalSession.unaddedItems.length === 1 ? 'scanned card' : 'scanned cards'}{' '}
-                    not added to inventory.
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                disabled={closingBusy}
-                onClick={() => setCloseModalSession(null)}
-                aria-label="Close modal"
-                className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-3 text-xs text-slate-600 leading-relaxed">
-              Ending the session moves it to <strong>Scan History</strong> and expires any active mobile QR link. Unadded cards are kept safely in history if you ever want to reopen this stack.
-            </div>
-
-            {closeModalSession.readyItems.length > 0 && (
-              <div className="space-y-1.5">
-                <label className="block text-xs font-semibold text-slate-700">
-                  Inventory Location
-                </label>
-                <PortalSelect
-                  value={defaultDestinationId}
-                  options={locationSelectOptions}
-                  ariaLabel="Inventory location for added cards"
-                  placeholder={
-                    locationSelectOptions.length > 0
-                      ? 'Select Inventory Location'
-                      : 'No locations created yet'
-                  }
-                  onChange={setDefaultDestinationId}
-                  className="w-full"
-                />
-                {locationSelectOptions.length === 0 && (
-                  <p className="text-[11px] text-slate-500">
-                    No storage locations found. Cards will be added unassigned — you can create boxes in <strong>Locations</strong>.
-                  </p>
-                )}
-              </div>
-            )}
-
-            <div className="flex flex-col gap-2 pt-1">
-              <button
-                type="button"
-                disabled={closingBusy || closeModalSession.readyItems.length === 0}
-                onClick={async () => {
-                  const ready = closeModalSession.readyItems.map((q) => ({
-                    ...q,
-                    destinationLocationId: defaultDestinationId || q.destinationLocationId || null,
-                  }));
-                  if (ready.length === 0) {
-                    return;
-                  }
-                  setClosingBusy(true);
-                  try {
-                    await onCommitScanQueue(ready);
-                    if (closeModalSession.readyItems.length === closeModalSession.unaddedItems.length) {
-                      await executeCloseSession(closeModalSession.session, 'completed', false);
-                    } else {
-                      await executeCloseSession(closeModalSession.session, 'manual_end', true);
-                    }
-                  } finally {
-                    setClosingBusy(false);
-                  }
-                }}
-                className="w-full min-h-[44px] rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-45 motion-safe:transition-colors"
-              >
-                Add Ready Cards &amp; Close ({closeModalSession.readyItems.length})
-              </button>
-
-              <button
-                type="button"
-                disabled={closingBusy}
-                onClick={() =>
-                  void executeCloseSession(closeModalSession.session, 'manual_end', true)
-                }
-                className="w-full min-h-[44px] rounded-xl border border-red-200 bg-white px-4 py-2 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50 motion-safe:transition-colors"
-              >
-                End Session Anyway
-              </button>
-
-              <button
-                type="button"
-                disabled={closingBusy}
-                onClick={() => setCloseModalSession(null)}
-                className="w-full min-h-[44px] rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 motion-safe:transition-colors"
-              >
-                Keep Scanning
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {closeSessionModal}
 
       {/* Add to Stock Confirmation Modal */}
       {commitModalOpen && (

@@ -57,6 +57,7 @@ const VIEW_ICONS: Record<NavViewId, ComponentType<{className?: string}>> = {
   csv_center: FileSpreadsheet,
   inventory_cleanup: Eraser,
   listings: Tag,
+  listings_new: Tag,
   orders: ShoppingCart,
   buylist: HandCoins,
   price_rules: SlidersHorizontal,
@@ -192,10 +193,16 @@ export function Sidebar({
             </div>
             <ul className="space-y-0.5">
               {section.items
-                .filter((item) => item.id !== 'buylist' || FEATURES.buylistEnabled)
+                .filter(
+                  (item) =>
+                    item.id !== 'action_center' &&
+                    (item.id !== 'buylist' || FEATURES.buylistEnabled),
+                )
                 .map((item) => {
                 const Icon = VIEW_ICONS[item.id];
-                const isActive = activeView === item.id;
+                const isActive =
+                  activeView === item.id ||
+                  (item.id === 'listings' && activeView === 'listings_new');
                 return (
                   <li key={item.id}>
                     <button
@@ -293,10 +300,16 @@ export function Sidebar({
           >
             <ul className="flex flex-col items-center gap-1">
               {section.items
-                .filter((item) => item.id !== 'buylist' || FEATURES.buylistEnabled)
+                .filter(
+                  (item) =>
+                    item.id !== 'action_center' &&
+                    (item.id !== 'buylist' || FEATURES.buylistEnabled),
+                )
                 .map((item) => {
                 const Icon = VIEW_ICONS[item.id];
-                const isActive = activeView === item.id;
+                const isActive =
+                  activeView === item.id ||
+                  (item.id === 'listings' && activeView === 'listings_new');
                 return (
                   <li key={item.id}>
                     <button

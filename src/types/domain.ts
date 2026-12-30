@@ -151,6 +151,7 @@ export type NavViewId =
   | 'csv_center'
   | 'inventory_cleanup'
   | 'listings'
+  | 'listings_new'
   | 'orders'
   | 'buylist'
   | 'price_rules'
@@ -272,8 +273,11 @@ export interface InventoryItem {
   slot_position?: number | null;
   category: string;
   title: string;
+  card_name?: string | null;
   set_name: string;
   card_number: string;
+  collector_number?: string | null;
+  rarity?: string | null;
   condition: string;
   finish: string;
   language?: string | null;
@@ -630,8 +634,11 @@ export interface ScanItem {
   assigned_bin_id: string | null;
   category: string;
   title: string;
+  card_name?: string | null;
   set_name: string;
   card_number: string;
+  collector_number?: string | null;
+  rarity?: string | null;
   condition: string;
   confidence: number;
   estimated_price: number;

@@ -12,6 +12,7 @@ import {
   MapPin,
   RotateCcw,
   Save,
+  ShieldCheck,
   ShoppingCart,
   Sparkles,
   Store,
@@ -152,9 +153,12 @@ export function CsvHubView({
   const [salesStatus, setSalesStatus] = useState('all');
 
   const [locStatus, setLocStatus] = useState('all');
+  const [locZone, setLocZone] = useState('all');
+  const [previewColsCard, setPreviewColsCard] = useState<string | null>(null);
 
   const [mktTarget, setMktTarget] = useState<MarketplaceExportTarget>('tcgplayer');
   const [mktGame, setMktGame] = useState('all');
+  const [mktOnlyPriced, setMktOnlyPriced] = useState(false);
 
   // ── Template Modal State ──────────────────────────────────────────────────
   const [previewTemplate, setPreviewTemplate] = useState<CsvTemplateDefinition | null>(null);
@@ -1330,6 +1334,97 @@ export function CsvHubView({
     }
   };
 
+  const locationZones = useMemo(() => {
+    const zones = new Set<string>();
+    for (const loc of workspace.storageLocations) {
+      if (loc.zone?.trim()) zones.add(loc.zone.trim());
+    }
+    return Array.from(zones).sort();
+  }, [workspace.storageLocations]);
+
+  const estCounts = useMemo(() => {
+    const inRange = (iso: string | null | undefined, from: string, to: string) => {
+      if (!iso) return !from && !to;
+      const ts = Date.parse(iso);
+      if (!Number.isFinite(ts)) return !from && !to;
+      if (from && ts < Date.parse(`${from}T00:00:00.000Z`)) return false;
+      if (to && ts > Date.parse(`${to}T23:59:59.999Z`)) return false;
+      return true;
+    };
+
+    const inventory = workspace.inventoryItems.filter((item) => {
+      if (item.deleted_at) return false;
+      if (invGame !== 'all' && item.category !== invGame) return false;
+      if (invLocationId !== 'all' && item.location_id !== invLocationId) return false;
+      if (invStatus !== 'all' && item.status !== invStatus) return false;
+      return inRange(item.created_at, invDateFrom, invDateTo);
+    }).length;
+
+    const scans = workspace.scanItems.filter((s) => {
+      if (scanGame !== 'all' && s.category !== scanGame) return false;
+      if (scanStatus !== 'all' && s.status !== scanStatus) return false;
+      return inRange(s.created_at, scanDateFrom, scanDateTo);
+    }).length;
+
+    const sales = workspace.orders.filter((o) => {
+      if (salesStatus !== 'all' && o.status !== salesStatus) return false;
+      return inRange(o.ordered_at, salesDateFrom, salesDateTo);
+    }).length;
+
+    const locations = workspace.storageLocations.filter((loc) => {
+      if (locZone !== 'all' && (loc.zone ?? '').trim() !== locZone) return false;
+      if (locStatus === 'active' && !loc.is_active) return false;
+      if (locStatus === 'inactive' && loc.is_active) return false;
+      if (locStatus === 'full') {
+        const cap = loc.slot_capacity ?? loc.max_capacity ?? 0;
+        const cnt = loc.current_slot_count ?? 0;
+        if (cap <= 0 || cnt < cap) return false;
+      }
+      return true;
+    }).length;
+
+    const marketplace = workspace.inventoryItems.filter((item) => {
+      if (item.deleted_at || item.quantity <= 0) return false;
+      if (mktGame !== 'all' && item.category !== mktGame) return false;
+      if (mktOnlyPriced) {
+        const p = item.list_price > 0 ? item.list_price : (item.market_price ?? 0);
+        if (!p || p <= 0) return false;
+      }
+      return true;
+    }).length;
+
+    return {inventory, scans, sales, locations, marketplace};
+  }, [
+    workspace.inventoryItems,
+    workspace.scanItems,
+    workspace.orders,
+    workspace.storageLocations,
+    invGame,
+    invLocationId,
+    invStatus,
+    invDateFrom,
+    invDateTo,
+    scanGame,
+    scanStatus,
+    scanDateFrom,
+    scanDateTo,
+    salesStatus,
+    salesDateFrom,
+    salesDateTo,
+    locStatus,
+    locZone,
+    mktGame,
+    mktOnlyPriced,
+  ]);
+
+  const MARKETPLACE_DOMAINS: Record<MarketplaceExportTarget, string> = {
+    tcgplayer: 'tcgplayer.com',
+    mana_pool: 'manapool.com',
+    mana_pool_manabox: 'manapool.com',
+    cardmarket: 'cardmarket.com',
+    shopify: 'shopify.com',
+  };
+
   const coreTemplates = useMemo(
     () => CSV_TEMPLATES.filter((t) => t.category === 'core'),
     [],
@@ -1350,8 +1445,8 @@ export function CsvHubView({
           </p>
         </div>
 
-        {/* Top-Level 3 Tabs */}
-        <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 shadow-xs self-start">
+        {/* Top-Level 3 Tabs (Segmented Control) */}
+        <div className="inline-flex rounded-xl bg-slate-100 p-1 self-start">
           {(
             [
               {id: 'export', label: 'Export Data', icon: Download},
@@ -1366,10 +1461,10 @@ export function CsvHubView({
                 key={tab.id}
                 type="button"
                 onClick={() => setActiveTab(tab.id)}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium transition-colors ${
+                className={`inline-flex min-h-[44px] sm:min-h-[36px] items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 ${
                   isActive
-                    ? 'bg-emerald-600 text-white shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                    ? 'bg-white text-slate-900 font-medium shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
                 <Icon className="h-3.5 w-3.5" />
@@ -1383,46 +1478,146 @@ export function CsvHubView({
       {/* ── TAB 1: EXPORT DATA ──────────────────────────────────────────────── */}
       {activeTab === 'export' && (
         <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3">
-            <div className="text-xs text-slate-600">
-              All exports neutralize formula-injection characters (<code className="font-mono text-slate-800">= + - @</code>) and paginate large tables safely.
-            </div>
-            <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+          {/* Compact Settings & Safety Strip */}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-2.5">
+            <label className="inline-flex min-h-[36px] items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
               <input
                 type="checkbox"
                 checked={includeBom}
                 onChange={(e) => setIncludeBom(e.target.checked)}
-                className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                className="h-4 w-4 rounded border-slate-300 text-emerald-600 accent-emerald-600 focus-visible:ring-2 focus-visible:ring-emerald-500/40"
               />
               <span>UTF-8 BOM (Excel compatible)</span>
             </label>
+            <span
+              title="All exports neutralize formula-injection characters (= + - @) and paginate large tables safely."
+              className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50/70 px-2.5 py-1 text-[11px] font-medium text-emerald-700 cursor-help"
+            >
+              <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
+              <span>Formula-safe CSV</span>
+            </span>
+          </div>
+
+          {/* Featured Marketplace-Ready Exports Card */}
+          <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
+            <div className="border-b border-slate-200 bg-slate-50/60 px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600">
+                  <Store className="h-4.5 w-4.5" />
+                </div>
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900">Marketplace-Ready Exports</h2>
+                  <p className="text-xs text-slate-500">
+                    Formatted CSV downloads for TCGplayer, Mana Pool, Cardmarket, and Shopify.
+                  </p>
+                </div>
+              </div>
+              <span className="inline-flex items-center rounded-full border border-slate-200 bg-white px-2.5 py-0.5 text-[11px] font-medium tabular-nums text-slate-700">
+                {estCounts.marketplace.toLocaleString()} exportable rows
+              </span>
+            </div>
+
+            <div className="p-5 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 h-10 sm:h-9">
+                  <img
+                    src={`https://www.google.com/s2/favicons?domain=${MARKETPLACE_DOMAINS[mktTarget]}&sz=32`}
+                    alt=""
+                    className="h-4 w-4 rounded shrink-0"
+                  />
+                  <select
+                    aria-label="Marketplace export format"
+                    value={mktTarget}
+                    onChange={(e) => setMktTarget(e.target.value as MarketplaceExportTarget)}
+                    className="bg-transparent text-xs font-medium text-slate-800 focus:outline-none"
+                  >
+                    <option value="tcgplayer">TCGplayer (Mass Update)</option>
+                    <option value="mana_pool">Mana Pool (Native)</option>
+                    <option value="mana_pool_manabox">Mana Pool (ManaBox Format)</option>
+                    <option value="cardmarket">Cardmarket (MKM Stock)</option>
+                    <option value="shopify">Shopify (Products CSV)</option>
+                  </select>
+                </div>
+
+                <select
+                  aria-label="Marketplace export game filter"
+                  value={mktGame}
+                  onChange={(e) => setMktGame(e.target.value)}
+                  className="h-10 sm:h-9 rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-700 focus:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+                >
+                  <option value="all">All Games</option>
+                  {categories.map((cat) => (
+                    <option key={cat} value={cat}>{cat}</option>
+                  ))}
+                </select>
+
+                <label className="inline-flex h-10 sm:h-9 cursor-pointer items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={mktOnlyPriced}
+                    onChange={(e) => setMktOnlyPriced(e.target.checked)}
+                    className="h-3.5 w-3.5 rounded border-slate-300 text-emerald-600 accent-emerald-600"
+                  />
+                  <span>Only priced</span>
+                </label>
+
+                <span className="text-[11px] text-slate-500">
+                  Uses list price (or market fallback) · Price rules honored
+                </span>
+              </div>
+
+              <button
+                type="button"
+                disabled={exportingId === 'marketplace'}
+                onClick={() =>
+                  handleRunExport(
+                    'marketplace',
+                    {marketplaceTarget: mktTarget, game: mktGame},
+                    'marketplace',
+                  )
+                }
+                className="inline-flex min-h-[44px] sm:min-h-[38px] items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 shrink-0"
+              >
+                {exportingId === 'marketplace' ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Download className="h-3.5 w-3.5" />
+                )}
+                <span>Download CSV</span>
+              </button>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             {/* Inventory Export Card */}
-            <div className="rounded-2xl border border-slate-200 bg-white p-5 flex flex-col justify-between gap-4">
+            <div className="h-full rounded-2xl border border-slate-200 bg-white p-5 flex flex-col gap-4">
               <div className="space-y-3">
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex items-center gap-2.5">
-                    <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600">
+                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600">
                       <Boxes className="h-4.5 w-4.5" />
                     </div>
                     <div>
-                      <h2 className="text-sm font-semibold text-slate-900">Inventory</h2>
+                      <div className="flex items-center gap-2">
+                        <h2 className="text-sm font-semibold text-slate-900">Inventory</h2>
+                        <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium tabular-nums text-slate-600">
+                          21 cols
+                        </span>
+                      </div>
                       <p className="text-xs text-slate-500">
-                        21 columns including Title, Set, Condition, Cost, Market Price, Location, SKU, and Grading.
+                        Full catalog, pricing, condition, location, and SKU export.
                       </p>
                     </div>
                   </div>
                 </div>
-                <div className="grid grid-cols-2 gap-2.5 pt-1 sm:grid-cols-4">
+                <div className="grid grid-cols-1 gap-3 pt-1 sm:grid-cols-2">
                   <div>
                     <label className="block text-[11px] font-medium text-slate-500 mb-1">From</label>
                     <input
                       type="date"
                       value={invDateFrom}
                       onChange={(e) => setInvDateFrom(e.target.value)}
-                      className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-slate-700"
+                      className="min-h-[44px] sm:min-h-[36px] sm:h-9 w-full rounded-lg border border-slate-200 px-2.5 text-xs text-slate-700 focus:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
                     />
                   </div>
                   <div>
@@ -1431,7 +1626,7 @@ export function CsvHubView({
                       type="date"
                       value={invDateTo}
                       onChange={(e) => setInvDateTo(e.target.value)}
-                      className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-slate-700"
+                      className="min-h-[44px] sm:min-h-[36px] sm:h-9 w-full rounded-lg border border-slate-200 px-2.5 text-xs text-slate-700 focus:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
                     />
                   </div>
                   <div>
@@ -1439,7 +1634,7 @@ export function CsvHubView({
                     <select
                       value={invGame}
                       onChange={(e) => setInvGame(e.target.value)}
-                      className="w-full rounded-lg border border-slate-200 px-2 py-1.5 text-xs text-slate-700 bg-white"
+                      className="min-h-[44px] sm:min-h-[36px] sm:h-9 w-full rounded-lg border border-slate-200 px-2.5 text-xs text-slate-700 bg-white focus:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
                     >
                       <option value="all">All Games</option>
                       {categories.map((cat) => (
@@ -1452,7 +1647,7 @@ export function CsvHubView({
                     <select
                       value={invStatus}
                       onChange={(e) => setInvStatus(e.target.value)}
-                      className="w-full rounded-lg border border-slate-200 px-2 py-1.5 text-xs text-slate-700 bg-white"
+                      className="min-h-[44px] sm:min-h-[36px] sm:h-9 w-full rounded-lg border border-slate-200 px-2.5 text-xs text-slate-700 bg-white focus:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
                     >
                       <option value="all">All Statuses</option>
                       <option value="in_stock">In Stock</option>
@@ -1462,22 +1657,39 @@ export function CsvHubView({
                       <option value="archived">Archived</option>
                     </select>
                   </div>
-                </div>
-                <div className="max-w-xs">
-                  <label className="block text-[11px] font-medium text-slate-500 mb-1">Location</label>
-                  <select
-                    value={invLocationId}
-                    onChange={(e) => setInvLocationId(e.target.value)}
-                    className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-slate-700 bg-white"
-                  >
-                    <option value="all">All Locations</option>
-                    {workspace.storageLocations.map((loc) => (
-                      <option key={loc.id} value={loc.id}>{loc.name}</option>
-                    ))}
-                  </select>
+                  <div className="sm:col-span-2">
+                    <label className="block text-[11px] font-medium text-slate-500 mb-1">Location</label>
+                    <select
+                      value={invLocationId}
+                      onChange={(e) => setInvLocationId(e.target.value)}
+                      className="min-h-[44px] sm:min-h-[36px] sm:h-9 w-full rounded-lg border border-slate-200 px-2.5 text-xs text-slate-700 bg-white focus:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+                    >
+                      <option value="all">All Locations</option>
+                      {workspace.storageLocations.map((loc) => (
+                        <option key={loc.id} value={loc.id}>{loc.name}</option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
               </div>
-              <div className="flex items-center justify-end border-t border-slate-100 pt-3">
+              {previewColsCard === 'inventory' && (
+                <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
+                  Title, Game, Set, Card #, Condition, Finish, Language, Qty, Cost, Market Price, List Price, Location, Slot, SKU, Internal SKU, Status, Grading, TCGplayer ID, Notes, Created, Updated
+                </div>
+              )}
+              <div className="mt-auto flex items-center justify-between border-t border-slate-100 pt-4">
+                <div className="flex items-center gap-2">
+                  <span className="rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-medium tabular-nums text-slate-700">
+                    {estCounts.inventory.toLocaleString()} rows
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewColsCard((c) => (c === 'inventory' ? null : 'inventory'))}
+                    className="text-[11px] font-medium text-slate-500 hover:text-slate-800"
+                  >
+                    {previewColsCard === 'inventory' ? 'Hide cols' : 'Preview columns'}
+                  </button>
+                </div>
                 <button
                   type="button"
                   disabled={exportingId === 'inventory'}
@@ -1494,7 +1706,7 @@ export function CsvHubView({
                       'inventory',
                     )
                   }
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-60"
+                  className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-1.5 text-xs font-semibold text-emerald-700 transition-colors hover:bg-emerald-600 hover:text-white disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
                 >
                   {exportingId === 'inventory' ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1507,27 +1719,32 @@ export function CsvHubView({
             </div>
 
             {/* Scans Export Card */}
-            <div className="rounded-2xl border border-slate-200 bg-white p-5 flex flex-col justify-between gap-4">
+            <div className="h-full rounded-2xl border border-slate-200 bg-white p-5 flex flex-col gap-4">
               <div className="space-y-3">
                 <div className="flex items-center gap-2.5">
-                  <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-slate-100 text-slate-700">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-700">
                     <Camera className="h-4.5 w-4.5" />
                   </div>
                   <div>
-                    <h2 className="text-sm font-semibold text-slate-900">Scans</h2>
+                    <div className="flex items-center gap-2">
+                      <h2 className="text-sm font-semibold text-slate-900">Scans</h2>
+                      <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium tabular-nums text-slate-600">
+                        10 cols
+                      </span>
+                    </div>
                     <p className="text-xs text-slate-500">
-                      Session ID/Date, Title, Game, Set, Collector #, Condition, Finish, Price, Status, and Sift Bin. (No inline base64 images.)
+                      Scan session items, condition, estimated price, and sift bin.
                     </p>
                   </div>
                 </div>
-                <div className="grid grid-cols-2 gap-2.5 pt-1 sm:grid-cols-4">
+                <div className="grid grid-cols-1 gap-3 pt-1 sm:grid-cols-2">
                   <div>
                     <label className="block text-[11px] font-medium text-slate-500 mb-1">From</label>
                     <input
                       type="date"
                       value={scanDateFrom}
                       onChange={(e) => setScanDateFrom(e.target.value)}
-                      className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-slate-700"
+                      className="min-h-[44px] sm:min-h-[36px] sm:h-9 w-full rounded-lg border border-slate-200 px-2.5 text-xs text-slate-700 focus:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
                     />
                   </div>
                   <div>
@@ -1536,7 +1753,7 @@ export function CsvHubView({
                       type="date"
                       value={scanDateTo}
                       onChange={(e) => setScanDateTo(e.target.value)}
-                      className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-slate-700"
+                      className="min-h-[44px] sm:min-h-[36px] sm:h-9 w-full rounded-lg border border-slate-200 px-2.5 text-xs text-slate-700 focus:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
                     />
                   </div>
                   <div>
@@ -1544,7 +1761,7 @@ export function CsvHubView({
                     <select
                       value={scanGame}
                       onChange={(e) => setScanGame(e.target.value)}
-                      className="w-full rounded-lg border border-slate-200 px-2 py-1.5 text-xs text-slate-700 bg-white"
+                      className="min-h-[44px] sm:min-h-[36px] sm:h-9 w-full rounded-lg border border-slate-200 px-2.5 text-xs text-slate-700 bg-white focus:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
                     >
                       <option value="all">All Games</option>
                       {categories.map((cat) => (
@@ -1557,7 +1774,7 @@ export function CsvHubView({
                     <select
                       value={scanStatus}
                       onChange={(e) => setScanStatus(e.target.value)}
-                      className="w-full rounded-lg border border-slate-200 px-2 py-1.5 text-xs text-slate-700 bg-white"
+                      className="min-h-[44px] sm:min-h-[36px] sm:h-9 w-full rounded-lg border border-slate-200 px-2.5 text-xs text-slate-700 bg-white focus:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
                     >
                       <option value="all">All Statuses</option>
                       <option value="ready">Ready</option>
@@ -1568,7 +1785,24 @@ export function CsvHubView({
                   </div>
                 </div>
               </div>
-              <div className="flex items-center justify-end border-t border-slate-100 pt-3">
+              {previewColsCard === 'scans' && (
+                <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
+                  Session ID, Date, Title, Game, Set, Collector #, Condition, Est. Price, Status, Sift Bin
+                </div>
+              )}
+              <div className="mt-auto flex items-center justify-between border-t border-slate-100 pt-4">
+                <div className="flex items-center gap-2">
+                  <span className="rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-medium tabular-nums text-slate-700">
+                    {estCounts.scans.toLocaleString()} rows
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewColsCard((c) => (c === 'scans' ? null : 'scans'))}
+                    className="text-[11px] font-medium text-slate-500 hover:text-slate-800"
+                  >
+                    {previewColsCard === 'scans' ? 'Hide cols' : 'Preview columns'}
+                  </button>
+                </div>
                 <button
                   type="button"
                   disabled={exportingId === 'scans'}
@@ -1584,7 +1818,7 @@ export function CsvHubView({
                       'scans',
                     )
                   }
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-60"
+                  className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-1.5 text-xs font-semibold text-emerald-700 transition-colors hover:bg-emerald-600 hover:text-white disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
                 >
                   {exportingId === 'scans' ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1597,27 +1831,32 @@ export function CsvHubView({
             </div>
 
             {/* Sales / Orders Export Card */}
-            <div className="rounded-2xl border border-slate-200 bg-white p-5 flex flex-col justify-between gap-4">
+            <div className="h-full rounded-2xl border border-slate-200 bg-white p-5 flex flex-col gap-4">
               <div className="space-y-3">
                 <div className="flex items-center gap-2.5">
-                  <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-slate-100 text-slate-700">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-700">
                     <ShoppingCart className="h-4.5 w-4.5" />
                   </div>
                   <div>
-                    <h2 className="text-sm font-semibold text-slate-900">Sales / Orders</h2>
+                    <div className="flex items-center gap-2">
+                      <h2 className="text-sm font-semibold text-slate-900">Sales / Orders</h2>
+                      <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium tabular-nums text-slate-600">
+                        12 cols
+                      </span>
+                    </div>
                     <p className="text-xs text-slate-500">
-                      Order ID, Channel, Date, Buyer/Ref, Item Title, Qty, Gross Price, Fee, Shipping, Net Profit, Currency, and Status.
+                      Order totals, channel fees, shipping, and net payout breakdown.
                     </p>
                   </div>
                 </div>
-                <div className="grid grid-cols-3 gap-2.5 pt-1">
+                <div className="grid grid-cols-1 gap-3 pt-1 sm:grid-cols-2">
                   <div>
                     <label className="block text-[11px] font-medium text-slate-500 mb-1">From</label>
                     <input
                       type="date"
                       value={salesDateFrom}
                       onChange={(e) => setSalesDateFrom(e.target.value)}
-                      className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-slate-700"
+                      className="min-h-[44px] sm:min-h-[36px] sm:h-9 w-full rounded-lg border border-slate-200 px-2.5 text-xs text-slate-700 focus:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
                     />
                   </div>
                   <div>
@@ -1626,15 +1865,15 @@ export function CsvHubView({
                       type="date"
                       value={salesDateTo}
                       onChange={(e) => setSalesDateTo(e.target.value)}
-                      className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-slate-700"
+                      className="min-h-[44px] sm:min-h-[36px] sm:h-9 w-full rounded-lg border border-slate-200 px-2.5 text-xs text-slate-700 focus:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
                     />
                   </div>
-                  <div>
+                  <div className="sm:col-span-2">
                     <label className="block text-[11px] font-medium text-slate-500 mb-1">Status</label>
                     <select
                       value={salesStatus}
                       onChange={(e) => setSalesStatus(e.target.value)}
-                      className="w-full rounded-lg border border-slate-200 px-2 py-1.5 text-xs text-slate-700 bg-white"
+                      className="min-h-[44px] sm:min-h-[36px] sm:h-9 w-full rounded-lg border border-slate-200 px-2.5 text-xs text-slate-700 bg-white focus:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
                     >
                       <option value="all">All Statuses</option>
                       <option value="pending">Pending</option>
@@ -1647,7 +1886,24 @@ export function CsvHubView({
                   </div>
                 </div>
               </div>
-              <div className="flex items-center justify-end border-t border-slate-100 pt-3">
+              {previewColsCard === 'sales' && (
+                <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
+                  Order ID, Channel, Date, Buyer/Ref, Item Title, SKU, Qty, Gross Price, Fee, Shipping, Net Profit, Status
+                </div>
+              )}
+              <div className="mt-auto flex items-center justify-between border-t border-slate-100 pt-4">
+                <div className="flex items-center gap-2">
+                  <span className="rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-medium tabular-nums text-slate-700">
+                    {estCounts.sales.toLocaleString()} rows
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewColsCard((c) => (c === 'sales' ? null : 'sales'))}
+                    className="text-[11px] font-medium text-slate-500 hover:text-slate-800"
+                  >
+                    {previewColsCard === 'sales' ? 'Hide cols' : 'Preview columns'}
+                  </button>
+                </div>
                 <button
                   type="button"
                   disabled={exportingId === 'sales'}
@@ -1662,7 +1918,7 @@ export function CsvHubView({
                       'sales',
                     )
                   }
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-60"
+                  className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-1.5 text-xs font-semibold text-emerald-700 transition-colors hover:bg-emerald-600 hover:text-white disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
                 >
                   {exportingId === 'sales' ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1675,101 +1931,82 @@ export function CsvHubView({
             </div>
 
             {/* Locations Export Card */}
-            <div className="rounded-2xl border border-slate-200 bg-white p-5 flex flex-col justify-between gap-4">
+            <div className="h-full rounded-2xl border border-slate-200 bg-white p-5 flex flex-col gap-4">
               <div className="space-y-3">
                 <div className="flex items-center gap-2.5">
-                  <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-slate-100 text-slate-700">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-700">
                     <MapPin className="h-4.5 w-4.5" />
                   </div>
                   <div>
-                    <h2 className="text-sm font-semibold text-slate-900">Locations</h2>
+                    <div className="flex items-center gap-2">
+                      <h2 className="text-sm font-semibold text-slate-900">Locations</h2>
+                      <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium tabular-nums text-slate-600">
+                        7 cols
+                      </span>
+                    </div>
                     <p className="text-xs text-slate-500">
-                      Location Name, Type, Parent/Group, Slot Label, Capacity, Current Count, and Status.
+                      Bins, zones, pick sequence, slot capacity, and active counts.
                     </p>
                   </div>
                 </div>
-                <div className="max-w-xs pt-1">
-                  <label className="block text-[11px] font-medium text-slate-500 mb-1">Status</label>
-                  <select
-                    value={locStatus}
-                    onChange={(e) => setLocStatus(e.target.value)}
-                    className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-slate-700 bg-white"
-                  >
-                    <option value="all">All Locations</option>
-                    <option value="active">Active Only</option>
-                    <option value="inactive">Inactive Only</option>
-                  </select>
+                <div className="grid grid-cols-1 gap-3 pt-1 sm:grid-cols-2">
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-500 mb-1">Status</label>
+                    <select
+                      aria-label="Location status filter"
+                      value={locStatus}
+                      onChange={(e) => setLocStatus(e.target.value)}
+                      className="min-h-[44px] sm:min-h-[36px] sm:h-9 w-full rounded-lg border border-slate-200 px-2.5 text-xs text-slate-700 bg-white focus:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+                    >
+                      <option value="all">All Statuses</option>
+                      <option value="active">Active</option>
+                      <option value="full">Full</option>
+                      <option value="inactive">Archived</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-500 mb-1">Zone</label>
+                    <select
+                      aria-label="Location zone filter"
+                      value={locZone}
+                      onChange={(e) => setLocZone(e.target.value)}
+                      className="min-h-[44px] sm:min-h-[36px] sm:h-9 w-full rounded-lg border border-slate-200 px-2.5 text-xs text-slate-700 bg-white focus:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+                    >
+                      <option value="all">All Zones</option>
+                      {locationZones.map((z) => (
+                        <option key={z} value={z}>{z}</option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
               </div>
-              <div className="flex items-center justify-end border-t border-slate-100 pt-3">
+              {previewColsCard === 'locations' && (
+                <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
+                  Location Name, Zone, Prefix, Pick Sequence, Capacity, Current Count, Status
+                </div>
+              )}
+              <div className="mt-auto flex items-center justify-between border-t border-slate-100 pt-4">
+                <div className="flex items-center gap-2">
+                  <span className="rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-medium tabular-nums text-slate-700">
+                    {estCounts.locations.toLocaleString()} rows
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewColsCard((c) => (c === 'locations' ? null : 'locations'))}
+                    className="text-[11px] font-medium text-slate-500 hover:text-slate-800"
+                  >
+                    {previewColsCard === 'locations' ? 'Hide cols' : 'Preview columns'}
+                  </button>
+                </div>
                 <button
                   type="button"
                   disabled={exportingId === 'locations'}
                   onClick={() =>
                     handleRunExport('locations', {status: locStatus}, 'locations')
                   }
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-60"
+                  className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-1.5 text-xs font-semibold text-emerald-700 transition-colors hover:bg-emerald-600 hover:text-white disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
                 >
                   {exportingId === 'locations' ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Download className="h-3.5 w-3.5" />
-                  )}
-                  <span>Download CSV</span>
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {/* Marketplace-Ready Exports Card */}
-          <div className="rounded-2xl border border-slate-200 bg-white p-5">
-            <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-              <div className="flex items-center gap-2.5">
-                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600">
-                  <Store className="h-4.5 w-4.5" />
-                </div>
-                <div>
-                  <h2 className="text-sm font-semibold text-slate-900">Marketplace-Ready Exports</h2>
-                  <p className="text-xs text-slate-500">
-                    Formatted CSV downloads matching TCGplayer, Mana Pool, Cardmarket, and Shopify column requirements.
-                  </p>
-                </div>
-              </div>
-              <div className="flex flex-wrap items-center gap-2.5">
-                <select
-                  value={mktTarget}
-                  onChange={(e) => setMktTarget(e.target.value as MarketplaceExportTarget)}
-                  className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 bg-white"
-                >
-                  <option value="tcgplayer">TCGplayer (Mass Update)</option>
-                  <option value="mana_pool">Mana Pool (Native)</option>
-                  <option value="mana_pool_manabox">Mana Pool (ManaBox Format)</option>
-                  <option value="cardmarket">Cardmarket (MKM Stock)</option>
-                  <option value="shopify">Shopify (Products CSV)</option>
-                </select>
-                <select
-                  value={mktGame}
-                  onChange={(e) => setMktGame(e.target.value)}
-                  className="rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-700 bg-white"
-                >
-                  <option value="all">All Games</option>
-                  {categories.map((cat) => (
-                    <option key={cat} value={cat}>{cat}</option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  disabled={exportingId === 'marketplace'}
-                  onClick={() =>
-                    handleRunExport(
-                      'marketplace',
-                      {marketplaceTarget: mktTarget, game: mktGame},
-                      'marketplace',
-                    )
-                  }
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-60"
-                >
-                  {exportingId === 'marketplace' ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   ) : (
                     <Download className="h-3.5 w-3.5" />
@@ -2708,8 +2945,37 @@ export function CsvHubView({
         </div>
 
         {csvActivityRows.length === 0 ? (
-          <div className="px-5 py-8 text-center text-xs text-slate-500">
-            No CSV imports or exports recorded yet.
+          <div className="px-5 py-10 text-center">
+            <div className="mx-auto mb-2.5 flex h-10 w-10 items-center justify-center rounded-xl bg-slate-100 text-slate-400">
+              <FileSpreadsheet className="h-5 w-5" />
+            </div>
+            <p className="text-sm font-medium text-slate-700">No CSV imports or exports yet</p>
+            <p className="mt-1 text-xs text-slate-500">
+              Download a filtered dataset or upload a spreadsheet to get started.
+            </p>
+            <div className="mt-3 flex items-center justify-center gap-3 text-xs font-medium">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('export');
+                  window.scrollTo({top: 0, behavior: 'smooth'});
+                }}
+                className="text-emerald-700 hover:underline"
+              >
+                Export Inventory
+              </button>
+              <span className="text-slate-300" aria-hidden="true">·</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('import');
+                  window.scrollTo({top: 0, behavior: 'smooth'});
+                }}
+                className="text-emerald-700 hover:underline"
+              >
+                Upload a CSV
+              </button>
+            </div>
           </div>
         ) : (
           <div className="overflow-x-auto">

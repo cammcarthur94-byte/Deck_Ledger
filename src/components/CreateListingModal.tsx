@@ -1,4 +1,4 @@
-import {AlertTriangle, ChevronDown, Lock, Sparkles, X} from 'lucide-react';
+import {AlertTriangle, ArrowLeft, ChevronDown, Lock, Sparkles, X} from 'lucide-react';
 import {useEffect, useMemo, useState, type FormEvent} from 'react';
 import {createPortal} from 'react-dom';
 import {
@@ -46,6 +46,7 @@ export interface MultiChannelCreatePayload {
 
 interface CreateListingModalProps {
   open: boolean;
+  variant?: 'modal' | 'page';
   inventoryItems: InventoryItem[];
   connections: MarketplaceConnectionSafe[];
   templates: ListingTemplate[];
@@ -98,6 +99,7 @@ const PLATFORMS: MarketplacePlatform[] = [
 
 export function CreateListingModal({
   open,
+  variant = 'modal',
   inventoryItems,
   connections,
   templates,
@@ -610,6 +612,341 @@ export function CreateListingModal({
     );
   };
 
+  const formBody = (
+    <div className="space-y-5">
+      <div>
+        <label
+          htmlFor="create-listing-card-select"
+          className="block text-xs font-medium text-slate-700 mb-1.5"
+        >
+          Inventory Card
+        </label>
+        <select
+          id="create-listing-card-select"
+          value={selectedItem?.id ?? ''}
+          onChange={(e) => setSelectedItemId(e.target.value)}
+          className="w-full min-h-[44px] sm:min-h-[38px] rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/30"
+        >
+          {availableItems.map((item) => (
+            <option key={item.id} value={item.id}>
+              {item.title} ({item.sku} · Qty {item.quantity} ·{' '}
+              {item.list_price > 0
+                ? formatMoneyOrDash(item.list_price, ctx.baseCurrency)
+                : 'Unpriced'}
+              )
+            </option>
+          ))}
+        </select>
+      </div>
+
+      {selectedItem && selectedItem.list_price <= 0 && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 space-y-3">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <div className="text-xs font-bold text-slate-900">
+                This card is currently Unpriced (—)
+              </div>
+              <p className="text-xs text-slate-600 mt-0.5 tabular-nums">
+                Est. Market Price:{' '}
+                <span className="font-semibold text-slate-900">
+                  {(() => {
+                    const usdMarket = resolveItemMarketPriceUsd(selectedItem, ctx.fxRates);
+                    if (usdMarket === null || usdMarket <= 0) {
+                      return '—';
+                    }
+                    const converted =
+                      convertAmount(
+                        usdMarket,
+                        'USD',
+                        ctx.baseCurrency,
+                        ctx.fxRates,
+                        ctx.fxBufferPct,
+                      ) ?? usdMarket;
+                    return formatMoneyOrDash(converted, ctx.baseCurrency);
+                  })()}
+                </span>
+                . Choose how to set your selling price before publishing:
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setPricingMode('manual')}
+              className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                pricingMode === 'manual'
+                  ? 'border-emerald-600 bg-emerald-600 text-white'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <Lock className="h-3.5 w-3.5" />
+              <span>Enter Price Manually (Price Locked)</span>
+            </button>
+
+            {matchingRules.length > 0 && (
+              <div className="inline-flex flex-wrap items-center gap-2">
+                <select
+                  value={selectedRuleId}
+                  onChange={(e) => handleApplyRule(e.target.value)}
+                  className="min-h-[36px] rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 focus:border-emerald-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/30"
+                >
+                  {matchingRules.map((rule) => {
+                    const preview = previewRulePriceForPlatform(rule, previewPlatform);
+                    return (
+                      <option key={rule.id} value={rule.id}>
+                        {rule.name}
+                        {preview !== null
+                          ? ` (${formatMoneyOrDash(preview, getChannelCurrency(previewPlatform))})`
+                          : ' (Needs market price)'}
+                      </option>
+                    );
+                  })}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => handleApplyRule(selectedRuleId)}
+                  className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                    pricingMode === 'rule'
+                      ? 'border-emerald-600 bg-emerald-600 text-white'
+                      : 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                  }`}
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  <span>Apply Selected Rule</span>
+                </button>
+                {Object.values(winningRuleByPlatform).some(Boolean) && (
+                  <button
+                    type="button"
+                    onClick={handleApplyWinningPlatformRules}
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-emerald-300 bg-white px-3 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-50"
+                  >
+                    <span>Use Winning Platform Rules</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Target Channels & Per-Channel Template Override */}
+      <div className="space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs font-semibold text-slate-800">
+            Target Channels &amp; Per-Channel Template Override
+          </span>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleSelectAllConnected}
+              disabled={connectedPlatforms.length === 0}
+              className="inline-flex min-h-[34px] items-center rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+            >
+              Select all connected
+            </button>
+            <button
+              type="button"
+              onClick={handleClearChannels}
+              disabled={selectedPlatforms.length === 0}
+              className="inline-flex min-h-[34px] items-center rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-40"
+            >
+              Clear
+            </button>
+            <div className="flex items-center gap-1.5">
+              <div className="relative flex items-center">
+                <span className="pointer-events-none absolute left-2 text-[11px] font-medium tabular-nums text-slate-400">
+                  {currencySymbolFor(ctx.baseCurrency)}
+                </span>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  value={bulkPriceInput}
+                  onChange={(e) => setBulkPriceInput(e.target.value)}
+                  placeholder="0.00"
+                  aria-label="Apply price to all channels"
+                  className="w-24 min-h-[34px] rounded-lg border border-slate-200 bg-white pl-8 pr-2 text-right font-mono-tabular text-xs text-slate-900 focus:border-emerald-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/30"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={handleApplyBulkPrice}
+                disabled={!bulkPriceInput || Number.parseFloat(bulkPriceInput) <= 0}
+                className="inline-flex min-h-[34px] items-center rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-40"
+              >
+                Apply
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+          <div className="hidden md:grid md:grid-cols-[auto_1.4fr_1.6fr_0.9fr_0.8fr] items-center gap-3 border-b border-slate-200 bg-slate-50/70 px-4 py-2 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+            <span className="w-4" />
+            <span>Channel</span>
+            <span>Listing Template</span>
+            <span className="text-right">List Price</span>
+            <span className="text-right">Est. Net</span>
+          </div>
+
+          {connectedPlatforms.length > 0 && (
+            <div className="space-y-2.5 p-2.5 md:space-y-0 md:p-0 md:divide-y md:divide-slate-100">
+              {connectedPlatforms.map(renderChannelRow)}
+            </div>
+          )}
+
+          {disconnectedPlatforms.length > 0 && (
+            <div className={connectedPlatforms.length > 0 ? 'border-t border-slate-200' : ''}>
+              <button
+                type="button"
+                onClick={() => setShowDisconnected((prev) => !prev)}
+                className="flex w-full items-center justify-between bg-slate-50/60 px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100/70"
+              >
+                <span>
+                  Disconnected / Draft-Only Channels ({disconnectedPlatforms.length})
+                </span>
+                <ChevronDown
+                  className={`h-4 w-4 text-slate-400 transition-transform ${
+                    showDisconnected ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+              {showDisconnected && (
+                <div className="space-y-2.5 p-2.5 md:space-y-0 md:p-0 md:divide-y md:divide-slate-100 border-t border-slate-100">
+                  {disconnectedPlatforms.map(renderChannelRow)}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {previewRendered && (
+        <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-4 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-slate-700">
+              Rendered Payload Preview
+            </span>
+            <div className="flex flex-wrap items-center gap-1">
+              {PLATFORMS.map((p) => (
+                <button
+                  key={p}
+                  type="button"
+                  onClick={() => setPreviewPlatform(p)}
+                  className={`rounded-lg px-2.5 py-1 text-[11px] font-medium ${
+                    previewPlatform === p
+                      ? 'bg-white text-slate-900 shadow-xs border border-slate-200'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {PLATFORM_NAMES[p]}
+                </button>
+              ))}
+            </div>
+          </div>
+          {previewRendered.warnings.length > 0 && (
+            <div className="flex items-center gap-1.5 text-xs text-amber-800">
+              <AlertTriangle className="h-3.5 w-3.5 text-amber-600 shrink-0" />
+              <span>{previewRendered.warnings[0]}</span>
+            </div>
+          )}
+          <div className="text-sm font-semibold text-slate-900">{previewRendered.title}</div>
+          <div className="text-xs text-slate-600 whitespace-pre-wrap">
+            {previewRendered.description}
+          </div>
+        </div>
+      )}
+
+      {submitError && (
+        <div
+          role="alert"
+          className="flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-800"
+        >
+          <AlertTriangle className="h-4 w-4 shrink-0 text-red-600 mt-0.5" />
+          <span>{submitError}</span>
+        </div>
+      )}
+    </div>
+  );
+
+  if (variant === 'page') {
+    return (
+      <form onSubmit={handleSubmit} className="space-y-5 animate-page-enter">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white px-5 py-4 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={onClose}
+              className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span>Back to Listings</span>
+            </button>
+            <div className="min-w-0">
+              <h1 className="text-base font-semibold text-slate-900">
+                Create Multichannel Listing
+              </h1>
+              <p className="text-xs text-slate-500 truncate tabular-nums">
+                {selectedItem
+                  ? `${selectedItem.title} · ${selectedItem.sku} · Qty ${selectedItem.quantity}`
+                  : 'Select an inventory card and target channels.'}
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-medium tabular-nums text-slate-500 hidden sm:inline">
+              {selectedPlatforms.length}{' '}
+              {selectedPlatforms.length === 1 ? 'channel' : 'channels'} selected
+            </span>
+            <button
+              type="button"
+              onClick={onClose}
+              className="min-h-[44px] sm:min-h-[38px] rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={submitting || !selectedItem || selectedPlatforms.length === 0}
+              className="min-h-[44px] sm:min-h-[38px] rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+            >
+              {submitting ? 'Creating...' : 'Create Listings'}
+            </button>
+          </div>
+        </div>
+
+        <div className="rounded-2xl border border-slate-200/80 bg-white p-5 sm:p-6 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
+          {formBody}
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white px-5 py-3.5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
+          <span className="text-xs font-medium tabular-nums text-slate-600">
+            {selectedPlatforms.length}{' '}
+            {selectedPlatforms.length === 1 ? 'channel' : 'channels'} selected
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="min-h-[44px] sm:min-h-[38px] rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={submitting || !selectedItem || selectedPlatforms.length === 0}
+              className="min-h-[44px] sm:min-h-[38px] rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+            >
+              {submitting ? 'Creating...' : 'Create Listings'}
+            </button>
+          </div>
+        </div>
+      </form>
+    );
+  }
+
   const modalContent = (
     <div
       className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/40 backdrop-blur-[2px] sm:p-4 overscroll-contain-strict"
@@ -653,261 +990,8 @@ export function CreateListingModal({
         </div>
 
         {/* Scrollable Body */}
-        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain-strict px-4 sm:px-6 py-5 space-y-5">
-          <div>
-            <label
-              htmlFor="create-listing-card-select"
-              className="block text-xs font-medium text-slate-700 mb-1.5"
-            >
-              Inventory Card
-            </label>
-            <select
-              id="create-listing-card-select"
-              value={selectedItem?.id ?? ''}
-              onChange={(e) => setSelectedItemId(e.target.value)}
-              className="w-full min-h-[44px] sm:min-h-[38px] rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/30"
-            >
-              {availableItems.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.title} ({item.sku} · Qty {item.quantity} ·{' '}
-                  {item.list_price > 0
-                    ? formatMoneyOrDash(item.list_price, ctx.baseCurrency)
-                    : 'Unpriced'}
-                  )
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {selectedItem && selectedItem.list_price <= 0 && (
-            <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 space-y-3">
-              <div className="flex flex-wrap items-start justify-between gap-2">
-                <div>
-                  <div className="text-xs font-bold text-slate-900">
-                    This card is currently Unpriced (—)
-                  </div>
-                  <p className="text-xs text-slate-600 mt-0.5 tabular-nums">
-                    Est. Market Price:{' '}
-                    <span className="font-semibold text-slate-900">
-                      {(() => {
-                        const usdMarket = resolveItemMarketPriceUsd(selectedItem, ctx.fxRates);
-                        if (usdMarket === null || usdMarket <= 0) {
-                          return '—';
-                        }
-                        const converted =
-                          convertAmount(
-                            usdMarket,
-                            'USD',
-                            ctx.baseCurrency,
-                            ctx.fxRates,
-                            ctx.fxBufferPct,
-                          ) ?? usdMarket;
-                        return formatMoneyOrDash(converted, ctx.baseCurrency);
-                      })()}
-                    </span>
-                    . Choose how to set your selling price before publishing:
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setPricingMode('manual')}
-                  className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors ${
-                    pricingMode === 'manual'
-                      ? 'border-emerald-600 bg-emerald-600 text-white'
-                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                  }`}
-                >
-                  <Lock className="h-3.5 w-3.5" />
-                  <span>Enter Price Manually (Price Locked)</span>
-                </button>
-
-                {matchingRules.length > 0 && (
-                  <div className="inline-flex flex-wrap items-center gap-2">
-                    <select
-                      value={selectedRuleId}
-                      onChange={(e) => handleApplyRule(e.target.value)}
-                      className="min-h-[36px] rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 focus:border-emerald-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/30"
-                    >
-                      {matchingRules.map((rule) => {
-                        const preview = previewRulePriceForPlatform(rule, previewPlatform);
-                        return (
-                          <option key={rule.id} value={rule.id}>
-                            {rule.name}
-                            {preview !== null
-                              ? ` (${formatMoneyOrDash(preview, getChannelCurrency(previewPlatform))})`
-                              : ' (Needs market price)'}
-                          </option>
-                        );
-                      })}
-                    </select>
-                    <button
-                      type="button"
-                      onClick={() => handleApplyRule(selectedRuleId)}
-                      className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors ${
-                        pricingMode === 'rule'
-                          ? 'border-emerald-600 bg-emerald-600 text-white'
-                          : 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
-                      }`}
-                    >
-                      <Sparkles className="h-3.5 w-3.5" />
-                      <span>Apply Selected Rule</span>
-                    </button>
-                    {Object.values(winningRuleByPlatform).some(Boolean) && (
-                      <button
-                        type="button"
-                        onClick={handleApplyWinningPlatformRules}
-                        className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-emerald-300 bg-white px-3 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-50"
-                      >
-                        <span>Use Winning Platform Rules</span>
-                      </button>
-                    )}
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-
-          {/* Target Channels & Per-Channel Template Override */}
-          <div className="space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-slate-800">
-                Target Channels &amp; Per-Channel Template Override
-              </span>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={handleSelectAllConnected}
-                  disabled={connectedPlatforms.length === 0}
-                  className="inline-flex min-h-[34px] items-center rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
-                >
-                  Select all connected
-                </button>
-                <button
-                  type="button"
-                  onClick={handleClearChannels}
-                  disabled={selectedPlatforms.length === 0}
-                  className="inline-flex min-h-[34px] items-center rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-40"
-                >
-                  Clear
-                </button>
-                <div className="flex items-center gap-1.5">
-                  <div className="relative flex items-center">
-                    <span className="pointer-events-none absolute left-2 text-[11px] font-medium tabular-nums text-slate-400">
-                      {currencySymbolFor(ctx.baseCurrency)}
-                    </span>
-                    <input
-                      type="number"
-                      step="0.01"
-                      min="0.01"
-                      value={bulkPriceInput}
-                      onChange={(e) => setBulkPriceInput(e.target.value)}
-                      placeholder="0.00"
-                      aria-label="Apply price to all channels"
-                      className="w-24 min-h-[34px] rounded-lg border border-slate-200 bg-white pl-8 pr-2 text-right font-mono-tabular text-xs text-slate-900 focus:border-emerald-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/30"
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handleApplyBulkPrice}
-                    disabled={!bulkPriceInput || Number.parseFloat(bulkPriceInput) <= 0}
-                    className="inline-flex min-h-[34px] items-center rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-40"
-                  >
-                    Apply
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
-              <div className="hidden md:grid md:grid-cols-[auto_1.4fr_1.6fr_0.9fr_0.8fr] items-center gap-3 border-b border-slate-200 bg-slate-50/70 px-4 py-2 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                <span className="w-4" />
-                <span>Channel</span>
-                <span>Listing Template</span>
-                <span className="text-right">List Price</span>
-                <span className="text-right">Est. Net</span>
-              </div>
-
-              {connectedPlatforms.length > 0 && (
-                <div className="space-y-2.5 p-2.5 md:space-y-0 md:p-0 md:divide-y md:divide-slate-100">
-                  {connectedPlatforms.map(renderChannelRow)}
-                </div>
-              )}
-
-              {disconnectedPlatforms.length > 0 && (
-                <div className={connectedPlatforms.length > 0 ? 'border-t border-slate-200' : ''}>
-                  <button
-                    type="button"
-                    onClick={() => setShowDisconnected((prev) => !prev)}
-                    className="flex w-full items-center justify-between bg-slate-50/60 px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100/70"
-                  >
-                    <span>
-                      Disconnected / Draft-Only Channels ({disconnectedPlatforms.length})
-                    </span>
-                    <ChevronDown
-                      className={`h-4 w-4 text-slate-400 transition-transform ${
-                        showDisconnected ? 'rotate-180' : ''
-                      }`}
-                    />
-                  </button>
-                  {showDisconnected && (
-                    <div className="space-y-2.5 p-2.5 md:space-y-0 md:p-0 md:divide-y md:divide-slate-100 border-t border-slate-100">
-                      {disconnectedPlatforms.map(renderChannelRow)}
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          </div>
-
-          {previewRendered && (
-            <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-4 space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-slate-700">
-                  Rendered Payload Preview
-                </span>
-                <div className="flex flex-wrap items-center gap-1">
-                  {PLATFORMS.map((p) => (
-                    <button
-                      key={p}
-                      type="button"
-                      onClick={() => setPreviewPlatform(p)}
-                      className={`rounded-lg px-2.5 py-1 text-[11px] font-medium ${
-                        previewPlatform === p
-                          ? 'bg-white text-slate-900 shadow-xs border border-slate-200'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      {PLATFORM_NAMES[p]}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              {previewRendered.warnings.length > 0 && (
-                <div className="flex items-center gap-1.5 text-xs text-amber-800">
-                  <AlertTriangle className="h-3.5 w-3.5 text-amber-600 shrink-0" />
-                  <span>{previewRendered.warnings[0]}</span>
-                </div>
-              )}
-              <div className="text-sm font-semibold text-slate-900">{previewRendered.title}</div>
-              <div className="text-xs text-slate-600 whitespace-pre-wrap">
-                {previewRendered.description}
-              </div>
-            </div>
-          )}
-
-          {submitError && (
-            <div
-              role="alert"
-              className="flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-800"
-            >
-              <AlertTriangle className="h-4 w-4 shrink-0 text-red-600 mt-0.5" />
-              <span>{submitError}</span>
-            </div>
-          )}
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain-strict px-4 sm:px-6 py-5">
+          {formBody}
         </div>
 
         {/* Sticky Footer */}

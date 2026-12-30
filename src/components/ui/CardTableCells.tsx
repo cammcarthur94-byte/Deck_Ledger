@@ -9,10 +9,16 @@ import {
   type SupportedCurrency,
 } from '@/src/lib/currency';
 import {
+  getInventoryCardName,
+  getInventoryCollectorNumber,
+  stripTrailingSetCode,
+} from '@/src/lib/inventory/normalize';
+import {
   type CatalogCardRecord,
   LOCAL_REFERENCE_CATALOG,
   normalizeCollectorNumber,
 } from '@/src/lib/scanning/catalogVerifier';
+import {sanitizeRarityValue} from '@/src/lib/scanning/decode-card-identifiers';
 import {FINISH_LABELS, normalizeFinish} from '@/src/lib/scanning/foil-detection';
 import type {InventoryItem, OrderPlatform} from '@/src/types/domain';
 
@@ -73,9 +79,9 @@ function findLocalCatalogMatch(
   item: InventoryItem,
   setCode: string | null,
 ): CatalogCardRecord | null {
-  const normTitle = item.title.trim().toLowerCase();
-  const normSet = item.set_name.trim().toLowerCase();
-  const normNum = normalizeCollectorNumber(item.card_number);
+  const normTitle = getInventoryCardName(item).toLowerCase();
+  const normSet = stripTrailingSetCode(item.set_name).toLowerCase();
+  const normNum = normalizeCollectorNumber(getInventoryCollectorNumber(item));
   const normCode = (setCode ?? '').trim().toUpperCase();
 
   for (const entry of LOCAL_REFERENCE_CATALOG) {
@@ -155,8 +161,8 @@ export function extractCardMetadata(item: InventoryItem): {
     }
   }
 
-  // Parse rarity, edition & year if present in notes (e.g. "Chute BIN_1 · Rare · 2024")
-  let rarity: string | null = null;
+  // Parse rarity, edition & year if present in item.rarity or notes (e.g. "Chute BIN_1 · Rare · 2024")
+  let rarity: string | null = sanitizeRarityValue(item.rarity);
   let edition: string | null = null;
   let year: number | null = null;
   const noteParts = (item.notes ?? '')
@@ -224,12 +230,14 @@ export function CardThumbnailCell({
   subtitle,
   density,
   onOpenLightbox,
+  tabIndex,
 }: {
   src: string | null;
   title: string;
   subtitle?: string;
   density: TableDensity;
   onOpenLightbox?: (target: LightboxImageTarget) => void;
+  tabIndex?: number;
 }) {
   const [imgFailed, setImgFailed] = useState(false);
 
@@ -259,6 +267,7 @@ export function CardThumbnailCell({
       }}
       title={`Zoom ${title}`}
       aria-label={`View larger image of ${title}`}
+      tabIndex={tabIndex}
       className={`${sizeClass} group relative shrink-0 overflow-hidden rounded-lg border border-slate-200 bg-slate-100 hover:border-emerald-400 hover:shadow-sm motion-safe:transition-all motion-safe:duration-150`}
     >
       <img

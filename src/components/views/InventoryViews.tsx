@@ -1,6 +1,7 @@
 import {
   AlertTriangle,
   Boxes,
+  Check,
   ChevronDown,
   Download,
   GitMerge,
@@ -21,6 +22,7 @@ import {
 import {useEffect, useMemo, useRef, useState} from 'react';
 import {InventoryQuotaBanner} from '@/src/components/billing/InventoryQuotaBanner';
 import {resolveWorkspaceBillingRecord} from '@/src/lib/billing/plans';
+import {CARD_PHOTOS_BUCKET, getSupabaseClient} from '@/src/lib/supabaseClient';
 import {
   CardImageLightboxModal,
   CardThumbnailCell,
@@ -105,7 +107,9 @@ import {
 } from '@/src/lib/pricing/calculateListingPrice';
 import {
   formatInternalCopySku,
+  formatInventorySlotLabel,
   isLowValueBulkItem,
+  parseSlotPositionFromCode,
   resequenceItemsToBatch,
 } from '@/src/lib/locations/chaosInventory';
 import {LocationsView} from '@/src/components/views/LocationsView';
@@ -135,8 +139,11 @@ import {
   findDuplicateGroups,
   findMissingCostItems,
   findMissingLocationItems,
-  findUnpricedItems,
 } from '@/src/lib/inventory/cleanup';
+import {
+  getInventoryCardName,
+  getInventoryCollectorNumber,
+} from '@/src/lib/inventory/normalize';
 import {
   filterTrashedInventory,
   restoreInventoryItem,
@@ -194,7 +201,7 @@ interface InventoryViewsProps {
   onRefreshWorkspace?: () => Promise<void>;
 }
 
-type CleanupTab = 'missing_cost' | 'missing_location' | 'unpriced' | 'duplicates' | 'trash';
+type CleanupTab = 'missing_cost' | 'missing_location' | 'duplicates' | 'trash';
 
 const FORMAT_LABELS: Record<string, string> = {
   tcgplayer_mass_update: 'TCGplayer Mass Update',
@@ -325,6 +332,110 @@ export function InventoryViews({
     }, 2000);
   };
 
+  const [signedThumbUrls, setSignedThumbUrls] = useState<Record<string, string>>({});
+
+  const scanImageByInventoryId = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const s of workspace.scanItems) {
+      if (
+        s.inventory_item_id &&
+        s.image_url?.trim() &&
+        !/^data:/i.test(s.image_url.trim())
+      ) {
+        map.set(s.inventory_item_id, s.image_url.trim());
+      }
+    }
+    return map;
+  }, [workspace.scanItems]);
+
+  const extractCardPhotosStoragePath = (raw: string): string | null => {
+    const trimmed = raw.trim();
+    if (!trimmed || /^data:/i.test(trimmed)) return null;
+    const match = trimmed.match(
+      /\/storage\/v1\/object\/(?:sign|public|authenticated)\/card-photos\/([^?#]+)/i,
+    );
+    if (match?.[1]) {
+      try {
+        return decodeURIComponent(match[1]);
+      } catch {
+        return match[1];
+      }
+    }
+    if (!/^https?:\/\//i.test(trimmed)) return trimmed;
+    return null;
+  };
+
+  useEffect(() => {
+    const pathsToSign: Array<{id: string; path: string}> = [];
+    for (const item of workspace.inventoryItems) {
+      if (signedThumbUrls[item.id]) continue;
+      const raw =
+        item.image_url?.trim() || scanImageByInventoryId.get(item.id) || '';
+      if (!raw) continue;
+      const storagePath = extractCardPhotosStoragePath(raw);
+      if (storagePath) {
+        pathsToSign.push({id: item.id, path: storagePath});
+      }
+    }
+    if (pathsToSign.length === 0) return;
+    const supabase = getSupabaseClient();
+    if (!supabase) return;
+    let cancelled = false;
+    void supabase.storage
+      .from(CARD_PHOTOS_BUCKET)
+      .createSignedUrls(
+        pathsToSign.slice(0, 100).map((p) => p.path),
+        3600,
+      )
+      .then(({data}) => {
+        if (cancelled || !data) return;
+        const updates: Record<string, string> = {};
+        data.forEach((entry, idx) => {
+          const itemId = pathsToSign[idx]?.id;
+          if (itemId && entry.signedUrl) {
+            updates[itemId] = entry.signedUrl;
+          }
+        });
+        if (Object.keys(updates).length > 0) {
+          setSignedThumbUrls((prev) => ({...prev, ...updates}));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [workspace.inventoryItems, signedThumbUrls, scanImageByInventoryId]);
+
+  const resolveItemThumbUrl = (item: InventoryItem): string | null => {
+    if (signedThumbUrls[item.id]) return signedThumbUrls[item.id];
+    const scanFallback = scanImageByInventoryId.get(item.id);
+    if (
+      scanFallback &&
+      /^https?:\/\//i.test(scanFallback) &&
+      !extractCardPhotosStoragePath(scanFallback)
+    ) {
+      return scanFallback;
+    }
+    const resolved = resolveInventoryThumbnailUrl(item);
+    if (!resolved || /^data:/i.test(resolved)) return null;
+    if (extractCardPhotosStoragePath(resolved)) return null;
+    return resolved;
+  };
+
+  const locationsByCardKey = useMemo(() => {
+    const map = new Map<string, Array<{itemId: string; label: string}>>();
+    for (const i of workspace.inventoryItems) {
+      if (i.deleted_at || i.quantity <= 0) continue;
+      const key = `${i.title}::${i.set_name}::${i.condition}::${i.finish}`;
+      const loc = workspace.storageLocations.find((l) => l.id === i.location_id);
+      if (!loc && !i.location_slot && i.slot_position == null) continue;
+      const label = formatInventorySlotLabel(i, loc);
+      const list = map.get(key) ?? [];
+      list.push({itemId: i.id, label});
+      map.set(key, list);
+    }
+    return map;
+  }, [workspace.inventoryItems, workspace.storageLocations]);
+
   // Price guard outlier map across all inventory (40%+ threshold)
   const priceOutliers = useMemo(
     () => scanCatalogPriceOutliers(workspace.inventoryItems, DEFAULT_PRICE_VARIANCE_THRESHOLD),
@@ -389,12 +500,12 @@ export function InventoryViews({
   }, [initialStatusFilter, initialCategoryFilter]);
 
   // Cleanup state
-  const [cleanupTab, setCleanupTab] = useState<CleanupTab>('missing_cost');
+  const [cleanupTab, setCleanupTab] = useState<CleanupTab | null>(null);
+  const [onlyNonEmptyQueues, setOnlyNonEmptyQueues] = useState(false);
   const [costDrafts, setCostDrafts] = useState<Record<string, string>>({});
   const [selectedMissingCostIds, setSelectedMissingCostIds] = useState<Record<string, boolean>>({});
   const [bulkCostValue, setBulkCostValue] = useState('');
   const [bulkCostSaving, setBulkCostSaving] = useState(false);
-  const [priceDrafts, setPriceDrafts] = useState<Record<string, string>>({});
   const [locationChoices, setLocationChoices] = useState<Record<string, string>>({});
 
   const exportPreview = useMemo(() => {
@@ -492,12 +603,16 @@ export function InventoryViews({
     let totalMarketValue = 0;
     let listedCards = 0;
     let unlistedCards = 0;
+    let unpricedCount = 0;
 
     for (const item of workspace.inventoryItems) {
       if (item.status === 'archived') {
         continue;
       }
       totalCopies += item.quantity;
+      if (item.quantity > 0 && item.list_price <= 0) {
+        unpricedCount += 1;
+      }
       totalRetailValue += item.quantity * item.list_price;
       const mkt = getDisplayMarketPrice(item, currencyCtx).amount;
       if (mkt !== null && mkt > 0) {
@@ -518,6 +633,7 @@ export function InventoryViews({
       totalMarketValue,
       listedCards,
       unlistedCards,
+      unpricedCount,
     };
   }, [workspace.inventoryItems, currencyCtx, activeListingsByItemId]);
 
@@ -993,11 +1109,13 @@ export function InventoryViews({
         sortable: false,
         render: (item) => {
           const {displaySetName, meta} = resolveItemSetDisplay(item);
+          const displayName = getInventoryCardName(item);
+          const displayNum = getInventoryCollectorNumber(item);
           return (
             <CardThumbnailCell
-              src={resolveInventoryThumbnailUrl(item)}
-              title={item.title}
-              subtitle={`${displaySetName || meta.setCode || 'Unknown Set'} · #${item.card_number || '—'}`}
+              src={resolveItemThumbUrl(item)}
+              title={displayName}
+              subtitle={`${displaySetName || meta.setCode || 'Unknown Set'} · #${displayNum || '—'}`}
               density={tableDensity}
               onOpenLightbox={setLightboxTarget}
             />
@@ -1006,27 +1124,18 @@ export function InventoryViews({
       },
       {
         id: 'name',
-        header: 'Name / Set',
-        accessor: (item) => {
-          const {displaySetName, displayCode} = resolveItemSetDisplay(item);
-          return `${item.title} ${item.sku} ${item.set_name} ${displaySetName} ${displayCode ?? ''} ${item.card_number}`;
-        },
-        sortValue: (item) => item.title,
+        header: 'Name',
+        accessor: (item) =>
+          `${getInventoryCardName(item)} ${item.sku} ${getInventoryCollectorNumber(item)}`,
+        sortValue: (item) => getInventoryCardName(item),
         hideable: false,
         render: (item) => {
           const warn = priceOutliers[item.id];
           const isEditingName =
             editingInvCell?.id === item.id && editingInvCell.field === 'name';
-          const isEditingSet =
-            editingInvCell?.id === item.id && editingInvCell.field === 'set';
-          const {displaySetName, displayCode, setIcon} = resolveItemSetDisplay(item);
-          const showCodeSuffix =
-            Boolean(displayCode) &&
-            !displaySetName.toUpperCase().includes(`(${displayCode!.toUpperCase()})`) &&
-            displaySetName.toUpperCase() !== displayCode!.toUpperCase();
 
           return (
-            <div className="min-w-[195px] max-w-[260px]">
+            <div className="min-w-[160px] max-w-[240px]">
               {isEditingName ? (
                 <div
                   className="space-y-1.5"
@@ -1040,14 +1149,19 @@ export function InventoryViews({
                     onChange={(e) => setInvDraftText(e.target.value)}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter') {
-                        const nextTitle = invDraftText.trim() || item.title;
+                        const nextTitle = invDraftText.trim() || getInventoryCardName(item);
                         const nextNum = invDraftCardNum.trim();
                         setEditingInvCell(null);
-                        if (nextTitle !== item.title || nextNum !== item.card_number) {
+                        if (
+                          nextTitle !== getInventoryCardName(item) ||
+                          nextNum !== getInventoryCollectorNumber(item)
+                        ) {
                           void onUpdateInventoryItem({
                             ...item,
                             title: nextTitle,
+                            card_name: nextTitle,
                             card_number: nextNum,
+                            collector_number: nextNum,
                           }).then(() =>
                             flashSaved(`${item.id}:name`, 'Card updated', nextTitle),
                           );
@@ -1116,15 +1230,15 @@ export function InventoryViews({
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
-                      setInvDraftText(item.title);
-                      setInvDraftCardNum(item.card_number ?? '');
+                      setInvDraftText(getInventoryCardName(item));
+                      setInvDraftCardNum(getInventoryCollectorNumber(item));
                       setEditingInvCell({id: item.id, field: 'name'});
                     }}
                     title="Click to edit card name & number"
                     className="text-left group min-w-0 truncate"
                   >
                     <span className="font-semibold text-slate-900 leading-snug group-hover:text-emerald-700 group-hover:underline truncate">
-                      {item.title}
+                      {getInventoryCardName(item)}
                     </span>
                   </button>
                   {warn && (
@@ -1145,9 +1259,31 @@ export function InventoryViews({
                   )}
                 </div>
               )}
+            </div>
+          );
+        },
+      },
+      {
+        id: 'set',
+        header: 'Set',
+        accessor: (item) => {
+          const {displaySetName, displayCode} = resolveItemSetDisplay(item);
+          return `${item.set_name} ${displaySetName} ${displayCode ?? ''}`;
+        },
+        sortValue: (item) => resolveItemSetDisplay(item).displaySetName,
+        render: (item) => {
+          const isEditingSet =
+            editingInvCell?.id === item.id && editingInvCell.field === 'set';
+          const {displaySetName, displayCode, setIcon} = resolveItemSetDisplay(item);
+          const showCodeSuffix =
+            Boolean(displayCode) &&
+            !displaySetName.toUpperCase().includes(`(${displayCode!.toUpperCase()})`) &&
+            displaySetName.toUpperCase() !== displayCode!.toUpperCase();
 
+          return (
+            <div className="min-w-[140px] max-w-[210px]">
               {isEditingSet ? (
-                <div className="mt-1 flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
                   <input
                     type="text"
                     autoFocus
@@ -1188,7 +1324,7 @@ export function InventoryViews({
                     setEditingInvCell({id: item.id, field: 'set'});
                   }}
                   title="Click to edit set name"
-                  className="mt-0.5 flex items-center gap-1.5 text-left text-xs text-slate-500 hover:text-emerald-700 hover:underline max-w-full"
+                  className="flex items-center gap-1.5 text-left text-xs text-slate-600 hover:text-emerald-700 hover:underline max-w-full"
                 >
                   {setIcon && (
                     <img
@@ -1394,7 +1530,7 @@ export function InventoryViews({
                   ),
                 );
               }}
-              className="rounded-lg border border-transparent bg-transparent px-1.5 py-1 text-xs font-medium text-slate-700 hover:border-slate-200 hover:bg-slate-50 focus:border-emerald-600 focus:bg-white focus:outline-none cursor-pointer transition-colors"
+              className="h-8 max-w-[132px] rounded-lg border border-slate-200 bg-white px-2 text-xs font-medium text-slate-700 hover:border-slate-300 focus:border-emerald-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 cursor-pointer transition-colors"
             >
               {options.map((f) => (
                 <option key={f} value={f}>
@@ -1441,7 +1577,7 @@ export function InventoryViews({
                 value={item.quantity}
                 onFocus={() => setQtyPopoverId(item.id)}
                 onCommit={(nextQty) => updateQty(nextQty)}
-                className="w-16 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-right text-sm tabular-nums font-semibold text-slate-900 focus:border-emerald-600 focus:outline-none"
+                className="h-8 w-14 rounded-lg border border-slate-200 bg-white px-2 text-right text-xs tabular-nums font-semibold text-slate-900 focus:border-emerald-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
                 aria-label={`Quantity for ${item.title}`}
               />
               {popoverOpen && (
@@ -1494,7 +1630,7 @@ export function InventoryViews({
                 ),
               );
             }}
-            className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-semibold text-slate-800 focus:border-emerald-600 focus:outline-none cursor-pointer"
+            className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-800 focus:border-emerald-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 cursor-pointer"
           >
             <option value="NM">NM</option>
             <option value="LP">LP</option>
@@ -1504,281 +1640,18 @@ export function InventoryViews({
           </select>
         ),
       },
-      ...(splitPriceCost
-        ? [
-            {
-              id: 'list_price',
-              header: `Retail Price (${currency})`,
-              sortValue: (item: InventoryItem) => item.list_price,
-              sortType: 'number' as const,
-              align: 'right' as const,
-              render: (item: InventoryItem) => (
-                <div className="inline-flex flex-col items-end gap-1">
-                  <div className="inline-flex items-center justify-end gap-1.5">
-                    <InlineSavedCheck visible={Boolean(savedIndicators[`${item.id}:price`])} label="" />
-                    {item.manual_price_override && (
-                      <span
-                        title="Price Locked — automatic price rules will not overwrite your manual price"
-                        className="inline-flex items-center text-emerald-700"
-                      >
-                        <Lock className="h-3.5 w-3.5" />
-                      </span>
-                    )}
-                    <CommitNumberInput
-                      inputRef={(el) => {
-                        priceInputRefs.current[item.id] = el;
-                      }}
-                      step="0.01"
-                      min={0}
-                      blankWhenZero
-                      placeholder="—"
-                      value={item.list_price}
-                      onFocus={() => setFocusedPriceItemId(item.id)}
-                      onBlur={() =>
-                        window.setTimeout(() => {
-                          setFocusedPriceItemId((curr) => (curr === item.id ? null : curr));
-                        }, 150)
-                      }
-                      onCommit={(nextPrice) => {
-                        const guard = evaluatePriceGuard(
-                          {
-                            id: item.id,
-                            category: item.category,
-                            title: item.title,
-                            set_name: item.set_name,
-                            card_number: item.card_number,
-                            price: nextPrice,
-                            market_price: item.market_price,
-                          },
-                          workspace.inventoryItems,
-                          DEFAULT_PRICE_VARIANCE_THRESHOLD,
-                        );
-                        void onUpdateInventoryItem({
-                          ...item,
-                          list_price: nextPrice,
-                          manual_price_override: true,
-                        }).then(() => {
-                          if (guard) {
-                            pushToast({
-                              tone: 'warning',
-                              title: 'Price Guard Warning',
-                              description: `${item.title}: ${guard.message}`,
-                            });
-                          } else {
-                            flashSaved(
-                              `${item.id}:price`,
-                              'Price locked & saved',
-                              `${item.title} set to ${formatMoney(nextPrice, currency)}.`,
-                            );
-                          }
-                        });
-                      }}
-                      className="w-24 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-right text-sm tabular-nums font-semibold text-slate-900 focus:border-emerald-600 focus:outline-none"
-                      aria-label={`Retail price for ${item.title}`}
-                    />
-                    {item.list_price <= 0 && (
-                      <span className="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800 whitespace-nowrap">
-                        Unpriced
-                      </span>
-                    )}
-                  </div>
-                  {renderRepricingRuleHint(item)}
-                  {focusedPriceItemId === item.id && (
-                    <InlineBulkApplyFooter
-                      selectedCount={selectedIdsList.length}
-                      filteredCount={latestFilteredInvRef.current.length}
-                      onApplySelected={() =>
-                        requestInlineBulkApply(
-                          'list_price',
-                          String(priceInputRefs.current[item.id]?.value || item.list_price),
-                          'selected',
-                        )
-                      }
-                      onApplyAllFiltered={() =>
-                        requestInlineBulkApply(
-                          'list_price',
-                          String(priceInputRefs.current[item.id]?.value || item.list_price),
-                          'all_filtered',
-                        )
-                      }
-                    />
-                  )}
-                </div>
-              ),
-            },
-            {
-              id: 'cost_basis',
-              header: `Purchase Cost (${currency})`,
-              sortValue: (item: InventoryItem) => item.cost_basis,
-              sortType: 'number' as const,
-              align: 'right' as const,
-              render: (item: InventoryItem) => (
-                <CommitNumberInput
-                  step="0.01"
-                  min={0}
-                  blankWhenZero
-                  placeholder="—"
-                  value={item.cost_basis}
-                  onCommit={(nextCost) => {
-                    void onUpdateInventoryItem({...item, cost_basis: nextCost}).then(() =>
-                      flashSaved(
-                        `${item.id}:cost`,
-                        'Cost saved',
-                        `${item.title} cost set to ${formatMoney(nextCost, currency)}.`,
-                      ),
-                    );
-                  }}
-                  className="w-24 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-right text-xs tabular-nums font-medium text-slate-700 focus:border-emerald-600 focus:outline-none"
-                  aria-label={`Purchase cost for ${item.title}`}
-                />
-              ),
-            },
-          ]
-        : [
-            {
-              id: 'list_price',
-              header: 'List Price',
-              sortValue: (item: InventoryItem) => item.list_price,
-              sortType: 'number' as const,
-              align: 'right' as const,
-              render: (item: InventoryItem) => (
-                <div className="inline-flex flex-col items-end gap-0.5">
-                  <div className="inline-flex items-center justify-end gap-1.5">
-                    <InlineSavedCheck visible={Boolean(savedIndicators[`${item.id}:price`])} label="" />
-                    {item.manual_price_override && (
-                      <span
-                        title="Price Locked — automatic price rules will not overwrite your manual price"
-                        className="inline-flex items-center text-emerald-700"
-                      >
-                        <Lock className="h-3.5 w-3.5" />
-                      </span>
-                    )}
-                    <CommitNumberInput
-                      inputRef={(el) => {
-                        priceInputRefs.current[item.id] = el;
-                      }}
-                      step="0.01"
-                      min={0}
-                      blankWhenZero
-                      placeholder="—"
-                      value={item.list_price}
-                      onFocus={() => setFocusedPriceItemId(item.id)}
-                      onBlur={() =>
-                        window.setTimeout(() => {
-                          setFocusedPriceItemId((curr) => (curr === item.id ? null : curr));
-                        }, 150)
-                      }
-                      onCommit={(nextPrice) => {
-                        const guard = evaluatePriceGuard(
-                          {
-                            id: item.id,
-                            category: item.category,
-                            title: item.title,
-                            set_name: item.set_name,
-                            card_number: item.card_number,
-                            price: nextPrice,
-                            market_price: item.market_price,
-                          },
-                          workspace.inventoryItems,
-                          DEFAULT_PRICE_VARIANCE_THRESHOLD,
-                        );
-                        void onUpdateInventoryItem({
-                          ...item,
-                          list_price: nextPrice,
-                          manual_price_override: true,
-                        }).then(() => {
-                          if (guard) {
-                            pushToast({
-                              tone: 'warning',
-                              title: 'Price Guard Warning',
-                              description: `${item.title}: ${guard.message}`,
-                            });
-                          } else {
-                            flashSaved(
-                              `${item.id}:price`,
-                              'Price locked & saved',
-                              `${item.title} set to ${formatMoney(nextPrice, currency)}.`,
-                            );
-                          }
-                        });
-                      }}
-                      className="w-24 rounded-lg border border-slate-200 bg-white px-2 py-1 text-right text-sm tabular-nums font-semibold text-slate-900 focus:border-emerald-600 focus:outline-none"
-                      aria-label={`List price for ${item.title}`}
-                    />
-                  </div>
-                  <div className="flex items-center justify-end gap-1.5">
-                    {renderRepricingRuleHint(item)}
-                    {item.list_price <= 0 && (
-                      <span className="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 whitespace-nowrap">
-                        Unpriced
-                      </span>
-                    )}
-                    <span className="text-[11px] tabular-nums text-slate-500">
-                      Cost: {formatMoney(item.cost_basis, currency) ?? '—'}
-                    </span>
-                  </div>
-                  {focusedPriceItemId === item.id && (
-                    <InlineBulkApplyFooter
-                      selectedCount={selectedIdsList.length}
-                      filteredCount={latestFilteredInvRef.current.length}
-                      onApplySelected={() =>
-                        requestInlineBulkApply(
-                          'list_price',
-                          String(priceInputRefs.current[item.id]?.value || item.list_price),
-                          'selected',
-                        )
-                      }
-                      onApplyAllFiltered={() =>
-                        requestInlineBulkApply(
-                          'list_price',
-                          String(priceInputRefs.current[item.id]?.value || item.list_price),
-                          'all_filtered',
-                        )
-                      }
-                    />
-                  )}
-                </div>
-              ),
-            },
-          ]),
-      {
-        id: 'market_price',
-        header: 'Market Price',
-        sortValue: (item) => getDisplayMarketPrice(item, currencyCtx).amount ?? -1,
-        sortType: 'number',
-        align: 'right',
-        render: (item) => {
-          const market = getDisplayMarketPrice(item, currencyCtx);
-          const meta = extractCardMetadata(item);
-          return (
-            <MarketPriceCell
-              amount={market.amount}
-              currency={currency}
-              usdFormatted={market.usdFormatted}
-              showUsdSubLabel={market.showUsdSubLabel}
-              retailPrice={item.list_price}
-              priceUpdatedAt={item.price_updated_at ?? item.updated_at}
-              sourceTooltip={meta.marketAgeTooltip}
-              onNeedsPriceClick={() => {
-                const input = priceInputRefs.current[item.id];
-                input?.focus();
-                input?.select();
-              }}
-            />
-          );
-        },
-      },
       {
         id: 'slot',
         header: 'Location / Slot',
         accessor: (item) => {
           const loc = workspace.storageLocations.find((l) => l.id === item.location_id);
+          const pos = item.slot_position ?? parseSlotPositionFromCode(item.location_slot);
           return [
             loc?.name,
             loc?.prefix,
             item.location_slot,
             item.internal_sku,
-            item.slot_position != null ? `#${item.slot_position}` : null,
+            pos != null ? `#${String(pos).padStart(3, '0')}` : null,
           ]
             .filter(Boolean)
             .join(' ');
@@ -1786,83 +1659,37 @@ export function InventoryViews({
         sortType: 'slot',
         render: (item) => {
           const loc = workspace.storageLocations.find((l) => l.id === item.location_id);
+          const primaryLabel = formatInventorySlotLabel(item, loc);
+          const cardKey = `${item.title}::${item.set_name}::${item.condition}::${item.finish}`;
+          const extraLocs = (locationsByCardKey.get(cardKey) ?? []).filter(
+            (entry) => entry.itemId !== item.id,
+          );
           return (
-            <div
-              onClick={(e) => e.stopPropagation()}
-              className="min-w-[180px] space-y-1"
-            >
+            <div className="space-y-1 whitespace-nowrap">
               <div className="flex items-center gap-1.5">
-                <select
-                  value={item.location_id ?? ''}
-                  aria-label={`Location for ${item.title}`}
-                  onChange={(e) => {
-                    const nextLocId = e.target.value || null;
-                    const nextLoc = workspace.storageLocations.find((l) => l.id === nextLocId);
-                    if (!nextLoc) {
-                      void onUpdateInventoryItem({
-                        ...item,
-                        location_id: null,
-                        location_slot: null,
-                        slot_position: null,
-                        internal_sku: null,
-                      });
-                      return;
-                    }
-                    const nextPos =
-                      item.slot_position ??
-                      (nextLoc.current_slot_count ?? nextLoc.last_sequence_num ?? 0) + 1;
-                    const padded = String(nextPos).padStart(3, '0');
-                    const prefix = (nextLoc.prefix || nextLoc.name || 'LOC').toUpperCase();
-                    void onUpdateInventoryItem({
-                      ...item,
-                      location_id: nextLoc.id,
-                      slot_position: nextPos,
-                      location_slot: `${prefix}-${padded}`,
-                      internal_sku: formatInternalCopySku(prefix, nextPos),
-                    });
-                  }}
-                  className="min-h-[30px] max-w-[125px] rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-xs font-semibold text-slate-800 focus:border-emerald-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+                <span
+                  title={loc ? `${loc.name} (${loc.prefix})` : primaryLabel}
+                  className={`inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-medium tabular-nums ${
+                    loc || item.location_slot
+                      ? 'border-slate-200 bg-slate-50 text-slate-700'
+                      : 'border-slate-200/70 bg-white text-slate-400'
+                  }`}
                 >
-                  <option value="">Unassigned</option>
-                  {workspace.storageLocations.map((l) => (
-                    <option key={l.id} value={l.id}>
-                      {l.prefix} ({l.name})
-                    </option>
-                  ))}
-                </select>
-                {loc && (
-                  <CommitNumberInput
-                    value={item.slot_position ?? 1}
-                    min={1}
-                    step={1}
-                    aria-label={`Slot position for ${item.title}`}
-                    onCommit={(val) => {
-                      const pos = Math.max(1, Math.round(val));
-                      const padded = String(pos).padStart(3, '0');
-                      const prefix = (loc.prefix || loc.name || 'LOC').toUpperCase();
-                      void onUpdateInventoryItem({
-                        ...item,
-                        slot_position: pos,
-                        location_slot: `${prefix}-${padded}`,
-                        internal_sku: formatInternalCopySku(prefix, pos),
-                      });
-                    }}
-                    className="min-h-[30px] w-16 rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-right text-xs font-semibold tabular-nums text-slate-800 focus:border-emerald-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
-                  />
-                )}
-              </div>
-              <div className="flex items-center gap-1.5 text-[11px] tabular-nums text-slate-500">
-                <span>
-                  {loc
-                    ? `${loc.prefix} · #${String(item.slot_position ?? 1).padStart(3, '0')}`
-                    : item.location_slot || 'No slot'}
+                  {primaryLabel}
                 </span>
                 {item.internal_sku && (
-                  <span className="rounded bg-slate-100 px-1.5 py-0.2 font-mono-tabular text-[10px] font-semibold text-slate-700">
+                  <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono-tabular text-[10px] font-semibold text-slate-600">
                     {item.internal_sku}
                   </span>
                 )}
               </div>
+              {extraLocs.map((extra) => (
+                <div key={extra.itemId}>
+                  <span className="inline-flex items-center rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs font-medium tabular-nums text-slate-600">
+                    {extra.label}
+                  </span>
+                </div>
+              ))}
             </div>
           );
         },
@@ -2007,41 +1834,145 @@ export function InventoryViews({
         },
       },
       {
-        id: 'actions',
-        header: 'Actions',
-        sortable: false,
-        hideable: false,
+        id: 'market_price',
+        header: 'Market Price',
+        sortValue: (item) => getDisplayMarketPrice(item, currencyCtx).amount ?? -1,
+        sortType: 'number',
         align: 'right',
-        render: (item) => (
-          <div className="inline-flex items-center justify-end gap-1">
-            {onOpenPhotoStudio && (
-              <button
-                type="button"
-                onClick={() => onOpenPhotoStudio(item)}
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap transition-colors"
-                title="Clean background and add shop watermark"
-              >
-                <ImageIcon className="h-3.5 w-3.5 text-blue-600" />
-                <span>Photo</span>
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setDeleteConfirmTarget({
-                  ids: [item.id],
-                  title: item.title,
-                });
+        render: (item) => {
+          const market = getDisplayMarketPrice(item, currencyCtx);
+          const meta = extractCardMetadata(item);
+          return (
+            <MarketPriceCell
+              amount={market.amount}
+              currency={currency}
+              usdFormatted={market.usdFormatted}
+              showUsdSubLabel={market.showUsdSubLabel}
+              retailPrice={item.list_price}
+              priceUpdatedAt={item.price_updated_at ?? item.updated_at}
+              sourceTooltip={meta.marketAgeTooltip}
+              onNeedsPriceClick={() => {
+                const input = priceInputRefs.current[item.id];
+                input?.focus();
+                input?.select();
               }}
-              className="rounded-lg p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600 transition-colors"
-              aria-label={`Remove ${item.title}`}
-              title="Remove from inventory"
-            >
-              <Trash2 className="h-4 w-4" />
-            </button>
-          </div>
-        ),
+            />
+          );
+        },
+      },
+      {
+        id: 'list_price',
+        header: 'List Price',
+        sortValue: (item: InventoryItem) => item.list_price,
+        sortType: 'number' as const,
+        align: 'right' as const,
+        render: (item: InventoryItem) => {
+          const isItemListed =
+            (activeListingsByItemId.get(item.id)?.length ?? 0) > 0 ||
+            item.status === 'listed';
+          if (!isItemListed) {
+            return (
+              <span className="inline-flex items-center rounded-full border border-slate-200 bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-600 whitespace-nowrap">
+                Unlisted
+              </span>
+            );
+          }
+          return (
+            <div className="inline-flex flex-col items-end gap-0.5">
+              <div className="inline-flex items-center justify-end gap-1.5">
+                <InlineSavedCheck visible={Boolean(savedIndicators[`${item.id}:price`])} label="" />
+                {item.manual_price_override && (
+                  <span
+                    title="Price Locked — automatic price rules will not overwrite your manual price"
+                    className="inline-flex items-center text-emerald-700"
+                  >
+                    <Lock className="h-3.5 w-3.5" />
+                  </span>
+                )}
+                <CommitNumberInput
+                  inputRef={(el) => {
+                    priceInputRefs.current[item.id] = el;
+                  }}
+                  step="0.01"
+                  min={0}
+                  blankWhenZero
+                  placeholder="—"
+                  value={item.list_price}
+                  onFocus={() => setFocusedPriceItemId(item.id)}
+                  onBlur={() =>
+                    window.setTimeout(() => {
+                      setFocusedPriceItemId((curr) => (curr === item.id ? null : curr));
+                    }, 150)
+                  }
+                  onCommit={(nextPrice) => {
+                    const guard = evaluatePriceGuard(
+                      {
+                        id: item.id,
+                        category: item.category,
+                        title: item.title,
+                        set_name: item.set_name,
+                        card_number: item.card_number,
+                        price: nextPrice,
+                        market_price: item.market_price,
+                      },
+                      workspace.inventoryItems,
+                      DEFAULT_PRICE_VARIANCE_THRESHOLD,
+                    );
+                    void onUpdateInventoryItem({
+                      ...item,
+                      list_price: nextPrice,
+                      manual_price_override: true,
+                    }).then(() => {
+                      if (guard) {
+                        pushToast({
+                          tone: 'warning',
+                          title: 'Price Guard Warning',
+                          description: `${item.title}: ${guard.message}`,
+                        });
+                      } else {
+                        flashSaved(
+                          `${item.id}:price`,
+                          'Price locked & saved',
+                          `${item.title} set to ${formatMoney(nextPrice, currency)}.`,
+                        );
+                      }
+                    });
+                  }}
+                  className="h-8 w-20 rounded-lg border border-slate-200 bg-white px-2 text-right text-xs tabular-nums font-semibold text-slate-900 focus:border-emerald-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+                  aria-label={`List price for ${item.title}`}
+                />
+              </div>
+              {!splitPriceCost && (
+                <div className="flex items-center justify-end gap-1.5 whitespace-nowrap">
+                  {renderRepricingRuleHint(item)}
+                  <span className="text-[11px] tabular-nums text-slate-500 whitespace-nowrap">
+                    Cost: {formatMoney(item.cost_basis, currency) ?? '—'}
+                  </span>
+                </div>
+              )}
+              {focusedPriceItemId === item.id && (
+                <InlineBulkApplyFooter
+                  selectedCount={selectedIdsList.length}
+                  filteredCount={latestFilteredInvRef.current.length}
+                  onApplySelected={() =>
+                    requestInlineBulkApply(
+                      'list_price',
+                      String(priceInputRefs.current[item.id]?.value || item.list_price),
+                      'selected',
+                    )
+                  }
+                  onApplyAllFiltered={() =>
+                    requestInlineBulkApply(
+                      'list_price',
+                      String(priceInputRefs.current[item.id]?.value || item.list_price),
+                      'all_filtered',
+                    )
+                  }
+                />
+              )}
+            </div>
+          );
+        },
       },
     ];
 
@@ -2131,7 +2062,11 @@ export function InventoryViews({
             <div className="mt-2.5 text-2xl font-bold tabular-nums text-slate-900">
               {formatMoney(inventoryKpis.totalRetailValue, currency)}
             </div>
-            <div className="mt-0.5 text-xs text-slate-500">Total in-stock retail value</div>
+            <div className="mt-0.5 text-xs text-slate-500 tabular-nums">
+              {inventoryKpis.unpricedCount > 0
+                ? `${inventoryKpis.unpricedCount} unpriced · Click to price`
+                : 'Total in-stock retail value'}
+            </div>
           </button>
 
           <button
@@ -2348,14 +2283,6 @@ export function InventoryViews({
                   <span>Share Trade Binder</span>
                 </button>
               )}
-              <button
-                type="button"
-                onClick={() => onNavigate?.('csv_center', {tab: 'import'})}
-                className="inline-flex min-h-[44px] md:min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap motion-safe:transition-colors"
-              >
-                <Upload className="h-3.5 w-3.5 text-emerald-600" />
-                <span>Import CSV</span>
-              </button>
               <div ref={csvMenuRef} className="relative">
                 <button
                   type="button"
@@ -2797,7 +2724,6 @@ export function InventoryViews({
   // Inventory Cleanup view
   const missingCostItems = findMissingCostItems(workspace.inventoryItems);
   const missingLocationItems = findMissingLocationItems(workspace.inventoryItems);
-  const unpricedItems = findUnpricedItems(workspace.inventoryItems);
   const duplicateGroups = findDuplicateGroups(workspace.inventoryItems);
 
   const selectedCostItems = missingCostItems.filter((i) => selectedMissingCostIds[i.id]);
@@ -3031,75 +2957,27 @@ export function InventoryViews({
     },
   ];
 
-  const unpricedCols: DataTableColumn<InventoryItem>[] = [
-    {
-      id: 'card',
-      header: 'Card',
-      accessor: (i) => `${i.title} ${i.sku}`,
-      sortValue: (i) => i.title,
-      hideable: false,
-      render: (item) => (
-        <div className="flex items-center gap-3">
-          <CardThumbnailCell
-            src={resolveInventoryThumbnailUrl(item)}
-            title={item.title}
-            subtitle={`${item.set_name || item.category} · #${item.card_number || '—'}`}
-            density="compact"
-            onOpenLightbox={setLightboxTarget}
-          />
-          <div className="min-w-0">
-            <div className="font-semibold text-slate-900 truncate">{item.title}</div>
-            <div className="text-xs text-slate-500">
-              <span className="font-mono-tabular">{item.sku}</span> · Market{' '}
-              {item.market_price != null ? formatMoney(item.market_price, currency) : '—'}
-            </div>
-          </div>
-        </div>
-      ),
-    },
-    {
-      id: 'price_input',
-      header: `List Price (${currency})`,
-      sortable: false,
-      align: 'right',
-      render: (item) => {
-        const draft =
-          priceDrafts[item.id] ??
-          (item.market_price != null && item.market_price > 0 ? item.market_price.toFixed(2) : '');
-        return (
-          <div className="inline-flex items-center gap-2">
-            <input
-              type="number"
-              step="0.01"
-              min={0.01}
-              value={draft}
-              onChange={(e) => setPriceDrafts((prev) => ({...prev, [item.id]: e.target.value}))}
-              placeholder="0.00"
-              className="w-28 rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-mono-tabular text-right focus:border-emerald-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
-            />
-            <button
-              type="button"
-              onClick={async () => {
-                const parsed = Number.parseFloat(draft);
-                if (!Number.isFinite(parsed) || parsed < 0.01) {
-                  return;
-                }
-                await onUpdateInventoryItem({...item, list_price: parsed});
-                pushToast({
-                  tone: 'success',
-                  title: 'List price saved',
-                  description: `${item.title} priced at ${formatMoney(parsed, currency)}.`,
-                });
-              }}
-              className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 whitespace-nowrap"
-            >
-              Save Price
-            </button>
-          </div>
-        );
-      },
-    },
+  const trashedItems = filterTrashedInventory(workspace.inventoryItems);
+  const cleanupQueueTabs: Array<{id: CleanupTab; label: string; count: number}> = [
+    {id: 'missing_cost', label: 'Missing Cost', count: missingCostItems.length},
+    {id: 'missing_location', label: 'Missing Slot', count: missingLocationItems.length},
+    {id: 'duplicates', label: 'Duplicates', count: duplicateGroups.length},
+    {id: 'trash', label: '30-Day Trash', count: trashedItems.length},
   ];
+  const defaultActiveCleanupTab: CleanupTab =
+    missingCostItems.length > 0
+      ? 'missing_cost'
+      : missingLocationItems.length > 0
+        ? 'missing_location'
+        : duplicateGroups.length > 0
+          ? 'duplicates'
+          : trashedItems.length > 0
+            ? 'trash'
+            : 'missing_cost';
+  const activeCleanupTab: CleanupTab = cleanupTab ?? defaultActiveCleanupTab;
+  const visibleCleanupTabs = onlyNonEmptyQueues
+    ? cleanupQueueTabs.filter((t) => t.count > 0 || t.id === activeCleanupTab)
+    : cleanupQueueTabs;
 
   const priceDriftItems = useMemo(
     () =>
@@ -3120,7 +2998,7 @@ export function InventoryViews({
   );
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-3">
       {priceDriftItems.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50/70 px-4 py-3">
           <div className="min-w-0">
@@ -3142,41 +3020,61 @@ export function InventoryViews({
           )}
         </div>
       )}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4">
-        <div>
-          <h2 className="text-base font-semibold text-slate-900">Inventory Cleanup</h2>
-          <p className="text-sm text-slate-600 mt-0.5 leading-relaxed">
-            Fix missing purchase costs, unassigned shelf slots, unpriced cards, and duplicate copies in one place.
-          </p>
+
+      {/* Compact secondary queue tab strip */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-white px-3 py-2 shadow-[0_1px_6px_-2px_rgba(15,23,42,0.04)]">
+        <div
+          role="tablist"
+          aria-label="Inventory Cleanup queues"
+          className="flex flex-wrap items-center gap-1"
+        >
+          {visibleCleanupTabs.map((tab) => {
+            const active = activeCleanupTab === tab.id;
+            const isEmpty = tab.count === 0;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setCleanupTab(tab.id)}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-all duration-150 whitespace-nowrap ${
+                  active
+                    ? 'bg-slate-900 text-white shadow-xs'
+                    : isEmpty
+                      ? 'text-slate-400 opacity-65 hover:opacity-100 hover:bg-slate-100 hover:text-slate-700'
+                      : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
+                }`}
+              >
+                <span>{tab.label}</span>
+                <span
+                  className={`rounded-full px-1.5 py-0.5 text-[11px] font-semibold tabular-nums ${
+                    active
+                      ? 'bg-emerald-500/25 text-emerald-200'
+                      : isEmpty
+                        ? 'bg-slate-100 text-slate-400'
+                        : 'bg-emerald-50 text-emerald-700'
+                  }`}
+                >
+                  {tab.count}
+                </span>
+              </button>
+            );
+          })}
         </div>
 
-        <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1">
-          {(
-            [
-              ['missing_cost', `Missing Cost (${missingCostItems.length})`],
-              ['missing_location', `Missing Slot (${missingLocationItems.length})`],
-              ['unpriced', `Unpriced (${unpricedItems.length})`],
-              ['duplicates', `Duplicates (${duplicateGroups.length})`],
-              ['trash', `30-Day Trash (${filterTrashedInventory(workspace.inventoryItems).length})`],
-            ] as const
-          ).map(([tabKey, label]) => (
-            <button
-              key={tabKey}
-              type="button"
-              onClick={() => setCleanupTab(tabKey)}
-              className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-all duration-150 whitespace-nowrap ${
-                cleanupTab === tabKey
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
+        <label className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50 cursor-pointer select-none whitespace-nowrap">
+          <input
+            type="checkbox"
+            checked={onlyNonEmptyQueues}
+            onChange={(e) => setOnlyNonEmptyQueues(e.target.checked)}
+            className="h-3.5 w-3.5 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+          />
+          <span>Only show queues with items</span>
+        </label>
       </div>
 
-      {cleanupTab === 'missing_cost' && (
+      {activeCleanupTab === 'missing_cost' && (
         <div className="animate-page-enter space-y-3">
           {missingCostItems.length > 0 && (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white px-4 py-3 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
@@ -3261,7 +3159,7 @@ export function InventoryViews({
         </div>
       )}
 
-      {cleanupTab === 'missing_location' && (
+      {activeCleanupTab === 'missing_location' && (
         <div className="animate-page-enter">
           <DataTable
             title={`Missing Storage Slot (${missingLocationItems.length})`}
@@ -3276,29 +3174,14 @@ export function InventoryViews({
         </div>
       )}
 
-      {cleanupTab === 'unpriced' && (
-        <div className="animate-page-enter">
-          <DataTable
-            title={`Unpriced Cards (${unpricedItems.length})`}
-            subtitle="Set a retail price so these cards are ready to list across your connected channels."
-            rows={unpricedItems}
-            columns={unpricedCols}
-            getRowId={(i) => i.id}
-            searchPlaceholder="Search unpriced cards..."
-            emptyTitle="All cards are priced"
-            emptyHint="Every active single has a positive retail list price."
-          />
-        </div>
-      )}
-
-      {cleanupTab === 'duplicates' && (
+      {activeCleanupTab === 'duplicates' && (
         <div className="animate-page-enter rounded-xl border border-slate-200 bg-white overflow-hidden">
           <div className="border-b border-slate-200 px-5 py-4">
             <h3 className="text-sm font-semibold text-slate-900">
               Duplicate Card Groups ({duplicateGroups.length})
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              Merging combines quantities, keeps the highest list price, and preserves notes from all copies.
+              Same-location duplicate entries only — copies stored in separate boxes or slots stay independent. Merging combines quantities, keeps the highest list price, and preserves notes.
             </p>
           </div>
           {duplicateGroups.length === 0 ? (
@@ -3384,7 +3267,7 @@ export function InventoryViews({
         </div>
       )}
 
-      {cleanupTab === 'trash' && (
+      {activeCleanupTab === 'trash' && (
         <div className="animate-page-enter rounded-2xl border border-slate-200/80 bg-white overflow-hidden shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
           <div className="border-b border-slate-200 px-5 py-4">
             <h3 className="text-sm font-semibold text-slate-900">

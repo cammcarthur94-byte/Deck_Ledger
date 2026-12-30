@@ -35,7 +35,7 @@ export function ScanningHub({
         <div
           role="tablist"
           aria-label="Scanning sections"
-          className="flex flex-nowrap items-center gap-1 overflow-x-auto no-scrollbar rounded-full bg-slate-100 p-1 max-w-full"
+          className="flex flex-nowrap items-center gap-1 overflow-x-auto no-scrollbar rounded-xl bg-slate-100 p-1 max-w-full"
         >
           {tabs.map((tab) => {
             const active = activeTab === tab.id;
@@ -46,9 +46,9 @@ export function ScanningHub({
                 role="tab"
                 aria-selected={active}
                 onClick={() => onTabChange(tab.id)}
-                className={`inline-flex min-h-[44px] sm:min-h-[36px] items-center gap-2 rounded-full px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 motion-safe:transition-all motion-safe:duration-200 ${
+                className={`inline-flex min-h-[44px] sm:min-h-[36px] items-center gap-2 rounded-lg px-3.5 py-1.5 text-xs whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 motion-safe:transition-all motion-safe:duration-200 ${
                   active
-                    ? 'bg-white text-slate-900 shadow-xs'
+                    ? 'bg-white text-slate-900 font-medium shadow-sm'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >

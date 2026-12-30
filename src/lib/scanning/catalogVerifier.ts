@@ -1,4 +1,9 @@
 import {createClient, type SupabaseClient} from '@supabase/supabase-js';
+import {
+  cleanCollectorNumber,
+  stripTrailingCollectorNumber,
+  stripTrailingSetCode,
+} from '@/src/lib/inventory/normalize';
 import type {CandidatePrinting} from '@/src/lib/scanning/classification';
 import {getAllowedFinishes, type NormalizedFinish} from '@/src/lib/scanning/foil-detection';
 import {normalizeLanguage} from '@/src/lib/scanning/language';
@@ -167,6 +172,39 @@ export const LOCAL_REFERENCE_CATALOG: CatalogCardRecord[] = [
     rarity: 'Special Illustration Rare',
     year: 2025,
     marketPrice: 825.0,
+    allowedFinishes: ['holo'],
+  },
+  {
+    game: 'Pokémon',
+    setCode: '30C',
+    setName: '30th Celebration',
+    collectorNumber: '143/128',
+    cardName: 'Kommo-o',
+    rarity: 'Illustration Rare',
+    year: 2026,
+    marketPrice: null,
+    allowedFinishes: ['holo'],
+  },
+  {
+    game: 'Pokémon',
+    setCode: '30C',
+    setName: '30th Celebration',
+    collectorNumber: '024/128',
+    cardName: 'Pikachu',
+    rarity: 'Common',
+    year: 2026,
+    marketPrice: null,
+    allowedFinishes: ['normal', 'reverse_holo'],
+  },
+  {
+    game: 'Pokémon',
+    setCode: 'POR',
+    setName: 'Perfect Order',
+    collectorNumber: '096/088',
+    cardName: 'Probopass',
+    rarity: 'Illustration Rare',
+    year: 2026,
+    marketPrice: null,
     allowedFinishes: ['holo'],
   },
   {
@@ -705,8 +743,8 @@ export async function findUniqueCatalogMatchByNameAndNumber(params: {
   collectorNumber: string | null;
   supabase?: SupabaseClient | null;
 }): Promise<CatalogCardRecord | null> {
-  const targetName = (params.cardName ?? '').trim();
-  const targetNum = normalizeCollectorNumber(params.collectorNumber);
+  const targetName = stripTrailingCollectorNumber(params.cardName);
+  const targetNum = normalizeCollectorNumber(cleanCollectorNumber(params.collectorNumber));
   if (!targetName || !targetNum) return null;
   const targetGame = normalizeGameToken(params.game);
 
@@ -1014,10 +1052,16 @@ function isFresh(isoTimestamp: string | null | undefined, ttlMs: number, nowMs: 
   return nowMs - ts <= ttlMs;
 }
 
+function canonicalizeSetCodeForLookup(rawSetCode: string | null | undefined): string {
+  const token = normalizeCodeToken(rawSetCode);
+  if (token === 'C864') return '30C';
+  return token;
+}
+
 function lookupLocalCatalog(query: CatalogLookupQuery): CatalogCardRecord | null {
   const targetGame = normalizeGameToken(query.game);
-  const targetSet = normalizeCodeToken(query.setCode);
-  const targetNum = normalizeCollectorNumber(query.collectorNumber);
+  const targetSet = canonicalizeSetCodeForLookup(query.setCode);
+  const targetNum = normalizeCollectorNumber(cleanCollectorNumber(query.collectorNumber));
   const queryLang = query.language ? normalizeLanguage(query.language) : null;
 
   if (!targetSet || !targetNum) {
@@ -1050,8 +1094,10 @@ async function lookupSupabaseCatalogCache(
   const supabaseUrl = process.env.SUPABASE_URL?.trim();
   const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
   const targetGame = query.game?.trim();
-  const targetSet = normalizeCodeToken(query.setCode);
-  const targetNum = normalizeCollectorNumber(query.collectorNumber);
+  const targetSet = canonicalizeSetCodeForLookup(query.setCode);
+  const targetNum = normalizeCollectorNumber(cleanCollectorNumber(query.collectorNumber));
+  const _cleanedSetName = stripTrailingSetCode(query.setName);
+  void _cleanedSetName;
   const queryLang = query.language ? normalizeLanguage(query.language) : null;
 
   if (!supabaseUrl || !serviceRoleKey || !targetGame || !targetSet || !targetNum) {

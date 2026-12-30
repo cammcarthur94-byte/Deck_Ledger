@@ -1,4 +1,5 @@
 import {
+  AlignJustify,
   ArrowUp,
   ArrowUpDown,
   ChevronLeft,
@@ -7,6 +8,7 @@ import {
   HelpCircle,
   LayoutGrid,
   PanelLeftClose,
+  Rows3,
   Search,
   SlidersHorizontal,
   Table2,
@@ -135,6 +137,17 @@ export interface DataTableProps<T> {
   onResetColumns?: () => void;
   /** Noun used in the toolbar count ("Showing X of Y <itemLabel>", default "cards"). */
   itemLabel?: string;
+  /** Optional compact Sort dropdown options rendered in the top controls bar. */
+  sortOptions?: Array<{
+    id: string;
+    label: string;
+    columnId: string;
+    direction: SortDirection;
+  }>;
+  /** Render Comfortable / Compact density toggle as compact icon buttons. */
+  compactDensityToggle?: boolean;
+  /** Optional extra className per table row (e.g. exit transitions). */
+  rowClassName?: (row: T) => string;
 }
 
 /**
@@ -246,6 +259,9 @@ export function DataTable<T>({
   onDensityChange,
   onResetColumns,
   itemLabel = 'cards',
+  sortOptions,
+  compactDensityToggle = false,
+  rowClassName,
 }: DataTableProps<T>) {
   const rows = rowsProp ?? dataProp ?? [];
   const resolveRowId = getRowId ?? rowKey ?? ((_row: T, idx: number) => String(idx));
@@ -824,13 +840,13 @@ export function DataTable<T>({
 
           <div className="flex flex-wrap items-center gap-2">
             {/* Density toggle */}
-            <div className="hidden md:inline-flex rounded-xl border border-slate-200 bg-slate-100 p-0.5 text-xs">
+            <div className="hidden md:inline-flex rounded-xl bg-slate-100 p-1 text-xs">
               <button
                 type="button"
                 onClick={() => setDensity('comfortable')}
-                className={`rounded-lg px-2.5 py-1 font-semibold whitespace-nowrap motion-safe:transition-colors ${
+                className={`rounded-lg px-2.5 py-1 whitespace-nowrap motion-safe:transition-colors ${
                   density === 'comfortable'
-                    ? 'bg-white text-emerald-800 shadow-xs'
+                    ? 'bg-white text-slate-900 font-medium shadow-sm'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
@@ -839,9 +855,9 @@ export function DataTable<T>({
               <button
                 type="button"
                 onClick={() => setDensity('compact')}
-                className={`rounded-lg px-2.5 py-1 font-semibold whitespace-nowrap motion-safe:transition-colors ${
+                className={`rounded-lg px-2.5 py-1 whitespace-nowrap motion-safe:transition-colors ${
                   density === 'compact'
-                    ? 'bg-white text-emerald-800 shadow-xs'
+                    ? 'bg-white text-slate-900 font-medium shadow-sm'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
@@ -989,8 +1005,47 @@ export function DataTable<T>({
               </label>
             ))}
 
+            {/* Optional compact Sort dropdown */}
+            {sortOptions && sortOptions.length > 0 && (
+              <label className="flex items-center gap-1.5 text-xs font-medium text-slate-600">
+                <span className="sr-only">Sort by</span>
+                <select
+                  aria-label="Sort by"
+                  value={
+                    sortState
+                      ? `${sortState.columnId}:${sortState.direction}`
+                      : ''
+                  }
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (!val) {
+                      setSortState(null);
+                    } else {
+                      const [columnId, direction] = val.split(':') as [
+                        string,
+                        SortDirection,
+                      ];
+                      setSortState({columnId, direction});
+                    }
+                    setPage(1);
+                  }}
+                  className="min-h-[44px] md:min-h-[38px] max-w-[168px] truncate rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-sm text-slate-800 focus:border-emerald-600 focus:outline-none whitespace-nowrap"
+                >
+                  <option value="">Sort: Default</option>
+                  {sortOptions.map((opt) => (
+                    <option
+                      key={opt.id}
+                      value={`${opt.columnId}:${opt.direction}`}
+                    >
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+
             {/* Phone-only sort selector when in Cards mode */}
-            {sortableColumns.length > 0 && mobileMode === 'cards' && (
+            {sortableColumns.length > 0 && mobileMode === 'cards' && (!sortOptions || sortOptions.length === 0) && (
               <label className="md:hidden flex items-center gap-1.5 text-xs font-medium text-slate-600">
                 <span className="sr-only">Sort cards</span>
                 <select
@@ -1071,24 +1126,40 @@ export function DataTable<T>({
                 <button
                   type="button"
                   onClick={() => setDensity('comfortable')}
-                  className={`relative z-10 rounded-lg px-3 py-1.5 text-xs font-semibold whitespace-nowrap motion-safe:transition-colors ${
+                  title="Comfortable row density"
+                  aria-label="Comfortable density"
+                  className={`relative z-10 inline-flex items-center justify-center rounded-lg ${
+                    compactDensityToggle ? 'px-2 py-1.5' : 'px-3 py-1.5'
+                  } text-xs font-semibold whitespace-nowrap motion-safe:transition-colors ${
                     density === 'comfortable'
                       ? 'text-slate-900'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  Comfortable
+                  {compactDensityToggle ? (
+                    <Rows3 className="h-3.5 w-3.5" />
+                  ) : (
+                    'Comfortable'
+                  )}
                 </button>
                 <button
                   type="button"
                   onClick={() => setDensity('compact')}
-                  className={`relative z-10 rounded-lg px-3 py-1.5 text-xs font-semibold whitespace-nowrap motion-safe:transition-colors ${
+                  title="Compact row density"
+                  aria-label="Compact density"
+                  className={`relative z-10 inline-flex items-center justify-center rounded-lg ${
+                    compactDensityToggle ? 'px-2 py-1.5' : 'px-3 py-1.5'
+                  } text-xs font-semibold whitespace-nowrap motion-safe:transition-colors ${
                     density === 'compact'
                       ? 'text-slate-900'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  Compact
+                  {compactDensityToggle ? (
+                    <AlignJustify className="h-3.5 w-3.5" />
+                  ) : (
+                    'Compact'
+                  )}
                 </button>
               </div>
 
@@ -1407,13 +1478,13 @@ export function DataTable<T>({
                         }}
                         data-active-row={isActive ? 'true' : undefined}
                         onClick={() => onRowClick?.(row)}
-                        className={`transition-colors duration-150 ${
+                        className={`transition-all duration-150 ${
                           isActive
                             ? 'ring-2 ring-inset ring-emerald-500/40 bg-emerald-50/40'
                             : 'odd:bg-white even:bg-slate-50/40 hover:bg-blue-50/35'
                         } ${isFlashed ? 'animate-row-flash' : ''} ${
                           onRowClick ? 'cursor-pointer' : ''
-                        }`}
+                        } ${rowClassName ? rowClassName(row) : ''}`}
                       >
                         {selection && (
                           <td
@@ -1570,7 +1641,7 @@ export function DataTable<T>({
       {sidebarOpen && (
         <aside
           aria-label="Table filters"
-          className="hidden lg:block w-[252px] shrink-0 sticky top-4 rounded-2xl border border-slate-200/80 bg-white p-4 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]"
+          className="hidden lg:block w-56 shrink-0 sticky top-4 rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]"
         >
           {renderSidebarFilterControls()}
         </aside>

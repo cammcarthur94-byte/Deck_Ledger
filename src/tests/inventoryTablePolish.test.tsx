@@ -110,7 +110,8 @@ describe('Inventory Table Polish & Data Mapping', () => {
       th.textContent?.trim(),
     );
     expect(headers).toContain('Image');
-    expect(headers).toContain('Name / Set');
+    expect(headers).toContain('Name');
+    expect(headers).toContain('Set');
     expect(headers).toContain('Card #');
     expect(headers).toContain('Rarity');
     expect(headers).toContain('Finish');

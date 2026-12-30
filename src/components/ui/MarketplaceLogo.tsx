@@ -2,7 +2,7 @@ import type {MarketplacePlatform} from '@/src/types/domain';
 
 interface MarketplaceLogoProps {
   platform: MarketplacePlatform | string;
-  size?: 'md' | 'sm';
+  size?: 'md' | 'sm' | 'xs';
   className?: string;
 }
 
@@ -24,9 +24,11 @@ export function MarketplaceLogo({
 }: MarketplaceLogoProps) {
   const key = platform.toLowerCase();
   const containerClass =
-    size === 'sm'
-      ? 'h-8 w-8 rounded-lg p-1.5'
-      : 'h-11 w-11 rounded-xl p-2.5';
+    size === 'xs'
+      ? 'h-4 w-4 rounded p-0'
+      : size === 'sm'
+        ? 'h-8 w-8 rounded-lg p-1.5'
+        : 'h-11 w-11 rounded-xl p-2.5';
 
   let svg: React.ReactNode = null;
 

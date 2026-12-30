@@ -27,6 +27,8 @@ export function buildDuplicateKey(item: InventoryItem): string {
     item.card_number.trim().toLowerCase(),
     item.condition.trim().toLowerCase(),
     item.finish.trim().toLowerCase(),
+    item.location_id ?? 'unassigned',
+    (item.location_slot ?? '').trim().toLowerCase(),
   ].join('|');
 }
 

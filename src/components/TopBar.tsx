@@ -1,4 +1,4 @@
-import {Menu, Plus, ScanLine, UserCircle2, Zap} from 'lucide-react';
+import {BellRing, Menu, Plus, ScanLine, UserCircle2, Zap} from 'lucide-react';
 import {FEATURES} from '@/src/config/features';
 import {
   getBillingUsageSummary,
@@ -11,9 +11,11 @@ interface TopBarProps {
   runtimeMode: 'demo' | 'supabase';
   userEmail: string;
   orgBilling?: OrgBillingRecord | null;
+  actionCount?: number;
   onOpenMobileMenu: () => void;
   onOpenAddInventory: () => void;
   onQuickScan?: () => void;
+  onOpenActionCenter?: () => void;
   onOpenAccountModal: () => void;
 }
 
@@ -22,15 +24,22 @@ export function TopBar({
   runtimeMode,
   userEmail,
   orgBilling,
+  actionCount = 0,
   onOpenMobileMenu,
   onOpenAddInventory,
   onQuickScan,
+  onOpenActionCenter,
   onOpenAccountModal,
 }: TopBarProps) {
   const scanSummary = orgBilling ? getBillingUsageSummary(orgBilling) : null;
   let sectionLabel = 'Overview';
+  let subSectionLabel: string | null = null;
   let viewLabel = 'Dashboard';
-  if (activeView === SETTINGS_NAV_ITEM.id) {
+  if (activeView === 'listings_new') {
+    sectionLabel = 'Sales';
+    subSectionLabel = 'Listings';
+    viewLabel = 'Create Listings';
+  } else if (activeView === SETTINGS_NAV_ITEM.id) {
     sectionLabel = 'Workspace';
     viewLabel = SETTINGS_NAV_ITEM.label;
   } else {
@@ -60,6 +69,12 @@ export function TopBar({
         <div className="flex items-center gap-2 text-sm min-w-0">
           <span className="hidden sm:inline text-slate-500 whitespace-nowrap">{sectionLabel}</span>
           <span className="hidden sm:inline text-slate-300" aria-hidden="true">/</span>
+          {subSectionLabel && (
+            <>
+              <span className="hidden sm:inline text-slate-500 whitespace-nowrap">{subSectionLabel}</span>
+              <span className="hidden sm:inline text-slate-300" aria-hidden="true">/</span>
+            </>
+          )}
           <h1 className="text-sm sm:text-base font-semibold text-slate-900 truncate">{viewLabel}</h1>
         </div>
       </div>
@@ -105,6 +120,36 @@ export function TopBar({
           >
             <ScanLine className="h-4 w-4 sm:h-3.5 sm:w-3.5 text-emerald-600 shrink-0" />
             <span className="hidden sm:inline">Quick Scan</span>
+          </button>
+        )}
+
+        {onOpenActionCenter && (
+          <button
+            type="button"
+            onClick={onOpenActionCenter}
+            title={actionCount > 0 ? `Action Center (${actionCount})` : 'Action Center'}
+            aria-label={actionCount > 0 ? `Action Center (${actionCount} items)` : 'Action Center'}
+            aria-current={activeView === 'action_center' ? 'page' : undefined}
+            className={`relative inline-flex min-h-[44px] min-w-[44px] sm:min-h-[38px] items-center justify-center gap-1.5 rounded-xl border px-2.5 sm:px-3 py-2 text-xs font-semibold whitespace-nowrap shrink-0 motion-safe:transition-colors motion-safe:duration-200 ${
+              activeView === 'action_center'
+                ? 'border-emerald-300 bg-emerald-50 text-emerald-700'
+                : 'border-slate-200 bg-white text-slate-700 hover:border-amber-300 hover:bg-amber-50/70 hover:text-amber-900'
+            }`}
+          >
+            <BellRing
+              className={`h-4 w-4 sm:h-3.5 sm:w-3.5 shrink-0 ${
+                activeView === 'action_center'
+                  ? 'text-emerald-600'
+                  : actionCount > 0
+                    ? 'text-amber-600'
+                    : 'text-slate-500'
+              }`}
+            />
+            {actionCount > 0 && (
+              <span className="rounded-full border border-amber-200/80 bg-amber-100 px-1.5 py-0.5 tabular-nums text-[11px] font-semibold leading-none text-amber-800">
+                {actionCount}
+              </span>
+            )}
           </button>
         )}
 

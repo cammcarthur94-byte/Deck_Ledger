@@ -1,14 +1,19 @@
 import {describe, expect, it} from 'vitest';
 import {createDemoWorkspace} from '@/src/lib/demoData';
 import {
+  computeActiveListingBatches,
   computeCardPipeline,
+  computeChannelHealth,
   computeDashboardKpis,
   computeGameSnapshot,
   computeGettingStartedSteps,
   computeMonthlyScanAllowance,
+  computeRecentActivityFeed,
   computeTodayActionQueue,
   computeTrendSeries,
+  countNeedsReviewScanItems,
   groupGameSnapshotWithOther,
+  isValidStorageImageUrl,
 } from '@/src/lib/dashboard/metrics';
 import type {TenantWorkspace} from '@/src/types/domain';
 
@@ -183,5 +188,71 @@ describe('Dashboard Command Center Metrics', () => {
         kpis.aging90dCount +
         kpis.otherAlertsCount,
     ).toBe(kpis.alertsTotal);
+  });
+
+  it('validates storage image URLs and rejects data:image/ strings', () => {
+    expect(isValidStorageImageUrl('https://cdn.example.com/cards/charizard.jpg')).toBe(true);
+    expect(isValidStorageImageUrl('data:image/jpeg;base64,/9j/4AAQ')).toBe(false);
+    expect(isValidStorageImageUrl('')).toBe(false);
+    expect(isValidStorageImageUrl(null)).toBe(false);
+  });
+
+  it('unifies Needs Review counts between KPIs and Card Pipeline', () => {
+    const demo = createDemoWorkspace();
+    const kpis = computeDashboardKpis(demo);
+    const pipeline = computeCardPipeline(demo);
+    const needsReviewStage = pipeline.find((s) => s.id === 'needs_review');
+    const unified = countNeedsReviewScanItems(demo.scanItems);
+
+    expect(kpis.needsReviewCount).toBe(unified);
+    expect(needsReviewStage?.count).toBe(unified);
+  });
+
+  it('computes channel health, active listing batches, and recent activity feed', () => {
+    const demo = createDemoWorkspace();
+    const health = computeChannelHealth(demo);
+    expect(health.length).toBe(demo.marketplaceConnections.length);
+    expect(health.every((h) => ['live', 'attention', 'disconnected'].includes(h.status))).toBe(true);
+
+    const withBatches: TenantWorkspace = {
+      ...demo,
+      listingBatches: [
+        {
+          id: 'batch-1',
+          org_id: demo.organization.id,
+          label: 'Evening Bulk Batch',
+          target_channels: ['ebay'],
+          status: 'partial_failure',
+          total_jobs: 10,
+          published_jobs: 8,
+          failed_jobs: 2,
+          created_at: '2026-12-29T10:00:00.000Z',
+          updated_at: '2026-12-29T10:05:00.000Z',
+        },
+        {
+          id: 'batch-2',
+          org_id: demo.organization.id,
+          label: 'Completed Batch',
+          target_channels: ['shopify'],
+          status: 'completed',
+          total_jobs: 5,
+          published_jobs: 5,
+          failed_jobs: 0,
+          created_at: '2026-12-28T10:00:00.000Z',
+          updated_at: '2026-12-28T10:05:00.000Z',
+        },
+      ],
+    };
+
+    const active = computeActiveListingBatches(withBatches);
+    expect(active).toHaveLength(1);
+    expect(active[0].id).toBe('batch-1');
+
+    const feed = computeRecentActivityFeed(withBatches, 5);
+    expect(feed.length).toBeGreaterThan(0);
+    expect(feed.length).toBeLessThanOrEqual(5);
+
+    const queue = computeTodayActionQueue(demo, (amt) => `CA$${amt.toFixed(2)}`);
+    expect(queue.length).toBeLessThanOrEqual(4);
   });
 });

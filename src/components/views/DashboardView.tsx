@@ -6,29 +6,26 @@ import {
   Boxes,
   Check,
   CheckCircle2,
-  ChevronRight,
   HandCoins,
   Info,
   Layers,
   PackageCheck,
   Plus,
+  RotateCcw,
   ScanLine,
   Sparkles,
   Store,
   Tag,
-  TrendingUp,
   Upload,
   X,
 } from 'lucide-react';
 import {useEffect, useMemo, useState} from 'react';
 import {FEATURES} from '@/src/config/features';
+import {MarketplaceLogo} from '@/src/components/ui/MarketplaceLogo';
 import {
   Bar,
   BarChart,
   CartesianGrid,
-  Cell,
-  Pie,
-  PieChart,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -37,26 +34,41 @@ import {
 import type {NavigationPresetFilter} from '@/src/components/views/AnalyticsView';
 import {formatMoney, getOrgCurrencyContext} from '@/src/lib/currency';
 import {
-  computeCardPipeline,
+  computeActiveListingBatches,
+  computeChannelHealth,
   computeDashboardKpis,
   computeGameSnapshot,
   computeGettingStartedSteps,
   computeMonthlyScanAllowance,
   computeTodayActionQueue,
   computeTrendSeries,
+  findReadyToListItems,
   groupGameSnapshotWithOther,
+  isValidStorageImageUrl,
   type ChecklistStep,
   type DashboardStockMode,
   type DashboardTimeframe,
   type DashboardTrendMetric,
 } from '@/src/lib/dashboard/metrics';
-import {formatSlotCode} from '@/src/lib/formatters';
-import type {NavViewId, SupportedCurrency, TenantWorkspace} from '@/src/types/domain';
+import {
+  findPriceDriftListings,
+  type PriceDriftListingItem,
+} from '@/src/lib/pricing/calculateListingPrice';
+import type {
+  InventoryItem,
+  ListingBatch,
+  NavViewId,
+  SupportedCurrency,
+  TenantWorkspace,
+} from '@/src/types/domain';
 
 interface DashboardViewProps {
   workspace: TenantWorkspace;
   onNavigate: (view: NavViewId, preset?: NavigationPresetFilter) => void;
   onOpenAddInventory: () => void;
+  onOpenBulkListing?: (items: InventoryItem[]) => void;
+  onSyncPriceDrift?: (drifted: PriceDriftListingItem[]) => Promise<void>;
+  onRetryBatchFailedJobs?: (batch: ListingBatch) => Promise<void>;
 }
 
 interface ChecklistStorageState {
@@ -137,72 +149,68 @@ function TrendTooltip({
   );
 }
 
-function DonutTooltip({
-  active,
-  payload,
-  mode,
-  currency,
-}: {
-  active?: boolean;
-  payload?: Array<{
-    payload?: {
-      category: string;
-      value: number;
-      units: number;
-      valuePct: number;
-      unitsPct: number;
-      color: string;
-    };
-  }>;
-  mode: DashboardStockMode;
-  currency: SupportedCurrency;
-}) {
-  if (!active || !payload || payload.length === 0 || !payload[0]?.payload) {
-    return null;
-  }
-  const slice = payload[0].payload;
-  const pct = mode === 'value' ? slice.valuePct : slice.unitsPct;
-  const displayValue =
-    mode === 'value'
-      ? formatMoney(slice.value, currency) ?? '—'
-      : `${slice.units.toLocaleString('en-US')} ${slice.units === 1 ? 'copy' : 'copies'}`;
+function getGetLiveDismissedKey(orgId: string): string {
+  return `deckledger_get_live_dismissed_${orgId}_v1`;
+}
 
-  return (
-    <div className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 shadow-lg text-xs">
-      <div className="flex items-center gap-2 font-semibold text-slate-900 mb-1">
-        <span
-          className="h-2.5 w-2.5 rounded-full shrink-0"
-          style={{backgroundColor: slice.color}}
-        />
-        <span>{slice.category}</span>
-      </div>
-      <div className="flex items-center justify-between gap-4">
-        <span className="text-slate-600">{mode === 'value' ? 'Retail Value' : 'Copies'}</span>
-        <span className="font-semibold tabular-nums text-slate-900">
-          {displayValue} ({pct}%)
-        </span>
-      </div>
-    </div>
-  );
+function readGetLiveDismissed(orgId: string): boolean {
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return false;
+  }
+  try {
+    return window.localStorage.getItem(getGetLiveDismissedKey(orgId)) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeGetLiveDismissed(orgId: string, dismissed: boolean): void {
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return;
+  }
+  try {
+    if (dismissed) {
+      window.localStorage.setItem(getGetLiveDismissedKey(orgId), '1');
+    } else {
+      window.localStorage.removeItem(getGetLiveDismissedKey(orgId));
+    }
+  } catch {
+    // Ignore storage errors in restricted environments
+  }
 }
 
 export function DashboardView({
   workspace,
   onNavigate,
   onOpenAddInventory,
+  onOpenBulkListing,
+  onSyncPriceDrift,
+  onRetryBatchFailedJobs,
 }: DashboardViewProps) {
   const currency = getOrgCurrencyContext(workspace.organization).baseCurrency;
   const orgId = workspace.organization.id;
 
   const [timeframe, setTimeframe] = useState<DashboardTimeframe>('30d');
-  const [trendMetric, setTrendMetric] = useState<DashboardTrendMetric>('revenue');
+  const [trendMetric, setTrendMetric] = useState<DashboardTrendMetric>(() => {
+    const initial = computeTrendSeries(workspace, '30d');
+    return initial.totals.revenue === 0 && initial.totals.cards_added > 0
+      ? 'cards_added'
+      : 'revenue';
+  });
   const [stockMode, setStockMode] = useState<DashboardStockMode>('value');
   const [checklistState, setChecklistState] = useState<ChecklistStorageState>(() =>
     readChecklistState(orgId),
   );
+  const [getLiveDismissed, setGetLiveDismissed] = useState<boolean>(() =>
+    readGetLiveDismissed(orgId),
+  );
+  const [brokenImageIds, setBrokenImageIds] = useState<Set<string>>(() => new Set());
+  const [retryingBatchId, setRetryingBatchId] = useState<string | null>(null);
+  const [syncingDrift, setSyncingDrift] = useState(false);
 
   useEffect(() => {
     setChecklistState(readChecklistState(orgId));
+    setGetLiveDismissed(readGetLiveDismissed(orgId));
   }, [orgId]);
 
   const kpis = useMemo(() => computeDashboardKpis(workspace), [workspace]);
@@ -223,7 +231,6 @@ export function DashboardView({
     () => groupGameSnapshotWithOther(gameSnapshot, 5),
     [gameSnapshot],
   );
-  const pipelineStages = useMemo(() => computeCardPipeline(workspace), [workspace]);
   const actionQueue = useMemo(
     () =>
       computeTodayActionQueue(
@@ -236,6 +243,34 @@ export function DashboardView({
     () => computeMonthlyScanAllowance(workspace),
     [workspace],
   );
+  const channelHealth = useMemo(() => computeChannelHealth(workspace), [workspace]);
+  const activeBatches = useMemo(
+    () => computeActiveListingBatches(workspace),
+    [workspace],
+  );
+  const readyToListItems = useMemo(
+    () => findReadyToListItems(workspace),
+    [workspace],
+  );
+  const driftedListings = useMemo(
+    () =>
+      findPriceDriftListings({
+        listings: workspace.marketplaceListings,
+        inventoryItems: workspace.inventoryItems,
+        rules: workspace.repricingRules,
+        feeConfigs: workspace.platformFeeConfigs,
+        currencyCtx: getOrgCurrencyContext(workspace.organization),
+      }),
+    [workspace],
+  );
+
+  const showGetLiveChecklist =
+    kpis.totalCardEntries === 0 && kpis.activeListingsCount === 0 && !getLiveDismissed;
+
+  const handleDismissGetLive = () => {
+    setGetLiveDismissed(true);
+    writeGetLiveDismissed(orgId, true);
+  };
 
   const fullLocations = workspace.storageLocations.filter(
     (l) => l.last_sequence_num >= l.max_capacity,
@@ -278,7 +313,7 @@ export function DashboardView({
         : '#4F46E5';
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-3.5">
       {/* 1. Compact Inline Secondary Intake Shortcuts */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
         <span className="text-slate-500">
@@ -303,14 +338,16 @@ export function DashboardView({
             <Upload className="h-3.5 w-3.5 text-indigo-600" />
             <span>Import CSV</span>
           </button>
-          <button
-            type="button"
-            onClick={() => onNavigate('marketplaces')}
-            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-700 hover:border-amber-300 hover:bg-amber-50/40 hover:text-amber-800 motion-safe:transition-colors"
-          >
-            <Store className="h-3.5 w-3.5 text-amber-600" />
-            <span>Connect Store</span>
-          </button>
+          {workspace.marketplaceConnections.length === 0 && (
+            <button
+              type="button"
+              onClick={() => onNavigate('marketplaces')}
+              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-700 hover:border-amber-300 hover:bg-amber-50/40 hover:text-amber-800 motion-safe:transition-colors"
+            >
+              <Store className="h-3.5 w-3.5 text-amber-600" />
+              <span>Connect Store</span>
+            </button>
+          )}
         </nav>
       </div>
 
@@ -419,47 +456,34 @@ export function DashboardView({
         </section>
       )}
 
-      {/* 2. Upgraded Top 4 KPI Cards */}
+      {/* 2. Top 4 KPI Cards */}
       <section aria-label="Key shop metrics" className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        {/* Card 1: Inventory Retail Value */}
+        {/* Card 1: In-Stock Inventory */}
         <button
           type="button"
           onClick={() => onNavigate('inventory')}
-          className="group text-left rounded-2xl border border-slate-200 bg-white p-5 hover:border-emerald-300 hover:shadow-md motion-safe:hover:-translate-y-0.5 motion-safe:transition-all motion-safe:duration-200"
+          className="group text-left rounded-2xl border border-slate-200 bg-white p-4 hover:border-emerald-300 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 motion-safe:hover:-translate-y-0.5 motion-safe:transition-all motion-safe:duration-200"
         >
           <div className="flex items-start justify-between gap-2">
             <div className="flex items-center gap-2.5">
-              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700">
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700">
                 <Boxes className="h-4 w-4" />
               </span>
-              <span className="text-xs font-semibold text-slate-600">Inventory Retail Value</span>
+              <span className="text-xs font-semibold text-slate-600">In-Stock Inventory</span>
             </div>
             <ArrowUpRight className="h-4 w-4 shrink-0 text-slate-400 group-hover:text-emerald-600 motion-safe:transition-colors motion-safe:duration-150" />
           </div>
 
-          <div className="mt-3 flex flex-wrap items-baseline justify-between gap-2">
-            <div className="text-2xl font-bold tabular-nums text-slate-900">
-              {formatMoney(kpis.totalRetailValue, currency)}
-            </div>
-            {kpis.retailTrend30dPct !== null && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-emerald-700">
-                <TrendingUp className="h-3 w-3" />
-                {kpis.retailTrend30dPct > 200
-                  ? `+${formatMoney(kpis.retailAdded30dValue, currency)} (30d)`
-                  : `+${kpis.retailTrend30dPct}% 30d`}
-              </span>
-            )}
+          <div className="mt-2.5 text-2xl font-bold tabular-nums text-slate-900">
+            {kpis.totalCopiesInStock.toLocaleString('en-US')}{' '}
+            {kpis.totalCopiesInStock === 1 ? 'copy' : 'copies'}
           </div>
 
-          <div className="mt-2 text-xs text-slate-600 tabular-nums">
-            <span>Cost basis: {formatMoney(kpis.totalCostBasis, currency)}</span>
+          <div className="mt-1 text-xs text-slate-500 tabular-nums truncate">
+            {kpis.totalCardEntries.toLocaleString('en-US')}{' '}
+            {kpis.totalCardEntries === 1 ? 'title' : 'titles'}
             <span className="mx-1.5 text-slate-300" aria-hidden="true">·</span>
-            <span>
-              Est. margin {kpis.estimatedMarginPct !== null ? `${kpis.estimatedMarginPct}%` : '—'}
-            </span>
-          </div>
-          <div className="mt-1 text-xs text-slate-500 tabular-nums">
-            {kpis.totalCardEntries.toLocaleString('en-US')} titles · {kpis.totalCopiesInStock.toLocaleString('en-US')} copies in stock
+            Market {kpis.totalRetailValue > 0 ? formatMoney(kpis.totalRetailValue, currency) : '—'}
           </div>
         </button>
 
@@ -467,11 +491,11 @@ export function DashboardView({
         <button
           type="button"
           onClick={() => onNavigate('orders', {ordersStatus: 'open'})}
-          className="group text-left rounded-2xl border border-slate-200 bg-white p-5 hover:border-emerald-300 hover:shadow-md motion-safe:hover:-translate-y-0.5 motion-safe:transition-all motion-safe:duration-200"
+          className="group text-left rounded-2xl border border-slate-200 bg-white p-4 hover:border-emerald-300 hover:shadow-md motion-safe:hover:-translate-y-0.5 motion-safe:transition-all motion-safe:duration-200"
         >
           <div className="flex items-start justify-between gap-2">
             <div className="flex items-center gap-2.5">
-              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700">
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700">
                 <PackageCheck className="h-4 w-4" />
               </span>
               <span className="text-xs font-semibold text-slate-600">Open Orders to Pull</span>
@@ -479,19 +503,12 @@ export function DashboardView({
             <ArrowUpRight className="h-4 w-4 shrink-0 text-slate-400 group-hover:text-emerald-600 motion-safe:transition-colors motion-safe:duration-150" />
           </div>
 
-          <div className="mt-3 text-2xl font-bold tabular-nums text-slate-900">
+          <div className="mt-2.5 text-2xl font-bold tabular-nums text-slate-900">
             {kpis.openOrdersCount.toLocaleString('en-US')}
           </div>
 
-          <div className="mt-2 text-xs text-slate-600 tabular-nums">
-            <span>
-              {kpis.openOrdersCount} {kpis.openOrdersCount === 1 ? 'order' : 'orders'}
-            </span>
-            <span className="mx-1.5 text-slate-300" aria-hidden="true">·</span>
-            <span>{formatMoney(kpis.openOrdersValue, currency)} to ship</span>
-          </div>
-          <div className="mt-1 text-xs text-slate-500 tabular-nums">
-            {kpis.totalOrdersCount.toLocaleString('en-US')} total orders · Open pull sheet
+          <div className="mt-1 text-xs text-slate-500 tabular-nums truncate">
+            {formatMoney(kpis.openOrdersValue, currency)} to ship · Open pull sheet
           </div>
         </button>
 
@@ -499,11 +516,11 @@ export function DashboardView({
         <button
           type="button"
           onClick={() => onNavigate('listings')}
-          className="group text-left rounded-2xl border border-slate-200 bg-white p-5 hover:border-indigo-300 hover:shadow-md motion-safe:hover:-translate-y-0.5 motion-safe:transition-all motion-safe:duration-200"
+          className="group text-left rounded-2xl border border-slate-200 bg-white p-4 hover:border-indigo-300 hover:shadow-md motion-safe:hover:-translate-y-0.5 motion-safe:transition-all motion-safe:duration-200"
         >
           <div className="flex items-start justify-between gap-2">
             <div className="flex items-center gap-2.5">
-              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-700">
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-700">
                 <Tag className="h-4 w-4" />
               </span>
               <span className="text-xs font-semibold text-slate-600">Live Storefront Listings</span>
@@ -511,22 +528,17 @@ export function DashboardView({
             <ArrowUpRight className="h-4 w-4 shrink-0 text-slate-400 group-hover:text-indigo-600 motion-safe:transition-colors motion-safe:duration-150" />
           </div>
 
-          <div className="mt-3 flex flex-wrap items-baseline justify-between gap-2">
+          <div className="mt-2.5 flex flex-wrap items-baseline justify-between gap-2">
             <div className="text-2xl font-bold tabular-nums text-slate-900">
               {kpis.activeListingsCount.toLocaleString('en-US')}
             </div>
             <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-indigo-700">
-              {kpis.listedStockPct}% of stock listed
+              {kpis.listedStockPct}% listed
             </span>
           </div>
 
-          <div className="mt-2 text-xs text-slate-600 tabular-nums">
-            <span>{kpis.listedCopiesCount.toLocaleString('en-US')} listed {kpis.listedCopiesCount === 1 ? 'copy' : 'copies'}</span>
-            <span className="mx-1.5 text-slate-300" aria-hidden="true">·</span>
-            <span>{kpis.connectedChannelsCount} configured {kpis.connectedChannelsCount === 1 ? 'channel' : 'channels'}</span>
-          </div>
-          <div className="mt-1 text-xs text-slate-500">
-            Active listings across channels
+          <div className="mt-1 text-xs text-slate-500 tabular-nums truncate">
+            {kpis.listedCopiesCount.toLocaleString('en-US')} listed {kpis.listedCopiesCount === 1 ? 'copy' : 'copies'} · {kpis.connectedChannelsCount} {kpis.connectedChannelsCount === 1 ? 'channel' : 'channels'}
           </div>
         </button>
 
@@ -534,47 +546,147 @@ export function DashboardView({
         <button
           type="button"
           onClick={() => onNavigate('action_center')}
-          className="group text-left rounded-2xl border border-slate-200 bg-white p-5 hover:border-amber-300 hover:shadow-md motion-safe:hover:-translate-y-0.5 motion-safe:transition-all motion-safe:duration-200"
+          className="group text-left rounded-2xl border border-slate-200 bg-white p-4 hover:border-amber-300 hover:shadow-md motion-safe:hover:-translate-y-0.5 motion-safe:transition-all motion-safe:duration-200"
         >
           <div className="flex items-start justify-between gap-2">
             <div className="flex items-center gap-2.5">
-              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-50 text-amber-700">
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-amber-50 text-amber-700">
                 <AlertTriangle className="h-4 w-4" />
               </span>
-              <span className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600">
-                <span>Needs Review &amp; Alerts</span>
-                <span
-                  title="Sum of scan reviews, unpriced stock, 90d+ aging items, pending price suggestions, failed syncs, and price outliers."
-                  className="text-slate-400"
-                >
-                  <Info className="h-3.5 w-3.5" />
-                </span>
-              </span>
+              <span className="text-xs font-semibold text-slate-600">Needs Review &amp; Alerts</span>
             </div>
             <ArrowUpRight className="h-4 w-4 shrink-0 text-slate-400 group-hover:text-amber-600 motion-safe:transition-colors motion-safe:duration-150" />
           </div>
 
-          <div className="mt-3 text-2xl font-bold tabular-nums text-slate-900">
+          <div className="mt-2.5 text-2xl font-bold tabular-nums text-slate-900">
             {kpis.alertsTotal.toLocaleString('en-US')}
           </div>
 
-          <div className="mt-2 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-slate-600 tabular-nums">
-            <span>{kpis.needsReviewCount} review</span>
-            <span className="text-slate-300" aria-hidden="true">·</span>
-            <span>{kpis.missingPriceCount} unpriced</span>
-            <span className="text-slate-300" aria-hidden="true">·</span>
-            <span>{kpis.aging90dCount} aging 90d+</span>
-            {kpis.otherAlertsCount > 0 && (
-              <>
-                <span className="text-slate-300" aria-hidden="true">·</span>
-                <span>{kpis.otherAlertsCount} sync/price</span>
-              </>
-            )}
-          </div>
-          <div className="mt-1 text-xs text-slate-500">
-            Open Action Center to resolve
+          <div className="mt-1 text-xs text-slate-500 tabular-nums truncate">
+            {kpis.needsReviewCount} review · {kpis.missingPriceCount} unpriced · {kpis.aging90dCount} aging 90d+
           </div>
         </button>
+      </section>
+
+      {/* Channel Sync & Active Batch Health Strip */}
+      <section
+        aria-label="Channel health and active batches"
+        className="rounded-2xl border border-slate-200 bg-white px-4 py-2.5 space-y-2"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-semibold text-slate-600 mr-1">Channel Health</span>
+            {channelHealth.length === 0 ? (
+              <button
+                type="button"
+                onClick={() => onNavigate('marketplaces')}
+                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-medium text-slate-600 hover:border-emerald-300 hover:text-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+              >
+                <span className="h-2 w-2 rounded-full bg-slate-400" aria-hidden="true" />
+                <span>No channels configured · Connect</span>
+              </button>
+            ) : (
+              channelHealth.map((ch) => {
+                const dotColor =
+                  ch.status === 'live'
+                    ? 'bg-emerald-500'
+                    : ch.status === 'attention'
+                      ? 'bg-amber-500'
+                      : 'bg-slate-400';
+                const pillBorder =
+                  ch.status === 'attention'
+                    ? 'border-amber-200 bg-amber-50/70 text-amber-900 hover:border-amber-300'
+                    : ch.status === 'live'
+                      ? 'border-slate-200 bg-white text-slate-800 hover:border-emerald-300'
+                      : 'border-slate-200 bg-slate-100/80 text-slate-500 hover:border-slate-300';
+
+                return (
+                  <button
+                    key={ch.connectionId}
+                    type="button"
+                    onClick={() =>
+                      onNavigate(ch.status === 'attention' ? 'action_center' : 'marketplaces')
+                    }
+                    title={
+                      ch.status === 'attention'
+                        ? `${ch.label}: Sync issue (${ch.issueCount > 0 ? `${ch.issueCount} queued/failed sync jobs` : 'needs attention'})`
+                        : ch.status === 'live'
+                          ? `${ch.label}: Connected & live`
+                          : `${ch.label}: Configured only — not yet authenticated or live`
+                    }
+                    className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 motion-safe:transition-colors ${pillBorder}`}
+                  >
+                    <MarketplaceLogo platform={ch.platform} size="xs" />
+                    <span>{ch.label}</span>
+                    <span className={`h-2 w-2 rounded-full shrink-0 ${dotColor}`} aria-hidden="true" />
+                    {ch.issueCount > 0 && (
+                      <span className="rounded-full bg-amber-200/80 px-1.5 py-0.2 text-[10px] font-semibold tabular-nums text-amber-900">
+                        {ch.issueCount}
+                      </span>
+                    )}
+                  </button>
+                );
+              })
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('marketplaces')}
+            className="inline-flex min-h-[34px] items-center gap-1 text-xs font-semibold text-emerald-700 hover:text-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 whitespace-nowrap"
+          >
+            <span>Manage Channels</span>
+            <ArrowRight className="h-3.5 w-3.5" />
+          </button>
+        </div>
+
+        {activeBatches.map((batch) => {
+          const total = Math.max(1, batch.total_jobs);
+          const pct = Math.min(100, Math.round((batch.published_jobs / total) * 100));
+          const hasFailed = batch.failed_jobs > 0 || batch.status === 'partial_failure';
+          const isRetrying = retryingBatchId === batch.id;
+
+          return (
+            <div
+              key={batch.id}
+              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2"
+            >
+              <div className="min-w-0 flex-1 space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-semibold text-slate-800 truncate">
+                    {batch.label || 'Listing Batch'}
+                  </span>
+                  <span className="tabular-nums text-slate-600">
+                    {batch.published_jobs} / {batch.total_jobs} published · {batch.failed_jobs} failed
+                  </span>
+                </div>
+                <div className="h-1.5 w-full rounded-full bg-slate-200 overflow-hidden">
+                  <div
+                    className={`h-full rounded-full motion-safe:transition-all motion-safe:duration-300 ${
+                      hasFailed ? 'bg-amber-500' : 'bg-emerald-600'
+                    }`}
+                    style={{width: `${pct}%`}}
+                  />
+                </div>
+              </div>
+
+              {hasFailed && onRetryBatchFailedJobs && (
+                <button
+                  type="button"
+                  disabled={isRetrying}
+                  onClick={() => {
+                    setRetryingBatchId(batch.id);
+                    void onRetryBatchFailedJobs(batch).finally(() => setRetryingBatchId(null));
+                  }}
+                  className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 whitespace-nowrap"
+                >
+                  <RotateCcw className={`h-3.5 w-3.5 ${isRetrying ? 'animate-spin' : ''}`} />
+                  <span>{isRetrying ? 'Retrying...' : 'Retry Failed'}</span>
+                </button>
+              )}
+            </div>
+          );
+        })}
       </section>
 
       {fullLocations.length > 0 && (
@@ -599,55 +711,7 @@ export function DashboardView({
         </div>
       )}
 
-      {/* 3. Card Pipeline Strip (directly below KPIs) */}
-      <section
-        aria-label="Shop card pipeline"
-        className="rounded-2xl border border-slate-200 bg-white p-4"
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2 mb-3 px-1">
-          <div className="flex items-center gap-1.5">
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-              Card Pipeline
-            </h2>
-            <span
-              title="Scanned & Needs Review count scan queue cards; In Storage & Sold count physical copies; Listed counts active storefront listing quantity."
-              className="text-slate-400 cursor-help"
-            >
-              <Info className="h-3.5 w-3.5" />
-            </span>
-          </div>
-          <span className="text-xs text-slate-500">
-            Click any stage to jump straight to that queue
-          </span>
-        </div>
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
-          {pipelineStages.map((stage, idx) => (
-            <button
-              key={stage.id}
-              type="button"
-              onClick={() => onNavigate(stage.targetView, stage.preset)}
-              className="group relative flex min-h-[60px] items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/60 px-3.5 py-2 text-left hover:border-emerald-300 hover:bg-emerald-50/40 motion-safe:transition-all motion-safe:duration-150"
-            >
-              <div>
-                <div className="text-xs font-medium text-slate-600">{stage.label}</div>
-                <div className="mt-0.5 flex items-baseline gap-1.5 tabular-nums">
-                  <span className="text-lg font-bold text-slate-900">
-                    {stage.count.toLocaleString('en-US')}
-                  </span>
-                  <span className="text-[11px] text-slate-500">{stage.unitLabel}</span>
-                </div>
-              </div>
-              {idx < pipelineStages.length - 1 ? (
-                <ChevronRight className="h-4 w-4 shrink-0 text-slate-300 group-hover:text-emerald-600 motion-safe:transition-colors" />
-              ) : (
-                <ArrowUpRight className="h-4 w-4 shrink-0 text-slate-300 group-hover:text-emerald-600 motion-safe:transition-colors" />
-              )}
-            </button>
-          ))}
-        </div>
-      </section>
-
-      {/* 4. Today's Action Queue (promoted above charts) */}
+      {/* 3. Today's Action Queue (promoted above charts) */}
       <section
         aria-label="Today's Action Queue"
         className="rounded-2xl border border-slate-200 bg-white overflow-hidden"
@@ -716,10 +780,26 @@ export function DashboardView({
 
                   <button
                     type="button"
-                    onClick={() => onNavigate(item.targetView, item.preset)}
-                    className="inline-flex min-h-[44px] sm:min-h-[36px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/50 hover:text-emerald-800 motion-safe:transition-colors motion-safe:duration-150 whitespace-nowrap shrink-0"
+                    disabled={item.actionType === 'sync_price_drift' && syncingDrift}
+                    onClick={() => {
+                      if (item.actionType === 'open_bulk_listing' && onOpenBulkListing && readyToListItems.length > 0) {
+                        onOpenBulkListing(readyToListItems);
+                        return;
+                      }
+                      if (item.actionType === 'sync_price_drift' && onSyncPriceDrift && driftedListings.length > 0) {
+                        setSyncingDrift(true);
+                        void onSyncPriceDrift(driftedListings).finally(() => setSyncingDrift(false));
+                        return;
+                      }
+                      onNavigate(item.targetView, item.preset);
+                    }}
+                    className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/50 hover:text-emerald-800 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 motion-safe:transition-colors motion-safe:duration-150 whitespace-nowrap shrink-0"
                   >
-                    <span>{item.ctaLabel}</span>
+                    <span>
+                      {item.actionType === 'sync_price_drift' && syncingDrift
+                        ? 'Syncing...'
+                        : item.ctaLabel}
+                    </span>
                     <ArrowRight className="h-3.5 w-3.5" />
                   </button>
                 </div>
@@ -729,13 +809,90 @@ export function DashboardView({
         )}
       </section>
 
-      {/* 3. Balanced 2-Column Visual Row (65% / 35%) */}
-      <section className="grid grid-cols-1 lg:grid-cols-[minmax(0,65fr)_minmax(0,35fr)] gap-6">
-        {/* Left (65%): Sales & Profit Trend */}
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 flex flex-col justify-between gap-4">
-          <div className="flex flex-nowrap items-start justify-between gap-3">
+      {/* Dismissible Get Live Checklist (shown when liveListingsCount === 0) */}
+      {showGetLiveChecklist && (
+        <section
+          aria-label="Get live checklist"
+          className="rounded-2xl border border-emerald-200/80 bg-emerald-50/40 px-5 py-3.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-900">
+                <Sparkles className="h-3.5 w-3.5 text-emerald-600" />
+                <span>Get Live Checklist</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => onNavigate('action_center', {tab: 'cleanup'})}
+                className="inline-flex items-center gap-1.5 font-medium text-slate-700 hover:text-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 rounded"
+              >
+                <span
+                  className={`flex h-4 w-4 items-center justify-center rounded-full border ${
+                    kpis.totalCardEntries > 0 && kpis.missingPriceCount === 0
+                      ? 'border-emerald-600 bg-emerald-600 text-white'
+                      : 'border-slate-300 bg-white'
+                  }`}
+                >
+                  {kpis.totalCardEntries > 0 && kpis.missingPriceCount === 0 && (
+                    <Check className="h-2.5 w-2.5" />
+                  )}
+                </span>
+                <span>Set prices for unpriced cards</span>
+              </button>
+              <span className="text-slate-300" aria-hidden="true">→</span>
+              <button
+                type="button"
+                onClick={() => onNavigate('marketplaces')}
+                className="inline-flex items-center gap-1.5 font-medium text-slate-700 hover:text-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 rounded"
+              >
+                <span
+                  className={`flex h-4 w-4 items-center justify-center rounded-full border ${
+                    kpis.connectedChannelsCount > 0
+                      ? 'border-emerald-600 bg-emerald-600 text-white'
+                      : 'border-slate-300 bg-white'
+                  }`}
+                >
+                  {kpis.connectedChannelsCount > 0 && <Check className="h-2.5 w-2.5" />}
+                </span>
+                <span>Connect a marketplace</span>
+              </button>
+              <span className="text-slate-300" aria-hidden="true">→</span>
+              <button
+                type="button"
+                onClick={() => {
+                  if (readyToListItems.length > 0 && onOpenBulkListing) {
+                    onOpenBulkListing(readyToListItems);
+                  } else {
+                    onNavigate('inventory');
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 font-medium text-slate-700 hover:text-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 rounded"
+              >
+                <span className="flex h-4 w-4 items-center justify-center rounded-full border border-slate-300 bg-white" />
+                <span>Publish first listing batch</span>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleDismissGetLive}
+              aria-label="Dismiss get live checklist"
+              className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg text-slate-400 hover:bg-emerald-100/60 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </section>
+      )}
+
+      {/* 3. Full-Width Trend Chart */}
+      <section className="space-y-3.5">
+        <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 flex flex-col justify-between gap-3.5">
+          <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0 flex-1">
-              <h2 className="text-sm font-semibold text-slate-900">Sales &amp; Profit Trend</h2>
+              <h2 className="text-sm font-semibold text-slate-900">
+                {trendMetric === 'cards_added' ? 'Inventory Intake Trend' : 'Sales & Profit Trend'}
+              </h2>
               <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
                 {trendMetric === 'revenue' && (
                   <>Period revenue: <span className="font-semibold text-slate-800">{formatMoney(trend.totals.revenue, currency)}</span></>
@@ -834,30 +991,37 @@ export function DashboardView({
                   : 'Once your first orders come in, daily revenue and profit trends will appear here automatically.'}
               </p>
               <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => onNavigate('scanning')}
-                  className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 motion-safe:transition-colors motion-safe:duration-150 whitespace-nowrap"
-                >
-                  <ScanLine className="h-3.5 w-3.5" />
-                  <span>Start Scanning</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('marketplaces')}
-                  className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 motion-safe:transition-colors motion-safe:duration-150 whitespace-nowrap"
-                >
-                  <Store className="h-3.5 w-3.5 text-slate-500" />
-                  <span>Connect Store</span>
-                </button>
+                {readyToListItems.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('listings')}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 motion-safe:transition-colors motion-safe:duration-150 whitespace-nowrap"
+                  >
+                    <Tag className="h-3.5 w-3.5" />
+                    <span>
+                      Publish {readyToListItems.length.toLocaleString('en-US')} Ready{' '}
+                      {readyToListItems.length === 1 ? 'Card' : 'Cards'}
+                    </span>
+                  </button>
+                )}
+                {trendMetric !== 'cards_added' && (
+                  <button
+                    type="button"
+                    onClick={() => setTrendMetric('cards_added')}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 motion-safe:transition-colors motion-safe:duration-150 whitespace-nowrap"
+                  >
+                    <BarChart3 className="h-3.5 w-3.5 text-slate-500" />
+                    <span>View Cards Added</span>
+                  </button>
+                )}
               </div>
             </div>
           ) : (
-            <div className="h-64 w-full">
+            <div className="h-[220px] w-full">
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart
                   data={trend.points}
-                  margin={{top: 10, right: 12, left: 8, bottom: 4}}
+                  margin={{top: 8, right: 12, left: 8, bottom: 2}}
                 >
                   <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
                   <XAxis
@@ -879,7 +1043,7 @@ export function DashboardView({
                     tickLine={false}
                   />
                   <Tooltip
-                    cursor={{fill: '#F1F5F9'}}
+                    cursor={{fill: 'rgba(241, 245, 249, 0.45)'}}
                     allowEscapeViewBox={{x: false, y: false}}
                     wrapperStyle={{zIndex: 40, maxWidth: 'calc(100vw - 2rem)'}}
                     content={<TrendTooltip metric={trendMetric} currency={currency} />}
@@ -896,112 +1060,14 @@ export function DashboardView({
           )}
         </div>
 
-        {/* Right (35%): Stock Snapshot by Game */}
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 flex flex-col justify-between gap-4">
-          <div className="flex flex-wrap items-start justify-between gap-2">
-            <div>
-              <h2 className="text-sm font-semibold text-slate-900">Stock Snapshot by Game</h2>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Click any game to view filtered inventory.
-              </p>
-            </div>
-
-            <div
-              role="tablist"
-              aria-label="Stock snapshot metric"
-              className="relative grid grid-cols-2 rounded-xl bg-slate-100 p-1"
-            >
-              <span
-                aria-hidden="true"
-                className="pointer-events-none absolute top-1 bottom-1 left-1 w-[calc((100%-0.5rem)/2)] rounded-lg bg-white shadow-xs motion-safe:transition-transform motion-safe:duration-200"
-                style={{transform: `translateX(${stockMode === 'value' ? 0 : 100}%)`}}
-              />
-              <button
-                type="button"
-                role="tab"
-                aria-selected={stockMode === 'value'}
-                onClick={() => setStockMode('value')}
-                className={`relative z-10 min-h-[36px] sm:min-h-[32px] px-2.5 py-1 text-xs font-semibold whitespace-nowrap motion-safe:transition-colors motion-safe:duration-150 ${
-                  stockMode === 'value' ? 'text-slate-900' : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Retail Value
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={stockMode === 'units'}
-                onClick={() => setStockMode('units')}
-                className={`relative z-10 min-h-[36px] sm:min-h-[32px] px-2.5 py-1 text-xs font-semibold whitespace-nowrap motion-safe:transition-colors motion-safe:duration-150 ${
-                  stockMode === 'units' ? 'text-slate-900' : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Copy Count
-              </button>
-            </div>
-          </div>
-
-          {gameSnapshot.length === 0 ? (
-            <div className="flex flex-1 flex-col items-center justify-center rounded-xl bg-slate-50/70 px-5 py-10 text-center">
-              <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-emerald-50 text-emerald-700">
-                <Layers className="h-5 w-5" />
-              </div>
-              <h3 className="mt-3 text-sm font-semibold text-slate-900">No inventory tracked yet</h3>
-              <p className="mt-1 text-xs text-slate-500 leading-relaxed">
-                Scan your first cards to see how your stock breaks down across games.
-              </p>
-              <button
-                type="button"
-                onClick={() => onNavigate('scanning')}
-                className="mt-4 inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 motion-safe:transition-colors motion-safe:duration-150 whitespace-nowrap"
-              >
-                <ScanLine className="h-3.5 w-3.5" />
-                <span>Start Scanning</span>
-              </button>
-            </div>
-          ) : (
-            <div className="flex flex-col gap-4">
-              <div className="h-44 w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  <PieChart>
-                    <Pie
-                      data={groupedGameSnapshot}
-                      dataKey={stockMode}
-                      nameKey="category"
-                      cx="50%"
-                      cy="50%"
-                      innerRadius={48}
-                      outerRadius={74}
-                      paddingAngle={2}
-                      onClick={(_data, index) => {
-                        const slice = groupedGameSnapshot[index];
-                        if (slice?.category === 'Other') {
-                          onNavigate('inventory');
-                        } else if (slice?.category) {
-                          onNavigate('inventory', {inventoryCategory: slice.category});
-                        }
-                      }}
-                      className="cursor-pointer outline-none"
-                    >
-                      {groupedGameSnapshot.map((slice) => (
-                        <Cell
-                          key={slice.category}
-                          fill={slice.color}
-                          stroke="#ffffff"
-                          strokeWidth={2}
-                        />
-                      ))}
-                    </Pie>
-                    <Tooltip
-                      allowEscapeViewBox={{x: false, y: false}}
-                      wrapperStyle={{zIndex: 40, maxWidth: 'calc(100vw - 2rem)'}}
-                      content={<DonutTooltip mode={stockMode} currency={currency} />}
-                    />
-                  </PieChart>
-                </ResponsiveContainer>
-              </div>
-
-              <div className="space-y-1.5">
+        {/* Compact Full-Width Stock Snapshot Summary Strip (only shown when 2+ games have stock) */}
+        {groupedGameSnapshot.length >= 2 && (
+          <div className="rounded-2xl border border-slate-200 bg-white px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+              <span className="text-xs font-semibold text-slate-700 whitespace-nowrap">
+                Stock by Game
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
                 {groupedGameSnapshot.map((slice) => {
                   const pct = stockMode === 'value' ? slice.valuePct : slice.unitsPct;
                   const metricText =
@@ -1018,33 +1084,74 @@ export function DashboardView({
                           ? onNavigate('inventory')
                           : onNavigate('inventory', {inventoryCategory: slice.category})
                       }
-                      className="w-full flex items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-xs hover:bg-slate-50 motion-safe:transition-colors motion-safe:duration-150"
+                      className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50/70 px-2.5 py-1 text-xs hover:border-emerald-300 hover:bg-emerald-50/40 motion-safe:transition-colors"
                     >
-                      <span className="flex items-center gap-2 min-w-0">
-                        <span
-                          className="h-2.5 w-2.5 rounded-full shrink-0"
-                          style={{backgroundColor: slice.color}}
-                        />
-                        <span className="font-medium text-slate-800">{slice.shortName}</span>
+                      <span
+                        className="h-2 w-2 rounded-full shrink-0"
+                        style={{backgroundColor: slice.color}}
+                      />
+                      <span className="font-medium text-slate-800">{slice.shortName}</span>
+                      <span className="tabular-nums font-semibold text-slate-900">
+                        {metricText}
                       </span>
-                      <span className="flex items-center gap-2 tabular-nums shrink-0">
-                        <span className="font-semibold text-slate-900">{metricText}</span>
-                        <span className="text-slate-500">({pct}%)</span>
-                      </span>
+                      <span className="tabular-nums text-slate-500">({pct}%)</span>
                     </button>
                   );
                 })}
               </div>
             </div>
-          )}
-        </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <div
+                role="tablist"
+                aria-label="Stock snapshot metric"
+                className="relative grid grid-cols-2 rounded-xl bg-slate-100 p-0.5"
+              >
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute top-0.5 bottom-0.5 left-0.5 w-[calc((100%-0.25rem)/2)] rounded-lg bg-white shadow-xs motion-safe:transition-transform motion-safe:duration-200"
+                  style={{transform: `translateX(${stockMode === 'value' ? 0 : 100}%)`}}
+                />
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={stockMode === 'value'}
+                  onClick={() => setStockMode('value')}
+                  className={`relative z-10 min-h-[30px] px-2.5 py-0.5 text-xs font-semibold whitespace-nowrap motion-safe:transition-colors ${
+                    stockMode === 'value' ? 'text-slate-900' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Retail Value
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={stockMode === 'units'}
+                  onClick={() => setStockMode('units')}
+                  className={`relative z-10 min-h-[30px] px-2.5 py-0.5 text-xs font-semibold whitespace-nowrap motion-safe:transition-colors ${
+                    stockMode === 'units' ? 'text-slate-900' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Copy Count
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigate('analytics')}
+                className="inline-flex min-h-[30px] items-center gap-1 text-xs font-semibold text-emerald-700 hover:text-emerald-800 whitespace-nowrap"
+              >
+                <span>Analytics</span>
+                <ArrowRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
       </section>
 
-      {/* 6. Bottom Row (65% / 35%): Recent Inventory + Storage Space / Compact AI Scans */}
-      <section className="grid grid-cols-1 lg:grid-cols-[minmax(0,65fr)_minmax(0,35fr)] gap-6 items-start">
-        {/* Left (65%): Recent Inventory */}
-        <div className="rounded-2xl border border-slate-200 bg-white overflow-hidden">
-            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
+      {/* 4. Full-Width Recent Inventory + Slim AI Scans Footer */}
+      <section className="space-y-3.5">
+        <div className="col-span-full rounded-2xl border border-slate-200 bg-white overflow-hidden">
+          <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
               <div>
                 <h2 className="text-sm font-semibold text-slate-900">Recent Inventory</h2>
                 <p className="text-xs text-slate-500 mt-0.5">
@@ -1096,11 +1203,13 @@ export function DashboardView({
                 <table className="w-full text-left text-sm">
                   <thead className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
                     <tr>
-                      <th className="px-5 py-3 whitespace-nowrap">Card</th>
-                      <th className="px-4 py-3 whitespace-nowrap">Game</th>
-                      <th className="px-4 py-3 whitespace-nowrap">Shelf Slot</th>
-                      <th className="px-4 py-3 text-right whitespace-nowrap">Qty</th>
-                      <th className="px-5 py-3 text-right whitespace-nowrap">List Price</th>
+                      <th className="px-5 py-2.5 whitespace-nowrap">Card</th>
+                      <th className="px-4 py-2.5 whitespace-nowrap">Set / #</th>
+                      <th className="px-4 py-2.5 whitespace-nowrap">Game</th>
+                      <th className="px-4 py-2.5 whitespace-nowrap">Condition</th>
+                      <th className="px-4 py-2.5 whitespace-nowrap">Shelf Slot</th>
+                      <th className="px-4 py-2.5 text-right whitespace-nowrap">Qty</th>
+                      <th className="px-5 py-2.5 text-right whitespace-nowrap">List Price</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -1110,15 +1219,23 @@ export function DashboardView({
                         onClick={() => onNavigate('inventory')}
                         className="cursor-pointer odd:bg-white even:bg-slate-50/40 hover:bg-emerald-50/35 motion-safe:transition-colors motion-safe:duration-150"
                       >
-                        <td className="px-5 py-3">
+                        <td className="px-5 py-2.5">
                           <div className="flex items-center gap-3 min-w-0">
-                            <div className="h-11 w-8 shrink-0 overflow-hidden rounded-md border border-slate-200 bg-slate-100 flex items-center justify-center">
-                              {item.image_url ? (
+                            <div className="h-10 w-7 shrink-0 overflow-hidden rounded-md border border-slate-200 bg-slate-100 flex items-center justify-center">
+                              {isValidStorageImageUrl(item.image_url) &&
+                              !brokenImageIds.has(item.id) ? (
                                 <img
-                                  src={item.image_url}
+                                  src={item.image_url!}
                                   alt={item.title}
                                   className="h-full w-full object-cover"
                                   loading="lazy"
+                                  onError={() =>
+                                    setBrokenImageIds((prev) => {
+                                      const next = new Set(prev);
+                                      next.add(item.id);
+                                      return next;
+                                    })
+                                  }
                                 />
                               ) : (
                                 <Layers className="h-3.5 w-3.5 text-slate-400" />
@@ -1128,8 +1245,6 @@ export function DashboardView({
                               <div className="font-semibold text-slate-900 truncate">{item.title}</div>
                               <div className="text-xs text-slate-500 mt-0.5 tabular-nums truncate">
                                 <span>{item.sku}</span>
-                                <span className="mx-1.5" aria-hidden="true">·</span>
-                                <span>{item.condition}</span>
                                 {item.is_bulk && (
                                   <>
                                     <span className="mx-1.5" aria-hidden="true">·</span>
@@ -1140,17 +1255,36 @@ export function DashboardView({
                             </div>
                           </div>
                         </td>
-                        <td className="px-4 py-3 text-xs text-slate-600 whitespace-nowrap">
+                        <td className="px-4 py-2.5 text-xs text-slate-600 tabular-nums whitespace-nowrap">
+                          {[item.set_name, item.card_number].filter(Boolean).join(' · ') || '—'}
+                        </td>
+                        <td className="px-4 py-2.5 text-xs text-slate-600 whitespace-nowrap">
                           {item.category}
                         </td>
-                        <td className="px-4 py-3 tabular-nums text-xs font-medium text-slate-700 whitespace-nowrap">
+                        <td className="px-4 py-2.5 text-xs font-medium text-slate-700 whitespace-nowrap">
+                          {item.condition}
+                        </td>
+                        <td className="px-4 py-2.5 tabular-nums text-xs font-medium text-slate-700 whitespace-nowrap">
                           {item.location_slot || 'Unassigned'}
                         </td>
-                        <td className="px-4 py-3 text-right tabular-nums text-slate-900">
+                        <td className="px-4 py-2.5 text-right tabular-nums text-slate-900">
                           {item.quantity}
                         </td>
-                        <td className="px-5 py-3 text-right tabular-nums font-semibold text-slate-900">
-                          {formatMoney(item.list_price, currency)}
+                        <td className="px-5 py-2.5 text-right tabular-nums font-semibold text-slate-900">
+                          {item.list_price > 0 ? (
+                            formatMoney(item.list_price, currency)
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onNavigate('inventory', {inventoryStatus: 'unpriced'});
+                              }}
+                              className="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800 hover:bg-amber-100 motion-safe:transition-colors"
+                            >
+                              Unpriced
+                            </button>
+                          )}
                         </td>
                       </tr>
                     ))}
@@ -1160,134 +1294,26 @@ export function DashboardView({
             )}
         </div>
 
-        {/* Right (35%): Storage Space & Compact AI Scans Footer */}
-        <div className="space-y-4">
-          {/* Storage Space */}
-          <div className="rounded-2xl border border-slate-200 bg-white overflow-hidden">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-5 py-4">
-              <div className="flex items-center gap-1.5">
-                <h2 className="text-sm font-semibold text-slate-900">Storage Space</h2>
-                <span
-                  title="Allocated shelf slot sequence vs. max box capacity (includes historical slots, which can differ from active in-stock copies)."
-                  className="text-slate-400 cursor-help"
-                >
-                  <Info className="h-3.5 w-3.5" />
-                </span>
-              </div>
-              <div className="flex items-center gap-3">
-                <button
-                  type="button"
-                  onClick={() => onNavigate('locations', {openNewLocation: true})}
-                  className="inline-flex min-h-[36px] items-center gap-1 text-xs font-semibold text-emerald-700 hover:text-emerald-800 whitespace-nowrap"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  <span>New Box</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('locations')}
-                  className="inline-flex min-h-[36px] items-center text-xs font-semibold text-slate-600 hover:text-slate-900 whitespace-nowrap"
-                >
-                  Open Boxes
-                </button>
-              </div>
-            </div>
-
-            {workspace.storageLocations.length === 0 ? (
-              <div className="p-6 text-center">
-                <p className="text-xs text-slate-500">
-                  No storage boxes yet. Create your first cabinet or binder to assign slots automatically.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('locations', {openNewLocation: true})}
-                  className="mt-3 inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  <span>Add Storage Box</span>
-                </button>
-              </div>
-            ) : (
-              <div className="divide-y divide-slate-100">
-                {workspace.storageLocations.map((loc) => {
-                  const pct = Math.min(
-                    100,
-                    Math.round((loc.last_sequence_num / Math.max(1, loc.max_capacity)) * 100),
-                  );
-                  const nextSlot =
-                    loc.last_sequence_num < loc.max_capacity
-                      ? formatSlotCode(loc.prefix, loc.last_sequence_num + 1)
-                      : `${loc.next_prefix || 'Next'}-001`;
-                  const barColor =
-                    pct >= 100
-                      ? 'bg-red-500'
-                      : pct >= 85
-                        ? 'bg-amber-500'
-                        : 'bg-emerald-600';
-
-                  return (
-                    <div key={loc.id} className="px-5 py-3.5">
-                      <div className="flex items-center justify-between gap-2 text-sm">
-                        <span className="font-semibold text-slate-900">{loc.name}</span>
-                        <span className="tabular-nums text-xs font-semibold text-slate-600 whitespace-nowrap">
-                          {loc.last_sequence_num} / {loc.max_capacity}
-                        </span>
-                      </div>
-                      <div className="mt-2 h-2 w-full rounded-full bg-slate-100 overflow-hidden">
-                        <div
-                          className={`h-full rounded-full motion-safe:transition-all motion-safe:duration-200 ${barColor}`}
-                          style={{width: `${pct}%`}}
-                        />
-                      </div>
-                      <div className="mt-1.5 text-xs text-slate-500">
-                        <span>Area: {loc.zone}</span>
-                        <span className="mx-1.5" aria-hidden="true">·</span>
-                        <span>
-                          Next open slot:{' '}
-                          <span className="font-semibold tabular-nums text-slate-700">
-                            {nextSlot}
-                          </span>
-                        </span>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-
-          {/* Slim AI Scans This Month Footer Card */}
-          <div className="rounded-2xl border border-slate-200 bg-white px-4 py-3.5">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <ScanLine className="h-3.5 w-3.5 shrink-0 text-emerald-700" />
-                <span className="text-xs font-semibold text-slate-900 truncate">
-                  AI Scans This Month
-                </span>
-                <span className="rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-600 whitespace-nowrap">
-                  {scanAllowance.planLabel}
-                </span>
-              </div>
-              <span className="text-xs font-semibold tabular-nums text-slate-700 whitespace-nowrap">
-                {scanAllowance.used.toLocaleString('en-US')} / {scanAllowance.limit.toLocaleString('en-US')}
+        {/* Slim AI Scans This Month Footer Card */}
+        <div className="rounded-2xl border border-slate-200 bg-white px-4 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <ScanLine className="h-3.5 w-3.5 shrink-0 text-emerald-700" />
+              <span className="text-xs font-semibold text-slate-900 truncate">
+                AI Scans This Month
+              </span>
+              <span className="rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-600 whitespace-nowrap">
+                {scanAllowance.planLabel}
               </span>
             </div>
-
-            <div className="mt-2 h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
-              <div
-                className={`h-full rounded-full motion-safe:transition-all motion-safe:duration-200 ${
-                  scanAllowance.status === 'critical'
-                    ? 'bg-red-500'
-                    : scanAllowance.status === 'warning'
-                      ? 'bg-amber-500'
-                      : 'bg-emerald-600'
-                }`}
-                style={{width: `${scanAllowance.percent}%`}}
-              />
-            </div>
-
-            <div className="mt-2 flex items-center justify-between gap-2 text-[11px] text-slate-500">
-              <span>Resets on the 1st of each month</span>
+            <div className="flex items-center gap-3 text-xs">
+              <span className="font-semibold tabular-nums text-slate-700 whitespace-nowrap">
+                {scanAllowance.used.toLocaleString('en-US')} / {scanAllowance.limit.toLocaleString('en-US')}
+              </span>
+              <span className="hidden sm:inline text-[11px] text-slate-400">·</span>
+              <span className="hidden sm:inline text-[11px] text-slate-500">
+                Resets on the 1st of each month
+              </span>
               <button
                 type="button"
                 onClick={() => onNavigate('settings')}
@@ -1296,6 +1322,19 @@ export function DashboardView({
                 Manage Plan
               </button>
             </div>
+          </div>
+
+          <div className="mt-2 h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
+            <div
+              className={`h-full rounded-full motion-safe:transition-all motion-safe:duration-200 ${
+                scanAllowance.status === 'critical'
+                  ? 'bg-red-500'
+                  : scanAllowance.status === 'warning'
+                    ? 'bg-amber-500'
+                    : 'bg-emerald-600'
+              }`}
+              style={{width: `${scanAllowance.percent}%`}}
+            />
           </div>
         </div>
       </section>

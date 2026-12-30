@@ -260,6 +260,23 @@ describe('Stage 4 — Inventory Cleanup & Duplicate Merging', () => {
     expect(mergedItem.notes).toContain('Clean corners, counter buy.');
     expect(deleteIds).toHaveLength(1);
   });
+
+  it('does not flag copies stored in different locations or slots as duplicates', () => {
+    const ws = createDemoWorkspace();
+    const [first, second] = findDuplicateGroups(ws.inventoryItems)[0].items;
+    const separated = ws.inventoryItems.map((item) =>
+      item.id === second.id
+        ? {...item, location_id: 'loc-a', location_slot: 'A-012'}
+        : item,
+    );
+    expect(findDuplicateGroups(separated)).toHaveLength(0);
+
+    const diffSlotSameBox = ws.inventoryItems.map((item) =>
+      item.id === second.id ? {...item, location_slot: 'B-099'} : item,
+    );
+    expect(findDuplicateGroups(diffSlotSameBox)).toHaveLength(0);
+    expect(first.location_id).toBe('loc-b');
+  });
 });
 
 describe('Stage 4 — Marketplace CSV Export & Import Formats', () => {

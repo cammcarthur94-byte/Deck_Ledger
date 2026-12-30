@@ -13,9 +13,10 @@ import {
   type BulkListingEnqueuePayload,
 } from '@/src/components/BulkListingDrawer';
 import {
-  CreateListingModal,
-  type MultiChannelCreatePayload,
-} from '@/src/components/CreateListingModal';
+  CreateListingWizard,
+  type WizardPublishPayload,
+} from '@/src/components/CreateListingWizard';
+import {type MultiChannelCreatePayload} from '@/src/components/CreateListingModal';
 import {
   buildListingIdempotencyKey,
   type PriceDriftListingItem,
@@ -27,7 +28,12 @@ import {PhotoWatermarkStudioModal} from '@/src/components/growth/PhotoWatermarkS
 import {PublicBinderModal, PublicBinderView} from '@/src/components/growth/PublicBinderModal';
 import {Sidebar} from '@/src/components/Sidebar';
 import {TopBar} from '@/src/components/TopBar';
-import {assignNextChaosSlot, resequenceItemsToBatch} from '@/src/lib/locations/chaosInventory';
+import {
+  assignNextChaosSlot,
+  formatInternalCopySku,
+  parseSlotPositionFromCode,
+  resequenceItemsToBatch,
+} from '@/src/lib/locations/chaosInventory';
 import {generateSku} from '@/src/lib/scanning/catalogVerifier';
 import {ErrorBoundary} from '@/src/components/ui/ErrorBoundary';
 import {useToast} from '@/src/components/ui/ToastProvider';
@@ -76,13 +82,10 @@ import {
   commitBuylistSessionToInventory,
   type BuylistLocationAssignmentMode,
 } from '@/src/lib/buylist/payouts';
+import {getActionCenterCounts} from '@/src/lib/alerts/actionCenterCounts';
 import {useDismissedAlerts} from '@/src/lib/alerts/dismissedAlerts';
 import {
   decodeBinderConfig,
-  DEFAULT_AGING_DAYS_THRESHOLD,
-  DEFAULT_PRICE_VARIANCE_THRESHOLD,
-  findAgingDeadStock,
-  scanCatalogPriceOutliers,
   type TransferManifest,
 } from '@/src/lib/catalog/intelligence';
 import {
@@ -100,15 +103,16 @@ import {
 import type {ParsedCsvImportRow} from '@/src/lib/exports/marketplaceCsv';
 import {calculatePlatformFees} from '@/src/lib/formatters';
 import {
-  findDuplicateGroups,
-  findMissingCostItems,
-  findMissingLocationItems,
-  findUnpricedItems,
   mergeDuplicateGroup,
 } from '@/src/lib/inventory/cleanup';
 import {planDeleteLocationWithReassignment} from '@/src/lib/locations/helpers';
 import {buildCrossChannelSyncJobs} from '@/src/lib/marketplaces/syncQueue';
 import {generateRepricingProposals} from '@/src/lib/repricing/engine';
+import {
+  cleanCollectorNumber,
+  stripTrailingCollectorNumber,
+} from '@/src/lib/inventory/normalize';
+import {sanitizeRarityValue} from '@/src/lib/scanning/decode-card-identifiers';
 import {normalizeLanguage} from '@/src/lib/scanning/language';
 import {
   closeSessionModel,
@@ -179,6 +183,7 @@ const PATH_TO_VIEW: Record<string, NavViewId> = {
   '/csv-center': 'csv_center',
   '/inventory': 'inventory',
   '/listings': 'listings',
+  '/listings/new': 'listings_new',
   '/orders': 'orders',
   '/buylist': 'buylist',
   '/price-rules': 'price_rules',
@@ -197,6 +202,7 @@ const VIEW_TO_PATH: Partial<Record<NavViewId, string>> = {
   csv_center: '/csv-center',
   inventory: '/inventory',
   listings: '/listings',
+  listings_new: '/listings/new',
   orders: '/orders',
   buylist: '/buylist',
   price_rules: '/price-rules',
@@ -353,7 +359,7 @@ export default function App() {
     undefined,
   );
   const [photoStudioItem, setPhotoStudioItem] = useState<InventoryItem | null>(null);
-  const [createListingItem, setCreateListingItem] = useState<InventoryItem | null>(null);
+  const [wizardInitialItemIds, setWizardInitialItemIds] = useState<string[]>([]);
   const [bulkListingItems, setBulkListingItems] = useState<InventoryItem[] | null>(null);
   const [publicBinderToken, setPublicBinderToken] = useState<string | null>(
     getInitialPublicBinderToken,
@@ -497,55 +503,7 @@ export default function App() {
     if (!workspace) {
       return 0;
     }
-    const manualCount = workspace.scanItems.filter(
-      (s) => s.status === 'manual_review' && !dismissedIds.has(`scan_review:${s.id}`),
-    ).length;
-    const proposalCount = workspace.repricingProposals.filter((p) => p.status === 'pending').length;
-    const deadLetterCount = workspace.syncQueue.filter(
-      (q) => q.status === 'dead_letter' && !dismissedIds.has(`sync_job:${q.id}`),
-    ).length;
-    const agingCount = findAgingDeadStock(
-      workspace.inventoryItems,
-      DEFAULT_AGING_DAYS_THRESHOLD,
-    ).length;
-    const priceGuardCount = Object.keys(
-      scanCatalogPriceOutliers(
-        workspace.inventoryItems,
-        DEFAULT_PRICE_VARIANCE_THRESHOLD,
-      ),
-    ).filter((id) => !dismissedIds.has(`price_guard:${id}`)).length;
-    const rawOpenOrders = workspace.orders.filter(
-      (o) => o.status === 'pending' || o.status === 'paid',
-    );
-    const openOrdersKey =
-      rawOpenOrders.length > 0
-        ? `open_orders:${rawOpenOrders
-            .map((o) => o.id)
-            .sort()
-            .join(',')}`
-        : '';
-    const openOrdersCount =
-      openOrdersKey && !dismissedIds.has(openOrdersKey) ? rawOpenOrders.length : 0;
-    const pendingBuylistsCount = FEATURES.buylistEnabled
-      ? workspace.buylistSessions.filter(
-          (s) => (s.status === 'draft' || s.status === 'quoted') && !dismissedIds.has(`buylist:${s.id}`),
-        ).length
-      : 0;
-    const cleanupCount =
-      findMissingCostItems(workspace.inventoryItems).length +
-      findMissingLocationItems(workspace.inventoryItems).length +
-      findUnpricedItems(workspace.inventoryItems).length +
-      findDuplicateGroups(workspace.inventoryItems).length;
-    return (
-      manualCount +
-      proposalCount +
-      deadLetterCount +
-      agingCount +
-      priceGuardCount +
-      openOrdersCount +
-      pendingBuylistsCount +
-      cleanupCount
-    );
+    return getActionCenterCounts(workspace, dismissedIds).totalCount;
   }, [workspace, dismissedIds]);
 
   const reloadCurrentOrg = useCallback(async () => {
@@ -1482,17 +1440,30 @@ export default function App() {
     const now = new Date().toISOString();
     const newInvId = crypto.randomUUID();
 
+    const cleanedName = stripTrailingCollectorNumber(scanItem.title) || scanItem.title;
+    const cleanedNum = cleanCollectorNumber(scanItem.card_number);
+    const rawPayloadRarity =
+      scanItem.raw_ai_payload &&
+      typeof scanItem.raw_ai_payload === 'object' &&
+      'rarity' in scanItem.raw_ai_payload &&
+      typeof (scanItem.raw_ai_payload as {rarity?: unknown}).rarity === 'string'
+        ? (scanItem.raw_ai_payload as {rarity: string}).rarity
+        : null;
+
     await persistWorkspaceDiff(orgId, {
       inventoryItems: {
         upserts: [
           {
             id: newInvId,
             org_id: orgId,
-            sku: `SCN-${(scanItem.card_number || 'CARD').replace(/[^A-Za-z0-9-]/g, '')}-${newInvId.slice(0, 6).toUpperCase()}`,
+            sku: `SCN-${(cleanedNum || 'CARD').replace(/[^A-Za-z0-9-]/g, '')}-${newInvId.slice(0, 6).toUpperCase()}`,
             category: scanItem.category,
-            title: scanItem.title,
+            title: cleanedName,
+            card_name: cleanedName,
             set_name: scanItem.set_name,
-            card_number: scanItem.card_number,
+            card_number: cleanedNum,
+            collector_number: cleanedNum,
+            rarity: sanitizeRarityValue(rawPayloadRarity),
             condition: scanItem.condition,
             finish: 'Regular',
             grading_company: null,
@@ -2360,6 +2331,106 @@ export default function App() {
     }, 600);
   };
 
+  const handleSyncPriceDrift = async (drifted: PriceDriftListingItem[]) => {
+    if (!workspace || drifted.length === 0) return;
+    const now = new Date().toISOString();
+    const batchId = crypto.randomUUID();
+    const updatedListings = drifted.map((d) => ({
+      ...d.listing,
+      listed_price: d.expectedRulePrice,
+      expected_rule_price: d.expectedRulePrice,
+      applied_rule_id: d.appliedRuleId,
+      pricing_source: d.pricingSource,
+      updated_at: now,
+    }));
+    const jobs = drifted.map((d) => ({
+      id: crypto.randomUUID(),
+      org_id: workspace.organization.id,
+      connection_id: d.listing.connection_id,
+      listing_id: d.listing.id,
+      batch_id: batchId,
+      idempotency_key: buildListingIdempotencyKey({
+        orgId: workspace.organization.id,
+        inventoryItemId: d.item.id,
+        platform: d.listing.platform,
+        batchId,
+      }),
+      platform: d.listing.platform,
+      operation: 'update_price' as const,
+      payload: {
+        listingId: d.listing.id,
+        inventoryItemId: d.item.id,
+        price: d.expectedRulePrice,
+      },
+      status: 'queued' as const,
+      attempts: 0,
+      max_attempts: 5,
+      next_attempt_at: now,
+      last_error: null,
+      created_at: now,
+      updated_at: now,
+    }));
+    await persistWorkspaceDiff(workspace.organization.id, {
+      marketplaceListings: {upserts: updatedListings},
+      listingBatches: {
+        upserts: [
+          {
+            id: batchId,
+            org_id: workspace.organization.id,
+            label: `Rule Sync · ${drifted.length} listings`,
+            target_channels: Array.from(
+              new Set(drifted.map((d) => d.listing.platform)),
+            ),
+            status: 'queued',
+            total_jobs: jobs.length,
+            published_jobs: 0,
+            failed_jobs: 0,
+            created_at: now,
+            updated_at: now,
+          },
+        ],
+      },
+      syncQueue: {upserts: jobs},
+    });
+    await reloadCurrentOrg();
+  };
+
+  const handleRetryBatchFailedJobs = async (batch: import('@/src/types/domain').ListingBatch) => {
+    if (!workspace) return;
+    const now = new Date().toISOString();
+    const failed = workspace.syncQueue.filter(
+      (j) =>
+        j.status === 'dead_letter' &&
+        (j.batch_id === batch.id ||
+          (!j.batch_id && batch.target_channels.includes(j.platform))),
+    );
+    await persistWorkspaceDiff(workspace.organization.id, {
+      listingBatches: {
+        upserts: [
+          {
+            ...batch,
+            status: 'queued',
+            failed_jobs: 0,
+            updated_at: now,
+          },
+        ],
+      },
+      syncQueue:
+        failed.length > 0
+          ? {
+              upserts: failed.map((j) => ({
+                ...j,
+                status: 'queued' as const,
+                next_attempt_at: now,
+                last_error: null,
+                updated_at: now,
+              })),
+            }
+          : undefined,
+    });
+    await reloadCurrentOrg();
+  };
+
   const handleRetrySyncJob = async (jobId: string) => {
     if (!workspace) {
       return;
@@ -3084,11 +3155,15 @@ export default function App() {
     const orgId = workspace.organization.id;
     const now = new Date().toISOString();
     const fromLoc = workspace.storageLocations.find((l) => l.id === payload.fromLocationId);
-    const toLoc = workspace.storageLocations.find((l) => l.id === payload.toLocationId);
-    if (!toLoc) {
+    const isUnassigning = payload.toLocationId === 'unassigned';
+    const toLoc = isUnassigning
+      ? null
+      : workspace.storageLocations.find((l) => l.id === payload.toLocationId) ?? null;
+    if (!isUnassigning && !toLoc) {
       throw new Error('Destination storage location not found.');
     }
 
+    const destinationName = toLoc ? toLoc.name : 'Unassigned Cards';
     const updatedItems: InventoryItem[] = [];
     const manifestItems: TransferManifest['items'] = [];
 
@@ -3097,25 +3172,54 @@ export default function App() {
       if (!item) {
         continue;
       }
-      const alloc = await allocateLocationSlot(orgId, toLoc.id);
-      updatedItems.push({
-        ...item,
-        location_id: alloc.locationId,
-        location_slot: alloc.slotCode,
-        updated_at: now,
-      });
-      manifestItems.push({
-        inventoryItemId: item.id,
-        sku: item.sku,
-        title: item.title,
-        setName: item.set_name,
-        condition: item.condition,
-        quantity: item.quantity,
-        fromLocationName: fromLoc?.name ?? 'Unassigned',
-        fromSlot: item.location_slot ?? '—',
-        toLocationName: toLoc.name,
-        toSlot: alloc.slotCode,
-      });
+      if (isUnassigning) {
+        updatedItems.push({
+          ...item,
+          location_id: null,
+          location_slot: null,
+          slot_position: null,
+          internal_sku: null,
+          updated_at: now,
+        });
+        manifestItems.push({
+          inventoryItemId: item.id,
+          sku: item.sku,
+          title: item.title,
+          setName: item.set_name,
+          condition: item.condition,
+          quantity: item.quantity,
+          fromLocationName: fromLoc?.name ?? 'Unassigned',
+          fromSlot: item.location_slot ?? '—',
+          toLocationName: destinationName,
+          toSlot: 'Unassigned',
+        });
+      } else if (toLoc) {
+        const alloc = await allocateLocationSlot(orgId, toLoc.id);
+        const parsedPos = parseSlotPositionFromCode(alloc.slotCode);
+        updatedItems.push({
+          ...item,
+          location_id: alloc.locationId,
+          location_slot: alloc.slotCode,
+          slot_position: parsedPos,
+          internal_sku:
+            parsedPos != null
+              ? formatInternalCopySku(toLoc.prefix || toLoc.name, parsedPos)
+              : null,
+          updated_at: now,
+        });
+        manifestItems.push({
+          inventoryItemId: item.id,
+          sku: item.sku,
+          title: item.title,
+          setName: item.set_name,
+          condition: item.condition,
+          quantity: item.quantity,
+          fromLocationName: fromLoc?.name ?? 'Unassigned',
+          fromSlot: item.location_slot ?? '—',
+          toLocationName: destinationName,
+          toSlot: alloc.slotCode,
+        });
+      }
     }
 
     const manifest: TransferManifest = {
@@ -3123,7 +3227,7 @@ export default function App() {
       createdAt: now,
       label: payload.label,
       fromLocationName: fromLoc?.name ?? 'Unassigned',
-      toLocationName: toLoc.name,
+      toLocationName: destinationName,
       items: manifestItems,
     };
 
@@ -3138,7 +3242,7 @@ export default function App() {
             actor_label: userEmail || 'Shop Staff',
             action: 'location.transfer_manifest',
             entity_type: 'storage_location',
-            entity_id: toLoc.id,
+            entity_id: toLoc?.id ?? fromLoc?.id ?? orgId,
             summary: `Transferred ${updatedItems.length} card line(s) from ${manifest.fromLocationName} to ${manifest.toLocationName} (${manifest.label}).`,
             metadata: {manifestId: manifest.id, count: updatedItems.length},
             created_at: now,
@@ -3147,7 +3251,7 @@ export default function App() {
       },
     });
     await reloadCurrentOrg();
-    pushToast(`Transferred ${updatedItems.length} card(s) to ${toLoc.name}`, 'success');
+    pushToast(`Transferred ${updatedItems.length} card(s) to ${destinationName}`, 'success');
     return manifest;
   };
 
@@ -3521,21 +3625,29 @@ export default function App() {
         const safeImageUrl =
           runtimeMode === 'supabase' && rawPreview?.startsWith('data:') ? null : rawPreview;
 
+        const cleanedCardName =
+          stripTrailingCollectorNumber(res.cardName) || res.cardName;
+        const cleanedCollectorNumber = cleanCollectorNumber(res.collectorNumber);
+        const cleanedRarity = sanitizeRarityValue(res.rarity);
+
         const createdItem: InventoryItem = {
           id: newInvId,
           org_id: orgId,
           sku: generateSku({
             setCode: res.setCode,
             game: res.game,
-            collectorNumber: res.collectorNumber,
+            collectorNumber: cleanedCollectorNumber,
             idSuffix: entry.id,
           }),
           internal_sku: chaosAssign?.internalSku ?? null,
           slot_position: chaosAssign?.slotPosition ?? null,
           category: res.game,
-          title: res.cardName,
+          title: cleanedCardName,
+          card_name: cleanedCardName,
           set_name: res.setName ?? '',
-          card_number: res.collectorNumber ?? '',
+          card_number: cleanedCollectorNumber,
+          collector_number: cleanedCollectorNumber,
+          rarity: cleanedRarity,
           condition: cond,
           finish: res.finish,
           language: lang,
@@ -3734,9 +3846,11 @@ export default function App() {
           runtimeMode={runtimeMode}
           userEmail={userEmail}
           orgBilling={workspace ? getCurrentBillingRecord() : null}
+          actionCount={actionCount}
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
           onOpenAddInventory={() => setAddModalOpen(true)}
           onQuickScan={() => navigateToView('scanning')}
+          onOpenActionCenter={() => navigateToView('action_center')}
           onOpenAccountModal={() => setAuthModalOpen(true)}
         />
 
@@ -3768,6 +3882,55 @@ export default function App() {
                 Open Sign In &amp; Plans
               </button>
             </div>
+          ) : activeView === 'listings_new' ? (
+            <ErrorBoundary key="listings_new" sectionName="listings_new">
+              <CreateListingWizard
+                orgId={workspace.organization.id}
+                inventoryItems={workspace.inventoryItems}
+                inventoryTotalCount={workspace.inventoryTotalCount}
+                hasMoreInventory={
+                  workspace.inventoryTotalCount != null &&
+                  workspace.inventoryItems.length < workspace.inventoryTotalCount
+                }
+                isLoadingMoreInventory={loadingMoreInventory}
+                onLoadMoreInventory={handleLoadMoreInventory}
+                existingListings={workspace.marketplaceListings}
+                scanItems={workspace.scanItems}
+                storageLocations={workspace.storageLocations}
+                connections={workspace.marketplaceConnections}
+                templates={workspace.listingTemplates}
+                repricingRules={workspace.repricingRules}
+                feeConfigs={workspace.platformFeeConfigs}
+                currencyCtx={getOrgCurrencyContext(workspace.organization)}
+                initialSelectedItemIds={wizardInitialItemIds}
+                onBackToListings={() => {
+                  setWizardInitialItemIds([]);
+                  navigateToView('listings');
+                }}
+                onOpenPriceRules={() => {
+                  setWizardInitialItemIds([]);
+                  navigateToView('price_rules');
+                }}
+                onSaveRepricingRule={handleSaveRepricingRule}
+                onPublish={async (payload: WizardPublishPayload) => {
+                  await persistWorkspaceDiff(workspace.organization.id, {
+                    listingBatches: {upserts: [payload.batch]},
+                    marketplaceListings: {upserts: payload.listings},
+                    syncQueue:
+                      payload.jobs.length > 0
+                        ? {upserts: payload.jobs}
+                        : undefined,
+                  });
+                  await reloadCurrentOrg();
+                  setWizardInitialItemIds([]);
+                  navigateToView('listings');
+                  pushToast(
+                    `Created ${payload.listings.length} listing${payload.listings.length === 1 ? '' : 's'} (${payload.publishedCount} queued for sync, ${payload.draftCount} saved as draft).`,
+                    'success',
+                  );
+                }}
+              />
+            </ErrorBoundary>
           ) : (
             <ErrorBoundary key={activeView} sectionName={activeView}>
             <div className="animate-page-enter">
@@ -3814,6 +3977,9 @@ export default function App() {
                     setBundleBuilderOpen(true);
                   }}
                   onFixPriceGuardOutlier={handleFixPriceGuardOutlier}
+                  onOpenBulkListing={(items) => setBulkListingItems(items)}
+                  onSyncPriceDrift={handleSyncPriceDrift}
+                  onRetryBatchFailedJobs={handleRetryBatchFailedJobs}
                 />
               )}
 
@@ -3857,71 +4023,12 @@ export default function App() {
                     setNavPreset((prev) => ({...prev, openNewLocation: undefined}))
                   }
                   onNavigate={navigateToView}
-                  onOpenCreateListing={(item) => setCreateListingItem(item)}
-                  onOpenBulkListing={(items) => setBulkListingItems(items)}
-                  onSyncPriceDrift={async (drifted: PriceDriftListingItem[]) => {
-                    if (!workspace || drifted.length === 0) return;
-                    const now = new Date().toISOString();
-                    const batchId = crypto.randomUUID();
-                    const updatedListings = drifted.map((d) => ({
-                      ...d.listing,
-                      listed_price: d.expectedRulePrice,
-                      expected_rule_price: d.expectedRulePrice,
-                      applied_rule_id: d.appliedRuleId,
-                      pricing_source: d.pricingSource,
-                      updated_at: now,
-                    }));
-                    const jobs = drifted.map((d) => ({
-                      id: crypto.randomUUID(),
-                      org_id: workspace.organization.id,
-                      connection_id: d.listing.connection_id,
-                      listing_id: d.listing.id,
-                      batch_id: batchId,
-                      idempotency_key: buildListingIdempotencyKey({
-                        orgId: workspace.organization.id,
-                        inventoryItemId: d.item.id,
-                        platform: d.listing.platform,
-                        batchId,
-                      }),
-                      platform: d.listing.platform,
-                      operation: 'update_price' as const,
-                      payload: {
-                        listingId: d.listing.id,
-                        inventoryItemId: d.item.id,
-                        price: d.expectedRulePrice,
-                      },
-                      status: 'queued' as const,
-                      attempts: 0,
-                      max_attempts: 5,
-                      next_attempt_at: now,
-                      last_error: null,
-                      created_at: now,
-                      updated_at: now,
-                    }));
-                    await persistWorkspaceDiff(workspace.organization.id, {
-                      marketplaceListings: {upserts: updatedListings},
-                      listingBatches: {
-                        upserts: [
-                          {
-                            id: batchId,
-                            org_id: workspace.organization.id,
-                            label: `Rule Sync · ${drifted.length} listings`,
-                            target_channels: Array.from(
-                              new Set(drifted.map((d) => d.listing.platform)),
-                            ),
-                            status: 'queued',
-                            total_jobs: jobs.length,
-                            published_jobs: 0,
-                            failed_jobs: 0,
-                            created_at: now,
-                            updated_at: now,
-                          },
-                        ],
-                      },
-                      syncQueue: {upserts: jobs},
-                    });
-                    await reloadCurrentOrg();
+                  onOpenCreateListing={(item) => {
+                    setWizardInitialItemIds([item.id]);
+                    navigateToView('listings_new');
                   }}
+                  onOpenBulkListing={(items) => setBulkListingItems(items)}
+                  onSyncPriceDrift={handleSyncPriceDrift}
                   onOpenAddModal={() => setAddModalOpen(true)}
                   onOpenPublicBinder={() => setPublicBinderOpen(true)}
                   onOpenPhotoStudio={(item) => setPhotoStudioItem(item)}
@@ -4220,24 +4327,6 @@ export default function App() {
               },
             });
             await reloadCurrentOrg();
-          }}
-        />
-      )}
-
-      {workspace && (
-        <CreateListingModal
-          open={Boolean(createListingItem)}
-          inventoryItems={workspace.inventoryItems}
-          connections={workspace.marketplaceConnections}
-          templates={workspace.listingTemplates}
-          feeConfigs={workspace.platformFeeConfigs}
-          repricingRules={workspace.repricingRules}
-          currencyContext={getOrgCurrencyContext(workspace.organization)}
-          initialInventoryItemId={createListingItem?.id}
-          onClose={() => setCreateListingItem(null)}
-          onSubmit={async (payload) => {
-            await handleCreateMultiChannelListings(payload);
-            setCreateListingItem(null);
           }}
         />
       )}

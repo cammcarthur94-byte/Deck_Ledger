@@ -40,6 +40,31 @@ export function autoSpacePickSequences(
   }));
 }
 
+export function parseSlotPositionFromCode(slotCode: string | null | undefined): number | null {
+  if (!slotCode) return null;
+  const match = slotCode.trim().match(/(\d+)$/);
+  if (!match) return null;
+  const parsed = Number.parseInt(match[1], 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+}
+
+export function formatInventorySlotLabel(
+  item: Pick<InventoryItem, 'location_slot' | 'slot_position'>,
+  loc: Pick<StorageLocation, 'prefix' | 'name'> | null | undefined,
+): string {
+  const pos = item.slot_position ?? parseSlotPositionFromCode(item.location_slot);
+  if (loc && pos != null) {
+    return `${loc.prefix || loc.name} · #${String(pos).padStart(3, '0')}`;
+  }
+  if (item.location_slot) {
+    return item.location_slot;
+  }
+  if (loc) {
+    return loc.prefix || loc.name;
+  }
+  return 'Unassigned';
+}
+
 export function formatInternalCopySku(
   locationPrefixOrName: string,
   slotPosition: number,

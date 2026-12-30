@@ -14,10 +14,7 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import {useEffect, useMemo, useRef, useState} from 'react';
-import {
-  CreateListingModal,
-  type MultiChannelCreatePayload,
-} from '@/src/components/CreateListingModal';
+import {type MultiChannelCreatePayload} from '@/src/components/CreateListingModal';
 import {
   MarketplaceConnectModal,
   type CredentialConnectPayload,
@@ -223,6 +220,7 @@ export function SellingViews({
   initialOrderStatusFilter,
   onOrderStatusFilterConsumed,
   onOpenTemplatesFromMarketplaces,
+  onNavigate,
   onOpenPhotoStudio,
   onOpenPublicBinder,
   onUpdateListingPrice,
@@ -258,7 +256,6 @@ export function SellingViews({
   const [listingsTab, setListingsTab] = useState<'active' | 'templates'>(
     initialListingsTab ?? 'active',
   );
-  const [createListingOpen, setCreateListingOpen] = useState(false);
   const [healthByPlatform, setHealthByPlatform] = useState<
     Partial<Record<MarketplacePlatform, MarketplaceConnectionHealth>>
   >({});
@@ -818,7 +815,7 @@ export function SellingViews({
                 )}
                 <button
                   type="button"
-                  onClick={() => setCreateListingOpen(true)}
+                  onClick={() => onNavigate?.('listings_new')}
                   disabled={workspace.inventoryItems.every((i) => i.quantity <= 0)}
                   title={
                     workspace.inventoryItems.every((i) => i.quantity <= 0)
@@ -874,17 +871,6 @@ export function SellingViews({
         <CardImageLightboxModal
           target={lightboxTarget}
           onClose={() => setLightboxTarget(null)}
-        />
-
-        <CreateListingModal
-          open={createListingOpen}
-          inventoryItems={workspace.inventoryItems}
-          connections={workspace.marketplaceConnections}
-          templates={workspace.listingTemplates}
-          feeConfigs={workspace.platformFeeConfigs}
-          currencyContext={currencyCtx}
-          onClose={() => setCreateListingOpen(false)}
-          onSubmit={onCreateMultiChannelListings}
         />
       </div>
     );

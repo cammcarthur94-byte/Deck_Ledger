@@ -2,6 +2,8 @@ import {
   AlertTriangle,
   ArrowRight,
   Check,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Gavel,
   Layers,
@@ -18,12 +20,12 @@ import {FEATURES} from '@/src/config/features';
 import {useToast} from '@/src/components/ui/ToastProvider';
 import {AnalyticsView, type NavigationPresetFilter} from '@/src/components/views/AnalyticsView';
 import {DashboardView} from '@/src/components/views/DashboardView';
-import {useDismissedAlerts} from '@/src/lib/alerts/dismissedAlerts';
 import {
-  DEFAULT_PRICE_VARIANCE_THRESHOLD,
-  findAgingDeadStock,
-  scanCatalogPriceOutliers,
-} from '@/src/lib/catalog/intelligence';
+  DEFAULT_ACTION_CENTER_AGING_DAYS,
+  getActionCenterCounts,
+} from '@/src/lib/alerts/actionCenterCounts';
+import {useDismissedAlerts} from '@/src/lib/alerts/dismissedAlerts';
+import {findAgingDeadStock} from '@/src/lib/catalog/intelligence';
 import {
   AGING_THRESHOLDS,
   DEFAULT_AGING_MARKDOWN_RULES,
@@ -31,13 +33,8 @@ import {
   type AgingThresholdDays,
 } from '@/src/lib/catalog/inventoryHealth';
 import {formatMoney, getOrgCurrencyContext} from '@/src/lib/currency';
-import {
-  findDuplicateGroups,
-  findMissingCostItems,
-  findMissingLocationItems,
-  findUnpricedItems,
-} from '@/src/lib/inventory/cleanup';
-import type {InventoryItem, NavViewId, TenantWorkspace} from '@/src/types/domain';
+import type {PriceDriftListingItem} from '@/src/lib/pricing/calculateListingPrice';
+import type {InventoryItem, ListingBatch, NavViewId, TenantWorkspace} from '@/src/types/domain';
 
 export type ActionCenterTab = 'alerts' | 'cleanup' | 'pricing';
 
@@ -64,6 +61,9 @@ interface OverviewViewsProps {
   onApplyTieredAgingRules?: () => Promise<number>;
   onOpenBundleBuilder?: (initialItemIds?: string[]) => void;
   onFixPriceGuardOutlier?: (item: InventoryItem, targetPrice: number) => Promise<void>;
+  onOpenBulkListing?: (items: InventoryItem[]) => void;
+  onSyncPriceDrift?: (drifted: PriceDriftListingItem[]) => Promise<void>;
+  onRetryBatchFailedJobs?: (batch: ListingBatch) => Promise<void>;
 }
 
 export function OverviewViews({
@@ -83,58 +83,20 @@ export function OverviewViews({
   onApplyTieredAgingRules,
   onOpenBundleBuilder,
   onFixPriceGuardOutlier,
+  onOpenBulkListing,
+  onSyncPriceDrift,
+  onRetryBatchFailedJobs,
 }: OverviewViewsProps) {
   const {pushToast} = useToast();
   const currency = getOrgCurrencyContext(workspace.organization).baseCurrency;
   const {dismissedIds, dismissedCount, dismissAlert, dismissAlerts, restoreAll} =
     useDismissedAlerts(workspace.organization.id);
-  const [agingThreshold, setAgingThreshold] = useState<AgingThresholdDays>(90);
+  const [agingThreshold, setAgingThreshold] = useState<AgingThresholdDays>(
+    DEFAULT_ACTION_CENTER_AGING_DAYS,
+  );
+  const [agingRulesExpanded, setAgingRulesExpanded] = useState(false);
   const [selectedAgingIds, setSelectedAgingIds] = useState<Set<string>>(() => new Set());
   const [bulkBusy, setBulkBusy] = useState(false);
-
-  const rawManualReviewItems = workspace.scanItems.filter((i) => i.status === 'manual_review');
-  const pendingProposals = workspace.repricingProposals.filter((p) => p.status === 'pending');
-  const rawFailedSyncJobs = workspace.syncQueue.filter((q) => q.status === 'dead_letter');
-  const rawOpenOrders = workspace.orders.filter(
-    (o) => o.status === 'pending' || o.status === 'paid',
-  );
-  const rawErrorConnections = workspace.marketplaceConnections.filter(
-    (c) => c.status === 'error',
-  );
-  const rawPendingBuylists = FEATURES.buylistEnabled
-    ? workspace.buylistSessions.filter(
-        (s) => s.status === 'draft' || s.status === 'quoted',
-      )
-    : [];
-
-  const openOrdersAlertKey =
-    rawOpenOrders.length > 0
-      ? `open_orders:${rawOpenOrders
-          .map((o) => o.id)
-          .sort()
-          .join(',')}`
-      : '';
-  const errorConnsAlertKey =
-    rawErrorConnections.length > 0
-      ? `expired_conn:${rawErrorConnections
-          .map((c) => c.id)
-          .sort()
-          .join(',')}`
-      : '';
-
-  const openOrders =
-    openOrdersAlertKey && !dismissedIds.has(openOrdersAlertKey) ? rawOpenOrders : [];
-  const errorConnections =
-    errorConnsAlertKey && !dismissedIds.has(errorConnsAlertKey) ? rawErrorConnections : [];
-  const failedSyncJobs = rawFailedSyncJobs.filter(
-    (job) => !dismissedIds.has(`sync_job:${job.id}`),
-  );
-  const manualReviewItems = rawManualReviewItems.filter(
-    (item) => !dismissedIds.has(`scan_review:${item.id}`),
-  );
-  const pendingBuylists = rawPendingBuylists.filter(
-    (s) => !dismissedIds.has(`buylist:${s.id}`),
-  );
 
   const agingCountsByThreshold = useMemo(
     () => ({
@@ -144,26 +106,24 @@ export function OverviewViews({
     }),
     [workspace.inventoryItems],
   );
-  const agingStock = useMemo(
-    () => findAgingDeadStock(workspace.inventoryItems, agingThreshold),
-    [workspace.inventoryItems, agingThreshold],
-  );
-  const priceOutliers = useMemo(
-    () => scanCatalogPriceOutliers(workspace.inventoryItems, DEFAULT_PRICE_VARIANCE_THRESHOLD),
-    [workspace.inventoryItems],
-  );
-  const priceOutlierEntries = useMemo(
-    () =>
-      Object.entries(priceOutliers)
-        .map(([itemId, warning]) => ({
-          item: workspace.inventoryItems.find((i) => i.id === itemId),
-          warning,
-        }))
-        .filter(
-          (entry): entry is {item: InventoryItem; warning: typeof entry.warning} =>
-            Boolean(entry.item) && !dismissedIds.has(`price_guard:${entry.item!.id}`),
-        ),
-    [priceOutliers, workspace.inventoryItems, dismissedIds],
+
+  const {
+    manualReviewItems,
+    pendingProposals,
+    failedSyncJobs,
+    openOrdersAlertKey,
+    openOrders,
+    errorConnsAlertKey,
+    errorConnections,
+    pendingBuylists,
+    priceOutlierEntries,
+    agingStock,
+    urgentCount,
+    cleanupCount,
+    pricingCount,
+  } = useMemo(
+    () => getActionCenterCounts(workspace, dismissedIds, agingThreshold),
+    [workspace, dismissedIds, agingThreshold],
   );
 
   if (view === 'dashboard') {
@@ -172,26 +132,14 @@ export function OverviewViews({
         workspace={workspace}
         onNavigate={onNavigate}
         onOpenAddInventory={onOpenAddInventory ?? (() => onNavigate('inventory'))}
+        onOpenBulkListing={onOpenBulkListing}
+        onSyncPriceDrift={onSyncPriceDrift}
+        onRetryBatchFailedJobs={onRetryBatchFailedJobs}
       />
     );
   }
 
   if (view === 'action_center') {
-    const urgentCount =
-      failedSyncJobs.length +
-      errorConnections.length +
-      openOrders.length +
-      pendingBuylists.length +
-      priceOutlierEntries.length +
-      manualReviewItems.length;
-    const cleanupCount =
-      agingStock.length +
-      findMissingCostItems(workspace.inventoryItems).length +
-      findMissingLocationItems(workspace.inventoryItems).length +
-      findUnpricedItems(workspace.inventoryItems).length +
-      findDuplicateGroups(workspace.inventoryItems).length;
-    const pricingCount = pendingProposals.length;
-
     const tabs: Array<{id: ActionCenterTab; label: string; count: number}> = [
       {id: 'alerts', label: 'Urgent Alerts', count: urgentCount},
       {id: 'cleanup', label: 'Inventory Cleanup', count: cleanupCount},
@@ -200,7 +148,7 @@ export function OverviewViews({
     const activeIndex = Math.max(0, tabs.findIndex((t) => t.id === actionCenterTab));
 
     return (
-      <div className="space-y-6">
+      <div className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-200/80 bg-white px-5 py-4 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
           <div>
             <h2 className="text-base font-semibold text-slate-900">Action Center</h2>
@@ -650,10 +598,35 @@ export function OverviewViews({
         )}
 
         {actionCenterTab === 'cleanup' && (
-          <div className="animate-page-enter space-y-6">
+          <div className="animate-page-enter space-y-3">
             {/* Aging / Slow-Mover Markdown Rules & Bulk Recovery (60 / 90 / 180 days) */}
+            {agingStock.length === 0 && !agingRulesExpanded ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-white px-4 py-2.5 shadow-[0_1px_6px_-2px_rgba(15,23,42,0.05)]">
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <Clock className="h-3.5 w-3.5 text-amber-600 shrink-0" />
+                  <span className="font-semibold text-slate-800">
+                    Aging Stock &amp; Slow-Mover Rules (0)
+                  </span>
+                  <span className="text-slate-300" aria-hidden="true">·</span>
+                  <span className="text-slate-500">
+                    No singles unsold for {agingThreshold}+ days
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setAgingRulesExpanded(true)}
+                    aria-expanded={false}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100 whitespace-nowrap motion-safe:transition-colors"
+                  >
+                    <span>Edit Rules</span>
+                    <ChevronDown className="h-3.5 w-3.5 text-slate-500" />
+                  </button>
+                </div>
+              </div>
+            ) : (
             <div className="rounded-2xl border border-slate-200/80 bg-white shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] overflow-hidden">
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-3.5">
                 <div className="flex items-center gap-2.5">
                   <Clock className="h-4 w-4 text-amber-600 shrink-0" />
                   <div>
@@ -667,6 +640,17 @@ export function OverviewViews({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
+                  {agingStock.length === 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setAgingRulesExpanded(false)}
+                      aria-expanded={true}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100 whitespace-nowrap"
+                    >
+                      <span>Collapse</span>
+                      <ChevronUp className="h-3.5 w-3.5 text-slate-500" />
+                    </button>
+                  )}
                   <div
                     role="group"
                     aria-label="Aging threshold days"
@@ -833,8 +817,8 @@ export function OverviewViews({
               </div>
 
               {agingStock.length === 0 ? (
-                <div className="p-6 text-sm text-slate-500">
-                  Great turnover! You have no singles sitting unsold for {agingThreshold} or more days.
+                <div className="p-5 text-sm text-slate-500">
+                  Great turnover! You have no singles sitting unsold for {agingThreshold}+ days.
                 </div>
               ) : (
                 <div className="divide-y divide-slate-100">
@@ -950,6 +934,7 @@ export function OverviewViews({
                 </div>
               )}
             </div>
+            )}
 
             {cleanupContent}
           </div>
