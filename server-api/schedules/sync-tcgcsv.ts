@@ -17,6 +17,13 @@ export const ACTIVE_SCHEDULE_TCGCSV_CATEGORY_IDS = [
   1, 2, 3, 24, 62, 63, 68, 71, 74, 79, 80, 81, 85, 86, 89, 93,
 ] as const;
 
+export const HEAVY_TCGCSV_CATEGORY_IDS = [1, 2] as const;
+
+const HEAVY_CATEGORY_ID_SET = new Set<number>(HEAVY_TCGCSV_CATEGORY_IDS);
+
+export const STANDARD_TCGCSV_CATEGORY_IDS: readonly number[] =
+  ACTIVE_SCHEDULE_TCGCSV_CATEGORY_IDS.filter((id) => !HEAVY_CATEGORY_ID_SET.has(id));
+
 const completedExecutionIds = new Set<string>();
 let activeRunPromise: Promise<TcgcsvSyncSummary> | null = null;
 
@@ -25,12 +32,23 @@ export function resetScheduleSyncStateForTest(): void {
   activeRunPromise = null;
 }
 
-export async function executeScheduledTcgcsvSync(params: {
+export interface RunTcgcsvScheduleParams {
   executionId: string;
   name: string;
   scheduledAt: Date;
-}): Promise<{skipped: boolean; reason?: string; summary?: TcgcsvSyncSummary; durationMs: number}> {
+  categoryIds?: readonly number[];
+  runPostSync?: boolean;
+  timeBudgetMs?: number;
+}
+
+export async function runTcgcsvSchedule(
+  params: RunTcgcsvScheduleParams,
+): Promise<{skipped: boolean; reason?: string; summary?: TcgcsvSyncSummary; durationMs: number}> {
   const startedAt = Date.now();
+  const categoryIds = params.categoryIds ?? ACTIVE_SCHEDULE_TCGCSV_CATEGORY_IDS;
+  const runPostSync = params.runPostSync ?? true;
+  const timeBudgetMs = params.timeBudgetMs ?? 220_000;
+  const logTag = params.name || 'sync-tcgcsv';
 
   if (completedExecutionIds.has(params.executionId)) {
     console.info('[DeckLedger:ScheduleSync] Skipping duplicate execution', {
@@ -88,18 +106,15 @@ export async function executeScheduledTcgcsvSync(params: {
       categoryReports: [],
     };
 
-    const CATEGORY_TIME_BUDGET_MS = 220_000;
-    let budgetExceeded = false;
+    const CATEGORY_TIME_BUDGET_MS = timeBudgetMs;
 
-    for (let i = 0; i < ACTIVE_SCHEDULE_TCGCSV_CATEGORY_IDS.length; i += batchSize) {
+    for (let i = 0; i < categoryIds.length; i += batchSize) {
       if (Date.now() - startedAt >= CATEGORY_TIME_BUDGET_MS) {
-        budgetExceeded = true;
         break;
       }
-      const batch = ACTIVE_SCHEDULE_TCGCSV_CATEGORY_IDS.slice(i, i + batchSize);
+      const batch = categoryIds.slice(i, i + batchSize);
       for (const categoryId of batch) {
         if (Date.now() - startedAt >= CATEGORY_TIME_BUDGET_MS) {
-          budgetExceeded = true;
           break;
         }
         const categoryStartMs = Date.now();
@@ -118,7 +133,7 @@ export async function executeScheduledTcgcsvSync(params: {
           summary.errors.push(...catSummary.errors);
           summary.categoryReports.push(...catSummary.categoryReports);
 
-          console.info(`[sync-tcgcsv] category ${categoryId}`, {
+          console.info(`[${logTag}] category ${categoryId}`, {
             executionId: params.executionId,
             categoryId,
             groupsFetched: catSummary.groupsFetched,
@@ -129,8 +144,8 @@ export async function executeScheduledTcgcsvSync(params: {
         } catch (catErr) {
           const msg = catErr instanceof Error ? catErr.message : String(catErr);
           const stage = /card_catalog_cache|supabase|postgres|pgrst/i.test(msg)
-            ? '[sync-tcgcsv] db'
-            : `[sync-tcgcsv] category ${categoryId}`;
+            ? `[${logTag}] db`
+            : `[${logTag}] category ${categoryId}`;
           summary.errors.push(`Category ${categoryId}: ${msg}`);
           console.error(stage, {
             executionId: params.executionId,
@@ -138,7 +153,7 @@ export async function executeScheduledTcgcsvSync(params: {
             durationMs: Date.now() - categoryStartMs,
             error: msg,
           });
-          reportError(catErr, 'api/schedules/sync-tcgcsv', {
+          reportError(catErr, `api/schedules/${logTag}`, {
             executionId: params.executionId,
             name: params.name,
             categoryId,
@@ -149,43 +164,45 @@ export async function executeScheduledTcgcsvSync(params: {
 
     summary.elapsedMs = Date.now() - startedAt;
 
-    // Daily FX rates sync (USD -> CAD/EUR/GBP) right after catalog sync
-    try {
-      const fxRes = await syncDailyFxRates();
-      console.info('[sync-tcgcsv] fx', {
-        executionId: params.executionId,
-        source: fxRes.source,
-        rates: fxRes.rates,
-        rowsUpserted: fxRes.rowsUpserted,
-      });
-    } catch (fxErr) {
-      const fxMsg = fxErr instanceof Error ? fxErr.message : String(fxErr);
-      summary.errors.push(`FX sync: ${fxMsg}`);
-      console.error('[sync-tcgcsv] fx', {
-        executionId: params.executionId,
-        error: fxMsg,
-      });
-      reportError(fxErr, 'api/schedules/sync-tcgcsv:fx', {
-        executionId: params.executionId,
-        name: params.name,
-      });
-    }
-
-    // Evaluate automatic repricing rules after catalog + FX sync finishes
-    try {
-      const repriceRes = await evaluateAllOrgsRepricingRules();
-      if (repriceRes.orgsEvaluated > 0) {
-        console.info('[sync-tcgcsv] repricing', {
+    if (runPostSync) {
+      // Daily FX rates sync (USD -> CAD/EUR/GBP) right after catalog sync
+      try {
+        const fxRes = await syncDailyFxRates();
+        console.info(`[${logTag}] fx`, {
           executionId: params.executionId,
-          ...repriceRes,
+          source: fxRes.source,
+          rates: fxRes.rates,
+          rowsUpserted: fxRes.rowsUpserted,
+        });
+      } catch (fxErr) {
+        const fxMsg = fxErr instanceof Error ? fxErr.message : String(fxErr);
+        summary.errors.push(`FX sync: ${fxMsg}`);
+        console.error(`[${logTag}] fx`, {
+          executionId: params.executionId,
+          error: fxMsg,
+        });
+        reportError(fxErr, `api/schedules/${logTag}:fx`, {
+          executionId: params.executionId,
+          name: params.name,
         });
       }
-    } catch (repriceErr) {
-      const msg = repriceErr instanceof Error ? repriceErr.message : String(repriceErr);
-      console.error('[sync-tcgcsv] repricing', {
-        executionId: params.executionId,
-        error: msg,
-      });
+
+      // Evaluate automatic repricing rules after catalog + FX sync finishes
+      try {
+        const repriceRes = await evaluateAllOrgsRepricingRules();
+        if (repriceRes.orgsEvaluated > 0) {
+          console.info(`[${logTag}] repricing`, {
+            executionId: params.executionId,
+            ...repriceRes,
+          });
+        }
+      } catch (repriceErr) {
+        const msg = repriceErr instanceof Error ? repriceErr.message : String(repriceErr);
+        console.error(`[${logTag}] repricing`, {
+          executionId: params.executionId,
+          error: msg,
+        });
+      }
     }
 
     return summary;
@@ -218,6 +235,19 @@ export async function executeScheduledTcgcsvSync(params: {
   } finally {
     activeRunPromise = null;
   }
+}
+
+export async function executeScheduledTcgcsvSync(params: {
+  executionId: string;
+  name: string;
+  scheduledAt: Date;
+}): Promise<{skipped: boolean; reason?: string; summary?: TcgcsvSyncSummary; durationMs: number}> {
+  return runTcgcsvSchedule({
+    ...params,
+    categoryIds: ACTIVE_SCHEDULE_TCGCSV_CATEGORY_IDS,
+    runPostSync: true,
+    timeBudgetMs: 220_000,
+  });
 }
 
 export const POST = handleSchedule(async (metadata) => {

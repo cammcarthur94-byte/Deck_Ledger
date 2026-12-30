@@ -5,7 +5,15 @@
       "maxDuration": 300,
       "includeFiles": "public/assets/*-{symbols,references}/**"
     },
-    "api/schedules/sync-tcgcsv.js": {
+    "api/schedules/sync-tcgcsv-heavy.js": {
+      "maxDuration": 300,
+      "experimentalTriggers": [
+        {
+          "type": "schedule/v1beta"
+        }
+      ]
+    },
+    "api/schedules/sync-tcgcsv-standard.js": {
       "maxDuration": 300,
       "experimentalTriggers": [
         {
@@ -19,10 +27,15 @@
     }
   },
   "schedules": {
-    "sync-tcgcsv": {
-      "schedule": "0 5 * * *",
-      "timezone": "America/Toronto",
-      "function": "api/schedules/sync-tcgcsv"
+    "sync-tcgcsv-heavy": {
+      "schedule": "0 3 * * *",
+      "timezone": "UTC",
+      "function": "api/schedules/sync-tcgcsv-heavy"
+    },
+    "sync-tcgcsv-standard": {
+      "schedule": "15 3 * * *",
+      "timezone": "UTC",
+      "function": "api/schedules/sync-tcgcsv-standard"
     }
   },
   "rewrites": [

@@ -1,3 +1,6 @@
+// server-api/schedules/sync-tcgcsv-standard.ts
+import { handleSchedule as handleSchedule2 } from "@vercel/schedules";
+
 // server-api/schedules/sync-tcgcsv.ts
 import { handleSchedule } from "@vercel/schedules";
 import { config as loadDotenv } from "dotenv";
@@ -1348,14 +1351,17 @@ var ACTIVE_SCHEDULE_TCGCSV_CATEGORY_IDS = [
   89,
   93
 ];
+var HEAVY_TCGCSV_CATEGORY_IDS = [1, 2];
+var HEAVY_CATEGORY_ID_SET = new Set(HEAVY_TCGCSV_CATEGORY_IDS);
+var STANDARD_TCGCSV_CATEGORY_IDS = ACTIVE_SCHEDULE_TCGCSV_CATEGORY_IDS.filter((id) => !HEAVY_CATEGORY_ID_SET.has(id));
 var completedExecutionIds = /* @__PURE__ */ new Set();
 var activeRunPromise = null;
-function resetScheduleSyncStateForTest() {
-  completedExecutionIds.clear();
-  activeRunPromise = null;
-}
-async function executeScheduledTcgcsvSync(params) {
+async function runTcgcsvSchedule(params) {
   const startedAt = Date.now();
+  const categoryIds = params.categoryIds ?? ACTIVE_SCHEDULE_TCGCSV_CATEGORY_IDS;
+  const runPostSync = params.runPostSync ?? true;
+  const timeBudgetMs = params.timeBudgetMs ?? 22e4;
+  const logTag = params.name || "sync-tcgcsv";
   if (completedExecutionIds.has(params.executionId)) {
     console.info("[DeckLedger:ScheduleSync] Skipping duplicate execution", {
       executionId: params.executionId,
@@ -1407,17 +1413,14 @@ async function executeScheduledTcgcsvSync(params) {
       elapsedMs: 0,
       categoryReports: []
     };
-    const CATEGORY_TIME_BUDGET_MS = 22e4;
-    let budgetExceeded = false;
-    for (let i = 0; i < ACTIVE_SCHEDULE_TCGCSV_CATEGORY_IDS.length; i += batchSize) {
+    const CATEGORY_TIME_BUDGET_MS = timeBudgetMs;
+    for (let i = 0; i < categoryIds.length; i += batchSize) {
       if (Date.now() - startedAt >= CATEGORY_TIME_BUDGET_MS) {
-        budgetExceeded = true;
         break;
       }
-      const batch = ACTIVE_SCHEDULE_TCGCSV_CATEGORY_IDS.slice(i, i + batchSize);
+      const batch = categoryIds.slice(i, i + batchSize);
       for (const categoryId of batch) {
         if (Date.now() - startedAt >= CATEGORY_TIME_BUDGET_MS) {
-          budgetExceeded = true;
           break;
         }
         const categoryStartMs = Date.now();
@@ -1435,7 +1438,7 @@ async function executeScheduledTcgcsvSync(params) {
           summary.rowsUpserted += catSummary.rowsUpserted;
           summary.errors.push(...catSummary.errors);
           summary.categoryReports.push(...catSummary.categoryReports);
-          console.info(`[sync-tcgcsv] category ${categoryId}`, {
+          console.info(`[${logTag}] category ${categoryId}`, {
             executionId: params.executionId,
             categoryId,
             groupsFetched: catSummary.groupsFetched,
@@ -1445,7 +1448,7 @@ async function executeScheduledTcgcsvSync(params) {
           });
         } catch (catErr) {
           const msg = catErr instanceof Error ? catErr.message : String(catErr);
-          const stage = /card_catalog_cache|supabase|postgres|pgrst/i.test(msg) ? "[sync-tcgcsv] db" : `[sync-tcgcsv] category ${categoryId}`;
+          const stage = /card_catalog_cache|supabase|postgres|pgrst/i.test(msg) ? `[${logTag}] db` : `[${logTag}] category ${categoryId}`;
           summary.errors.push(`Category ${categoryId}: ${msg}`);
           console.error(stage, {
             executionId: params.executionId,
@@ -1453,7 +1456,7 @@ async function executeScheduledTcgcsvSync(params) {
             durationMs: Date.now() - categoryStartMs,
             error: msg
           });
-          reportError(catErr, "api/schedules/sync-tcgcsv", {
+          reportError(catErr, `api/schedules/${logTag}`, {
             executionId: params.executionId,
             name: params.name,
             categoryId
@@ -1462,40 +1465,42 @@ async function executeScheduledTcgcsvSync(params) {
       }
     }
     summary.elapsedMs = Date.now() - startedAt;
-    try {
-      const fxRes = await syncDailyFxRates();
-      console.info("[sync-tcgcsv] fx", {
-        executionId: params.executionId,
-        source: fxRes.source,
-        rates: fxRes.rates,
-        rowsUpserted: fxRes.rowsUpserted
-      });
-    } catch (fxErr) {
-      const fxMsg = fxErr instanceof Error ? fxErr.message : String(fxErr);
-      summary.errors.push(`FX sync: ${fxMsg}`);
-      console.error("[sync-tcgcsv] fx", {
-        executionId: params.executionId,
-        error: fxMsg
-      });
-      reportError(fxErr, "api/schedules/sync-tcgcsv:fx", {
-        executionId: params.executionId,
-        name: params.name
-      });
-    }
-    try {
-      const repriceRes = await evaluateAllOrgsRepricingRules();
-      if (repriceRes.orgsEvaluated > 0) {
-        console.info("[sync-tcgcsv] repricing", {
+    if (runPostSync) {
+      try {
+        const fxRes = await syncDailyFxRates();
+        console.info(`[${logTag}] fx`, {
           executionId: params.executionId,
-          ...repriceRes
+          source: fxRes.source,
+          rates: fxRes.rates,
+          rowsUpserted: fxRes.rowsUpserted
+        });
+      } catch (fxErr) {
+        const fxMsg = fxErr instanceof Error ? fxErr.message : String(fxErr);
+        summary.errors.push(`FX sync: ${fxMsg}`);
+        console.error(`[${logTag}] fx`, {
+          executionId: params.executionId,
+          error: fxMsg
+        });
+        reportError(fxErr, `api/schedules/${logTag}:fx`, {
+          executionId: params.executionId,
+          name: params.name
         });
       }
-    } catch (repriceErr) {
-      const msg = repriceErr instanceof Error ? repriceErr.message : String(repriceErr);
-      console.error("[sync-tcgcsv] repricing", {
-        executionId: params.executionId,
-        error: msg
-      });
+      try {
+        const repriceRes = await evaluateAllOrgsRepricingRules();
+        if (repriceRes.orgsEvaluated > 0) {
+          console.info(`[${logTag}] repricing`, {
+            executionId: params.executionId,
+            ...repriceRes
+          });
+        }
+      } catch (repriceErr) {
+        const msg = repriceErr instanceof Error ? repriceErr.message : String(repriceErr);
+        console.error(`[${logTag}] repricing`, {
+          executionId: params.executionId,
+          error: msg
+        });
+      }
     }
     return summary;
   };
@@ -1525,6 +1530,14 @@ async function executeScheduledTcgcsvSync(params) {
     activeRunPromise = null;
   }
 }
+async function executeScheduledTcgcsvSync(params) {
+  return runTcgcsvSchedule({
+    ...params,
+    categoryIds: ACTIVE_SCHEDULE_TCGCSV_CATEGORY_IDS,
+    runPostSync: true,
+    timeBudgetMs: 22e4
+  });
+}
 var POST = handleSchedule(async (metadata) => {
   try {
     await executeScheduledTcgcsvSync({
@@ -1542,9 +1555,34 @@ var POST = handleSchedule(async (metadata) => {
     throw err;
   }
 });
+
+// server-api/schedules/sync-tcgcsv-standard.ts
+async function executeStandardTcgcsvSync(params) {
+  return runTcgcsvSchedule({
+    ...params,
+    categoryIds: STANDARD_TCGCSV_CATEGORY_IDS,
+    runPostSync: true,
+    timeBudgetMs: 22e4
+  });
+}
+var POST2 = handleSchedule2(async (metadata) => {
+  try {
+    await executeStandardTcgcsvSync({
+      executionId: metadata.executionId,
+      name: metadata.name,
+      scheduledAt: metadata.scheduledAt
+    });
+  } catch (err) {
+    console.error("[sync-tcgcsv-standard] fatal", {
+      executionId: metadata?.executionId,
+      name: metadata?.name,
+      error: err instanceof Error ? err.message : String(err),
+      stack: err instanceof Error ? err.stack : void 0
+    });
+    throw err;
+  }
+});
 export {
-  ACTIVE_SCHEDULE_TCGCSV_CATEGORY_IDS,
-  POST,
-  executeScheduledTcgcsvSync,
-  resetScheduleSyncStateForTest
+  POST2 as POST,
+  executeStandardTcgcsvSync
 };

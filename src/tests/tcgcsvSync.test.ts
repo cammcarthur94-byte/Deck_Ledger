@@ -2,8 +2,12 @@ import {describe, expect, it, vi} from 'vitest';
 import {
   ACTIVE_SCHEDULE_TCGCSV_CATEGORY_IDS,
   executeScheduledTcgcsvSync,
+  HEAVY_TCGCSV_CATEGORY_IDS,
   resetScheduleSyncStateForTest,
+  STANDARD_TCGCSV_CATEGORY_IDS,
 } from '@/server-api/schedules/sync-tcgcsv';
+import {executeHeavyTcgcsvSync} from '@/server-api/schedules/sync-tcgcsv-heavy';
+import {executeStandardTcgcsvSync} from '@/server-api/schedules/sync-tcgcsv-standard';
 import {verifyCronAuthorization} from '@/server-api/cron/sync-tcgcsv';
 import {
   buildCatalogRows,
@@ -405,6 +409,126 @@ describe('TCGCSV Sync Engine & Cron Auth', () => {
     } finally {
       spy.mockRestore();
       fxSpy.mockRestore();
+    }
+  });
+
+  it('splits HEAVY and STANDARD categories with zero overlap and complete 16-category coverage', () => {
+    expect(HEAVY_TCGCSV_CATEGORY_IDS).toEqual([1, 2]);
+    expect(STANDARD_TCGCSV_CATEGORY_IDS).toEqual([
+      3, 24, 62, 63, 68, 71, 74, 79, 80, 81, 85, 86, 89, 93,
+    ]);
+
+    const heavySet = new Set<number>(HEAVY_TCGCSV_CATEGORY_IDS);
+    const standardSet = new Set<number>(STANDARD_TCGCSV_CATEGORY_IDS);
+    const overlap = [...heavySet].filter((id) => standardSet.has(id));
+    expect(overlap).toEqual([]);
+
+    const union = [...HEAVY_TCGCSV_CATEGORY_IDS, ...STANDARD_TCGCSV_CATEGORY_IDS].sort(
+      (a, b) => a - b,
+    );
+    expect(union).toEqual([...ACTIVE_SCHEDULE_TCGCSV_CATEGORY_IDS].sort((a, b) => a - b));
+  });
+
+  it('sync-tcgcsv-heavy syncs only [1, 2] and skips FX sync and repricing evaluation', async () => {
+    resetScheduleSyncStateForTest();
+    const tcgcsvSyncMod = await import('@/src/lib/catalog/tcgcsvSync');
+    const fxSyncMod = await import('@/src/lib/catalog/fxSync');
+    const repricingMod = await import('@/server-api/repricing/evaluate');
+
+    const fxSpy = vi.spyOn(fxSyncMod, 'syncDailyFxRates').mockResolvedValue({
+      source: 'frankfurter',
+      rates: {CAD: 1.38, EUR: 0.92, GBP: 0.79},
+      rowsUpserted: 3,
+    });
+    const repriceSpy = vi.spyOn(repricingMod, 'evaluateAllOrgsRepricingRules').mockResolvedValue({
+      orgsEvaluated: 1,
+      queuedTotal: 0,
+      autoAppliedTotal: 0,
+    });
+    const syncedCategoryIds: number[] = [];
+    const syncSpy = vi.spyOn(tcgcsvSyncMod, 'runTcgcsvSync').mockImplementation(async (opts) => {
+      if (opts?.categoryIds?.[0]) syncedCategoryIds.push(opts.categoryIds[0]);
+      return {
+        dryRun: false,
+        categoriesSynced: 1,
+        groupsFetched: 10,
+        emptyGroupsSkipped: 0,
+        sealedProductsSkipped: 0,
+        productsProcessed: 100,
+        rowsPrepared: 100,
+        rowsUpserted: 100,
+        errors: [],
+        elapsedMs: 5,
+        categoryReports: [],
+      };
+    });
+
+    try {
+      const res = await executeHeavyTcgcsvSync({
+        executionId: 'exec-heavy-1',
+        name: 'sync-tcgcsv-heavy',
+        scheduledAt: new Date('2026-12-30T03:00:00Z'),
+      });
+      expect(res.skipped).toBe(false);
+      expect(syncedCategoryIds).toEqual([1, 2]);
+      expect(fxSpy).not.toHaveBeenCalled();
+      expect(repriceSpy).not.toHaveBeenCalled();
+    } finally {
+      syncSpy.mockRestore();
+      fxSpy.mockRestore();
+      repriceSpy.mockRestore();
+    }
+  });
+
+  it('sync-tcgcsv-standard syncs the 14 remaining categories and runs FX sync + repricing evaluation', async () => {
+    resetScheduleSyncStateForTest();
+    const tcgcsvSyncMod = await import('@/src/lib/catalog/tcgcsvSync');
+    const fxSyncMod = await import('@/src/lib/catalog/fxSync');
+    const repricingMod = await import('@/server-api/repricing/evaluate');
+
+    const fxSpy = vi.spyOn(fxSyncMod, 'syncDailyFxRates').mockResolvedValue({
+      source: 'frankfurter',
+      rates: {CAD: 1.38, EUR: 0.92, GBP: 0.79},
+      rowsUpserted: 3,
+    });
+    const repriceSpy = vi.spyOn(repricingMod, 'evaluateAllOrgsRepricingRules').mockResolvedValue({
+      orgsEvaluated: 1,
+      queuedTotal: 2,
+      autoAppliedTotal: 0,
+    });
+    const syncedCategoryIds: number[] = [];
+    const syncSpy = vi.spyOn(tcgcsvSyncMod, 'runTcgcsvSync').mockImplementation(async (opts) => {
+      if (opts?.categoryIds?.[0]) syncedCategoryIds.push(opts.categoryIds[0]);
+      return {
+        dryRun: false,
+        categoriesSynced: 1,
+        groupsFetched: 5,
+        emptyGroupsSkipped: 0,
+        sealedProductsSkipped: 0,
+        productsProcessed: 20,
+        rowsPrepared: 20,
+        rowsUpserted: 20,
+        errors: [],
+        elapsedMs: 5,
+        categoryReports: [],
+      };
+    });
+
+    try {
+      const res = await executeStandardTcgcsvSync({
+        executionId: 'exec-standard-1',
+        name: 'sync-tcgcsv-standard',
+        scheduledAt: new Date('2026-12-30T03:15:00Z'),
+      });
+      expect(res.skipped).toBe(false);
+      expect(syncedCategoryIds).toEqual([...STANDARD_TCGCSV_CATEGORY_IDS]);
+      expect(syncedCategoryIds).toHaveLength(14);
+      expect(fxSpy).toHaveBeenCalledTimes(1);
+      expect(repriceSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      syncSpy.mockRestore();
+      fxSpy.mockRestore();
+      repriceSpy.mockRestore();
     }
   });
 });
