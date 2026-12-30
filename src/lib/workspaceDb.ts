@@ -314,6 +314,9 @@ export async function loadTenantWorkspace(
     buylistItemsRes,
     orgBillingRes,
     fxRatesRes,
+    priceRulesRes,
+    pendingPriceChangesRes,
+    priceChangeLogsRes,
   ] = await Promise.all([
     supabase.from('organizations').select('*').eq('id', orgId).single(),
     supabase.from('org_members').select('*').eq('org_id', orgId).order('created_at', {ascending: true}),
@@ -371,6 +374,9 @@ export async function loadTenantWorkspace(
     supabase.from('buylist_items').select('*').eq('org_id', orgId).order('created_at', {ascending: false}),
     supabase.from('org_billing').select('*').eq('org_id', orgId).limit(1),
     supabase.from('fx_rates').select('base_currency,target_currency,rate').eq('base_currency', 'USD'),
+    supabase.from('price_rules').select('*').eq('org_id', orgId).order('priority', {ascending: true}),
+    supabase.from('pending_price_changes').select('*').eq('org_id', orgId).order('created_at', {ascending: false}).limit(250),
+    supabase.from('price_change_log').select('*').eq('org_id', orgId).order('applied_at', {ascending: false}).limit(200),
   ]);
 
   assertOk(orgRes, 'Failed to load organization');
@@ -459,6 +465,9 @@ export async function loadTenantWorkspace(
     ),
     repricingRules: (repricingRulesRes.data ?? []) as TenantWorkspace['repricingRules'],
     repricingProposals: (repricingProposalsRes.data ?? []) as TenantWorkspace['repricingProposals'],
+    priceRules: priceRulesRes.error ? [] : ((priceRulesRes.data ?? []) as NonNullable<TenantWorkspace['priceRules']>),
+    pendingPriceChanges: pendingPriceChangesRes.error ? [] : ((pendingPriceChangesRes.data ?? []) as NonNullable<TenantWorkspace['pendingPriceChanges']>),
+    priceChangeLogs: priceChangeLogsRes.error ? [] : ((priceChangeLogsRes.data ?? []) as NonNullable<TenantWorkspace['priceChangeLogs']>),
     siftRuleSets: (siftRuleSetsRes.data ?? []) as TenantWorkspace['siftRuleSets'],
     siftBins: (siftBinsRes.data ?? []) as TenantWorkspace['siftBins'],
     siftRules: (siftRulesRes.data ?? []) as TenantWorkspace['siftRules'],
@@ -614,6 +623,15 @@ export async function persistWorkspaceDiff(
     }
     if (diff.repricingProposals) {
       store.repricingProposals = mergeById(store.repricingProposals, diff.repricingProposals.upserts, diff.repricingProposals.deleteIds);
+    }
+    if (diff.priceRules) {
+      store.priceRules = mergeById(store.priceRules ?? [], diff.priceRules.upserts, diff.priceRules.deleteIds);
+    }
+    if (diff.pendingPriceChanges) {
+      store.pendingPriceChanges = mergeById(store.pendingPriceChanges ?? [], diff.pendingPriceChanges.upserts, diff.pendingPriceChanges.deleteIds);
+    }
+    if (diff.priceChangeLogs?.inserts?.length) {
+      store.priceChangeLogs = [...diff.priceChangeLogs.inserts, ...(store.priceChangeLogs ?? [])].slice(0, 200);
     }
     if (diff.scanSessions) {
       store.scanSessions = mergeById(store.scanSessions, diff.scanSessions.upserts, diff.scanSessions.deleteIds);
@@ -1058,8 +1076,31 @@ function normalizeInventoryCondition(
     assertOk(res, 'Failed to insert activity_log');
   }
 
+  if (diff.priceRules?.upserts?.length) {
+    const res = await supabase
+      .from('price_rules')
+      .upsert(diff.priceRules.upserts.map((r) => ({...r, org_id: orgId})), {onConflict: 'id'});
+    assertOk(res, 'Failed to upsert price_rules');
+  }
+
+  if (diff.pendingPriceChanges?.upserts?.length) {
+    const res = await supabase
+      .from('pending_price_changes')
+      .upsert(diff.pendingPriceChanges.upserts.map((r) => ({...r, org_id: orgId})), {onConflict: 'id'});
+    assertOk(res, 'Failed to upsert pending_price_changes');
+  }
+
+  if (diff.priceChangeLogs?.inserts?.length) {
+    const res = await supabase
+      .from('price_change_log')
+      .insert(diff.priceChangeLogs.inserts.map((r) => ({...r, org_id: orgId})));
+    assertOk(res, 'Failed to insert price_change_log');
+  }
+
   // Child-to-parent ordered deletes
   const deleteSteps: Array<[string, string[] | undefined]> = [
+    ['pending_price_changes', diff.pendingPriceChanges?.deleteIds],
+    ['price_rules', diff.priceRules?.deleteIds],
     ['buylist_items', diff.buylistItems?.deleteIds],
     ['buylist_sessions', diff.buylistSessions?.deleteIds],
     ['buylist_payout_rules', diff.buylistPayoutRules?.deleteIds],

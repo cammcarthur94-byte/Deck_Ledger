@@ -10,12 +10,15 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import {useMemo, useRef, useState, type FormEvent} from 'react';
+import {useMemo, useState, type FormEvent} from 'react';
+import {createPortal} from 'react-dom';
+import {AutoRepricingRuleForm} from '@/src/components/pricing/AutoRepricingRulesSection';
 import {MarketplaceChannelBadge} from '@/src/components/ui/CardTableCells';
 import {DataTable, type DataTableColumn} from '@/src/components/ui/DataTable';
-import {InlineSavedCheck, useToast} from '@/src/components/ui/ToastProvider';
+import {useToast} from '@/src/components/ui/ToastProvider';
 import {calculateListingPrice} from '@/src/lib/pricing/calculateListingPrice';
 import {evaluatePriceGuard} from '@/src/lib/catalog/intelligence';
+import type {RepricingCandidate} from '@/src/lib/repricingEngine';
 import {
   convertAmount,
   formatMoneyOrDash,
@@ -23,9 +26,8 @@ import {
   getDisplayMarketPrice,
   getOrgCurrencyContext,
   normalizeCurrency,
-  SUPPORTED_CURRENCIES,
 } from '@/src/lib/currency';
-import {calculatePlatformFees, ensureAllPlatformFeeConfigs} from '@/src/lib/formatters';
+import {calculatePlatformFees} from '@/src/lib/formatters';
 import {
   evaluateRepricingRuleForItem,
   getRulePlatforms,
@@ -33,8 +35,12 @@ import {
 } from '@/src/lib/repricing/engine';
 import {CARD_LANGUAGE_OPTIONS, normalizeLanguage} from '@/src/lib/scanning/language';
 import type {
+  AgingUnsoldTriggerConfig,
+  MarketDeltaTriggerConfig,
+  MarketDriftTriggerConfig,
   MarketplacePlatform,
   PlatformFeeConfig,
+  PriceRule,
   RepricingProposal,
   RepricingRoundingMode,
   RepricingRule,
@@ -57,6 +63,14 @@ interface PriceRulesViewProps {
   onApproveProposal: (proposalId: string) => Promise<void>;
   onRejectProposal: (proposalId: string) => Promise<void>;
   onClearManualOverride: (itemId: string) => Promise<void>;
+  onSavePriceRule?: (rule: PriceRule) => Promise<void>;
+  onDeletePriceRule?: (ruleId: string) => Promise<void>;
+  onEvaluatePriceRules?: (dryRun: boolean) => Promise<{
+    queuedCount: number;
+    autoAppliedCount: number;
+    candidates: RepricingCandidate[];
+  }>;
+  onOpenMarketplaces?: () => void;
 }
 
 const PLATFORM_NAMES: Record<MarketplacePlatform, string> = {
@@ -127,13 +141,17 @@ function formatRulePlainSummary(
 export function PriceRulesView({
   workspace,
   categories,
-  onUpdateFeeConfig,
+  onUpdateFeeConfig: _onUpdateFeeConfig,
   onSaveRepricingRule,
   onDeleteRepricingRule,
   onRunRepricing,
   onApproveProposal,
   onRejectProposal,
   onClearManualOverride,
+  onSavePriceRule,
+  onDeletePriceRule,
+  onEvaluatePriceRules,
+  onOpenMarketplaces,
 }: PriceRulesViewProps) {
   const {showToast} = useToast();
   const [name, setName] = useState('');
@@ -159,8 +177,14 @@ export function PriceRulesView({
   const [ruleNameError, setRuleNameError] = useState<string | null>(null);
   const [runningEval, setRunningEval] = useState(false);
   const [evalSummary, setEvalSummary] = useState<string | null>(null);
-  const [savedFeeId, setSavedFeeId] = useState<string | null>(null);
-  const builderRef = useRef<HTMLFormElement | null>(null);
+  const [ruleTypeFilter, setRuleTypeFilter] = useState<'all' | 'channel_markup' | 'auto_repricing'>('all');
+  const [createModalOpen, setCreateModalOpen] = useState(false);
+  const [createRuleKind, setCreateRuleKind] = useState<'channel_markup' | 'auto_repricing'>('channel_markup');
+  const [autoDryRunResult, setAutoDryRunResult] = useState<{
+    queuedCount: number;
+    autoAppliedCount: number;
+    candidates: RepricingCandidate[];
+  } | null>(null);
 
   const currencyCtx = useMemo(
     () => getOrgCurrencyContext(workspace.organization),
@@ -249,15 +273,6 @@ export function PriceRulesView({
     currencyCtx,
     skipNonEnglish,
   ]);
-
-  const handleFeeUpdate = async (cfg: PlatformFeeConfig) => {
-    await onUpdateFeeConfig(cfg);
-    setSavedFeeId(cfg.id);
-    window.setTimeout(() => {
-      setSavedFeeId((prev) => (prev === cfg.id ? null : prev));
-    }, 1800);
-    showToast(`Saved ${PLATFORM_NAMES[cfg.platform]} Marketplace Fees.`, 'success');
-  };
 
   const filteredRules = useMemo(() => {
     const sorted = [...workspace.repricingRules].sort((a, b) => {
@@ -513,6 +528,7 @@ export function PriceRulesView({
         updated_at: now,
       });
       setName('');
+      setCreateModalOpen(false);
       showToast(`Saved price rule "${ruleName}".`, 'success');
     } catch (err) {
       const message =
@@ -523,12 +539,32 @@ export function PriceRulesView({
     }
   };
 
+  const handleToggleDryRunPreview = async () => {
+    const next = !dryRunPreview;
+    setDryRunPreview(next);
+    if (next && onEvaluatePriceRules) {
+      try {
+        const res = await onEvaluatePriceRules(true);
+        setAutoDryRunResult(res);
+      } catch {
+        // Keep channel simulator preview open even if auto-eval fails
+      }
+    } else if (!next) {
+      setAutoDryRunResult(null);
+    }
+  };
+
   const handleRunEvaluation = async () => {
     setRunningEval(true);
     setEvalSummary(null);
     try {
       const summary = await onRunRepricing();
-      const msg = `Updated ${summary.generated} listing(s) · Skipped ${summary.skippedManual} price-locked · ${summary.skippedNullMarket} missing market price`;
+      let autoMsg = '';
+      if (onEvaluatePriceRules) {
+        const autoRes = await onEvaluatePriceRules(false);
+        autoMsg = ` · Auto-repricing: ${autoRes.queuedCount} queued, ${autoRes.autoAppliedCount} applied`;
+      }
+      const msg = `Updated ${summary.generated} listing(s) · Skipped ${summary.skippedManual} price-locked · ${summary.skippedNullMarket} missing market price${autoMsg}`;
       setEvalSummary(msg);
       showToast(msg, 'success');
     } catch (err) {
@@ -540,97 +576,302 @@ export function PriceRulesView({
     }
   };
 
-  const ruleColumns: DataTableColumn<RepricingRule>[] = [
+  type UnifiedRuleRow =
+    | {kind: 'channel_markup'; id: string; priority: number; createdAt: string; rule: RepricingRule}
+    | {kind: 'auto_repricing'; id: string; priority: number; createdAt: string; rule: PriceRule};
+
+  const unifiedRules = useMemo<UnifiedRuleRow[]>(() => {
+    const rows: UnifiedRuleRow[] = [];
+
+    if (ruleTypeFilter === 'all' || ruleTypeFilter === 'channel_markup') {
+      for (const r of filteredRules) {
+        rows.push({
+          kind: 'channel_markup',
+          id: `cm:${r.id}`,
+          priority: r.priority ?? 100,
+          createdAt: r.created_at,
+          rule: r,
+        });
+      }
+    }
+
+    if (
+      (ruleTypeFilter === 'all' || ruleTypeFilter === 'auto_repricing') &&
+      channelFilter === 'all'
+    ) {
+      for (const r of workspace.priceRules ?? []) {
+        rows.push({
+          kind: 'auto_repricing',
+          id: `ar:${r.id}`,
+          priority: r.priority ?? 100,
+          createdAt: r.created_at,
+          rule: r,
+        });
+      }
+    }
+
+    rows.sort((a, b) => {
+      if (a.priority !== b.priority) return a.priority - b.priority;
+      return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+    });
+    return rows;
+  }, [filteredRules, workspace.priceRules, ruleTypeFilter, channelFilter]);
+
+  const totalRulesCount = workspace.repricingRules.length + (workspace.priceRules?.length ?? 0);
+
+  const ruleColumns: DataTableColumn<UnifiedRuleRow>[] = [
+    {
+      id: 'type',
+      header: 'Type',
+      accessor: (row) =>
+        row.kind === 'channel_markup'
+          ? 'Channel Markup'
+          : row.rule.trigger_type === 'aging_unsold'
+            ? 'Aging Markdown'
+            : 'Market Change',
+      sortable: true,
+      render: (row) => {
+        if (row.kind === 'channel_markup') {
+          return (
+            <span className="inline-flex items-center rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-700 whitespace-nowrap">
+              Channel Markup
+            </span>
+          );
+        }
+        const isAging = row.rule.trigger_type === 'aging_unsold';
+        return (
+          <span
+            className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold whitespace-nowrap ${
+              isAging
+                ? 'border-amber-200 bg-amber-50 text-amber-800'
+                : 'border-emerald-200 bg-emerald-50 text-emerald-700'
+            }`}
+          >
+            {isAging ? 'Aging Markdown' : 'Market Change'}
+          </span>
+        );
+      },
+    },
     {
       id: 'name',
-      header: 'Rule Name',
-      accessor: (r) => r.name,
+      header: 'Rule & Scope',
+      accessor: (row) => row.rule.name,
       sortable: true,
-      render: (r) => (
-        <div>
-          <div className="font-semibold text-slate-900">{r.name}</div>
-          <div className="text-xs text-slate-500 mt-0.5">
-            {r.auto_apply ? 'Auto-Apply' : 'Manual Approval'} · {ROUNDING_LABELS[r.rounding_mode ?? 'charm']}
+      render: (row) => {
+        if (row.kind === 'channel_markup') {
+          const r = row.rule;
+          const targets = getRulePlatforms(r);
+          const firstPlat = targets.find((p) => p !== 'manual') as MarketplacePlatform | undefined;
+          return (
+            <div className="space-y-0.5">
+              <div className="flex flex-wrap items-center gap-2">
+                {firstPlat && <MarketplaceChannelBadge platform={firstPlat} />}
+                <span className="font-semibold text-slate-900">{r.name}</span>
+              </div>
+              <div className="text-[11px] text-slate-500">
+                {r.platform ? PLATFORM_NAMES[r.platform] : 'All Channels'} · {r.category || 'All Games'}
+                {r.condition_filter ? ` · ${r.condition_filter}` : ''} ·{' '}
+                {r.auto_apply ? 'Auto-Apply' : 'Manual Approval'}
+              </div>
+            </div>
+          );
+        }
+        const r = row.rule;
+        const gamesLabel = r.scope?.games?.length ? r.scope.games.join(', ') : 'All Games';
+        return (
+          <div className="space-y-0.5">
+            <div className="font-semibold text-slate-900">{r.name}</div>
+            <div className="text-[11px] text-slate-500">
+              {gamesLabel}
+              {r.scope?.conditions?.length ? ` · ${r.scope.conditions.join(', ')}` : ''} ·{' '}
+              {r.approval_mode === 'auto' ? 'Auto-Apply' : 'Queue for Approval'}
+            </div>
           </div>
-        </div>
-      ),
+        );
+      },
     },
     {
-      id: 'scope',
-      header: 'Channel & Game',
-      accessor: (r) => `${r.platform ? PLATFORM_NAMES[r.platform] : 'All Channels'} ${r.category ?? 'All Games'}`,
+      id: 'formula',
+      header: 'Formula / Trigger',
+      accessor: (row) =>
+        row.kind === 'channel_markup'
+          ? `${STRATEGY_LABELS[row.rule.strategy]} ${row.rule.adjustment_value}`
+          : row.rule.trigger_type,
       sortable: true,
-      render: (r) => (
-        <span className="text-xs text-slate-700 whitespace-nowrap">
-          {r.platform ? PLATFORM_NAMES[r.platform] : 'All Channels'} · {r.category || 'All Games'}
-        </span>
-      ),
-    },
-    {
-      id: 'strategy',
-      header: 'Pricing Rule',
-      accessor: (r) => `${STRATEGY_LABELS[r.strategy]} ${r.adjustment_value}`,
-      sortable: true,
-      render: (r) => (
-        <span className="text-xs font-medium text-slate-800 whitespace-nowrap">
-          {STRATEGY_LABELS[r.strategy]} ({r.adjustment_value})
-        </span>
-      ),
+      render: (row) => {
+        if (row.kind === 'channel_markup') {
+          return (
+            <span className="text-xs text-slate-700 tabular-nums">
+              {formatRulePlainSummary(row.rule, currencyCtx.baseCurrency)}
+            </span>
+          );
+        }
+        const r = row.rule;
+        if (r.trigger_type === 'aging_unsold') {
+          const tiers = (r.trigger_config as AgingUnsoldTriggerConfig).tiers ?? [];
+          return (
+            <span className="text-xs text-slate-700 tabular-nums">
+              {tiers
+                .map(
+                  (t) =>
+                    `${t.days}d → ${t.value >= 0 ? '+' : ''}${t.value}${t.adjustment_type === 'flat_vs_market' ? '$' : '%'}`,
+                )
+                .join(' · ') || 'Aging tiers'}
+            </span>
+          );
+        }
+        if (r.trigger_type === 'market_delta_pct') {
+          const cfg = r.trigger_config as MarketDeltaTriggerConfig;
+          return (
+            <span className="text-xs text-slate-700 tabular-nums">
+              Market {cfg.direction} ≥ {cfg.threshold_pct}% →{' '}
+              {cfg.action === 'match_market' ? 'Match Market' : `Market ${cfg.value ?? 0}%`}
+            </span>
+          );
+        }
+        const cfg = r.trigger_config as MarketDriftTriggerConfig;
+        return (
+          <span className="text-xs text-slate-700 tabular-nums">
+            Drift ≥ {cfg.threshold_pct}% → Match Market
+          </span>
+        );
+      },
     },
     {
       id: 'guardrails',
-      header: 'Floor / Ceiling',
-      accessor: (r) => r.floor_price,
+      header: 'Floor / Guardrails',
+      accessor: (row) =>
+        row.kind === 'channel_markup'
+          ? row.rule.floor_price
+          : (row.rule.guardrails?.min_price_floor ?? 0),
       sortable: true,
       align: 'right',
-      render: (r) => (
-        <span className="tabular-nums text-xs text-slate-700 whitespace-nowrap">
-          {formatMoneyOrDash(r.floor_price, currencyCtx.baseCurrency)}
-          {r.ceiling_price
-            ? ` – ${formatMoneyOrDash(r.ceiling_price, currencyCtx.baseCurrency)}`
-            : ' min'}
-        </span>
-      ),
+      render: (row) => {
+        if (row.kind === 'channel_markup') {
+          const r = row.rule;
+          return (
+            <span className="tabular-nums text-xs text-slate-700 whitespace-nowrap">
+              {formatMoneyOrDash(r.floor_price, currencyCtx.baseCurrency)}
+              {r.ceiling_price
+                ? ` – ${formatMoneyOrDash(r.ceiling_price, currencyCtx.baseCurrency)}`
+                : ' min'}
+            </span>
+          );
+        }
+        const g = row.rule.guardrails ?? {};
+        return (
+          <span className="tabular-nums text-xs text-slate-700 whitespace-nowrap">
+            Floor {formatMoneyOrDash(g.min_price_floor ?? 0.25, currencyCtx.baseCurrency)} · Max drop{' '}
+            {g.max_single_drop_pct ?? 25}%
+          </span>
+        );
+      },
+    },
+    {
+      id: 'priority',
+      header: 'Priority',
+      accessor: (row) => row.priority,
+      sortable: true,
+      align: 'center',
+      render: (row) => {
+        const idx = unifiedRules.findIndex((u) => u.id === row.id);
+        const movePriority = (delta: number) => {
+          const nextPrio = Math.max(1, row.priority + delta);
+          if (row.kind === 'channel_markup') {
+            void onSaveRepricingRule({
+              ...row.rule,
+              priority: nextPrio,
+              updated_at: new Date().toISOString(),
+            });
+          } else if (onSavePriceRule) {
+            void onSavePriceRule({
+              ...row.rule,
+              priority: nextPrio,
+              updated_at: new Date().toISOString(),
+            });
+          }
+        };
+        return (
+          <div className="inline-flex items-center gap-1 tabular-nums text-xs text-slate-600">
+            <button
+              type="button"
+              disabled={idx <= 0}
+              onClick={() => movePriority(-15)}
+              title="Move higher priority"
+              aria-label={`Increase priority for ${row.rule.name}`}
+              className="rounded-md border border-slate-200 p-1 text-slate-500 hover:bg-slate-50 disabled:opacity-30"
+            >
+              <ArrowUp className="h-3 w-3" />
+            </button>
+            <span className="w-7 text-center font-medium">{row.priority}</span>
+            <button
+              type="button"
+              disabled={idx < 0 || idx >= unifiedRules.length - 1}
+              onClick={() => movePriority(15)}
+              title="Move lower priority"
+              aria-label={`Decrease priority for ${row.rule.name}`}
+              className="rounded-md border border-slate-200 p-1 text-slate-500 hover:bg-slate-50 disabled:opacity-30"
+            >
+              <ArrowDown className="h-3 w-3" />
+            </button>
+          </div>
+        );
+      },
     },
     {
       id: 'status',
       header: 'Status',
-      accessor: (r) => (r.is_active ? 'Active' : 'Paused'),
+      accessor: (row) => (row.rule.is_active ? 'Active' : 'Paused'),
       sortable: true,
       align: 'right',
-      render: (r) => (
+      render: (row) => (
         <div className="inline-flex items-center justify-end gap-2">
           <button
             type="button"
             onClick={() => {
-              void onSaveRepricingRule({
-                ...r,
-                is_active: !r.is_active,
-                updated_at: new Date().toISOString(),
-              }).then(() => {
-                showToast(
-                  `${r.name} ${r.is_active ? 'paused' : 'activated'}.`,
-                  'success',
-                );
-              });
+              if (row.kind === 'channel_markup') {
+                const r = row.rule;
+                void onSaveRepricingRule({
+                  ...r,
+                  is_active: !r.is_active,
+                  updated_at: new Date().toISOString(),
+                }).then(() => {
+                  showToast(`${r.name} ${r.is_active ? 'paused' : 'activated'}.`, 'success');
+                });
+              } else if (onSavePriceRule) {
+                const r = row.rule;
+                void onSavePriceRule({
+                  ...r,
+                  is_active: !r.is_active,
+                  updated_at: new Date().toISOString(),
+                }).then(() => {
+                  showToast(`${r.name} ${r.is_active ? 'paused' : 'activated'}.`, 'success');
+                });
+              }
             }}
             className={`rounded-md border px-2.5 py-1 text-xs font-semibold whitespace-nowrap ${
-              r.is_active
+              row.rule.is_active
                 ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
                 : 'border-slate-200 bg-slate-50 text-slate-500'
             }`}
           >
-            {r.is_active ? 'Active' : 'Paused'}
+            {row.rule.is_active ? 'Active' : 'Paused'}
           </button>
           <button
             type="button"
             onClick={() => {
-              void onDeleteRepricingRule(r.id).then(() => {
-                showToast(`Deleted price rule "${r.name}".`, 'info');
-              });
+              if (row.kind === 'channel_markup') {
+                void onDeleteRepricingRule(row.rule.id).then(() => {
+                  showToast(`Deleted price rule "${row.rule.name}".`, 'info');
+                });
+              } else if (onDeletePriceRule) {
+                void onDeletePriceRule(row.rule.id).then(() => {
+                  showToast(`Deleted price rule "${row.rule.name}".`, 'info');
+                });
+              }
             }}
             className="rounded-md p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
-            aria-label={`Delete rule ${r.name}`}
+            aria-label={`Delete rule ${row.rule.name}`}
           >
             <Trash2 className="h-4 w-4" />
           </button>
@@ -779,131 +1020,56 @@ export function PriceRulesView({
   ];
 
   return (
-    <div className="space-y-6">
-      {/* Marketplace Fees */}
-      <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
-        <div className="border-b border-slate-200 px-5 py-4">
-          <h2 className="text-sm font-semibold text-slate-900">Marketplace Fees</h2>
-          <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
-            Defaults: eBay 13.25% + $0.40 · Shopify, Wix, Square &amp; WooCommerce 2.90% + $0.30 · Mana Pool 8.50% + $0.30 · TCGplayer 10.25% + $0.30 · Cardmarket 5.00% + $0.00. Used to calculate your exact net payout and minimum profit floors.
-          </p>
-        </div>
-        <div className="divide-y divide-slate-100">
-          {ensureAllPlatformFeeConfigs(
-            workspace.organization.id,
-            workspace.platformFeeConfigs,
-            currencyCtx.baseCurrency,
-          ).map((cfg) => {
-            const channelCurrency = normalizeCurrency(cfg.currency, currencyCtx.baseCurrency);
-            return (
-              <div
-                key={cfg.id}
-                className="flex flex-wrap items-center justify-between gap-4 px-5 py-3.5"
-              >
-                <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-                  <span>{PLATFORM_NAMES[cfg.platform]}</span>
-                  <InlineSavedCheck visible={savedFeeId === cfg.id} />
-                </div>
-                <div className="flex flex-wrap items-center gap-4">
-                  <label className="flex items-center gap-2 text-xs text-slate-600">
-                    <span>Currency</span>
-                    <select
-                      value={channelCurrency}
-                      onChange={(e) =>
-                        void handleFeeUpdate({
-                          ...cfg,
-                          currency: e.target.value as SupportedCurrency,
-                        })
-                      }
-                      aria-label={`${PLATFORM_NAMES[cfg.platform]} currency`}
-                      className="rounded-md border border-slate-300 bg-white px-2 py-1 tabular-nums text-xs font-semibold text-slate-900 focus:border-emerald-600 focus:outline-none"
-                    >
-                      {SUPPORTED_CURRENCIES.map((code) => (
-                        <option key={code} value={code}>
-                          {code}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="flex items-center gap-2 text-xs text-slate-600">
-                    <span>Percent (%)</span>
-                    <input
-                      type="number"
-                      step="0.01"
-                      min={0}
-                      value={cfg.percent_fee}
-                      onChange={(e) =>
-                        void handleFeeUpdate({
-                          ...cfg,
-                          percent_fee: Math.max(0, Number.parseFloat(e.target.value) || 0),
-                        })
-                      }
-                      className="w-20 rounded-md border border-slate-300 px-2 py-1 text-right tabular-nums text-sm text-slate-900 focus:border-emerald-600 focus:outline-none"
-                    />
-                  </label>
-                  <label className="flex items-center gap-2 text-xs text-slate-600">
-                    <span>Fixed ({channelCurrency})</span>
-                    <input
-                      type="number"
-                      step="0.01"
-                      min={0}
-                      value={cfg.fixed_fee}
-                      onChange={(e) =>
-                        void handleFeeUpdate({
-                          ...cfg,
-                          fixed_fee: Math.max(0, Number.parseFloat(e.target.value) || 0),
-                        })
-                      }
-                      className="w-20 rounded-md border border-slate-300 px-2 py-1 text-right tabular-nums text-sm text-slate-900 focus:border-emerald-600 focus:outline-none"
-                    />
-                  </label>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </section>
-
-      {/* Price Rules + Builder */}
-      <section className="space-y-4">
+    <div className="space-y-4">
+      {/* Unified Price Rules Header */}
+      <section className="space-y-3.5">
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white px-5 py-4 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
           <div>
             <h2 className="text-base font-bold text-slate-900">
-              Pricing Rules ({workspace.repricingRules.length})
+              Price Rules ({totalRulesCount})
             </h2>
             <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
-              New rules default to Manual Approval with charm pricing (.99 / .49). Price Locked cards and non-English cards without matching market prices are protected.
+              Manage channel markups, aging markdowns, and market-change guardrails.{' '}
+              {onOpenMarketplaces && (
+                <button
+                  type="button"
+                  onClick={onOpenMarketplaces}
+                  className="font-semibold text-emerald-700 hover:underline"
+                >
+                  Edit channel fees in Marketplaces →
+                </button>
+              )}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => setDryRunPreview((v) => !v)}
-              className={`inline-flex min-h-[44px] sm:min-h-[40px] items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold whitespace-nowrap motion-safe:transition-colors ${
+              onClick={() => void handleToggleDryRunPreview()}
+              className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold whitespace-nowrap motion-safe:transition-colors ${
                 dryRunPreview
                   ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
                   : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
               }`}
             >
               <Eye className="h-3.5 w-3.5" />
-              <span>Dry-Run Preview</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => builderRef.current?.scrollIntoView({behavior: 'smooth'})}
-              className="inline-flex min-h-[44px] sm:min-h-[40px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 whitespace-nowrap motion-safe:transition-colors"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <span>New Price Rule</span>
+              <span>Preview (Dry Run)</span>
             </button>
             <button
               type="button"
               disabled={runningEval}
-              onClick={handleRunEvaluation}
-              className="inline-flex min-h-[44px] sm:min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+              onClick={() => void handleRunEvaluation()}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
             >
               <Play className="h-3.5 w-3.5 text-emerald-600" />
-              <span>{runningEval ? 'Checking Listings...' : 'Run Rules'}</span>
+              <span>{runningEval ? 'Running...' : 'Run Rules'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setCreateModalOpen(true)}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 whitespace-nowrap motion-safe:transition-colors"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>+ New Rule</span>
             </button>
           </div>
         </div>
@@ -941,7 +1107,18 @@ export function PriceRulesView({
                     <th className="px-4 py-2.5 font-semibold">Channel</th>
                     <th className="px-4 py-2.5 font-semibold">Winning Rule</th>
                     <th className="px-4 py-2.5 text-right font-semibold">List Price</th>
-                    <th className="px-4 py-2.5 text-right font-semibold">Est. Fees</th>
+                    <th className="px-4 py-2.5 text-right font-semibold">
+                      Est. Fees
+                      {onOpenMarketplaces && (
+                        <button
+                          type="button"
+                          onClick={onOpenMarketplaces}
+                          className="ml-1.5 font-medium text-emerald-700 hover:underline"
+                        >
+                          (Edit)
+                        </button>
+                      )}
+                    </th>
                     <th className="px-4 py-2.5 text-right font-semibold">Est. Payout</th>
                   </tr>
                 </thead>
@@ -992,155 +1169,97 @@ export function PriceRulesView({
           </div>
         )}
 
-        {/* Precedence Banner & Channel Filter Pills */}
-        <div className="rounded-2xl border border-slate-200/80 bg-white px-5 py-3.5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-1.5">
-            {(
-              [
-                {id: 'all', label: 'All'},
-                {id: 'ebay', label: 'eBay'},
-                {id: 'shopify', label: 'Shopify'},
-                {id: 'square', label: 'Square'},
-                {id: 'wix', label: 'Wix'},
-                {id: 'mana_pool', label: 'Mana Pool'},
-                {id: 'woocommerce', label: 'WooCommerce'},
-                {id: 'tcgplayer', label: 'TCGplayer'},
-                {id: 'cardmarket', label: 'Cardmarket'},
-                {id: 'manual', label: 'In-Store'},
-              ] as const
-            ).map((pill) => (
-              <button
-                key={pill.id}
-                type="button"
-                onClick={() => setChannelFilter(pill.id)}
-                className={`inline-flex min-h-[34px] items-center rounded-full border px-3 py-1 text-xs font-semibold whitespace-nowrap motion-safe:transition-colors ${
-                  channelFilter === pill.id
-                    ? 'border-emerald-600 bg-emerald-600 text-white'
-                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                }`}
-              >
-                {pill.label}
-              </button>
-            ))}
+        {/* Type Filter + Channel Filter Pills + Precedence */}
+        <div className="rounded-2xl border border-slate-200/80 bg-white px-4 py-3 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div
+              role="tablist"
+              aria-label="Rule type filter"
+              className="inline-flex items-center rounded-full bg-slate-100 p-0.5"
+            >
+              {(
+                [
+                  {id: 'all', label: 'All'},
+                  {id: 'channel_markup', label: 'Channel Markup'},
+                  {id: 'auto_repricing', label: 'Auto-Repricing'},
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={ruleTypeFilter === tab.id}
+                  onClick={() => setRuleTypeFilter(tab.id)}
+                  className={`rounded-full px-3 py-1 text-xs font-semibold whitespace-nowrap motion-safe:transition-colors ${
+                    ruleTypeFilter === tab.id
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1">
+              {(
+                [
+                  {id: 'all', label: 'All'},
+                  {id: 'ebay', label: 'eBay'},
+                  {id: 'shopify', label: 'Shopify'},
+                  {id: 'square', label: 'Square'},
+                  {id: 'wix', label: 'Wix'},
+                  {id: 'mana_pool', label: 'Mana Pool'},
+                  {id: 'woocommerce', label: 'WooCommerce'},
+                  {id: 'tcgplayer', label: 'TCGplayer'},
+                  {id: 'cardmarket', label: 'Cardmarket'},
+                  {id: 'manual', label: 'In-Store'},
+                ] as const
+              ).map((pill) => (
+                <button
+                  key={pill.id}
+                  type="button"
+                  onClick={() => setChannelFilter(pill.id)}
+                  className={`inline-flex min-h-[30px] items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold whitespace-nowrap motion-safe:transition-colors ${
+                    channelFilter === pill.id
+                      ? 'border-emerald-600 bg-emerald-600 text-white'
+                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  {pill.label}
+                </button>
+              ))}
+            </div>
           </div>
+
           <div className="text-[11px] font-medium text-slate-500">
             Precedence: <strong className="text-slate-700">1. Price Locked</strong> →{' '}
             <strong className="text-slate-700">2. Channel Rule</strong> →{' '}
-            <strong className="text-slate-700">3. Most Specific Scope</strong>
+            <strong className="text-slate-700">3. Priority #</strong>
           </div>
         </div>
 
-        {/* Rule Cards Grid */}
-        {filteredRules.length > 0 && (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {filteredRules.map((rule, idx) => {
-              const targets = getRulePlatforms(rule);
-              const firstPlat = targets.find((p) => p !== 'manual') as MarketplacePlatform | undefined;
+        {autoDryRunResult && dryRunPreview && (
+          <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 px-4 py-3 text-xs space-y-1.5">
+            <div className="font-semibold text-indigo-950">
+              Auto-Repricing Dry Run: {autoDryRunResult.candidates.length} proposed{' '}
+              {autoDryRunResult.candidates.length === 1 ? 'change' : 'changes'} ({autoDryRunResult.queuedCount}{' '}
+              queued · {autoDryRunResult.autoAppliedCount} auto)
+            </div>
+            {autoDryRunResult.candidates.slice(0, 5).map((c) => {
+              const inv = workspace.inventoryItems.find((i) => i.id === c.inventoryItemId);
               return (
                 <div
-                  key={rule.id}
-                  className="flex flex-col justify-between rounded-2xl border border-slate-200/80 bg-white p-4 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-3"
+                  key={c.inventoryItemId}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white/80 px-3 py-1.5 border border-indigo-100"
                 >
-                  <div className="space-y-2">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-2 min-w-0">
-                        {firstPlat ? (
-                          <MarketplaceChannelBadge platform={firstPlat} />
-                        ) : (
-                          <span className="inline-flex items-center rounded-full border border-slate-200 bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold text-slate-700">
-                            {targets.includes('manual') ? 'In-Store' : 'All Channels'}
-                          </span>
-                        )}
-                        <span className="text-sm font-bold text-slate-900 truncate">
-                          {rule.name}
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void onSaveRepricingRule({
-                            ...rule,
-                            is_active: !rule.is_active,
-                            updated_at: new Date().toISOString(),
-                          })
-                        }
-                        className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold shrink-0 ${
-                          rule.is_active
-                            ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                            : 'border-slate-200 bg-slate-100 text-slate-500'
-                        }`}
-                      >
-                        {rule.is_active ? 'Active' : 'Paused'}
-                      </button>
-                    </div>
-                    <p className="text-xs text-slate-600 leading-relaxed tabular-nums">
-                      {formatRulePlainSummary(rule, currencyCtx.baseCurrency)}
-                    </p>
-                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                      {rule.category && (
-                        <span className="rounded-full bg-slate-100 px-2 py-0.5 font-medium text-slate-700">
-                          {rule.category}
-                        </span>
-                      )}
-                      {rule.condition_filter && (
-                        <span className="rounded-full bg-slate-100 px-2 py-0.5 font-medium text-slate-700">
-                          {rule.condition_filter}
-                        </span>
-                      )}
-                      {(rule.skip_non_english ?? true) && (
-                        <span className="rounded-full bg-amber-50 border border-amber-200 px-2 py-0.5 font-medium text-amber-800">
-                          Skip non-EN unpriced
-                        </span>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="flex items-center justify-between border-t border-slate-100 pt-2.5 text-xs">
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        disabled={idx === 0}
-                        onClick={() =>
-                          void onSaveRepricingRule({
-                            ...rule,
-                            priority: Math.max(1, (rule.priority ?? (idx + 1) * 10) - 15),
-                            updated_at: new Date().toISOString(),
-                          })
-                        }
-                        title="Move higher priority"
-                        className="rounded-lg border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-50 disabled:opacity-30"
-                      >
-                        <ArrowUp className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={idx === filteredRules.length - 1}
-                        onClick={() =>
-                          void onSaveRepricingRule({
-                            ...rule,
-                            priority: (rule.priority ?? (idx + 1) * 10) + 15,
-                            updated_at: new Date().toISOString(),
-                          })
-                        }
-                        title="Move lower priority"
-                        className="rounded-lg border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-50 disabled:opacity-30"
-                      >
-                        <ArrowDown className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void onDeleteRepricingRule(rule.id).then(() =>
-                          showToast(`Deleted rule "${rule.name}".`, 'info'),
-                        )
-                      }
-                      className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-red-600 hover:bg-red-50"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                      <span>Delete</span>
-                    </button>
-                  </div>
+                  <span className="font-medium text-slate-900">
+                    {inv?.title ?? c.inventoryItemId} ·{' '}
+                    <span className="text-slate-500 font-normal">{c.reason}</span>
+                  </span>
+                  <span className="tabular-nums font-semibold text-slate-900">
+                    ${c.oldPrice.toFixed(2)} → ${c.proposedPrice.toFixed(2)}
+                  </span>
                 </div>
               );
             })}
@@ -1154,26 +1273,100 @@ export function PriceRulesView({
         )}
 
         <DataTable
-          rows={workspace.repricingRules}
+          rows={unifiedRules}
           rowKey={(r) => r.id}
           columns={ruleColumns}
-          searchPlaceholder="Search rules by name, channel, or game..."
-          searchAccessor={(r) =>
-            `${r.name} ${r.platform ? PLATFORM_NAMES[r.platform] : 'All Channels'} ${r.category ?? 'All Games'} ${STRATEGY_LABELS[r.strategy]}`
+          searchPlaceholder="Search rules by name, type, channel, or game..."
+          searchAccessor={(row) =>
+            row.kind === 'channel_markup'
+              ? `${row.rule.name} Channel Markup ${row.rule.platform ? PLATFORM_NAMES[row.rule.platform] : 'All Channels'} ${row.rule.category ?? 'All Games'}`
+              : `${row.rule.name} Auto-Repricing ${row.rule.trigger_type} ${(row.rule.scope?.games ?? []).join(' ')}`
           }
           emptyTitle="No price rules yet"
-          emptyDescription="Create a rule below to automatically suggest updated prices whenever market values shift."
+          emptyDescription="Click + New Rule above to create a channel markup or automatic repricing rule."
         />
 
-        <form
-          ref={builderRef}
-          onSubmit={handleCreateRule}
-          className="rounded-2xl border border-slate-200/80 bg-white p-5 space-y-4 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]"
-        >
-          <h3 className="text-sm font-semibold text-slate-900">Add a New Price Rule</h3>
+        {createModalOpen &&
+          createPortal(
+            <div
+              className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 backdrop-blur-[1px] p-4"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="create-price-rule-title"
+              onClick={() => setCreateModalOpen(false)}
+            >
+              <div
+                className="animate-modal-in w-full max-w-3xl max-h-[90vh] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl space-y-4"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
+                  <div>
+                    <h3 id="create-price-rule-title" className="text-base font-bold text-slate-900">
+                      New Price Rule
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Choose between a channel listing markup rule or an automatic repricing rule.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <div
+                      role="tablist"
+                      aria-label="New rule category"
+                      className="inline-flex rounded-xl bg-slate-100 p-1"
+                    >
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={createRuleKind === 'channel_markup'}
+                        onClick={() => setCreateRuleKind('channel_markup')}
+                        className={`rounded-lg px-3 py-1.5 text-xs font-semibold whitespace-nowrap ${
+                          createRuleKind === 'channel_markup'
+                            ? 'bg-white text-slate-900 shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Channel Markup
+                      </button>
+                      {onSavePriceRule && (
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={createRuleKind === 'auto_repricing'}
+                          onClick={() => setCreateRuleKind('auto_repricing')}
+                          className={`rounded-lg px-3 py-1.5 text-xs font-semibold whitespace-nowrap ${
+                            createRuleKind === 'auto_repricing'
+                              ? 'bg-white text-slate-900 shadow-xs'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          Auto-Repricing
+                        </button>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setCreateModalOpen(false)}
+                      aria-label="Close modal"
+                      className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+                </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-            <div className="sm:col-span-2">
+                {createRuleKind === 'auto_repricing' && onSavePriceRule ? (
+                  <AutoRepricingRuleForm
+                    workspace={workspace}
+                    categories={categories}
+                    onSavePriceRule={onSavePriceRule}
+                    onCancel={() => setCreateModalOpen(false)}
+                    onCreated={() => setCreateModalOpen(false)}
+                  />
+                ) : (
+                  <form onSubmit={handleCreateRule} className="space-y-3.5 text-xs">
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Rule Name</label>
               <input
                 type="text"
@@ -1186,7 +1379,7 @@ export function PriceRulesView({
                 }}
                 aria-invalid={Boolean(ruleNameError)}
                 placeholder="e.g. Pokémon Singles 2% Below Market"
-                className={`w-full rounded-lg border bg-white px-3 py-2 text-sm focus:outline-none ${
+                className={`w-full rounded-lg border bg-white px-3 py-2 text-xs focus:outline-none ${
                   ruleNameError
                     ? 'border-red-400 focus:border-red-500 ring-1 ring-red-200'
                     : 'border-slate-300 focus:border-emerald-600'
@@ -1205,7 +1398,7 @@ export function PriceRulesView({
                 onChange={(e) =>
                   setPlatform(e.target.value as 'all' | MarketplacePlatform | 'manual')
                 }
-                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm"
+                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs"
               >
                 <option value="all">All Channels (Fallback)</option>
                 <option value="ebay">eBay</option>
@@ -1224,7 +1417,7 @@ export function PriceRulesView({
               <select
                 value={category}
                 onChange={(e) => setCategory(e.target.value)}
-                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm"
+                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs"
               >
                 <option value="all">All Games</option>
                 {categories.map((cat) => (
@@ -1283,7 +1476,7 @@ export function PriceRulesView({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Formula Mode</label>
               <select
@@ -1444,16 +1637,30 @@ export function PriceRulesView({
                 <span>Apply automatically without waiting for my approval</span>
               </label>
             </div>
-            <button
-              type="submit"
-              disabled={savingRule}
-              className="inline-flex min-h-[44px] sm:min-h-[40px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <span>{savingRule ? 'Saving...' : 'Save Price Rule'}</span>
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setCreateModalOpen(false)}
+                className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingRule}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>{savingRule ? 'Saving...' : 'Save Price Rule'}</span>
+              </button>
+            </div>
           </div>
         </form>
+                )}
+              </div>
+            </div>,
+            document.body,
+          )}
       </section>
 
       {/* Pending Price Suggestions Queue */}

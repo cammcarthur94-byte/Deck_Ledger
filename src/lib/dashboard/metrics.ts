@@ -288,7 +288,6 @@ export function computeDashboardKpis(
 
   const alertsTotal =
     needsReviewCount +
-    missingPriceCount +
     aging90dCount +
     pendingProposalsCount +
     failedSyncCount +
@@ -652,8 +651,8 @@ export function computeTodayActionQueue(
       detail: `Set a price for ${unpriced[0].title} and other unpriced stock before listing.`,
       ctaLabel: 'Set Prices',
       actionType: 'navigate',
-      targetView: 'action_center',
-      preset: {tab: 'cleanup'},
+      targetView: 'inventory',
+      preset: {inventoryStatus: 'unpriced'},
     });
   }
 

@@ -103,11 +103,14 @@ import {
 import type {ParsedCsvImportRow} from '@/src/lib/exports/marketplaceCsv';
 import {calculatePlatformFees} from '@/src/lib/formatters';
 import {
+  findUnpricedItems,
   mergeDuplicateGroup,
 } from '@/src/lib/inventory/cleanup';
+import {computeDefaultIntakeListPrice} from '@/src/lib/pricing/calculateListingPrice';
 import {planDeleteLocationWithReassignment} from '@/src/lib/locations/helpers';
 import {buildCrossChannelSyncJobs} from '@/src/lib/marketplaces/syncQueue';
 import {generateRepricingProposals} from '@/src/lib/repricing/engine';
+import {evaluateRepricingRules} from '@/src/lib/repricingEngine';
 import {
   cleanCollectorNumber,
   stripTrailingCollectorNumber,
@@ -162,6 +165,9 @@ import {
   type OrderItem,
   type PlanTier,
   type PlatformFeeConfig,
+  type PendingPriceChange,
+  type PriceChangeLogEntry,
+  type PriceRule,
   type RepricingRule,
   type ScanItem,
   type ScanSession,
@@ -1070,10 +1076,12 @@ export default function App() {
     const orgId = workspace.organization.id;
     const now = new Date().toISOString();
     const newItems: InventoryItem[] = [];
+    const currencyCtx = getOrgCurrencyContext(workspace.organization);
+    const hasActiveRules = workspace.repricingRules.some((r) => r.is_active);
 
     for (const row of rows) {
       const alloc = locationId ? await allocateLocationSlot(orgId, locationId) : null;
-      newItems.push({
+      const baseItem: InventoryItem = {
         id: crypto.randomUUID(),
         org_id: orgId,
         sku: row.sku,
@@ -1100,7 +1108,16 @@ export default function App() {
         tcgplayer_id: row.tcgplayerId,
         created_at: now,
         updated_at: now,
-      });
+      };
+      if (row.listPrice && row.listPrice > 0 && hasActiveRules) {
+        baseItem.list_price = computeDefaultIntakeListPrice({
+          item: baseItem,
+          rules: workspace.repricingRules,
+          feeConfigs: workspace.platformFeeConfigs,
+          currencyCtx,
+        });
+      }
+      newItems.push(baseItem);
     }
 
     await persistWorkspaceDiff(orgId, {
@@ -1374,6 +1391,211 @@ export default function App() {
     await reloadCurrentOrg();
   };
 
+  const handleSavePriceRule = async (rule: PriceRule) => {
+    if (!workspace) return;
+    await persistWorkspaceDiff(workspace.organization.id, {
+      priceRules: {upserts: [rule]},
+    });
+    await reloadCurrentOrg();
+  };
+
+  const handleDeletePriceRule = async (ruleId: string) => {
+    if (!workspace) return;
+    await persistWorkspaceDiff(workspace.organization.id, {
+      priceRules: {deleteIds: [ruleId]},
+    });
+    await reloadCurrentOrg();
+  };
+
+  const handleEvaluatePriceRules = async (dryRun: boolean) => {
+    if (!workspace) {
+      return {queuedCount: 0, autoAppliedCount: 0, candidates: []};
+    }
+    const orgId = workspace.organization.id;
+    const nowIso = new Date().toISOString();
+    const evalRes = evaluateRepricingRules({
+      items: workspace.inventoryItems,
+      rules: workspace.priceRules ?? [],
+    });
+
+    if (dryRun || evalRes.candidates.length === 0) {
+      return {
+        queuedCount: evalRes.candidates.filter((c) => c.effectiveApprovalMode === 'queue').length,
+        autoAppliedCount: evalRes.candidates.filter((c) => c.effectiveApprovalMode === 'auto').length,
+        candidates: evalRes.candidates,
+      };
+    }
+
+    const existingPending = workspace.pendingPriceChanges ?? [];
+    const pendingUpserts: PendingPriceChange[] = [];
+    const itemUpserts: InventoryItem[] = [];
+    const logInserts: PriceChangeLogEntry[] = [];
+
+    for (const c of evalRes.candidates) {
+      if (c.effectiveApprovalMode === 'queue') {
+        const match = existingPending.find(
+          (p) => p.inventory_item_id === c.inventoryItemId && p.status === 'pending',
+        );
+        pendingUpserts.push({
+          id: match?.id ?? crypto.randomUUID(),
+          org_id: orgId,
+          inventory_item_id: c.inventoryItemId,
+          rule_id: c.ruleId,
+          old_price: c.oldPrice,
+          proposed_price: c.proposedPrice,
+          market_price_at_eval: c.marketPriceAtEval,
+          reason: c.reason,
+          status: 'pending',
+          reviewed_at: null,
+          created_at: match?.created_at ?? nowIso,
+        });
+      } else {
+        const inv = workspace.inventoryItems.find((i) => i.id === c.inventoryItemId);
+        if (inv) {
+          itemUpserts.push({
+            ...inv,
+            list_price: c.proposedPrice,
+            last_repriced_at: nowIso,
+            updated_at: nowIso,
+          });
+          logInserts.push({
+            id: crypto.randomUUID(),
+            org_id: orgId,
+            inventory_item_id: inv.id,
+            rule_id: c.ruleId,
+            old_price: c.oldPrice,
+            new_price: c.proposedPrice,
+            reason: c.reason,
+            applied_by: 'rule_auto',
+            applied_at: nowIso,
+          });
+        }
+      }
+    }
+
+    await persistWorkspaceDiff(orgId, {
+      ...(pendingUpserts.length > 0 ? {pendingPriceChanges: {upserts: pendingUpserts}} : {}),
+      ...(itemUpserts.length > 0 ? {inventoryItems: {upserts: itemUpserts}} : {}),
+      ...(logInserts.length > 0 ? {priceChangeLogs: {inserts: logInserts}} : {}),
+    });
+    await reloadCurrentOrg();
+
+    return {
+      queuedCount: pendingUpserts.length,
+      autoAppliedCount: itemUpserts.length,
+      candidates: evalRes.candidates,
+    };
+  };
+
+  const handleApprovePendingPriceChanges = async (changeIds: string[]) => {
+    if (!workspace || changeIds.length === 0) return [];
+    const orgId = workspace.organization.id;
+    const nowIso = new Date().toISOString();
+    const idSet = new Set(changeIds);
+    const targets = (workspace.pendingPriceChanges ?? []).filter(
+      (p) => idSet.has(p.id) && p.status === 'pending',
+    );
+    if (targets.length === 0) return [];
+
+    const pendingUpserts: PendingPriceChange[] = [];
+    const itemUpserts: InventoryItem[] = [];
+    const logInserts: PriceChangeLogEntry[] = [];
+    const undoRecords: Array<{changeId: string; itemId: string; oldPrice: number}> = [];
+
+    for (const p of targets) {
+      const inv = workspace.inventoryItems.find((i) => i.id === p.inventory_item_id);
+      if (inv) {
+        undoRecords.push({
+          changeId: p.id,
+          itemId: inv.id,
+          oldPrice: inv.list_price,
+        });
+        itemUpserts.push({
+          ...inv,
+          list_price: p.proposed_price,
+          last_repriced_at: nowIso,
+          updated_at: nowIso,
+        });
+        logInserts.push({
+          id: crypto.randomUUID(),
+          org_id: orgId,
+          inventory_item_id: inv.id,
+          rule_id: p.rule_id,
+          old_price: inv.list_price,
+          new_price: p.proposed_price,
+          reason: p.reason,
+          applied_by: 'user_approved',
+          applied_at: nowIso,
+        });
+      }
+      pendingUpserts.push({
+        ...p,
+        status: 'approved',
+        reviewed_at: nowIso,
+      });
+    }
+
+    await persistWorkspaceDiff(orgId, {
+      pendingPriceChanges: {upserts: pendingUpserts},
+      inventoryItems: {upserts: itemUpserts},
+      priceChangeLogs: {inserts: logInserts},
+    });
+    await reloadCurrentOrg();
+    return undoRecords;
+  };
+
+  const handleRejectPendingPriceChanges = async (changeIds: string[]) => {
+    if (!workspace || changeIds.length === 0) return;
+    const nowIso = new Date().toISOString();
+    const idSet = new Set(changeIds);
+    const targets = (workspace.pendingPriceChanges ?? []).filter(
+      (p) => idSet.has(p.id) && p.status === 'pending',
+    );
+    if (targets.length === 0) return;
+    await persistWorkspaceDiff(workspace.organization.id, {
+      pendingPriceChanges: {
+        upserts: targets.map((p) => ({
+          ...p,
+          status: 'rejected' as const,
+          reviewed_at: nowIso,
+        })),
+      },
+    });
+    await reloadCurrentOrg();
+  };
+
+  const handleUndoApprovedPriceChanges = async (
+    items: Array<{changeId: string; itemId: string; oldPrice: number}>,
+  ) => {
+    if (!workspace || items.length === 0) return;
+    const nowIso = new Date().toISOString();
+    const itemUpserts: InventoryItem[] = [];
+    const pendingUpserts: PendingPriceChange[] = [];
+    for (const rec of items) {
+      const inv = workspace.inventoryItems.find((i) => i.id === rec.itemId);
+      if (inv) {
+        itemUpserts.push({
+          ...inv,
+          list_price: rec.oldPrice,
+          updated_at: nowIso,
+        });
+      }
+      const pending = (workspace.pendingPriceChanges ?? []).find((p) => p.id === rec.changeId);
+      if (pending) {
+        pendingUpserts.push({
+          ...pending,
+          status: 'pending',
+          reviewed_at: null,
+        });
+      }
+    }
+    await persistWorkspaceDiff(workspace.organization.id, {
+      inventoryItems: {upserts: itemUpserts},
+      pendingPriceChanges: {upserts: pendingUpserts},
+    });
+    await reloadCurrentOrg();
+  };
+
   const handleApproveProposal = async (proposalId: string) => {
     if (!workspace) {
       return;
@@ -1450,38 +1672,48 @@ export default function App() {
         ? (scanItem.raw_ai_payload as {rarity: string}).rarity
         : null;
 
+    const newItem: InventoryItem = {
+      id: newInvId,
+      org_id: orgId,
+      sku: `SCN-${(cleanedNum || 'CARD').replace(/[^A-Za-z0-9-]/g, '')}-${newInvId.slice(0, 6).toUpperCase()}`,
+      category: scanItem.category,
+      title: cleanedName,
+      card_name: cleanedName,
+      set_name: scanItem.set_name,
+      card_number: cleanedNum,
+      collector_number: cleanedNum,
+      rarity: sanitizeRarityValue(rawPayloadRarity),
+      condition: scanItem.condition,
+      finish: 'Regular',
+      grading_company: null,
+      grade_value: null,
+      quantity: 1,
+      is_bulk: false,
+      cost_basis: 0,
+      market_price: scanItem.estimated_price,
+      market_price_usd: scanItem.estimated_price,
+      source_currency: 'USD',
+      list_price: 0,
+      location_id: alloc?.locationId ?? null,
+      location_slot: alloc?.slotCode ?? null,
+      image_url: scanItem.image_url,
+      status: 'in_stock',
+      notes: 'Committed from scan session.',
+      created_at: now,
+      updated_at: now,
+    };
+    if (scanItem.estimated_price > 0) {
+      newItem.list_price = computeDefaultIntakeListPrice({
+        item: newItem,
+        rules: workspace.repricingRules,
+        feeConfigs: workspace.platformFeeConfigs,
+        currencyCtx: getOrgCurrencyContext(workspace.organization),
+      });
+    }
+
     await persistWorkspaceDiff(orgId, {
       inventoryItems: {
-        upserts: [
-          {
-            id: newInvId,
-            org_id: orgId,
-            sku: `SCN-${(cleanedNum || 'CARD').replace(/[^A-Za-z0-9-]/g, '')}-${newInvId.slice(0, 6).toUpperCase()}`,
-            category: scanItem.category,
-            title: cleanedName,
-            card_name: cleanedName,
-            set_name: scanItem.set_name,
-            card_number: cleanedNum,
-            collector_number: cleanedNum,
-            rarity: sanitizeRarityValue(rawPayloadRarity),
-            condition: scanItem.condition,
-            finish: 'Regular',
-            grading_company: null,
-            grade_value: null,
-            quantity: 1,
-            is_bulk: false,
-            cost_basis: 0,
-            market_price: scanItem.estimated_price,
-            list_price: scanItem.estimated_price,
-            location_id: alloc?.locationId ?? null,
-            location_slot: alloc?.slotCode ?? null,
-            image_url: scanItem.image_url,
-            status: 'in_stock',
-            notes: 'Committed from scan session.',
-            created_at: now,
-            updated_at: now,
-          },
-        ],
+        upserts: [newItem],
       },
       scanItems: {
         upserts: [
@@ -3573,17 +3805,31 @@ export default function App() {
           typeof res.marketPrice === 'number' && res.marketPrice > 0
             ? res.marketPrice
             : existingMatch.market_price;
+        const resolvedMarketUsd =
+          typeof res.marketPrice === 'number' && res.marketPrice > 0
+            ? res.marketPrice
+            : existingMatch.market_price_usd;
         const updatedItem: InventoryItem = {
           ...existingMatch,
           quantity: nextQty,
           market_price: resolvedMarket,
-          market_price_usd:
-            typeof res.marketPrice === 'number' && res.marketPrice > 0
-              ? res.marketPrice
-              : existingMatch.market_price_usd,
+          market_price_usd: resolvedMarketUsd,
           status: existingMatch.status === 'sold_out' ? 'in_stock' : existingMatch.status,
           updated_at: now,
         };
+        if (
+          updatedItem.list_price <= 0 &&
+          !updatedItem.manual_price_override &&
+          resolvedMarket &&
+          resolvedMarket > 0
+        ) {
+          updatedItem.list_price = computeDefaultIntakeListPrice({
+            item: updatedItem,
+            rules: workspace.repricingRules,
+            feeConfigs: workspace.platformFeeConfigs,
+            currencyCtx: getOrgCurrencyContext(workspace.organization),
+          });
+        }
         matchByKey.set(matchKey, updatedItem);
         const existingIdx = upsertedInventoryItems.findIndex((i) => i.id === updatedItem.id);
         if (existingIdx >= 0) {
@@ -3630,6 +3876,10 @@ export default function App() {
         const cleanedCollectorNumber = cleanCollectorNumber(res.collectorNumber);
         const cleanedRarity = sanitizeRarityValue(res.rarity);
 
+        const hasManualListPrice =
+          typeof entry.listPrice === 'number' &&
+          Number.isFinite(entry.listPrice) &&
+          entry.listPrice > 0;
         const createdItem: InventoryItem = {
           id: newInvId,
           org_id: orgId,
@@ -3662,12 +3912,8 @@ export default function App() {
           market_price: resolvedMarket,
           market_price_usd: resolvedMarket,
           source_currency: 'USD',
-          list_price:
-            typeof entry.listPrice === 'number' && Number.isFinite(entry.listPrice)
-              ? entry.listPrice
-              : 0,
-          manual_price_override:
-            typeof entry.listPrice === 'number' && entry.listPrice > 0,
+          list_price: hasManualListPrice ? entry.listPrice! : 0,
+          manual_price_override: hasManualListPrice,
           location_id: alloc?.locationId ?? null,
           location_slot: alloc?.slotCode ?? null,
           image_url: safeImageUrl,
@@ -3683,6 +3929,14 @@ export default function App() {
           created_at: now,
           updated_at: now,
         };
+        if (!hasManualListPrice && resolvedMarket && resolvedMarket > 0) {
+          createdItem.list_price = computeDefaultIntakeListPrice({
+            item: createdItem,
+            rules: workspace.repricingRules,
+            feeConfigs: workspace.platformFeeConfigs,
+            currencyCtx: getOrgCurrencyContext(workspace.organization),
+          });
+        }
         matchByKey.set(matchKey, createdItem);
         upsertedInventoryItems.push(createdItem);
         targetInvId = newInvId;
@@ -3836,6 +4090,8 @@ export default function App() {
         orgName={workspace?.organization.name ?? ''}
         planTier={workspace?.organization.plan_tier ?? 'starter'}
         actionCount={actionCount}
+        orgBilling={workspace ? getCurrentBillingRecord() : null}
+        onOpenAccountModal={() => setAuthModalOpen(true)}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
       />
@@ -3967,6 +4223,9 @@ export default function App() {
                   onOpenAddInventory={() => setAddModalOpen(true)}
                   onApproveProposal={handleApproveProposal}
                   onRejectProposal={handleRejectProposal}
+                  onApprovePendingPriceChanges={handleApprovePendingPriceChanges}
+                  onRejectPendingPriceChanges={handleRejectPendingPriceChanges}
+                  onUndoApprovedPriceChanges={handleUndoApprovedPriceChanges}
                   onConfirmScanItem={handleConfirmScanItem}
                   onRetrySyncJob={handleRetrySyncJob}
                   onAgingStockAction={handleAgingStockAction}
@@ -3980,6 +4239,65 @@ export default function App() {
                   onOpenBulkListing={(items) => setBulkListingItems(items)}
                   onSyncPriceDrift={handleSyncPriceDrift}
                   onRetryBatchFailedJobs={handleRetryBatchFailedJobs}
+                  onAutoPriceAll={async () => {
+                    if (!workspace) return 0;
+                    const orgId = workspace.organization.id;
+                    const now = new Date().toISOString();
+                    const currencyCtx = getOrgCurrencyContext(workspace.organization);
+                    const unpriced = findUnpricedItems(workspace.inventoryItems);
+                    const updatedItems: InventoryItem[] = [];
+                    for (const item of unpriced) {
+                      const nextPrice = computeDefaultIntakeListPrice({
+                        item,
+                        rules: workspace.repricingRules,
+                        feeConfigs: workspace.platformFeeConfigs,
+                        currencyCtx,
+                      });
+                      if (nextPrice > 0) {
+                        updatedItems.push({
+                          ...item,
+                          list_price: nextPrice,
+                          manual_price_override: false,
+                          updated_at: now,
+                        });
+                      }
+                    }
+                    if (updatedItems.length === 0) {
+                      pushToast({
+                        tone: 'info',
+                        title: 'No market prices available',
+                        description:
+                          'Remaining unpriced cards have no market price yet — set prices in Inventory → Needs Price.',
+                      });
+                      return 0;
+                    }
+                    await persistWorkspaceDiff(orgId, {
+                      inventoryItems: {upserts: updatedItems},
+                      activityLog: {
+                        inserts: [
+                          {
+                            id: crypto.randomUUID(),
+                            org_id: orgId,
+                            actor_user_id: null,
+                            actor_label: userEmail || 'Auto-Price',
+                            action: 'inventory.auto_priced',
+                            entity_type: 'inventory_item',
+                            entity_id: updatedItems[0]?.id ?? null,
+                            summary: `Auto-priced ${updatedItems.length} unpriced card(s) using default Price Rule.`,
+                            metadata: {count: updatedItems.length},
+                            created_at: now,
+                          },
+                        ],
+                      },
+                    });
+                    await reloadCurrentOrg();
+                    pushToast({
+                      tone: 'success',
+                      title: `Auto-priced ${updatedItems.length} ${updatedItems.length === 1 ? 'card' : 'cards'}`,
+                      description: 'Applied active default Price Rule with minimum floor.',
+                    });
+                    return updatedItems.length;
+                  }}
                 />
               )}
 
@@ -4112,6 +4430,7 @@ export default function App() {
                   onRemoveConnection={handleRemoveConnection}
                   onSaveConnectionSettings={handleSaveConnectionSettings}
                   onOpenPriceRules={() => setActiveView('price_rules')}
+                  onOpenMarketplaces={() => setActiveView('marketplaces')}
                   onConnectOAuth={handleConnectOAuth}
                   onConnectCredentials={handleConnectCredentials}
                   onVerifyConnections={handleVerifyConnections}
@@ -4119,6 +4438,9 @@ export default function App() {
                   onSaveTemplate={handleSaveTemplate}
                   onDeleteTemplate={handleDeleteTemplate}
                   onSetDefaultTemplate={handleSetDefaultTemplate}
+                  onSavePriceRule={handleSavePriceRule}
+                  onDeletePriceRule={handleDeletePriceRule}
+                  onEvaluatePriceRules={handleEvaluatePriceRules}
                 />
               )}
 

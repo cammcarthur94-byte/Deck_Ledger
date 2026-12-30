@@ -1,9 +1,6 @@
-import {BellRing, Menu, Plus, ScanLine, UserCircle2, Zap} from 'lucide-react';
+import {BellRing, Menu, Plus, ScanLine, UserCircle2} from 'lucide-react';
 import {FEATURES} from '@/src/config/features';
-import {
-  getBillingUsageSummary,
-  type OrgBillingRecord,
-} from '@/src/lib/billing/plans';
+import type {OrgBillingRecord} from '@/src/lib/billing/plans';
 import {SETTINGS_NAV_ITEM, SIDEBAR_SECTIONS, type NavViewId} from '@/src/types/domain';
 
 interface TopBarProps {
@@ -23,7 +20,7 @@ export function TopBar({
   activeView,
   runtimeMode,
   userEmail,
-  orgBilling,
+  orgBilling: _orgBilling,
   actionCount = 0,
   onOpenMobileMenu,
   onOpenAddInventory,
@@ -31,7 +28,6 @@ export function TopBar({
   onOpenActionCenter,
   onOpenAccountModal,
 }: TopBarProps) {
-  const scanSummary = orgBilling ? getBillingUsageSummary(orgBilling) : null;
   let sectionLabel = 'Overview';
   let subSectionLabel: string | null = null;
   let viewLabel = 'Dashboard';
@@ -80,25 +76,6 @@ export function TopBar({
       </div>
 
       <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
-        {scanSummary && (
-          <button
-            type="button"
-            onClick={onOpenAccountModal}
-            title={`${scanSummary.scansUsed.toLocaleString()} / ${scanSummary.monthlyCap.toLocaleString()} monthly scans used${scanSummary.bonusBalance > 0 ? ` + ${scanSummary.bonusBalance.toLocaleString()} bonus` : ''}`}
-            aria-label={`${scanSummary.totalRemaining.toLocaleString()} scans remaining`}
-            className={`hidden sm:inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold tabular-nums whitespace-nowrap motion-safe:transition-colors ${
-              scanSummary.isPaused || scanSummary.totalRemaining === 0
-                ? 'border-red-200 bg-red-50 text-red-700 hover:bg-red-100'
-                : scanSummary.isAt80Pct
-                  ? 'border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100'
-                  : 'border-emerald-200/80 bg-emerald-50/70 text-emerald-800 hover:bg-emerald-100/70'
-            }`}
-          >
-            <Zap className="h-3.5 w-3.5 shrink-0" />
-            <span>{scanSummary.totalRemaining.toLocaleString()} scans left</span>
-          </button>
-        )}
-
         <button
           type="button"
           onClick={onOpenAccountModal}

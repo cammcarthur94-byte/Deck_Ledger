@@ -15,7 +15,7 @@ import {
   TrendingDown,
   X,
 } from 'lucide-react';
-import {useMemo, useState, type ReactNode} from 'react';
+import {useMemo, useRef, useState, type ReactNode} from 'react';
 import {FEATURES} from '@/src/config/features';
 import {useToast} from '@/src/components/ui/ToastProvider';
 import {AnalyticsView, type NavigationPresetFilter} from '@/src/components/views/AnalyticsView';
@@ -64,6 +64,10 @@ interface OverviewViewsProps {
   onOpenBulkListing?: (items: InventoryItem[]) => void;
   onSyncPriceDrift?: (drifted: PriceDriftListingItem[]) => Promise<void>;
   onRetryBatchFailedJobs?: (batch: ListingBatch) => Promise<void>;
+  onAutoPriceAll?: () => Promise<number | void>;
+  onApprovePendingPriceChanges?: (changeIds: string[]) => Promise<Array<{changeId: string; itemId: string; oldPrice: number}>>;
+  onRejectPendingPriceChanges?: (changeIds: string[]) => Promise<void>;
+  onUndoApprovedPriceChanges?: (items: Array<{changeId: string; itemId: string; oldPrice: number}>) => Promise<void>;
 }
 
 export function OverviewViews({
@@ -86,6 +90,10 @@ export function OverviewViews({
   onOpenBulkListing,
   onSyncPriceDrift,
   onRetryBatchFailedJobs,
+  onAutoPriceAll,
+  onApprovePendingPriceChanges,
+  onRejectPendingPriceChanges,
+  onUndoApprovedPriceChanges,
 }: OverviewViewsProps) {
   const {pushToast} = useToast();
   const currency = getOrgCurrencyContext(workspace.organization).baseCurrency;
@@ -97,6 +105,9 @@ export function OverviewViews({
   const [agingRulesExpanded, setAgingRulesExpanded] = useState(false);
   const [selectedAgingIds, setSelectedAgingIds] = useState<Set<string>>(() => new Set());
   const [bulkBusy, setBulkBusy] = useState(false);
+  const [selectedPendingIds, setSelectedPendingIds] = useState<Set<string>>(() => new Set());
+  const [pendingBusy, setPendingBusy] = useState(false);
+  const lastPendingIdxRef = useRef<number | null>(null);
 
   const agingCountsByThreshold = useMemo(
     () => ({
@@ -135,6 +146,7 @@ export function OverviewViews({
         onOpenBulkListing={onOpenBulkListing}
         onSyncPriceDrift={onSyncPriceDrift}
         onRetryBatchFailedJobs={onRetryBatchFailedJobs}
+        onAutoPriceAll={onAutoPriceAll}
       />
     );
   }
@@ -940,107 +952,353 @@ export function OverviewViews({
           </div>
         )}
 
-        {actionCenterTab === 'pricing' && (
-          <div className="animate-page-enter rounded-2xl border border-slate-200/80 bg-white shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] overflow-hidden">
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-4">
-              <div>
-                <h2 className="text-sm font-semibold text-slate-900">
-                  Pending Price Suggestions ({pendingProposals.length})
-                </h2>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Automatic fee-adjusted price updates waiting for your approval before going live.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => onNavigate('price_rules')}
-                className="inline-flex min-h-[36px] items-center gap-1 text-xs font-semibold text-emerald-700 hover:underline whitespace-nowrap"
-              >
-                <span>Open Price Rules</span>
-                <ArrowRight className="h-3.5 w-3.5" />
-              </button>
-            </div>
-            {pendingProposals.length === 0 ? (
-              <div className="px-6 py-12 text-center space-y-2">
-                <span className="mx-auto flex h-11 w-11 items-center justify-center rounded-2xl bg-emerald-50 text-emerald-600">
-                  <Check className="h-5 w-5" />
-                </span>
-                <div className="text-sm font-semibold text-slate-900">
-                  All caught up — nothing needs your attention here.
+        {actionCenterTab === 'pricing' && (() => {
+          const pendingAutoChanges = (workspace.pendingPriceChanges ?? []).filter(
+            (p) => p.status === 'pending',
+          );
+          const totalPendingPricing = pendingAutoChanges.length + pendingProposals.length;
+          const allSelected =
+            pendingAutoChanges.length > 0 &&
+            pendingAutoChanges.every((p) => selectedPendingIds.has(p.id));
+          const selectedList = pendingAutoChanges
+            .filter((p) => selectedPendingIds.has(p.id))
+            .map((p) => p.id);
+
+          const handleApproveIds = async (ids: string[]) => {
+            if (!onApprovePendingPriceChanges || ids.length === 0 || pendingBusy) return;
+            setPendingBusy(true);
+            try {
+              const undoRecords = await onApprovePendingPriceChanges(ids);
+              setSelectedPendingIds((prev) => {
+                const next = new Set(prev);
+                for (const id of ids) next.delete(id);
+                return next;
+              });
+              pushToast({
+                tone: 'success',
+                title: `Approved ${ids.length} price ${ids.length === 1 ? 'change' : 'changes'}`,
+                description: 'Inventory list prices and price change log updated.',
+                action:
+                  undoRecords.length > 0 && onUndoApprovedPriceChanges
+                    ? {
+                        label: 'Undo',
+                        onClick: () => {
+                          void onUndoApprovedPriceChanges(undoRecords);
+                        },
+                      }
+                    : undefined,
+              });
+            } finally {
+              setPendingBusy(false);
+            }
+          };
+
+          const handleRejectIds = async (ids: string[]) => {
+            if (!onRejectPendingPriceChanges || ids.length === 0 || pendingBusy) return;
+            setPendingBusy(true);
+            try {
+              await onRejectPendingPriceChanges(ids);
+              setSelectedPendingIds((prev) => {
+                const next = new Set(prev);
+                for (const id of ids) next.delete(id);
+                return next;
+              });
+              pushToast({
+                tone: 'info',
+                title: `Rejected ${ids.length} price ${ids.length === 1 ? 'change' : 'changes'}`,
+                description: 'List prices left unchanged.',
+              });
+            } finally {
+              setPendingBusy(false);
+            }
+          };
+
+          return (
+            <div className="animate-page-enter rounded-2xl border border-slate-200/80 bg-white shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] overflow-hidden">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-4">
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900">
+                    Pending Price Changes ({totalPendingPricing})
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Automatic rule proposals waiting for your approval before updating live prices.
+                  </p>
                 </div>
-                <p className="text-xs text-slate-500 max-w-md mx-auto">
-                  When a Price Rule suggests an update, it will appear here for one-click approval.
-                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  {selectedList.length > 0 && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={pendingBusy}
+                        onClick={() => void handleApproveIds(selectedList)}
+                        className="inline-flex min-h-[36px] items-center gap-1 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                      >
+                        <Check className="h-3.5 w-3.5" />
+                        <span>Approve Selected ({selectedList.length})</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={pendingBusy}
+                        onClick={() => void handleRejectIds(selectedList)}
+                        className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                        <span>Reject Selected ({selectedList.length})</span>
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('price_rules')}
+                    className="inline-flex min-h-[36px] items-center gap-1 text-xs font-semibold text-emerald-700 hover:underline whitespace-nowrap"
+                  >
+                    <span>Open Price Rules</span>
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </div>
-            ) : (
-              <div className="divide-y divide-slate-100">
-                {pendingProposals.map((prop) => {
-                  const inv = workspace.inventoryItems.find((i) => i.id === prop.inventory_item_id);
-                  return (
-                    <div
-                      key={prop.id}
-                      className="flex flex-wrap items-center justify-between gap-4 px-5 py-3.5"
-                    >
-                      <div>
-                        <div className="text-sm font-medium text-slate-900">
-                          {inv?.title ?? 'Listing'} · {prop.platform.toUpperCase()}
-                        </div>
-                        <div className="text-xs text-slate-500 mt-0.5">{prop.reason}</div>
-                      </div>
-                      <div className="flex items-center gap-4">
-                        <div className="text-right tabular-nums text-xs">
-                          <div className="text-slate-500 line-through">
-                            {formatMoney(prop.current_price, currency)}
-                          </div>
-                          <div className="text-sm font-semibold text-slate-900">
-                            {formatMoney(prop.proposed_price, currency)}
-                          </div>
-                          <div className="text-emerald-700">
-                            Take-home {formatMoney(prop.estimated_earnings, currency)}
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              void onApproveProposal(prop.id).then(() =>
-                                pushToast({
-                                  tone: 'success',
-                                  title: 'Price update approved',
-                                  description: `Updated listing to ${formatMoney(prop.proposed_price, currency)}.`,
-                                }),
-                              );
-                            }}
-                            className="inline-flex min-h-[38px] items-center gap-1 rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 whitespace-nowrap"
-                          >
-                            <Check className="h-3.5 w-3.5" />
-                            <span>Approve</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              void onRejectProposal(prop.id).then(() =>
-                                pushToast({
-                                  tone: 'info',
-                                  title: 'Suggestion dismissed',
-                                  description: 'Listing price left unchanged.',
-                                }),
-                              );
-                            }}
-                            className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
-                          >
-                            <X className="h-3.5 w-3.5" />
-                            <span>Dismiss</span>
-                          </button>
-                        </div>
-                      </div>
+
+              {totalPendingPricing === 0 ? (
+                <div className="px-6 py-12 text-center space-y-2">
+                  <span className="mx-auto flex h-11 w-11 items-center justify-center rounded-2xl bg-emerald-50 text-emerald-600">
+                    <Check className="h-5 w-5" />
+                  </span>
+                  <div className="text-sm font-semibold text-slate-900">
+                    All caught up — nothing needs your attention here.
+                  </div>
+                  <p className="text-xs text-slate-500 max-w-md mx-auto">
+                    When a Price Rule suggests an update, it will appear here for one-click approval.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  {pendingAutoChanges.length > 0 && (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead className="border-b border-slate-200 bg-slate-50 font-semibold text-slate-600">
+                          <tr>
+                            <th className="w-10 px-4 py-2.5">
+                              <input
+                                type="checkbox"
+                                aria-label="Select all pending price changes"
+                                checked={allSelected}
+                                onChange={(e) => {
+                                  if (e.target.checked) {
+                                    setSelectedPendingIds(
+                                      new Set(pendingAutoChanges.map((p) => p.id)),
+                                    );
+                                  } else {
+                                    setSelectedPendingIds(new Set());
+                                  }
+                                }}
+                                className="rounded border-slate-300"
+                              />
+                            </th>
+                            <th className="px-4 py-2.5 whitespace-nowrap">Card</th>
+                            <th className="px-4 py-2.5 text-right whitespace-nowrap">Old Price</th>
+                            <th className="px-4 py-2.5 text-right whitespace-nowrap">Market</th>
+                            <th className="px-4 py-2.5 text-right whitespace-nowrap">Proposed Price</th>
+                            <th className="px-4 py-2.5">Rule / Reason</th>
+                            <th className="px-4 py-2.5 text-right whitespace-nowrap">Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {pendingAutoChanges.map((change, idx) => {
+                            const inv = workspace.inventoryItems.find(
+                              (i) => i.id === change.inventory_item_id,
+                            );
+                            const rule = (workspace.priceRules ?? []).find(
+                              (r) => r.id === change.rule_id,
+                            );
+                            const deltaPct =
+                              change.old_price > 0
+                                ? ((change.proposed_price - change.old_price) / change.old_price) *
+                                  100
+                                : 0;
+                            const isChecked = selectedPendingIds.has(change.id);
+
+                            return (
+                              <tr
+                                key={change.id}
+                                className={isChecked ? 'bg-emerald-50/40' : 'hover:bg-slate-50/70'}
+                              >
+                                <td className="px-4 py-2.5">
+                                  <input
+                                    type="checkbox"
+                                    aria-label={`Select ${inv?.title ?? change.inventory_item_id}`}
+                                    checked={isChecked}
+                                    onClick={(e) => {
+                                      const shift = (e.nativeEvent as MouseEvent).shiftKey;
+                                      const targetChecked = (e.target as HTMLInputElement).checked;
+                                      setSelectedPendingIds((prev) => {
+                                        const next = new Set(prev);
+                                        if (shift && lastPendingIdxRef.current !== null) {
+                                          const start = Math.min(lastPendingIdxRef.current, idx);
+                                          const end = Math.max(lastPendingIdxRef.current, idx);
+                                          for (let i = start; i <= end; i++) {
+                                            const id = pendingAutoChanges[i]?.id;
+                                            if (id) {
+                                              if (targetChecked) next.add(id);
+                                              else next.delete(id);
+                                            }
+                                          }
+                                        } else {
+                                          if (targetChecked) next.add(change.id);
+                                          else next.delete(change.id);
+                                        }
+                                        return next;
+                                      });
+                                      lastPendingIdxRef.current = idx;
+                                    }}
+                                    onChange={() => {}}
+                                    className="rounded border-slate-300"
+                                  />
+                                </td>
+                                <td className="px-4 py-2.5">
+                                  <div className="font-semibold text-slate-900">
+                                    {inv?.title ?? 'Inventory Card'}
+                                  </div>
+                                  <div className="text-[11px] text-slate-500">
+                                    {[inv?.set_name, inv?.card_number, inv?.condition]
+                                      .filter(Boolean)
+                                      .join(' · ')}
+                                  </div>
+                                </td>
+                                <td className="px-4 py-2.5 text-right tabular-nums text-slate-500 line-through">
+                                  {formatMoney(change.old_price, currency)}
+                                </td>
+                                <td className="px-4 py-2.5 text-right tabular-nums text-slate-600">
+                                  {change.market_price_at_eval
+                                    ? formatMoney(change.market_price_at_eval, currency)
+                                    : '—'}
+                                </td>
+                                <td className="px-4 py-2.5 text-right tabular-nums">
+                                  <span className="font-semibold text-slate-900">
+                                    {formatMoney(change.proposed_price, currency)}
+                                  </span>
+                                  <span
+                                    className={`ml-1.5 rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
+                                      deltaPct < 0
+                                        ? 'bg-amber-50 text-amber-800'
+                                        : 'bg-emerald-50 text-emerald-700'
+                                    }`}
+                                  >
+                                    {deltaPct >= 0 ? '+' : ''}
+                                    {deltaPct.toFixed(1)}%
+                                  </span>
+                                </td>
+                                <td className="px-4 py-2.5 max-w-xs">
+                                  {rule && (
+                                    <div className="font-semibold text-slate-800">{rule.name}</div>
+                                  )}
+                                  <div className="text-[11px] text-slate-500 line-clamp-2">
+                                    {change.reason}
+                                  </div>
+                                </td>
+                                <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                                  <div className="inline-flex items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      disabled={pendingBusy}
+                                      onClick={() => void handleApproveIds([change.id])}
+                                      className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                                    >
+                                      <Check className="h-3 w-3" />
+                                      <span>Approve</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={pendingBusy}
+                                      onClick={() => void handleRejectIds([change.id])}
+                                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                                    >
+                                      <X className="h-3 w-3" />
+                                      <span>Reject</span>
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
                     </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        )}
+                  )}
+
+                  {pendingProposals.length > 0 && (
+                    <div className="divide-y divide-slate-100 border-t border-slate-100">
+                      {pendingProposals.map((prop) => {
+                        const inv = workspace.inventoryItems.find(
+                          (i) => i.id === prop.inventory_item_id,
+                        );
+                        return (
+                          <div
+                            key={prop.id}
+                            className="flex flex-wrap items-center justify-between gap-4 px-5 py-3.5"
+                          >
+                            <div>
+                              <div className="text-sm font-medium text-slate-900">
+                                {inv?.title ?? 'Listing'} · {prop.platform.toUpperCase()}
+                              </div>
+                              <div className="text-xs text-slate-500 mt-0.5">{prop.reason}</div>
+                            </div>
+                            <div className="flex items-center gap-4">
+                              <div className="text-right tabular-nums text-xs">
+                                <div className="text-slate-500 line-through">
+                                  {formatMoney(prop.current_price, currency)}
+                                </div>
+                                <div className="text-sm font-semibold text-slate-900">
+                                  {formatMoney(prop.proposed_price, currency)}
+                                </div>
+                                <div className="text-emerald-700">
+                                  Take-home {formatMoney(prop.estimated_earnings, currency)}
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    void onApproveProposal(prop.id).then(() =>
+                                      pushToast({
+                                        tone: 'success',
+                                        title: 'Price update approved',
+                                        description: `Updated listing to ${formatMoney(prop.proposed_price, currency)}.`,
+                                      }),
+                                    );
+                                  }}
+                                  className="inline-flex min-h-[38px] items-center gap-1 rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 whitespace-nowrap"
+                                >
+                                  <Check className="h-3.5 w-3.5" />
+                                  <span>Approve</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    void onRejectProposal(prop.id).then(() =>
+                                      pushToast({
+                                        tone: 'info',
+                                        title: 'Suggestion dismissed',
+                                        description: 'Listing price left unchanged.',
+                                      }),
+                                    );
+                                  }}
+                                  className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                                >
+                                  <X className="h-3.5 w-3.5" />
+                                  <span>Dismiss</span>
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })()}
       </div>
     );
   }

@@ -65,7 +65,6 @@ describe('Dashboard Command Center Metrics', () => {
     expect(kpis.openOrdersValue).toBeGreaterThanOrEqual(0);
     expect(kpis.alertsTotal).toBe(
       kpis.needsReviewCount +
-        kpis.missingPriceCount +
         kpis.aging90dCount +
         kpis.pendingProposalsCount +
         kpis.failedSyncCount +
@@ -184,7 +183,6 @@ describe('Dashboard Command Center Metrics', () => {
     expect(kpis.listedCopiesCount).toBeGreaterThanOrEqual(0);
     expect(
       kpis.needsReviewCount +
-        kpis.missingPriceCount +
         kpis.aging90dCount +
         kpis.otherAlertsCount,
     ).toBe(kpis.alertsTotal);

@@ -488,9 +488,15 @@ export function InventoryViews({
     }
   }, [view, initialOpenImportCsv, onImportCsvPresetConsumed, onNavigate]);
 
+  useEffect(() => {
+    if (view === 'inventory' && (initialStatusFilter === 'unpriced' || initialStatusFilter === 'needs_price')) {
+      setQuickFilter('needs_price');
+    }
+  }, [view, initialStatusFilter]);
+
   const initialInventoryFilters = useMemo(() => {
     const next: Record<string, string> = {};
-    if (initialStatusFilter) {
+    if (initialStatusFilter && initialStatusFilter !== 'unpriced' && initialStatusFilter !== 'needs_price') {
       next.status = initialStatusFilter;
     }
     if (initialCategoryFilter) {
@@ -610,7 +616,13 @@ export function InventoryViews({
         continue;
       }
       totalCopies += item.quantity;
-      if (item.quantity > 0 && item.list_price <= 0) {
+      if (
+        item.quantity > 0 &&
+        item.list_price <= 0 &&
+        !item.is_bulk &&
+        !item.exclude_from_listing &&
+        !item.deleted_at
+      ) {
         unpricedCount += 1;
       }
       totalRetailValue += item.quantity * item.list_price;
@@ -656,7 +668,12 @@ export function InventoryViews({
     }
     if (quickFilter === 'needs_price') {
       return workspace.inventoryItems.filter(
-        (i) => i.list_price <= 0 || getDisplayMarketPrice(i, currencyCtx).amount === null,
+        (i) =>
+          !i.is_bulk &&
+          !i.exclude_from_listing &&
+          i.status !== 'archived' &&
+          !i.deleted_at &&
+          (i.list_price <= 0 || getDisplayMarketPrice(i, currencyCtx).amount === null),
       );
     }
     if (quickFilter === 'aging_90') {

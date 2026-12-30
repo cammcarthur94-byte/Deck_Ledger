@@ -19,6 +19,7 @@ import marketplaceVerifyHandler from './marketplaces/verify';
 import mobileScanSubmitHandler from './mobile-scan/submit';
 import orgMembersHandler from './org/members';
 import pricingLookupHandler from './pricing/lookup';
+import repricingEvaluateHandler from './repricing/evaluate';
 import scanHandler from './scan';
 import scanCorrectionsExportHandler from './scan-corrections/export';
 import scansBatchHandler from './scans/batch';
@@ -47,6 +48,7 @@ const ROUTE_TABLE: Record<string, (req: Request, res: Response) => Promise<void>
   '/api/mobile-scan/submit': mobileScanSubmitHandler,
   '/api/sorter/scan': sorterScanHandler,
   '/api/pricing/lookup': pricingLookupHandler,
+  '/api/repricing/evaluate': repricingEvaluateHandler,
   '/api/currency/rates': currencyRatesHandler,
   '/api/cron/sync-tcgcsv': cronSyncTcgcsvHandler,
   '/api/org/members': orgMembersHandler,

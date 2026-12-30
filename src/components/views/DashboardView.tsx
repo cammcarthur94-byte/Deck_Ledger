@@ -69,6 +69,7 @@ interface DashboardViewProps {
   onOpenBulkListing?: (items: InventoryItem[]) => void;
   onSyncPriceDrift?: (drifted: PriceDriftListingItem[]) => Promise<void>;
   onRetryBatchFailedJobs?: (batch: ListingBatch) => Promise<void>;
+  onAutoPriceAll?: () => Promise<number | void>;
 }
 
 interface ChecklistStorageState {
@@ -186,6 +187,7 @@ export function DashboardView({
   onOpenBulkListing,
   onSyncPriceDrift,
   onRetryBatchFailedJobs,
+  onAutoPriceAll,
 }: DashboardViewProps) {
   const currency = getOrgCurrencyContext(workspace.organization).baseCurrency;
   const orgId = workspace.organization.id;
@@ -207,6 +209,7 @@ export function DashboardView({
   const [brokenImageIds, setBrokenImageIds] = useState<Set<string>>(() => new Set());
   const [retryingBatchId, setRetryingBatchId] = useState<string | null>(null);
   const [syncingDrift, setSyncingDrift] = useState(false);
+  const [autoPricing, setAutoPricing] = useState(false);
 
   useEffect(() => {
     setChecklistState(readChecklistState(orgId));
@@ -563,7 +566,8 @@ export function DashboardView({
           </div>
 
           <div className="mt-1 text-xs text-slate-500 tabular-nums truncate">
-            {kpis.needsReviewCount} review · {kpis.missingPriceCount} unpriced · {kpis.aging90dCount} aging 90d+
+            {kpis.needsReviewCount} review · {kpis.aging90dCount} aging 90d+
+            {kpis.otherAlertsCount > 0 ? ` · ${kpis.otherAlertsCount} sync/price` : ''}
           </div>
         </button>
       </section>
@@ -778,30 +782,46 @@ export function DashboardView({
                     <p className="mt-1 text-xs text-slate-500">{item.detail}</p>
                   </div>
 
-                  <button
-                    type="button"
-                    disabled={item.actionType === 'sync_price_drift' && syncingDrift}
-                    onClick={() => {
-                      if (item.actionType === 'open_bulk_listing' && onOpenBulkListing && readyToListItems.length > 0) {
-                        onOpenBulkListing(readyToListItems);
-                        return;
-                      }
-                      if (item.actionType === 'sync_price_drift' && onSyncPriceDrift && driftedListings.length > 0) {
-                        setSyncingDrift(true);
-                        void onSyncPriceDrift(driftedListings).finally(() => setSyncingDrift(false));
-                        return;
-                      }
-                      onNavigate(item.targetView, item.preset);
-                    }}
-                    className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/50 hover:text-emerald-800 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 motion-safe:transition-colors motion-safe:duration-150 whitespace-nowrap shrink-0"
-                  >
-                    <span>
-                      {item.actionType === 'sync_price_drift' && syncingDrift
-                        ? 'Syncing...'
-                        : item.ctaLabel}
-                    </span>
-                    <ArrowRight className="h-3.5 w-3.5" />
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {item.id === 'missing-price' && onAutoPriceAll && (
+                      <button
+                        type="button"
+                        disabled={autoPricing}
+                        onClick={() => {
+                          setAutoPricing(true);
+                          void onAutoPriceAll().finally(() => setAutoPricing(false));
+                        }}
+                        className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 motion-safe:transition-colors motion-safe:duration-150 whitespace-nowrap shrink-0"
+                      >
+                        <Sparkles className="h-3.5 w-3.5" />
+                        <span>{autoPricing ? 'Auto-Pricing...' : 'Auto-Price All'}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={item.actionType === 'sync_price_drift' && syncingDrift}
+                      onClick={() => {
+                        if (item.actionType === 'open_bulk_listing' && onOpenBulkListing && readyToListItems.length > 0) {
+                          onOpenBulkListing(readyToListItems);
+                          return;
+                        }
+                        if (item.actionType === 'sync_price_drift' && onSyncPriceDrift && driftedListings.length > 0) {
+                          setSyncingDrift(true);
+                          void onSyncPriceDrift(driftedListings).finally(() => setSyncingDrift(false));
+                          return;
+                        }
+                        onNavigate(item.targetView, item.preset);
+                      }}
+                      className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/50 hover:text-emerald-800 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 motion-safe:transition-colors motion-safe:duration-150 whitespace-nowrap shrink-0"
+                    >
+                      <span>
+                        {item.actionType === 'sync_price_drift' && syncingDrift
+                          ? 'Syncing...'
+                          : item.ctaLabel}
+                      </span>
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
                 </div>
               );
             })}

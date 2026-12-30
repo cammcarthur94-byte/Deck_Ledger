@@ -128,7 +128,9 @@ export function getActionCenterCounts(
     findMissingLocationItems(workspace.inventoryItems).length +
     findDuplicateGroups(workspace.inventoryItems).length;
 
-  const pricingCount = pendingProposals.length;
+  const pricingCount =
+    pendingProposals.length +
+    (workspace.pendingPriceChanges ?? []).filter((p) => p.status === 'pending').length;
 
   return {
     manualReviewItems,

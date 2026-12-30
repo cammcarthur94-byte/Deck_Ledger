@@ -22,10 +22,16 @@ import {
   Store,
   Tag,
   X,
+  Zap,
 } from 'lucide-react';
 import {useEffect, useRef, useState, type ComponentType, type TouchEvent} from 'react';
 import {FEATURES} from '@/src/config/features';
-import {getBillingPlanConfig, toBillingPlanId} from '@/src/lib/billing/plans';
+import {
+  getBillingPlanConfig,
+  getBillingUsageSummary,
+  toBillingPlanId,
+  type OrgBillingRecord,
+} from '@/src/lib/billing/plans';
 import {
   SETTINGS_NAV_ITEM,
   SIDEBAR_SECTIONS,
@@ -41,6 +47,8 @@ interface SidebarProps {
   actionCount: number;
   mobileOpen: boolean;
   onCloseMobile: () => void;
+  orgBilling?: OrgBillingRecord | null;
+  onOpenAccountModal?: () => void;
   tabletExpanded?: boolean;
   onToggleTabletExpanded?: () => void;
 }
@@ -76,9 +84,12 @@ export function Sidebar({
   actionCount,
   mobileOpen,
   onCloseMobile,
+  orgBilling,
+  onOpenAccountModal,
   tabletExpanded = false,
   onToggleTabletExpanded,
 }: SidebarProps) {
+  const scanSummary = orgBilling ? getBillingUsageSummary(orgBilling) : null;
   const planLabel = planTier.charAt(0).toUpperCase() + planTier.slice(1);
   const touchStartXRef = useRef<number | null>(null);
   const [desktopCollapsed, setDesktopCollapsed] = useState<boolean>(() => {
@@ -241,7 +252,34 @@ export function Sidebar({
         ))}
       </nav>
 
-      <div className="shrink-0 border-t border-slate-200/80 px-3 py-2.5">
+      <div className="shrink-0 border-t border-slate-200/80 px-3 py-2.5 space-y-1.5">
+        {scanSummary && (
+          <button
+            type="button"
+            onClick={() => {
+              if (onOpenAccountModal) {
+                onOpenAccountModal();
+              } else {
+                onSelectView('pricing');
+              }
+              onCloseMobile();
+            }}
+            title={`${scanSummary.scansUsed.toLocaleString()} / ${scanSummary.monthlyCap.toLocaleString()} monthly scans used${scanSummary.bonusBalance > 0 ? ` + ${scanSummary.bonusBalance.toLocaleString()} bonus` : ''}`}
+            aria-label={`${scanSummary.totalRemaining.toLocaleString()} scans remaining`}
+            className={`w-full flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs font-semibold tabular-nums whitespace-nowrap motion-safe:transition-colors ${
+              scanSummary.isPaused || scanSummary.totalRemaining === 0
+                ? 'border-red-200 bg-red-50 text-red-700 hover:bg-red-100'
+                : scanSummary.isAt80Pct
+                  ? 'border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                  : 'border-emerald-200/80 bg-emerald-50/70 text-emerald-800 hover:bg-emerald-100/70'
+            }`}
+          >
+            <span className="flex items-center gap-2 min-w-0">
+              <Zap className="h-3.5 w-3.5 shrink-0" />
+              <span>{scanSummary.totalRemaining.toLocaleString()} scans left</span>
+            </span>
+          </button>
+        )}
         <button
           type="button"
           onClick={() => {
@@ -339,7 +377,30 @@ export function Sidebar({
         ))}
       </nav>
 
-      <div className="shrink-0 w-full border-t border-slate-200/80 py-2.5 px-2 flex justify-center">
+      <div className="shrink-0 w-full border-t border-slate-200/80 py-2.5 px-2 flex flex-col items-center gap-1.5">
+        {scanSummary && (
+          <button
+            type="button"
+            onClick={() => {
+              if (onOpenAccountModal) {
+                onOpenAccountModal();
+              } else {
+                onSelectView('pricing');
+              }
+            }}
+            title={`${scanSummary.totalRemaining.toLocaleString()} scans left`}
+            aria-label={`${scanSummary.totalRemaining.toLocaleString()} scans remaining`}
+            className={`inline-flex min-h-[38px] min-w-[44px] items-center justify-center rounded-xl border px-1.5 text-[10px] font-bold tabular-nums motion-safe:transition-colors ${
+              scanSummary.isPaused || scanSummary.totalRemaining === 0
+                ? 'border-red-200 bg-red-50 text-red-700'
+                : scanSummary.isAt80Pct
+                  ? 'border-amber-200 bg-amber-50 text-amber-800'
+                  : 'border-emerald-200/80 bg-emerald-50/70 text-emerald-800'
+            }`}
+          >
+            <Zap className="h-3.5 w-3.5 shrink-0" />
+          </button>
+        )}
         <button
           type="button"
           onClick={() => onSelectView(SETTINGS_NAV_ITEM.id)}

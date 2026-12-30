@@ -3,6 +3,7 @@ import {config as loadDotenv} from 'dotenv';
 import {syncDailyFxRates} from '../../src/lib/catalog/fxSync';
 import {runTcgcsvSync, type TcgcsvSyncSummary} from '../../src/lib/catalog/tcgcsvSync';
 import {reportError} from '../../src/lib/observability/reportError';
+import {evaluateAllOrgsRepricingRules} from '../repricing/evaluate';
 
 if (
   (!process.env.SUPABASE_URL && !process.env.VITE_SUPABASE_URL) ||
@@ -156,6 +157,23 @@ export async function executeScheduledTcgcsvSync(params: {
       reportError(fxErr, 'api/schedules/sync-tcgcsv:fx', {
         executionId: params.executionId,
         name: params.name,
+      });
+    }
+
+    // Evaluate automatic repricing rules after catalog + FX sync finishes
+    try {
+      const repriceRes = await evaluateAllOrgsRepricingRules();
+      if (repriceRes.orgsEvaluated > 0) {
+        console.info('[sync-tcgcsv] repricing', {
+          executionId: params.executionId,
+          ...repriceRes,
+        });
+      }
+    } catch (repriceErr) {
+      const msg = repriceErr instanceof Error ? repriceErr.message : String(repriceErr);
+      console.error('[sync-tcgcsv] repricing', {
+        executionId: params.executionId,
+        error: msg,
       });
     }
 

@@ -16,7 +16,14 @@ export function findMissingLocationItems(items: InventoryItem[]): InventoryItem[
 }
 
 export function findUnpricedItems(items: InventoryItem[]): InventoryItem[] {
-  return items.filter((i) => i.status !== 'archived' && i.list_price <= 0);
+  return items.filter(
+    (i) =>
+      i.status !== 'archived' &&
+      !i.deleted_at &&
+      !i.is_bulk &&
+      !i.exclude_from_listing &&
+      i.list_price <= 0,
+  );
 }
 
 export function buildDuplicateKey(item: InventoryItem): string {

@@ -65,9 +65,11 @@ import {
   getOrgCurrencyContext,
   resolveItemMarketPriceUsd,
   normalizeCurrency,
+  SUPPORTED_CURRENCIES,
   type SupportedCurrency,
 } from '@/src/lib/currency';
-import {calculatePlatformFees} from '@/src/lib/formatters';
+import {calculatePlatformFees, ensureAllPlatformFeeConfigs} from '@/src/lib/formatters';
+import type {RepricingCandidate} from '@/src/lib/repricingEngine';
 import type {
   InventoryItem,
   ListingTemplate,
@@ -81,6 +83,7 @@ import type {
   OrderItem,
   OrderPlatform,
   PlatformFeeConfig,
+  PriceRule,
   RepricingRule,
   TenantWorkspace,
 } from '@/src/types/domain';
@@ -136,6 +139,7 @@ interface SellingViewsProps {
     settings: MarketplaceChannelSettings,
   ) => Promise<void>;
   onOpenPriceRules?: () => void;
+  onOpenMarketplaces?: () => void;
   onConnectOAuth: (platform: MarketplacePlatform, shopDomain?: string) => Promise<void>;
   onConnectCredentials?: (payload: CredentialConnectPayload) => Promise<void>;
   onVerifyConnections: (
@@ -145,6 +149,13 @@ interface SellingViewsProps {
   onSaveTemplate: (template: ListingTemplate) => Promise<void>;
   onDeleteTemplate: (templateId: string) => Promise<void>;
   onSetDefaultTemplate: (template: ListingTemplate) => Promise<void>;
+  onSavePriceRule?: (rule: PriceRule) => Promise<void>;
+  onDeletePriceRule?: (ruleId: string) => Promise<void>;
+  onEvaluatePriceRules?: (dryRun: boolean) => Promise<{
+    queuedCount: number;
+    autoAppliedCount: number;
+    candidates: RepricingCandidate[];
+  }>;
 }
 
 const PLATFORM_NAMES: Record<MarketplacePlatform, string> = {
@@ -244,6 +255,7 @@ export function SellingViews({
   onRemoveConnection,
   onSaveConnectionSettings,
   onOpenPriceRules,
+  onOpenMarketplaces,
   onConnectOAuth,
   onConnectCredentials,
   onVerifyConnections,
@@ -251,6 +263,9 @@ export function SellingViews({
   onSaveTemplate,
   onDeleteTemplate,
   onSetDefaultTemplate,
+  onSavePriceRule,
+  onDeletePriceRule,
+  onEvaluatePriceRules,
 }: SellingViewsProps) {
   const {showToast} = useToast();
   const [listingsTab, setListingsTab] = useState<'active' | 'templates'>(
@@ -905,6 +920,10 @@ export function SellingViews({
         onApproveProposal={onApproveProposal}
         onRejectProposal={onRejectProposal}
         onClearManualOverride={onClearManualOverride}
+        onSavePriceRule={onSavePriceRule}
+        onDeletePriceRule={onDeletePriceRule}
+        onEvaluatePriceRules={onEvaluatePriceRules}
+        onOpenMarketplaces={onOpenMarketplaces}
       />
     );
   }
@@ -1061,6 +1080,12 @@ export function SellingViews({
         onOpenPriceRules={onOpenPriceRules}
         onSaveRepricingRule={onSaveRepricingRule}
         onDeleteRepricingRule={onDeleteRepricingRule}
+        feeConfig={ensureAllPlatformFeeConfigs(
+          workspace.organization.id,
+          workspace.platformFeeConfigs,
+          normalizeCurrency(workspace.organization.base_currency ?? workspace.organization.currency, 'USD'),
+        ).find((f) => f.platform === settingsConnection.platform)}
+        onUpdateFeeConfig={onUpdateFeeConfig}
         onSave={async (conn, settings) => {
           await onSaveConnectionSettings(conn, settings);
           showToast(`${PLATFORM_NAMES[conn.platform]} settings saved.`, 'success');
@@ -1317,6 +1342,83 @@ export function SellingViews({
                     />
                   </div>
                 )}
+
+                {(() => {
+                  const baseCurr = normalizeCurrency(
+                    workspace.organization.base_currency ?? workspace.organization.currency,
+                    'USD',
+                  );
+                  const feeCfg = ensureAllPlatformFeeConfigs(
+                    workspace.organization.id,
+                    workspace.platformFeeConfigs,
+                    baseCurr,
+                  ).find((f) => f.platform === platform);
+                  if (!feeCfg) return null;
+                  const channelCurr = normalizeCurrency(feeCfg.currency, baseCurr);
+                  return (
+                    <div className="mt-3 rounded-xl border border-slate-200/80 bg-slate-50/60 px-3 py-2.5">
+                      <div className="text-[11px] font-semibold text-slate-600 mb-1.5">
+                        Channel Fees
+                      </div>
+                      <div className="grid grid-cols-3 gap-2">
+                        <label className="block text-[11px] text-slate-500">
+                          <span>Currency</span>
+                          <select
+                            value={channelCurr}
+                            onChange={(e) =>
+                              void onUpdateFeeConfig({
+                                ...feeCfg,
+                                currency: e.target.value as SupportedCurrency,
+                              })
+                            }
+                            aria-label={`${PLATFORM_NAMES[platform]} currency`}
+                            className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-semibold text-slate-900"
+                          >
+                            {SUPPORTED_CURRENCIES.map((code) => (
+                              <option key={code} value={code}>
+                                {code}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <label className="block text-[11px] text-slate-500">
+                          <span>Percent (%)</span>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min={0}
+                            value={feeCfg.percent_fee}
+                            onChange={(e) =>
+                              void onUpdateFeeConfig({
+                                ...feeCfg,
+                                percent_fee: Math.max(0, Number.parseFloat(e.target.value) || 0),
+                              })
+                            }
+                            aria-label={`${PLATFORM_NAMES[platform]} percent fee`}
+                            className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-right tabular-nums text-xs text-slate-900"
+                          />
+                        </label>
+                        <label className="block text-[11px] text-slate-500">
+                          <span>Fixed ({channelCurr})</span>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min={0}
+                            value={feeCfg.fixed_fee}
+                            onChange={(e) =>
+                              void onUpdateFeeConfig({
+                                ...feeCfg,
+                                fixed_fee: Math.max(0, Number.parseFloat(e.target.value) || 0),
+                              })
+                            }
+                            aria-label={`${PLATFORM_NAMES[platform]} fixed fee`}
+                            className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-right tabular-nums text-xs text-slate-900"
+                          />
+                        </label>
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
 
               <div className="mt-auto pt-4">

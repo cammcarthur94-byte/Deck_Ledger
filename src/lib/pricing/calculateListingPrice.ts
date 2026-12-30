@@ -438,3 +438,50 @@ export function findPriceDriftListings(params: {
 
   return drifted;
 }
+
+/**
+ * Computes the default intake list_price for a newly scanned, confirmed, or auto-priced
+ * card using the workspace's active default Price Rule (with minimum floor).
+ * Returns 0 when no valid market price is available.
+ */
+export function computeDefaultIntakeListPrice(params: {
+  item: InventoryItem;
+  rules: RepricingRule[];
+  feeConfigs: PlatformFeeConfig[];
+  currencyCtx?: OrgCurrencyContext;
+  preferredPlatform?: MarketplacePlatform;
+  globalFloorUsd?: number;
+}): number {
+  const {
+    item,
+    rules,
+    feeConfigs,
+    currencyCtx,
+    preferredPlatform = 'ebay',
+    globalFloorUsd = 0.25,
+  } = params;
+
+  const fxRates = currencyCtx?.fxRates ?? DEFAULT_FX_RATES;
+  const usdMarket = resolveItemMarketPriceUsd(item, fxRates);
+  if (usdMarket === null || !Number.isFinite(usdMarket) || usdMarket <= 0) {
+    return 0;
+  }
+
+  const result = calculateListingPrice({
+    item: {
+      ...item,
+      list_price: 0,
+      manual_price_override: false,
+    },
+    platform: preferredPlatform,
+    rules,
+    feeConfigs,
+    currencyCtx,
+    globalFloorUsd,
+  });
+
+  if (result.price !== null && Number.isFinite(result.price) && result.price > 0) {
+    return Number(result.price.toFixed(2));
+  }
+  return 0;
+}

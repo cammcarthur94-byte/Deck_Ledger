@@ -39,6 +39,11 @@ import {
   type WooCommerceChannelSettings,
 } from '@/src/lib/marketplaces/settings';
 import {getSupabaseAuthHeaders} from '@/src/lib/supabaseClient';
+import {
+  SUPPORTED_CURRENCIES,
+  normalizeCurrency,
+  type SupportedCurrency,
+} from '@/src/lib/currency';
 import {buildDefaultTemplateForPlatform} from '@/src/lib/templates/defaults';
 import {
   inventoryItemToTemplateInput,
@@ -51,6 +56,7 @@ import type {
   MarketplaceConnectionSafe,
   MarketplaceListing,
   MarketplacePlatform,
+  PlatformFeeConfig,
   RepricingRoundingMode,
   RepricingRule,
   RepricingStrategy,
@@ -71,6 +77,8 @@ interface MarketplaceSettingsDrawerProps {
   onSetDefaultTemplate: (template: ListingTemplate) => Promise<void>;
   onSaveRepricingRule?: (rule: RepricingRule) => Promise<void>;
   onDeleteRepricingRule?: (ruleId: string) => Promise<void>;
+  feeConfig?: PlatformFeeConfig;
+  onUpdateFeeConfig?: (cfg: PlatformFeeConfig) => Promise<void>;
   onReconnect?: (platform: MarketplacePlatform) => void;
   onOpenPriceRules?: () => void;
   onNotify?: (message: string, tone?: 'success' | 'error' | 'info') => void;
@@ -159,6 +167,8 @@ export function MarketplaceSettingsDrawer({
   onSetDefaultTemplate,
   onSaveRepricingRule,
   onDeleteRepricingRule,
+  feeConfig,
+  onUpdateFeeConfig,
   onReconnect,
   onOpenPriceRules,
   onNotify,
@@ -1729,6 +1739,73 @@ export function MarketplaceSettingsDrawer({
               </section>
             );
           })()}
+
+          {/* Channel Fee & Currency Settings */}
+          {feeConfig && onUpdateFeeConfig && (
+            <section className="rounded-xl border border-slate-200/80 bg-slate-50/50 p-4 space-y-3">
+              <div>
+                <h3 className="text-xs font-semibold text-slate-900">
+                  Channel Fee &amp; Currency
+                </h3>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Used to calculate net payout and minimum profit floors for {PLATFORM_NAMES[connection.platform]}.
+                </p>
+              </div>
+              <div className="grid grid-cols-3 gap-2.5">
+                <label className="block text-[11px] font-medium text-slate-600">
+                  <span>Currency</span>
+                  <select
+                    value={normalizeCurrency(feeConfig.currency, 'USD')}
+                    onChange={(e) =>
+                      void onUpdateFeeConfig({
+                        ...feeConfig,
+                        currency: e.target.value as SupportedCurrency,
+                      })
+                    }
+                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-900"
+                  >
+                    {SUPPORTED_CURRENCIES.map((code) => (
+                      <option key={code} value={code}>
+                        {code}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="block text-[11px] font-medium text-slate-600">
+                  <span>Percent (%)</span>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min={0}
+                    value={feeConfig.percent_fee}
+                    onChange={(e) =>
+                      void onUpdateFeeConfig({
+                        ...feeConfig,
+                        percent_fee: Math.max(0, Number.parseFloat(e.target.value) || 0),
+                      })
+                    }
+                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-right tabular-nums text-xs text-slate-900"
+                  />
+                </label>
+                <label className="block text-[11px] font-medium text-slate-600">
+                  <span>Fixed</span>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min={0}
+                    value={feeConfig.fixed_fee}
+                    onChange={(e) =>
+                      void onUpdateFeeConfig({
+                        ...feeConfig,
+                        fixed_fee: Math.max(0, Number.parseFloat(e.target.value) || 0),
+                      })
+                    }
+                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-right tabular-nums text-xs text-slate-900"
+                  />
+                </label>
+              </div>
+            </section>
+          )}
 
           {/* Channel Repricing Rule Card (directly linked to Price Rules for this marketplace) */}
           {(() => {

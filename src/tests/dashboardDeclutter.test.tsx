@@ -3,7 +3,10 @@ import {act} from 'react';
 import {createRoot} from 'react-dom/client';
 import {describe, expect, it, vi} from 'vitest';
 import {DashboardView} from '@/src/components/views/DashboardView';
+import {computeDashboardKpis, computeTodayActionQueue} from '@/src/lib/dashboard/metrics';
 import {createDemoWorkspace} from '@/src/lib/demoData';
+import {findUnpricedItems} from '@/src/lib/inventory/cleanup';
+import {computeDefaultIntakeListPrice} from '@/src/lib/pricing/calculateListingPrice';
 import type {TenantWorkspace} from '@/src/types/domain';
 
 describe('DashboardView declutter & widget polish', () => {
@@ -172,6 +175,127 @@ describe('DashboardView declutter & widget polish', () => {
     expect(container.textContent).toContain('Stock by Game');
     expect(container.textContent).toContain('Pokémon');
     expect(container.textContent).toContain('Magic');
+
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
+  });
+
+  it('auto-prices intake via default Price Rule, ignores bulk/excluded in unpriced, and renders Auto-Price All', async () => {
+    const demo = createDemoWorkspace();
+    const now = new Date().toISOString();
+
+    const pricedFromRule = computeDefaultIntakeListPrice({
+      item: {
+        ...demo.inventoryItems[0],
+        market_price: 10,
+        market_price_usd: 10,
+        list_price: 0,
+        manual_price_override: false,
+      },
+      rules: [
+        {
+          id: 'rule-default',
+          org_id: demo.organization.id,
+          name: 'Default +10%',
+          platform: 'ebay',
+          platforms: ['ebay'],
+          strategy: 'pct_above',
+          adjustment_value: 10,
+          rounding_mode: 'exact',
+          floor_price: 1,
+          is_active: true,
+          created_at: now,
+          updated_at: now,
+        } as TenantWorkspace['repricingRules'][number],
+      ],
+      feeConfigs: demo.platformFeeConfigs,
+    });
+    expect(pricedFromRule).toBe(11);
+
+    const noMarketPrice = computeDefaultIntakeListPrice({
+      item: {
+        ...demo.inventoryItems[0],
+        market_price: null,
+        market_price_usd: null,
+        list_price: 0,
+      },
+      rules: demo.repricingRules,
+      feeConfigs: demo.platformFeeConfigs,
+    });
+    expect(noMarketPrice).toBe(0);
+
+    const unpricedSingle = {
+      ...demo.inventoryItems[0],
+      id: 'inv-single-unpriced',
+      list_price: 0,
+      is_bulk: false,
+      exclude_from_listing: false,
+    };
+    const bulkUnpriced = {
+      ...demo.inventoryItems[0],
+      id: 'inv-bulk-unpriced',
+      list_price: 0,
+      is_bulk: true,
+    };
+    const excludedUnpriced = {
+      ...demo.inventoryItems[0],
+      id: 'inv-excluded-unpriced',
+      list_price: 0,
+      exclude_from_listing: true,
+    };
+
+    const filteredUnpriced = findUnpricedItems([
+      unpricedSingle,
+      bulkUnpriced,
+      excludedUnpriced,
+    ]);
+    expect(filteredUnpriced.map((i) => i.id)).toEqual(['inv-single-unpriced']);
+
+    const workspace: TenantWorkspace = {
+      ...demo,
+      scanItems: [],
+      orders: [],
+      syncQueue: [],
+      repricingProposals: [],
+      inventoryItems: [unpricedSingle, bulkUnpriced, excludedUnpriced],
+    };
+
+    const kpis = computeDashboardKpis(workspace);
+    expect(kpis.missingPriceCount).toBe(1);
+    expect(kpis.alertsTotal).toBe(0);
+
+    const queue = computeTodayActionQueue(workspace, (a) => `$${a.toFixed(2)}`);
+    const missingItem = queue.find((q) => q.id === 'missing-price');
+    expect(missingItem?.targetView).toBe('inventory');
+    expect(missingItem?.preset).toEqual({inventoryStatus: 'unpriced'});
+
+    const onAutoPriceAll = vi.fn().mockResolvedValue(1);
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    await act(async () => {
+      root.render(
+        <DashboardView
+          workspace={workspace}
+          onNavigate={vi.fn()}
+          onOpenAddInventory={vi.fn()}
+          onAutoPriceAll={onAutoPriceAll}
+        />,
+      );
+    });
+
+    const autoPriceBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Auto-Price All'),
+    );
+    expect(autoPriceBtn).toBeTruthy();
+
+    await act(async () => {
+      autoPriceBtn?.click();
+    });
+    expect(onAutoPriceAll).toHaveBeenCalledTimes(1);
 
     await act(async () => {
       root.unmount();

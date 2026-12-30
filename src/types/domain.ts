@@ -305,6 +305,9 @@ export interface InventoryItem {
     updated_at?: string;
   } | null;
   manual_price_override?: boolean;
+  exclude_from_listing?: boolean;
+  last_repriced_at?: string | null;
+  listed_at?: string | null;
   deleted_at?: string | null;
   created_at: string;
   updated_at: string;
@@ -782,6 +785,94 @@ export interface BuylistItem {
   updated_at: string;
 }
 
+export type PriceRuleTriggerType = 'aging_unsold' | 'market_delta_pct' | 'market_drift';
+export type PriceRuleApprovalMode = 'queue' | 'auto';
+
+export interface PriceRuleScope {
+  games?: string[];
+  set_names?: string[];
+  rarities?: string[];
+  conditions?: string[];
+  min_market_price?: number | null;
+  max_market_price?: number | null;
+  exclude_bulk?: boolean;
+}
+
+export interface AgingUnsoldTier {
+  days: number;
+  adjustment_type: 'pct_vs_market' | 'flat_vs_market';
+  value: number;
+}
+
+export interface AgingUnsoldTriggerConfig {
+  tiers: AgingUnsoldTier[];
+  base?: 'market_price' | 'initial_list_price';
+}
+
+export interface MarketDeltaTriggerConfig {
+  direction: 'down' | 'up' | 'both';
+  threshold_pct: number;
+  action: 'match_market' | 'pct_vs_market';
+  value?: number;
+}
+
+export interface MarketDriftTriggerConfig {
+  threshold_pct: number;
+  action: 'match_market' | 'pct_vs_market';
+  value?: number;
+}
+
+export interface PriceRuleGuardrails {
+  min_price_floor?: number | null;
+  min_margin_over_cost_pct?: number | null;
+  max_single_drop_pct?: number | null;
+  cooldown_days?: number | null;
+  min_delta_amount?: number | null;
+  min_delta_pct?: number | null;
+  rounding_mode?: 'nickel' | 'charm' | 'exact';
+}
+
+export interface PriceRule {
+  id: string;
+  org_id: string;
+  name: string;
+  is_active: boolean;
+  priority: number;
+  trigger_type: PriceRuleTriggerType;
+  scope: PriceRuleScope;
+  trigger_config: AgingUnsoldTriggerConfig | MarketDeltaTriggerConfig | MarketDriftTriggerConfig;
+  approval_mode: PriceRuleApprovalMode;
+  guardrails: PriceRuleGuardrails;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PendingPriceChange {
+  id: string;
+  org_id: string;
+  inventory_item_id: string;
+  rule_id: string;
+  old_price: number;
+  proposed_price: number;
+  market_price_at_eval: number | null;
+  reason: string;
+  status: 'pending' | 'approved' | 'rejected' | 'applied';
+  reviewed_at: string | null;
+  created_at: string;
+}
+
+export interface PriceChangeLogEntry {
+  id: string;
+  org_id: string;
+  inventory_item_id: string;
+  rule_id: string | null;
+  old_price: number;
+  new_price: number;
+  reason: string;
+  applied_by: 'rule_auto' | 'user_approved';
+  applied_at: string;
+}
+
 export interface TenantWorkspace {
   organization: Organization;
   members: OrgMember[];
@@ -796,6 +887,9 @@ export interface TenantWorkspace {
   platformFeeConfigs: PlatformFeeConfig[];
   repricingRules: RepricingRule[];
   repricingProposals: RepricingProposal[];
+  priceRules?: PriceRule[];
+  pendingPriceChanges?: PendingPriceChange[];
+  priceChangeLogs?: PriceChangeLogEntry[];
   siftRuleSets: SiftRuleSet[];
   siftBins: SiftBin[];
   siftRules: SiftRule[];
@@ -825,6 +919,9 @@ export interface WorkspaceDiff {
   marketplaceListings?: {upserts?: MarketplaceListing[]; deleteIds?: string[]};
   repricingRules?: {upserts?: RepricingRule[]; deleteIds?: string[]};
   repricingProposals?: {upserts?: RepricingProposal[]; deleteIds?: string[]};
+  priceRules?: {upserts?: PriceRule[]; deleteIds?: string[]};
+  pendingPriceChanges?: {upserts?: PendingPriceChange[]; deleteIds?: string[]};
+  priceChangeLogs?: {inserts?: PriceChangeLogEntry[]};
   scanSessions?: {upserts?: ScanSession[]; deleteIds?: string[]};
   scanItems?: {upserts?: ScanItem[]; deleteIds?: string[]};
   orders?: {upserts?: Order[]};

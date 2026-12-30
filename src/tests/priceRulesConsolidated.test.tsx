@@ -1,0 +1,178 @@
+// @vitest-environment jsdom
+import {act} from 'react';
+import {createRoot} from 'react-dom/client';
+import {describe, expect, it, vi} from 'vitest';
+import {ToastProvider} from '@/src/components/ui/ToastProvider';
+import {PriceRulesView} from '@/src/components/views/PriceRulesView';
+import {createDemoWorkspace} from '@/src/lib/demoData';
+import type {TenantWorkspace} from '@/src/types/domain';
+
+describe('Consolidated PriceRulesView', () => {
+  it('renders unified rules once in table, triggers Preview/Run Rules from single header, and opens New Rule modal', async () => {
+    const demo = createDemoWorkspace();
+    const now = '2026-12-29T00:00:00.000Z';
+    const workspace: TenantWorkspace = {
+      ...demo,
+      repricingRules: [
+        {
+          id: 'r-ebay',
+          org_id: demo.organization.id,
+          name: 'Ebay',
+          platform: 'ebay',
+          platforms: ['ebay'],
+          category: null,
+          condition_filter: null,
+          language_filter: null,
+          min_market_price: null,
+          strategy: 'pct_above',
+          adjustment_value: 15,
+          min_margin_percent: 15,
+          floor_price: 1.99,
+          ceiling_price: null,
+          rounding_mode: 'charm',
+          priority: 10,
+          auto_apply: false,
+          is_active: true,
+          created_at: now,
+          updated_at: now,
+        },
+        {
+          id: 'r-ebay-custom',
+          org_id: demo.organization.id,
+          name: 'eBay Custom Rule',
+          platform: 'ebay',
+          platforms: ['ebay'],
+          category: 'Pokémon',
+          condition_filter: 'NM',
+          language_filter: null,
+          min_market_price: null,
+          strategy: 'pct_below',
+          adjustment_value: 5,
+          min_margin_percent: 10,
+          floor_price: 2.99,
+          ceiling_price: null,
+          rounding_mode: 'charm',
+          priority: 20,
+          auto_apply: false,
+          is_active: true,
+          created_at: now,
+          updated_at: now,
+        },
+      ],
+      priceRules: [],
+    };
+
+    const onRunRepricing = vi.fn().mockResolvedValue({
+      generated: 2,
+      skippedManual: 0,
+      skippedNullMarket: 0,
+    });
+    const onEvaluatePriceRules = vi.fn().mockResolvedValue({
+      queuedCount: 1,
+      autoAppliedCount: 0,
+      candidates: [],
+    });
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    await act(async () => {
+      root.render(
+        <ToastProvider>
+          <PriceRulesView
+            workspace={workspace}
+            categories={['Pokémon']}
+            onUpdateFeeConfig={vi.fn()}
+            onSaveRepricingRule={vi.fn()}
+            onDeleteRepricingRule={vi.fn()}
+            onRunRepricing={onRunRepricing}
+            onApproveProposal={vi.fn()}
+            onRejectProposal={vi.fn()}
+            onClearManualOverride={vi.fn()}
+            onSavePriceRule={vi.fn()}
+            onDeletePriceRule={vi.fn()}
+            onEvaluatePriceRules={onEvaluatePriceRules}
+            onOpenMarketplaces={vi.fn()}
+          />
+        </ToastProvider>,
+      );
+    });
+
+    // Single merged header
+    expect(container.textContent).toContain('Price Rules (2)');
+    expect(container.textContent).not.toContain('Automatic Repricing Rules');
+    expect(container.textContent).not.toContain('Pricing Rules (2)');
+    expect(container.textContent).toContain('Edit channel fees in Marketplaces');
+
+    // Both rules appear once (only in the unified table, no duplicate card grid)
+    const rulesTable = container.querySelector('table');
+    const tableRows = Array.from(rulesTable?.querySelectorAll('tbody tr') ?? []);
+    expect(tableRows).toHaveLength(2);
+    const ebayMatches = tableRows.filter((tr) => tr.textContent?.includes('eBay Custom Rule'));
+    expect(ebayMatches).toHaveLength(1);
+
+    // Permanently expanded form is not on page before clicking + New Rule
+    expect(container.textContent).not.toContain('Add a New Price Rule');
+
+    // Trigger Preview (Dry Run) and Run Rules from single header
+    const previewBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Preview (Dry Run)'),
+    );
+    expect(previewBtn).toBeTruthy();
+    await act(async () => {
+      previewBtn?.click();
+    });
+    expect(onEvaluatePriceRules).toHaveBeenCalledWith(true);
+
+    const runBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Run Rules'),
+    );
+    expect(runBtn).toBeTruthy();
+    await act(async () => {
+      runBtn?.click();
+    });
+    expect(onRunRepricing).toHaveBeenCalledTimes(1);
+    expect(onEvaluatePriceRules).toHaveBeenCalledWith(false);
+
+    // Click + New Rule to open modal with Channel Markup vs Auto-Repricing switch
+    const newRuleBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('+ New Rule'),
+    );
+    expect(newRuleBtn).toBeTruthy();
+    await act(async () => {
+      newRuleBtn?.click();
+    });
+    const dialog = document.body.querySelector('[role="dialog"]');
+    expect(dialog).toBeTruthy();
+    expect(dialog?.textContent).toContain('Channel Markup');
+    expect(dialog?.textContent).toContain('Auto-Repricing');
+
+    const autoTab = Array.from(dialog?.querySelectorAll('[role="tab"]') ?? []).find((t) =>
+      t.textContent?.includes('Auto-Repricing'),
+    ) as HTMLButtonElement | undefined;
+    expect(autoTab).toBeTruthy();
+    await act(async () => {
+      autoTab?.click();
+    });
+
+    expect(dialog?.textContent).toContain(
+      'Use negative % to discount; only the highest matching tier applies.',
+    );
+    expect(dialog?.textContent).toContain('Filters & Guardrails');
+    const priorityTipBtn = Array.from(dialog?.querySelectorAll('button') ?? []).find((b) =>
+      b.getAttribute('aria-label')?.startsWith('Priority:'),
+    );
+    expect(priorityTipBtn).toBeTruthy();
+    await act(async () => {
+      priorityTipBtn?.dispatchEvent(new FocusEvent('focusin', {bubbles: true}));
+      priorityTipBtn?.focus();
+    });
+    expect(document.body.querySelector('[role="tooltip"]')).toBeTruthy();
+
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
+  });
+});
