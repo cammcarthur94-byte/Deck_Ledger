@@ -5,6 +5,7 @@ import {getCurrencySymbol, type SupportedCurrency} from '@/src/lib/currency';
 import {formatCurrency} from '@/src/lib/formatters';
 import {
   formatChaosCode,
+  getStreamBoxLabel,
   resolveChaosStreamForCard,
 } from '@/src/lib/locations/chaosAllocator';
 import type {ChaosStream, InventoryItem, StorageLocation} from '@/src/types/domain';
@@ -309,7 +310,7 @@ export function AddInventoryModal({
                         {stream.prefix} — {stream.name} (Active:{' '}
                         {formatChaosCode(
                           stream.prefix,
-                          stream.current_box_number,
+                          getStreamBoxLabel(stream),
                           stream.current_bin_number,
                           stream.bin_padding,
                         )}
@@ -339,7 +340,7 @@ export function AddInventoryModal({
                     <span className="font-mono-tabular font-semibold">
                       {formatChaosCode(
                         matched.prefix,
-                        matched.current_box_number,
+                        getStreamBoxLabel(matched),
                         matched.current_bin_number,
                         matched.bin_padding,
                       )}

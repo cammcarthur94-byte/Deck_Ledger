@@ -205,6 +205,7 @@ interface InventoryViewsProps {
   ) => Promise<void>;
   onSaveChaosStream?: (stream: ChaosStream) => Promise<void>;
   onDeleteChaosStream?: (streamId: string) => Promise<void>;
+  onAutoAssignUnassigned?: () => Promise<{assignedCount: number; skippedCount: number}>;
   onMergeDuplicateGroup: (items: InventoryItem[]) => Promise<void>;
   onImportCsvRows: (rows: ParsedCsvImportRow[], locationId: string | null) => Promise<void>;
   onLoadMoreInventory?: () => Promise<void>;
@@ -267,6 +268,7 @@ export function InventoryViews({
   onDeleteLocation,
   onSaveChaosStream,
   onDeleteChaosStream,
+  onAutoAssignUnassigned,
   onMergeDuplicateGroup,
   onImportCsvRows: _onImportCsvRows,
   onLoadMoreInventory,
@@ -2755,6 +2757,7 @@ export function InventoryViews({
         onDeleteLocation={onDeleteLocation}
         onSaveChaosStream={onSaveChaosStream}
         onDeleteChaosStream={onDeleteChaosStream}
+        onAutoAssignUnassigned={onAutoAssignUnassigned}
       />
     );
   }

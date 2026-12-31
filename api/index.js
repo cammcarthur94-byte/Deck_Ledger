@@ -6058,6 +6058,12 @@ import { jsx, jsxs } from "react/jsx-runtime";
 // src/components/ui/CardTableCells.tsx
 import { Fragment, jsx as jsx2, jsxs as jsxs2 } from "react/jsx-runtime";
 
+// src/lib/locations/chaosAllocator.ts
+var naturalCollator = new Intl.Collator(void 0, {
+  numeric: true,
+  sensitivity: "base"
+});
+
 // src/lib/formatters.ts
 var currencyFormatter = new Intl.NumberFormat("en-US", {
   style: "currency",

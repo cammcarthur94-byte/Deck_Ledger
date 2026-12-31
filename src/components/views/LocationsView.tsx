@@ -1,10 +1,30 @@
-import {ArrowRightLeft, Box, Eye, Layers, MapPin, Pencil, Plus, SkipForward, Trash2} from 'lucide-react';
-import {useEffect, useMemo, useState} from 'react';
+import {
+  ArrowRightLeft,
+  Box,
+  ChevronDown,
+  ChevronRight,
+  Eye,
+  Layers,
+  MapPin,
+  MoreHorizontal,
+  Pencil,
+  Plus,
+  Printer,
+  Search,
+  SkipForward,
+  Sparkles,
+  Trash2,
+} from 'lucide-react';
+import {useEffect, useMemo, useRef, useState} from 'react';
 import {
   ChaosStreamModal,
   type ChaosStreamSavePayload,
 } from '@/src/components/locations/ChaosStreamModal';
 import {DeleteLocationModal} from '@/src/components/locations/DeleteLocationModal';
+import {
+  DividerLabelPrintModal,
+  type DividerLabelPrintPreset,
+} from '@/src/components/locations/DividerLabelPrintModal';
 import {LocationCardsModal} from '@/src/components/locations/LocationCardsModal';
 import {
   LocationFormDrawer,
@@ -12,10 +32,14 @@ import {
 } from '@/src/components/locations/LocationFormDrawer';
 import {DataTable, type DataTableColumn} from '@/src/components/ui/DataTable';
 import {useToast} from '@/src/components/ui/ToastProvider';
+import {findMissingLocationItems} from '@/src/lib/inventory/cleanup';
 import {
   advanceChaosStreamPosition,
   compareChaosLocations,
+  createInitialStreamBin,
   formatChaosCode,
+  getStreamBoxLabel,
+  parseChaosCode,
 } from '@/src/lib/locations/chaosAllocator';
 import {
   autoSpacePickSequences,
@@ -51,9 +75,28 @@ export interface LocationsViewProps {
   ) => Promise<void>;
   onSaveChaosStream?: (stream: ChaosStream) => Promise<void>;
   onDeleteChaosStream?: (streamId: string) => Promise<void>;
+  onAutoAssignUnassigned?: () => Promise<{assignedCount: number; skippedCount: number}>;
 }
 
-type SummaryFilter = 'all' | 'full';
+type SummaryFilter = 'all' | 'open' | 'full';
+
+/**
+ * Formats stream names like "pokemon singles" -> "Pokemon Singles" while
+ * preserving uppercase acronyms such as "MTG", "TCG", or "PSA".
+ */
+export function formatStreamTitle(name: string): string {
+  const trimmed = (name || '').trim();
+  if (!trimmed) return 'Chaos Stream';
+  return trimmed
+    .split(/\s+/)
+    .map((word) => {
+      if (word.length >= 2 && word === word.toUpperCase() && /[A-Z]/.test(word)) {
+        return word;
+      }
+      return word.charAt(0).toUpperCase() + word.slice(1);
+    })
+    .join(' ');
+}
 
 function statusTextClasses(status: LocationStatusKind): string {
   if (status === 'full') {
@@ -86,19 +129,46 @@ export function LocationsView({
   onDeleteLocation,
   onSaveChaosStream,
   onDeleteChaosStream,
+  onAutoAssignUnassigned,
 }: LocationsViewProps) {
   const {pushToast} = useToast();
   const [summaryFilter, setSummaryFilter] = useState<SummaryFilter>('all');
   const [prefixFilter, setPrefixFilter] = useState<string>('all');
   const [boxFilter, setBoxFilter] = useState<string>('all');
+  const [groupByBox, setGroupByBox] = useState<boolean>(false);
+  const [groupSearch, setGroupSearch] = useState<string>('');
+  const [expandedBoxes, setExpandedBoxes] = useState<Record<string, boolean>>({});
+  const [moreMenuOpen, setMoreMenuOpen] = useState<boolean>(false);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editingLocation, setEditingLocation] = useState<StorageLocation | null>(null);
   const [deletingLocation, setDeletingLocation] = useState<StorageLocation | null>(null);
   const [viewingLocation, setViewingLocation] = useState<StorageLocation | null>(null);
   const [streamModalOpen, setStreamModalOpen] = useState(false);
   const [editingStream, setEditingStream] = useState<ChaosStream | null>(null);
+  const [labelPrintPreset, setLabelPrintPreset] =
+    useState<DividerLabelPrintPreset | null>(null);
   const [allocatingId, setAllocatingId] = useState<string | null>(null);
   const [autoSpacing, setAutoSpacing] = useState(false);
+  const [autoAssigning, setAutoAssigning] = useState(false);
+
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+        setMoreMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMoreMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [moreMenuOpen]);
 
   useEffect(() => {
     if (initialOpenCreateDrawer) {
@@ -131,18 +201,22 @@ export function LocationsView({
   }, [workspace.storageLocations]);
 
   const availableBoxes = useMemo(() => {
-    const set = new Set<number>();
+    const set = new Set<string>();
     for (const loc of workspace.storageLocations) {
-      if (loc.box_number != null) set.add(loc.box_number);
+      const lbl = loc.box_label ?? (loc.box_number != null ? String(loc.box_number) : null);
+      if (lbl) set.add(lbl);
     }
-    return Array.from(set).sort((a, b) => a - b);
+    const collator = new Intl.Collator(undefined, {numeric: true, sensitivity: 'base'});
+    return Array.from(set).sort((a, b) => collator.compare(a, b));
   }, [workspace.storageLocations]);
 
   const filteredLocations = useMemo(() => {
     const sorted = sortLocationsByPickSequence(workspace.storageLocations)
       .slice()
       .sort((a, b) => {
-        if (a.box_number != null && b.box_number != null) {
+        const aHasBox = a.box_label != null || a.box_number != null;
+        const bHasBox = b.box_label != null || b.box_number != null;
+        if (aHasBox && bHasBox) {
           return compareChaosLocations(a, b);
         }
         return (a.pick_sequence ?? 1000) - (b.pick_sequence ?? 1000);
@@ -152,25 +226,118 @@ export function LocationsView({
       if (summaryFilter === 'full' && getLocationStatus(loc).status !== 'full') {
         return false;
       }
+      if (
+        summaryFilter === 'open' &&
+        (loc.is_closed || getLocationStatus(loc).status === 'full')
+      ) {
+        return false;
+      }
       if (prefixFilter !== 'all') {
         const p = (loc.prefix.includes('-') ? loc.prefix.split('-')[0] : loc.prefix).toUpperCase();
         if (p !== prefixFilter) return false;
       }
-      if (boxFilter !== 'all' && String(loc.box_number ?? '') !== boxFilter) {
+      const locBox = loc.box_label ?? (loc.box_number != null ? String(loc.box_number) : '');
+      if (boxFilter !== 'all' && locBox !== boxFilter) {
         return false;
       }
       return true;
     });
   }, [workspace.storageLocations, summaryFilter, prefixFilter, boxFilter]);
 
+  const unassignedItems = useMemo(
+    () => findMissingLocationItems(workspace.inventoryItems),
+    [workspace.inventoryItems],
+  );
+
+  const unassignedCopies = useMemo(
+    () =>
+      unassignedItems.reduce(
+        (sum, item) => sum + Math.max(0, item.quantity || 0),
+        0,
+      ),
+    [unassignedItems],
+  );
+
+  interface BoxGroup {
+    key: string;
+    prefixRoot: string;
+    boxLabel: string | null;
+    title: string;
+    streamName?: string;
+    bins: StorageLocation[];
+    totalCards: number;
+    totalCapacity: number;
+    maxBinsPerBox: number | null;
+    isFull: boolean;
+  }
+
+  const boxGroups = useMemo<BoxGroup[]>(() => {
+    const q = groupSearch.trim().toLowerCase();
+    const map = new Map<string, BoxGroup>();
+    const streamById = new Map(chaosStreams.map((s) => [s.id, s]));
+    const streamByPrefix = new Map(
+      chaosStreams.map((s) => [s.prefix.toUpperCase(), s]),
+    );
+
+    for (const loc of filteredLocations) {
+      if (q) {
+        const hay = `${loc.name} ${loc.prefix} ${loc.zone}`.toLowerCase();
+        if (!hay.includes(q)) continue;
+      }
+      const parsed = parseChaosCode(loc.prefix);
+      const prefixRoot = parsed
+        ? parsed.prefix
+        : (loc.prefix.includes('-') ? loc.prefix.split('-')[0] : loc.prefix).toUpperCase();
+      const boxLabel =
+        loc.box_label ??
+        (loc.box_number != null ? String(loc.box_number) : parsed?.boxLabel ?? null);
+      const key = boxLabel ? `${prefixRoot}::${boxLabel}` : `manual::${prefixRoot}`;
+      const matchedStream =
+        (loc.stream_id ? streamById.get(loc.stream_id) : undefined) ??
+        streamByPrefix.get(prefixRoot);
+
+      let group = map.get(key);
+      if (!group) {
+        group = {
+          key,
+          prefixRoot,
+          boxLabel,
+          title: boxLabel ? `${prefixRoot} · Box ${boxLabel}` : `${prefixRoot} · Manual Boxes`,
+          streamName: matchedStream ? formatStreamTitle(matchedStream.name) : undefined,
+          bins: [],
+          totalCards: 0,
+          totalCapacity: 0,
+          maxBinsPerBox: matchedStream?.max_bins_per_box ?? null,
+          isFull: true,
+        };
+        map.set(key, group);
+      }
+      group.bins.push(loc);
+      const st = getLocationStatus(loc);
+      group.totalCards += st.used;
+      group.totalCapacity += st.capacity;
+      if (!loc.is_closed && st.status !== 'full') {
+        group.isFull = false;
+      }
+    }
+
+    const groups = Array.from(map.values());
+    for (const g of groups) {
+      if (g.maxBinsPerBox != null && g.bins.length < g.maxBinsPerBox) {
+        g.isFull = false;
+      }
+    }
+    return groups;
+  }, [filteredLocations, chaosStreams, groupSearch]);
+
   const handleAutoSpacePickOrder = async () => {
     if (workspace.storageLocations.length === 0) return;
     setAutoSpacing(true);
     try {
-      const spaced = autoSpacePickSequences(workspace.storageLocations, 10, 1000);
+      const spaced = autoSpacePickSequences(workspace.storageLocations, 10, 10);
       const changed = spaced.filter((loc) => {
         const prev = workspace.storageLocations.find((o) => o.id === loc.id);
-        return (prev?.pick_sequence ?? 1000) !== loc.pick_sequence;
+        return (prev?.pick_sequence ?? 10) !== loc.pick_sequence;
       });
       for (const loc of changed) {
         await onUpdateLocation({
@@ -181,7 +348,7 @@ export function LocationsView({
       pushToast({
         tone: 'success',
         title: 'Pick order auto-spaced by 10s',
-        description: `Updated ${changed.length} storage location(s) starting at 1000.`,
+        description: `Updated ${changed.length} storage location(s) starting at 10.`,
       });
     } catch (err) {
       pushToast({
@@ -192,6 +359,100 @@ export function LocationsView({
     } finally {
       setAutoSpacing(false);
     }
+  };
+
+  const handleAutoAssign = async () => {
+    if (!onAutoAssignUnassigned || unassignedItems.length === 0 || autoAssigning) return;
+    setAutoAssigning(true);
+    try {
+      const result = await onAutoAssignUnassigned();
+      if (result.assignedCount > 0) {
+        pushToast({
+          tone: 'success',
+          title: `Auto-assigned ${result.assignedCount} card${result.assignedCount === 1 ? '' : 's'}`,
+          description:
+            result.skippedCount > 0
+              ? `${result.skippedCount} item(s) did not match an active Chaos Box rule.`
+              : 'Assigned to matching Chaos Box dividers.',
+        });
+      } else {
+        pushToast({
+          tone: 'info',
+          title: 'No matching Chaos Box rules found',
+          description:
+            'Add a matching or Default Chaos Box Prefix to auto-assign these cards.',
+        });
+      }
+    } catch (err) {
+      pushToast({
+        tone: 'error',
+        title: 'Auto-assign failed',
+        description: err instanceof Error ? err.message : 'Please try again.',
+      });
+    } finally {
+      setAutoAssigning(false);
+    }
+  };
+
+  const openPrintLabelsForStream = (stream: ChaosStream) => {
+    setLabelPrintPreset({
+      prefix: stream.prefix,
+      boxLabel: getStreamBoxLabel(stream),
+      startBin: Math.max(1, stream.current_bin_number || 1),
+      count: 20,
+      binPadding: stream.bin_padding || 4,
+      streamName: formatStreamTitle(stream.name),
+    });
+  };
+
+  const openPrintLabelsForLocation = (loc: StorageLocation) => {
+    const parsed = parseChaosCode(loc.prefix);
+    if (parsed) {
+      const parts = loc.prefix.split('-');
+      const pad = parts[parts.length - 1]?.length || 4;
+      setLabelPrintPreset({
+        prefix: parsed.prefix,
+        boxLabel: parsed.boxLabel,
+        startBin: parsed.binNumber,
+        count: 1,
+        binPadding: Math.max(1, Math.min(8, pad)),
+        streamName: loc.name,
+      });
+      return;
+    }
+    setLabelPrintPreset({
+      prefix: loc.prefix,
+      boxLabel: loc.box_label ?? (loc.box_number != null ? String(loc.box_number) : '1'),
+      startBin: loc.bin_number ?? 1,
+      count: 1,
+      binPadding: 4,
+      streamName: loc.name,
+      singleCodeOverride: loc.prefix,
+    });
+  };
+
+  const openPrintLabelsForBoxGroup = (group: {
+    prefixRoot: string;
+    boxLabel: string | null;
+    streamName?: string;
+    bins: StorageLocation[];
+  }) => {
+    if (!group.boxLabel) {
+      const first = group.bins[0];
+      if (first) openPrintLabelsForLocation(first);
+      return;
+    }
+    const firstBin = group.bins[0];
+    const parsedFirst = firstBin ? parseChaosCode(firstBin.prefix) : null;
+    const pad = firstBin?.prefix.split('-').pop()?.length ?? 4;
+    setLabelPrintPreset({
+      prefix: group.prefixRoot,
+      boxLabel: group.boxLabel,
+      startBin: parsedFirst?.binNumber ?? firstBin?.bin_number ?? 1,
+      count: Math.max(1, group.bins.length || 20),
+      binPadding: Math.max(1, Math.min(8, pad)),
+      streamName: group.streamName,
+    });
   };
 
   const openCreateDrawer = () => {
@@ -301,29 +562,36 @@ export function LocationsView({
           updated_at: now,
         };
     await onSaveChaosStream(stream);
+    if (!editing) {
+      const initialBin = createInitialStreamBin(stream, now);
+      await onUpdateLocation(initialBin);
+    }
     pushToast({
       tone: 'success',
       title: editing ? `Updated ${stream.prefix} stream` : `Created ${stream.prefix} box prefix`,
-      description: `Active slot: ${formatChaosCode(stream.prefix, stream.current_box_number, stream.current_bin_number, stream.bin_padding)}`,
+      description: `Active slot: ${formatChaosCode(stream.prefix, getStreamBoxLabel(stream), stream.current_bin_number, stream.bin_padding)}`,
     });
   };
 
   const handleAdvanceStream = async (stream: ChaosStream, mode: 'next_bin' | 'new_box') => {
     if (!onSaveChaosStream) return;
     const now = new Date().toISOString();
+    const currentBox = getStreamBoxLabel(stream);
     const currentCode = formatChaosCode(
       stream.prefix,
-      stream.current_box_number,
+      currentBox,
       stream.current_bin_number,
       stream.bin_padding,
     );
-    const activeBin = workspace.storageLocations.find(
-      (b) =>
+    const activeBin = workspace.storageLocations.find((b) => {
+      const bBox = b.box_label ?? (b.box_number != null ? String(b.box_number) : null);
+      return (
         (b.stream_id === stream.id &&
-          b.box_number === stream.current_box_number &&
+          bBox?.toUpperCase() === currentBox.toUpperCase() &&
           b.bin_number === stream.current_bin_number) ||
-        b.prefix.toUpperCase() === currentCode.toUpperCase(),
-    );
+        b.prefix.toUpperCase() === currentCode.toUpperCase()
+      );
+    });
     if (activeBin && !activeBin.is_closed) {
       await onUpdateLocation({
         ...activeBin,
@@ -333,15 +601,16 @@ export function LocationsView({
     }
     const nextStream = advanceChaosStreamPosition(stream, mode, now);
     await onSaveChaosStream(nextStream);
+    const nextBox = getStreamBoxLabel(nextStream);
     const nextCode = formatChaosCode(
       nextStream.prefix,
-      nextStream.current_box_number,
+      nextBox,
       nextStream.current_bin_number,
       nextStream.bin_padding,
     );
     pushToast({
       tone: 'success',
-      title: mode === 'new_box' ? `Started Box #${nextStream.current_box_number}` : 'Opened next bin',
+      title: mode === 'new_box' ? `Started Box ${nextBox}` : 'Opened next bin',
       description: `${stream.prefix} active slot is now ${nextCode}.`,
     });
   };
@@ -436,11 +705,14 @@ export function LocationsView({
         return (
           <button
             type="button"
-            onClick={() => openEditDrawer(loc)}
+            onClick={(e) => {
+              e.stopPropagation();
+              openEditDrawer(loc);
+            }}
             title="Click to edit card limit"
-            className="group inline-flex flex-col items-start gap-1.5 rounded-lg px-2 py-1.5 -ml-2 text-left hover:bg-slate-100/80 transition-colors min-w-[152px]"
+            className="group inline-flex flex-col items-start gap-1.5 rounded-lg px-2 py-1.5 -ml-2 text-left hover:bg-slate-100/80 transition-colors min-w-[132px]"
           >
-          <div className="inline-flex items-center gap-2 whitespace-nowrap">
+          <div className="inline-flex items-center gap-1.5 whitespace-nowrap">
               {loc.is_closed ? (
                 <span className="inline-flex items-center rounded border border-slate-200 bg-slate-100 px-1.5 py-0.5 text-[11px] font-semibold leading-none text-slate-600">
                   Closed
@@ -458,7 +730,7 @@ export function LocationsView({
                 {st.used.toLocaleString('en-US')} / {st.capacity.toLocaleString('en-US')} ({st.percent}%)
               </span>
             </div>
-            <div className="h-1.5 w-32 rounded-full bg-slate-100 overflow-hidden">
+            <div className="h-1.5 w-28 rounded-full bg-slate-100 overflow-hidden">
               <div
                 className={`h-full transition-all duration-150 ${progressBarColor(st.status)}`}
                 style={{width: `${st.percent}%`}}
@@ -476,21 +748,17 @@ export function LocationsView({
       sortType: 'slot',
       render: (loc) => {
         const nextSlot = getNextOpenSlotDisplay(loc);
-        const cleanPrefix = (loc.prefix || loc.name || 'LOC').toUpperCase();
-        const internalSkuSample = `DL-${cleanPrefix}-${String(loc.last_sequence_num + 1).padStart(3, '0')}`;
-        return (
-          <div className="flex items-center gap-2 whitespace-nowrap">
-            <span
-              className={`font-mono-tabular text-xs font-semibold whitespace-nowrap ${
-                nextSlot.isOverflow ? 'text-amber-700' : 'text-emerald-700'
-              }`}
-            >
+        if (nextSlot.isOverflow) {
+          return (
+            <span className="inline-flex items-center rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 font-mono-tabular text-xs font-semibold text-amber-800 whitespace-nowrap">
               {nextSlot.label}
             </span>
-            <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono-tabular text-[11px] font-medium text-slate-600">
-              {internalSkuSample}
-            </span>
-          </div>
+          );
+        }
+        return (
+          <span className="font-mono-tabular text-xs font-semibold text-emerald-700 whitespace-nowrap">
+            {nextSlot.label}
+          </span>
         );
       },
     },
@@ -503,11 +771,14 @@ export function LocationsView({
       render: (loc) => {
         const isAllocating = allocatingId === loc.id;
         return (
-          <div className="inline-flex items-center justify-end gap-1.5">
+          <div
+            className="inline-flex items-center justify-end gap-1"
+            onClick={(e) => e.stopPropagation()}
+          >
             <button
               type="button"
               onClick={() => setViewingLocation(loc)}
-              className="inline-flex min-h-[44px] md:min-h-[36px] items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100/80 transition-colors whitespace-nowrap"
+              className="inline-flex min-h-[44px] md:min-h-[34px] items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50/70 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100/80 transition-colors whitespace-nowrap"
             >
               <Eye className="h-3.5 w-3.5 text-emerald-700 shrink-0" />
               <span>View Cards</span>
@@ -516,7 +787,7 @@ export function LocationsView({
               type="button"
               disabled={isAllocating}
               onClick={() => void handleReserveNextSlot(loc)}
-              className="inline-flex min-h-[44px] md:min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 transition-colors whitespace-nowrap"
+              className="inline-flex min-h-[44px] md:min-h-[34px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 transition-colors whitespace-nowrap"
             >
               <MapPin className="h-3.5 w-3.5 text-blue-600 shrink-0" />
               <span>{isAllocating ? 'Reserving...' : 'Next Slot'}</span>
@@ -524,17 +795,26 @@ export function LocationsView({
             <button
               type="button"
               onClick={() => openEditDrawer(loc)}
-              className="inline-flex min-h-[44px] md:min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap"
+              className="inline-flex min-h-[44px] md:min-h-[34px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap"
             >
               <Pencil className="h-3.5 w-3.5 text-slate-500 shrink-0" />
               <span>Edit Limit</span>
             </button>
             <button
               type="button"
+              onClick={() => openPrintLabelsForLocation(loc)}
+              aria-label={`Print divider label for ${loc.prefix}`}
+              title={`Print divider label for ${loc.prefix}`}
+              className="inline-flex min-h-[44px] min-w-[44px] md:min-h-[34px] md:min-w-[34px] items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-800 transition-colors"
+            >
+              <Printer className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
               onClick={() => setDeletingLocation(loc)}
               aria-label={`Delete ${loc.name}`}
               title={`Delete ${loc.name}`}
-              className="inline-flex min-h-[44px] min-w-[44px] md:min-h-[36px] md:min-w-[36px] items-center justify-center rounded-lg text-slate-500 hover:bg-red-50 hover:text-red-600 transition-colors"
+              className="inline-flex min-h-[44px] min-w-[44px] md:min-h-[34px] md:min-w-[34px] items-center justify-center rounded-lg text-slate-500 hover:bg-red-50 hover:text-red-600 transition-colors"
             >
               <Trash2 className="h-4 w-4" />
             </button>
@@ -587,7 +867,10 @@ export function LocationsView({
         {/* Capacity Progress Bar */}
         <button
           type="button"
-          onClick={() => openEditDrawer(loc)}
+          onClick={(e) => {
+            e.stopPropagation();
+            openEditDrawer(loc);
+          }}
           className="w-full text-left rounded-lg border border-slate-100 bg-slate-50/80 px-3 py-2.5 space-y-1.5"
         >
           <div className="flex items-center justify-between gap-2 text-xs">
@@ -617,7 +900,10 @@ export function LocationsView({
         </div>
 
         {/* Thumb-friendly action bar */}
-        <div className="flex flex-wrap items-center gap-2 pt-1">
+        <div
+          className="flex flex-wrap items-center gap-2 pt-1"
+          onClick={(e) => e.stopPropagation()}
+        >
           <button
             type="button"
             onClick={() => setViewingLocation(loc)}
@@ -645,6 +931,14 @@ export function LocationsView({
           </button>
           <button
             type="button"
+            onClick={() => openPrintLabelsForLocation(loc)}
+            aria-label={`Print divider label for ${loc.prefix}`}
+            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 transition-colors shrink-0"
+          >
+            <Printer className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
             onClick={() => setDeletingLocation(loc)}
             aria-label={`Delete ${loc.name}`}
             className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 hover:bg-red-50 hover:text-red-600 hover:border-red-200 transition-colors shrink-0"
@@ -658,8 +952,8 @@ export function LocationsView({
 
   return (
     <div className="space-y-5">
-      {/* Clickable 3-Stat Summary Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+      {/* Clickable 4-Stat Summary Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
         <button
           type="button"
           onClick={() => setSummaryFilter('all')}
@@ -730,6 +1024,47 @@ export function LocationsView({
             </span>
           </div>
         </button>
+
+        <div
+          className={`rounded-2xl border bg-white px-5 py-4 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] min-h-[84px] flex flex-col justify-between ${
+            unassignedItems.length > 0
+              ? 'border-amber-200 bg-amber-50/25'
+              : 'border-slate-200/80'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-slate-500">Unassigned Cards</span>
+            {unassignedItems.length > 0 && (
+              <span className="tabular-nums text-[11px] font-medium text-amber-800">
+                {unassignedCopies.toLocaleString('en-US')} copies
+              </span>
+            )}
+          </div>
+          <div className="mt-1 flex items-center justify-between gap-2">
+            <span
+              className={`tabular-nums text-2xl font-bold ${
+                unassignedItems.length > 0 ? 'text-amber-700' : 'text-slate-900'
+              }`}
+            >
+              {unassignedItems.length.toLocaleString('en-US')}
+            </span>
+            {unassignedItems.length > 0 ? (
+              <button
+                type="button"
+                disabled={autoAssigning || !onAutoAssignUnassigned}
+                onClick={() => void handleAutoAssign()}
+                className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 transition-colors whitespace-nowrap"
+              >
+                <Sparkles className="h-3 w-3 shrink-0" />
+                <span>{autoAssigning ? 'Assigning...' : 'Auto-Assign by Chaos Rules'}</span>
+              </button>
+            ) : (
+              <span className="text-xs font-medium text-emerald-700">
+                All cards assigned
+              </span>
+            )}
+          </div>
+        </div>
       </div>
 
       {/* Top Section — Chaos Box Prefixes (Streams) */}
@@ -764,24 +1099,46 @@ export function LocationsView({
         ) : (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
             {chaosStreams.map((stream) => {
+              const streamBox = getStreamBoxLabel(stream);
               const activeCode = formatChaosCode(
                 stream.prefix,
-                stream.current_box_number,
+                streamBox,
                 stream.current_bin_number,
                 stream.bin_padding,
               );
-              const activeBin = workspace.storageLocations.find(
-                (b) =>
+              const activeBin = workspace.storageLocations.find((b) => {
+                const bBox = b.box_label ?? (b.box_number != null ? String(b.box_number) : null);
+                return (
                   (b.stream_id === stream.id &&
-                    b.box_number === stream.current_box_number &&
+                    bBox?.toUpperCase() === streamBox.toUpperCase() &&
                     b.bin_number === stream.current_bin_number) ||
-                  b.prefix.toUpperCase() === activeCode.toUpperCase(),
-              );
+                  b.prefix.toUpperCase() === activeCode.toUpperCase()
+                );
+              });
               const used = activeBin
                 ? Math.max(0, activeBin.last_sequence_num ?? activeBin.current_slot_count ?? 0)
                 : 0;
               const cap = Math.max(1, stream.max_cards_per_bin);
               const pct = Math.min(100, Math.round((used / cap) * 100));
+              const boxBins = workspace.storageLocations.filter((b) => {
+                const bBox = b.box_label ?? (b.box_number != null ? String(b.box_number) : null);
+                return (
+                  (b.stream_id === stream.id &&
+                    bBox?.toUpperCase() === streamBox.toUpperCase()) ||
+                  b.prefix
+                    .toUpperCase()
+                    .startsWith(`${stream.prefix.toUpperCase()}-${streamBox.toUpperCase()}-`)
+                );
+              });
+              const boxUsed = boxBins.reduce(
+                (sum, b) =>
+                  sum + Math.max(0, b.last_sequence_num ?? b.current_slot_count ?? 0),
+                0,
+              );
+              const maxBinsPerBox = stream.max_bins_per_box;
+              const boxCapacity = maxBinsPerBox != null ? maxBinsPerBox * cap : null;
+              const autoRolloverOn =
+                stream.auto_rollover_box ?? stream.max_bins_per_box != null;
               const rules = stream.routing_rules ?? {};
               return (
                 <div
@@ -792,11 +1149,16 @@ export function LocationsView({
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="text-sm font-bold text-slate-900 truncate">
-                          {stream.name}
+                          {formatStreamTitle(stream.name)}
                         </span>
                         <span className="inline-flex items-center rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-mono-tabular text-xs font-semibold text-emerald-800">
                           Active: {activeCode}
                         </span>
+                        {autoRolloverOn && (
+                          <span className="inline-flex items-center rounded-full border border-emerald-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
+                            Auto-rollover ON
+                          </span>
+                        )}
                       </div>
                       <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
                         {rules.games?.map((g) => (
@@ -852,9 +1214,9 @@ export function LocationsView({
                     </div>
                   </div>
 
-                  <div className="space-y-1">
+                  <div className="space-y-1.5">
                     <div className="flex items-center justify-between text-xs">
-                      <span className="font-medium text-slate-600">Current bin capacity</span>
+                      <span className="font-medium text-slate-600">Current Bin</span>
                       <span className="font-mono-tabular font-semibold text-slate-900">
                         {used} / {cap} cards
                       </span>
@@ -864,6 +1226,17 @@ export function LocationsView({
                         className={`h-full transition-all ${pct >= 90 ? 'bg-amber-500' : 'bg-emerald-600'}`}
                         style={{width: `${pct}%`}}
                       />
+                    </div>
+                    <div className="flex items-center justify-between text-[11px] text-slate-600 pt-0.5 tabular-nums">
+                      <span className="font-medium">Current Box ({streamBox})</span>
+                      <span className="font-mono-tabular font-semibold text-slate-800">
+                        Bin {stream.current_bin_number}
+                        {maxBinsPerBox != null ? ` / ${maxBinsPerBox}` : ''} ·{' '}
+                        {boxUsed.toLocaleString('en-US')}
+                        {boxCapacity != null
+                          ? ` / ${boxCapacity.toLocaleString('en-US')} cards`
+                          : ' cards'}
+                      </span>
                     </div>
                   </div>
 
@@ -884,6 +1257,14 @@ export function LocationsView({
                       <Box className="h-3.5 w-3.5 text-slate-600" />
                       <span>New Box</span>
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => openPrintLabelsForStream(stream)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                    >
+                      <Printer className="h-3.5 w-3.5 text-slate-600" />
+                      <span>Print Divider Labels</span>
+                    </button>
                   </div>
                 </div>
               );
@@ -893,46 +1274,52 @@ export function LocationsView({
       </div>
 
       {/* Main Storage Table (Active & Historical Bins) */}
-      <DataTable
-        title="Active & Historical Bins"
-        subtitle="Organize where your cards live, set how many cards fit in each box, and see the next open slot."
-        rows={filteredLocations}
-        columns={columns}
-        getRowId={(loc) => loc.id}
-        searchPlaceholder="Search box name, room, or slot label..."
-        initialSort={{columnId: 'pick_sequence', direction: 'asc'}}
-        defaultDensity="comfortable"
-        defaultPageSize={25}
-        renderMobileCard={(loc) => renderMobileLocationCard(loc)}
-        emptyTitle="No storage boxes yet"
-        emptyDescription="Add your first cabinet, binder, or row box so DeckLedger can assign numbered slots automatically."
-        emptySearchTitle="No boxes match your search"
-        emptySearchDescription={
-          summaryFilter === 'full'
-            ? 'No full boxes matched your search. Clear your search or switch back to all boxes.'
-            : 'Try another box name, room, or slot label, or clear your search to see every box.'
-        }
-        clearFiltersLabel="Clear Search"
-        hasExternalFilter={summaryFilter !== 'all' || prefixFilter !== 'all' || boxFilter !== 'all'}
-        onClearExternalFilters={() => {
-          setSummaryFilter('all');
-          setPrefixFilter('all');
-          setBoxFilter('all');
-        }}
-        emptyAction={
-          workspace.storageLocations.length === 0 ? (
+      {(() => {
+        const statusFilterPills = (
+          <div
+            role="group"
+            aria-label="Filter bins by status"
+            className="inline-flex items-center rounded-xl border border-slate-200 bg-slate-50 p-0.5"
+          >
+            {(
+              [
+                {id: 'all', label: 'All'},
+                {id: 'open', label: 'Open'},
+                {id: 'full', label: 'Full'},
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setSummaryFilter(opt.id)}
+                className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
+                  summaryFilter === opt.id
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        );
+
+        const toolbarControls = (
+          <div className="flex flex-wrap items-center gap-2">
+            {statusFilterPills}
             <button
               type="button"
-              onClick={openCreateDrawer}
-              className="inline-flex min-h-[44px] md:min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 motion-safe:transition-colors whitespace-nowrap"
+              aria-pressed={groupByBox}
+              onClick={() => setGroupByBox((prev) => !prev)}
+              className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                groupByBox
+                  ? 'border-emerald-600 bg-emerald-50 text-emerald-800'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
             >
-              <Plus className="h-4 w-4" />
-              <span>New Location</span>
+              <Layers className="h-3.5 w-3.5 shrink-0" />
+              <span>Group by Box</span>
             </button>
-          ) : undefined
-        }
-        toolbarRight={
-          <div className="flex flex-wrap items-center gap-2">
             {availablePrefixes.length > 0 && (
               <select
                 aria-label="Filter bins by prefix"
@@ -963,37 +1350,297 @@ export function LocationsView({
                 ))}
               </select>
             )}
-            <button
-              type="button"
-              disabled={autoSpacing || workspace.storageLocations.length === 0}
-              onClick={() => void handleAutoSpacePickOrder()}
-              title="Re-number pick_sequence by 10s (1000, 1010, 1020...)"
-              className="inline-flex min-h-[44px] md:min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 motion-safe:transition-colors whitespace-nowrap"
-            >
-              <span>{autoSpacing ? 'Spacing...' : 'Auto-space by 10s'}</span>
-            </button>
-            {onOpenLocationTransfer && (
+            <div ref={moreMenuRef} className="relative">
               <button
                 type="button"
-                onClick={onOpenLocationTransfer}
-                title="Move cards to a show binder or another room"
-                className="inline-flex min-h-[44px] md:min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 motion-safe:transition-colors whitespace-nowrap"
+                aria-haspopup="menu"
+                aria-expanded={moreMenuOpen}
+                onClick={() => setMoreMenuOpen((prev) => !prev)}
+                className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap"
               >
-                <ArrowRightLeft className="h-3.5 w-3.5 shrink-0" />
-                <span>Transfer Manifest</span>
+                <MoreHorizontal className="h-3.5 w-3.5 shrink-0" />
+                <span>More</span>
+                <ChevronDown className="h-3.5 w-3.5 text-slate-400 shrink-0" />
               </button>
-            )}
+              {moreMenuOpen && (
+                <div
+                  role="menu"
+                  className="absolute right-0 z-30 mt-1.5 w-52 rounded-xl border border-slate-200 bg-white py-1 shadow-lg"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={autoSpacing || workspace.storageLocations.length === 0}
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      void handleAutoSpacePickOrder();
+                    }}
+                    className="flex w-full items-center gap-2 px-3.5 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    <span>{autoSpacing ? 'Spacing...' : 'Auto-space by 10s'}</span>
+                  </button>
+                  {onOpenLocationTransfer && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        onOpenLocationTransfer();
+                      }}
+                      className="flex w-full items-center gap-2 px-3.5 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                    >
+                      <ArrowRightLeft className="h-3.5 w-3.5 text-slate-500 shrink-0" />
+                      <span>Transfer Manifest</span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
             <button
               type="button"
               onClick={openCreateDrawer}
-              className="inline-flex min-h-[44px] md:min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 motion-safe:transition-colors whitespace-nowrap"
+              className="inline-flex min-h-[44px] md:min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 motion-safe:transition-colors whitespace-nowrap"
             >
               <Plus className="h-4 w-4 shrink-0" />
-              <span>New Location</span>
+              <span>New Manual Box</span>
             </button>
           </div>
+        );
+
+        if (groupByBox) {
+          return (
+            <div className="rounded-2xl border border-slate-200/80 bg-white shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] overflow-hidden">
+              <div className="border-b border-slate-200/80 px-5 py-4 space-y-3">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h2 className="text-base font-bold text-slate-900">
+                      Active &amp; Historical Bins
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      Grouped by box. Expand any box to inspect its dividers, or click a bin row to view cards.
+                    </p>
+                  </div>
+                  {toolbarControls}
+                </div>
+                <div className="relative max-w-sm">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="search"
+                    value={groupSearch}
+                    onChange={(e) => setGroupSearch(e.target.value)}
+                    placeholder="Search box name, room, or slot label..."
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50/60 py-2 pl-9 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:bg-white focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              {boxGroups.length === 0 ? (
+                <div className="px-6 py-10 text-center text-xs text-slate-500">
+                  No boxes match the current filters.
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-200/80">
+                  {boxGroups.map((group) => {
+                    const isExpanded = Boolean(expandedBoxes[group.key]);
+                    const binCountLabel =
+                      group.maxBinsPerBox != null
+                        ? `${group.bins.length}/${group.maxBinsPerBox} bins`
+                        : `${group.bins.length} ${group.bins.length === 1 ? 'bin' : 'bins'}`;
+                    return (
+                      <div key={group.key}>
+                        <div
+                          role="button"
+                          tabIndex={0}
+                          aria-expanded={isExpanded}
+                          onClick={() =>
+                            setExpandedBoxes((prev) => ({
+                              ...prev,
+                              [group.key]: !prev[group.key],
+                            }))
+                          }
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              setExpandedBoxes((prev) => ({
+                                ...prev,
+                                [group.key]: !prev[group.key],
+                              }));
+                            }
+                          }}
+                          className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 hover:bg-slate-50/80 cursor-pointer transition-colors"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            {isExpanded ? (
+                              <ChevronDown className="h-4 w-4 text-slate-500 shrink-0" />
+                            ) : (
+                              <ChevronRight className="h-4 w-4 text-slate-500 shrink-0" />
+                            )}
+                            <span className="font-mono-tabular text-sm font-bold text-slate-900">
+                              {group.title}
+                            </span>
+                            {group.streamName && (
+                              <span className="text-xs font-medium text-slate-500 truncate">
+                                {group.streamName}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2.5">
+                            <span className="tabular-nums text-xs font-semibold text-slate-700">
+                              {binCountLabel} · {group.totalCards.toLocaleString('en-US')} cards
+                            </span>
+                            <span
+                              className={`inline-flex items-center rounded border px-2 py-0.5 text-[11px] font-semibold ${
+                                group.isFull
+                                  ? 'border-amber-200 bg-amber-50 text-amber-800'
+                                  : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                              }`}
+                            >
+                              {group.isFull ? 'Full' : 'Open'}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openPrintLabelsForBoxGroup(group);
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                            >
+                              <Printer className="h-3.5 w-3.5 text-slate-500" />
+                              <span>Print Labels</span>
+                            </button>
+                          </div>
+                        </div>
+
+                        {isExpanded && (
+                          <div className="border-t border-slate-100 bg-slate-50/40 divide-y divide-slate-100">
+                            {group.bins.map((loc) => {
+                              const st = getLocationStatus(loc);
+                              const nextSlot = getNextOpenSlotDisplay(loc);
+                              return (
+                                <div
+                                  key={loc.id}
+                                  role="button"
+                                  tabIndex={0}
+                                  onClick={() => setViewingLocation(loc)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter' || e.key === ' ') {
+                                      e.preventDefault();
+                                      setViewingLocation(loc);
+                                    }
+                                  }}
+                                  className="flex flex-wrap items-center justify-between gap-3 pl-11 pr-5 py-2.5 hover:bg-white cursor-pointer transition-colors"
+                                >
+                                  <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+                                    <span className="font-mono-tabular text-xs font-bold text-slate-900">
+                                      {loc.prefix}
+                                    </span>
+                                    <span className="text-xs text-slate-600 truncate">
+                                      {loc.name}
+                                    </span>
+                                    <span
+                                      className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+                                        loc.is_closed
+                                          ? 'border-slate-200 bg-slate-100 text-slate-600'
+                                          : statusTextClasses(st.status)
+                                      }`}
+                                    >
+                                      {loc.is_closed ? 'Closed' : st.label}
+                                    </span>
+                                    <span className="tabular-nums text-xs text-slate-600">
+                                      {st.used.toLocaleString('en-US')} /{' '}
+                                      {st.capacity.toLocaleString('en-US')}
+                                    </span>
+                                    <span className="font-mono-tabular text-[11px] font-semibold text-emerald-700">
+                                      {nextSlot.label}
+                                    </span>
+                                  </div>
+                                  <div
+                                    className="flex items-center gap-1"
+                                    onClick={(e) => e.stopPropagation()}
+                                  >
+                                    <button
+                                      type="button"
+                                      onClick={() => setViewingLocation(loc)}
+                                      className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50/70 px-2 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100/80"
+                                    >
+                                      <Eye className="h-3 w-3" />
+                                      <span>View Cards</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => openPrintLabelsForLocation(loc)}
+                                      aria-label={`Print divider label for ${loc.prefix}`}
+                                      className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+                                    >
+                                      <Printer className="h-3.5 w-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => openEditDrawer(loc)}
+                                      aria-label={`Edit ${loc.name}`}
+                                      className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+                                    >
+                                      <Pencil className="h-3.5 w-3.5" />
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          );
         }
-      />
+
+        return (
+          <DataTable
+            title="Active & Historical Bins"
+            subtitle="Organize where your cards live, set how many cards fit in each box, and click any bin row to view its cards."
+            rows={filteredLocations}
+            columns={columns}
+            getRowId={(loc) => loc.id}
+            onRowClick={(loc) => setViewingLocation(loc)}
+            searchPlaceholder="Search box name, room, or slot label..."
+            initialSort={{columnId: 'pick_sequence', direction: 'asc'}}
+            defaultDensity="comfortable"
+            defaultPageSize={25}
+            renderMobileCard={(loc) => renderMobileLocationCard(loc)}
+            emptyTitle="No storage boxes yet"
+            emptyDescription="Add your first cabinet, binder, or row box so DeckLedger can assign numbered slots automatically."
+            emptySearchTitle="No boxes match your search"
+            emptySearchDescription={
+              summaryFilter === 'full'
+                ? 'No full boxes matched your search. Clear your search or switch back to all boxes.'
+                : 'Try another box name, room, or slot label, or clear your search to see every box.'
+            }
+            clearFiltersLabel="Clear Search"
+            hasExternalFilter={summaryFilter !== 'all' || prefixFilter !== 'all' || boxFilter !== 'all'}
+            onClearExternalFilters={() => {
+              setSummaryFilter('all');
+              setPrefixFilter('all');
+              setBoxFilter('all');
+            }}
+            emptyAction={
+              workspace.storageLocations.length === 0 ? (
+                <button
+                  type="button"
+                  onClick={openCreateDrawer}
+                  className="inline-flex min-h-[44px] md:min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 motion-safe:transition-colors whitespace-nowrap"
+                >
+                  <Plus className="h-4 w-4" />
+                  <span>New Manual Box</span>
+                </button>
+              ) : undefined
+            }
+            toolbarRight={toolbarControls}
+          />
+        );
+      })()}
 
       {/* New / Edit Location Slide-Over Drawer */}
       <LocationFormDrawer
@@ -1034,6 +1681,13 @@ export function LocationsView({
           setEditingStream(null);
         }}
         onSave={handleSaveChaosStreamPayload}
+      />
+
+      {/* 1-Click Divider Label Printer Modal */}
+      <DividerLabelPrintModal
+        open={labelPrintPreset !== null}
+        preset={labelPrintPreset}
+        onClose={() => setLabelPrintPreset(null)}
       />
     </div>
   );

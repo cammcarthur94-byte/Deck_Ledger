@@ -7,6 +7,10 @@ import {
   type TransferManifest,
 } from '@/src/lib/catalog/intelligence';
 import {getLocationStatus} from '@/src/lib/locations/helpers';
+import {
+  formatChaosCode,
+  getStreamBoxLabel,
+} from '@/src/lib/locations/chaosAllocator';
 import type {TenantWorkspace} from '@/src/types/domain';
 
 interface LocationTransferModalProps {
@@ -28,8 +32,14 @@ export function LocationTransferModal({
   onExecuteTransfer,
 }: LocationTransferModalProps) {
   const locations = workspace.storageLocations;
+  const activeStreams = useMemo(
+    () => (workspace.chaosStreams ?? []).filter((s) => s.is_active),
+    [workspace.chaosStreams],
+  );
   const [fromLocationId, setFromLocationId] = useState(locations[0]?.id ?? 'unassigned');
-  const [toLocationId, setToLocationId] = useState(locations[1]?.id ?? 'unassigned');
+  const [toLocationId, setToLocationId] = useState(
+    locations[1]?.id ?? (activeStreams.length > 0 ? 'chaos:auto' : 'unassigned'),
+  );
   const [transferLabel, setTransferLabel] = useState('Weekend Card Show Binder Kit');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -67,9 +77,16 @@ export function LocationTransferModal({
     if (toLocationId === 'unassigned') {
       return 'Unassigned Cards';
     }
+    if (toLocationId === 'chaos:auto') {
+      return 'Auto-Assign by Chaos Rules';
+    }
+    if (toLocationId.startsWith('chaos:')) {
+      const stream = activeStreams.find((s) => `chaos:${s.id}` === toLocationId);
+      return stream ? `${stream.prefix} — ${stream.name}` : 'Chaos Stream';
+    }
     const loc = locations.find((l) => l.id === toLocationId);
     return loc ? loc.name : 'Selected box';
-  }, [locations, toLocationId]);
+  }, [activeStreams, locations, toLocationId]);
 
   useEffect(() => {
     if (!open) return;
@@ -296,16 +313,35 @@ export function LocationTransferModal({
                     onChange={(e) => setToLocationId(e.target.value)}
                     className="w-full min-h-[40px] rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 focus:outline-none transition-colors"
                   >
-                    {locations.map((loc) => {
-                      const st = getLocationStatus(loc);
-                      return (
-                        <option key={loc.id} value={loc.id}>
-                          {loc.name} ({loc.prefix}) —{' '}
-                          {st.openSlots > 0 ? `${st.openSlots} open` : 'Full'}
-                        </option>
-                      );
-                    })}
-                    <option value="unassigned">Unassigned Cards (No box)</option>
+                    {activeStreams.length > 0 && (
+                      <optgroup label="Chaos Inventory Streams">
+                        <option value="chaos:auto">Auto-Assign by Chaos Rules</option>
+                        {activeStreams.map((stream) => (
+                          <option key={stream.id} value={`chaos:${stream.id}`}>
+                            {stream.prefix} — {stream.name} (Active:{' '}
+                            {formatChaosCode(
+                              stream.prefix,
+                              getStreamBoxLabel(stream),
+                              stream.current_bin_number,
+                              stream.bin_padding,
+                            )}
+                            )
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    <optgroup label="Storage Boxes &amp; Bins">
+                      {locations.map((loc) => {
+                        const st = getLocationStatus(loc);
+                        return (
+                          <option key={loc.id} value={loc.id}>
+                            {loc.name} ({loc.prefix}) —{' '}
+                            {st.openSlots > 0 ? `${st.openSlots} open` : 'Full'}
+                          </option>
+                        );
+                      })}
+                      <option value="unassigned">Unassigned Cards (No box)</option>
+                    </optgroup>
                   </select>
                 </div>
               </div>

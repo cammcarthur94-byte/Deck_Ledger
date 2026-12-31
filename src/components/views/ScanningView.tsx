@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import {
   formatChaosCode,
+  getStreamBoxLabel,
   resolveChaosStreamForCard,
 } from '@/src/lib/locations/chaosAllocator';
 import {
@@ -2680,7 +2681,7 @@ export function ScanningView({
               value: `chaos:${stream.id}`,
               label: `${stream.prefix} — ${stream.name} (Active: ${formatChaosCode(
                 stream.prefix,
-                stream.current_box_number,
+                getStreamBoxLabel(stream),
                 stream.current_bin_number,
                 stream.bin_padding,
               )})`,
@@ -2858,7 +2859,7 @@ export function ScanningView({
               if (!matchedStream) return null;
               const chaosCode = formatChaosCode(
                 matchedStream.prefix,
-                matchedStream.current_box_number,
+                getStreamBoxLabel(matchedStream),
                 matchedStream.current_bin_number,
                 matchedStream.bin_padding,
               );

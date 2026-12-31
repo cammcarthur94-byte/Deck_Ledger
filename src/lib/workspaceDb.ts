@@ -1,5 +1,6 @@
 import type {SupabaseClient} from '@supabase/supabase-js';
 import {extractCardMetadata} from '@/src/components/ui/CardTableCells';
+import {parseChaosCode} from '@/src/lib/locations/chaosAllocator';
 import {toBillingPlanId, type OrgBillingRecord} from '@/src/lib/billing/plans';
 import {normalizeCurrency, setDailyFxRates} from '@/src/lib/currency';
 import {createDemoWorkspace} from '@/src/lib/demoData';
@@ -460,10 +461,31 @@ export async function loadTenantWorkspace(
   return {
     organization: orgRes.data as Organization,
     members: (membersRes.data ?? []) as TenantWorkspace['members'],
-    storageLocations: (locationsRes.data ?? []) as TenantWorkspace['storageLocations'],
-    chaosStreams: (!chaosStreamsRes.error ? (chaosStreamsRes.data ?? []) : []) as NonNullable<
-      TenantWorkspace['chaosStreams']
-    >,
+    storageLocations: ((locationsRes.data ?? []) as TenantWorkspace['storageLocations']).map((loc) => ({
+      ...loc,
+      box_label:
+        loc.box_label ??
+        parseChaosCode(loc.prefix)?.boxLabel ??
+        (loc.box_number != null ? String(loc.box_number) : null),
+    })),
+    chaosStreams: (
+      (!chaosStreamsRes.error ? (chaosStreamsRes.data ?? []) : []) as NonNullable<
+        TenantWorkspace['chaosStreams']
+      >
+    ).map((stream) => {
+      const ruleBoxLabel =
+        stream.routing_rules &&
+        typeof stream.routing_rules === 'object' &&
+        'boxLabel' in stream.routing_rules &&
+        typeof (stream.routing_rules as {boxLabel?: unknown}).boxLabel === 'string'
+          ? (stream.routing_rules as {boxLabel: string}).boxLabel
+          : undefined;
+      return {
+        ...stream,
+        current_box_label:
+          stream.current_box_label ?? ruleBoxLabel ?? String(stream.current_box_number ?? 1),
+      };
+    }),
     inventoryItems: mappedInventoryItems,
     inventoryTotalCount:
       typeof (inventoryRes as {count?: number | null}).count === 'number'
@@ -742,16 +764,36 @@ export async function persistWorkspaceDiff(
   }
 
   if (diff.storageLocations?.upserts?.length) {
-    const res = await supabase
+    let res = await supabase
       .from('storage_locations')
       .upsert(diff.storageLocations.upserts.map((r) => ({...r, org_id: orgId})), {onConflict: 'id'});
+    if (res.error && res.error.message.includes('box_label')) {
+      const legacyLocs = diff.storageLocations.upserts.map(({box_label: _bl, ...rest}) => ({
+        ...rest,
+        org_id: orgId,
+      }));
+      res = await supabase.from('storage_locations').upsert(legacyLocs, {onConflict: 'id'});
+    }
     assertOk(res, 'Failed to upsert storage_locations');
   }
 
   if (diff.chaosStreams?.upserts?.length) {
-    const res = await supabase
+    let res = await supabase
       .from('chaos_streams')
       .upsert(diff.chaosStreams.upserts.map((r) => ({...r, org_id: orgId})), {onConflict: 'id'});
+    if (res.error && res.error.message.includes('current_box_label')) {
+      const legacyStreams = diff.chaosStreams.upserts.map(
+        ({current_box_label, routing_rules, ...rest}) => ({
+          ...rest,
+          org_id: orgId,
+          routing_rules: {
+            ...(routing_rules ?? {}),
+            ...(current_box_label ? {boxLabel: current_box_label} : {}),
+          },
+        }),
+      );
+      res = await supabase.from('chaos_streams').upsert(legacyStreams, {onConflict: 'id'});
+    }
     assertOk(res, 'Failed to upsert chaos_streams');
   }
 

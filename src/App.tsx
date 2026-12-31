@@ -1185,7 +1185,7 @@ export default function App() {
             name: payload.name,
             prefix: payload.prefix,
             zone: payload.zone,
-            pick_sequence: payload.pickSequence ?? 1000,
+            pick_sequence: payload.pickSequence ?? (workspace.storageLocations.length + 1) * 10,
             slot_capacity: payload.slotCapacity ?? payload.maxCapacity,
             current_slot_count: 0,
             max_capacity: payload.maxCapacity,
@@ -1238,6 +1238,85 @@ export default function App() {
       chaosStreams: {deleteIds: [streamId]},
     });
     await reloadCurrentOrg();
+  };
+
+  const handleAutoAssignUnassigned = async (): Promise<{
+    assignedCount: number;
+    skippedCount: number;
+  }> => {
+    if (!workspace) return {assignedCount: 0, skippedCount: 0};
+    const unassigned = workspace.inventoryItems.filter(
+      (i) => i.status !== 'archived' && !i.deleted_at && (!i.location_slot || !i.location_id),
+    );
+    if (unassigned.length === 0) return {assignedCount: 0, skippedCount: 0};
+
+    const now = new Date().toISOString();
+    const workingStreams = (workspace.chaosStreams ?? []).map((s) => ({...s}));
+    const workingLocations = workspace.storageLocations.map((l) => ({...l}));
+    const changedStreamIds = new Set<string>();
+    const changedLocationIds = new Set<string>();
+    const updatedItems: InventoryItem[] = [];
+    let skippedCount = 0;
+
+    for (const item of unassigned) {
+      const matched = resolveChaosStreamForCard(workingStreams, {
+        game: item.category,
+        marketPrice: item.market_price,
+        finish: item.finish,
+        isGraded: Boolean(item.grading_company || item.grade_value),
+      });
+      if (!matched) {
+        skippedCount += 1;
+        continue;
+      }
+
+      const chaosAlloc = allocateChaosSlot({
+        stream: matched,
+        locations: workingLocations,
+        incomingQty: Math.max(1, item.quantity || 1),
+        now,
+      });
+
+      const sIdx = workingStreams.findIndex((s) => s.id === matched.id);
+      if (sIdx >= 0) {
+        workingStreams[sIdx] = chaosAlloc.updatedStream;
+        changedStreamIds.add(matched.id);
+      }
+
+      for (const bin of chaosAlloc.upsertedBins) {
+        const bIdx = workingLocations.findIndex((l) => l.id === bin.id);
+        if (bIdx >= 0) {
+          workingLocations[bIdx] = bin;
+        } else {
+          workingLocations.push(bin);
+        }
+        changedLocationIds.add(bin.id);
+      }
+
+      updatedItems.push({
+        ...item,
+        location_id: chaosAlloc.primaryBin.id,
+        location_slot: chaosAlloc.primarySlotCode,
+        updated_at: now,
+      });
+    }
+
+    if (updatedItems.length > 0) {
+      await persistWorkspaceDiff(workspace.organization.id, {
+        inventoryItems: {upserts: updatedItems},
+        chaosStreams:
+          changedStreamIds.size > 0
+            ? {upserts: workingStreams.filter((s) => changedStreamIds.has(s.id))}
+            : undefined,
+        storageLocations:
+          changedLocationIds.size > 0
+            ? {upserts: workingLocations.filter((l) => changedLocationIds.has(l.id))}
+            : undefined,
+      });
+      await reloadCurrentOrg();
+    }
+
+    return {assignedCount: updatedItems.length, skippedCount};
   };
 
   const handleDeleteLocation = async (
@@ -3738,14 +3817,35 @@ export default function App() {
     const now = new Date().toISOString();
     const fromLoc = workspace.storageLocations.find((l) => l.id === payload.fromLocationId);
     const isUnassigning = payload.toLocationId === 'unassigned';
-    const toLoc = isUnassigning
-      ? null
-      : workspace.storageLocations.find((l) => l.id === payload.toLocationId) ?? null;
-    if (!isUnassigning && !toLoc) {
+    const isChaosDest = payload.toLocationId.startsWith('chaos:');
+    const toLoc =
+      isUnassigning || isChaosDest
+        ? null
+        : workspace.storageLocations.find((l) => l.id === payload.toLocationId) ?? null;
+    if (!isUnassigning && !isChaosDest && !toLoc) {
       throw new Error('Destination storage location not found.');
     }
 
-    const destinationName = toLoc ? toLoc.name : 'Unassigned Cards';
+    const workingStreams = (workspace.chaosStreams ?? []).map((s) => ({...s}));
+    const workingLocations = workspace.storageLocations.map((l) => ({...l}));
+    const updatedStreamIds = new Set<string>();
+    const updatedLocationIds = new Set<string>();
+
+    const explicitChaosStream =
+      isChaosDest && payload.toLocationId !== 'chaos:auto'
+        ? workingStreams.find((s) => `chaos:${s.id}` === payload.toLocationId) ?? null
+        : null;
+    if (isChaosDest && payload.toLocationId !== 'chaos:auto' && !explicitChaosStream) {
+      throw new Error('Destination Chaos Box Prefix not found.');
+    }
+
+    const destinationName = isUnassigning
+      ? 'Unassigned Cards'
+      : isChaosDest
+        ? explicitChaosStream
+          ? `${explicitChaosStream.prefix} — ${explicitChaosStream.name}`
+          : 'Chaos Auto-Assign'
+        : toLoc!.name;
     const updatedItems: InventoryItem[] = [];
     const manifestItems: TransferManifest['items'] = [];
 
@@ -3774,6 +3874,70 @@ export default function App() {
           fromSlot: item.location_slot ?? '—',
           toLocationName: destinationName,
           toSlot: 'Unassigned',
+        });
+      } else if (isChaosDest) {
+        const targetStream =
+          payload.toLocationId === 'chaos:auto'
+            ? resolveChaosStreamForCard(workingStreams, {
+                game: item.category,
+                marketPrice: item.market_price,
+                finish: item.finish,
+                isGraded: Boolean(item.grading_company),
+              })
+            : workingStreams.find((s) => `chaos:${s.id}` === payload.toLocationId) ?? null;
+
+        if (!targetStream) {
+          throw new Error(
+            `No active Chaos Box Prefix matched "${item.title}". Choose a specific Chaos Box Prefix or set a Default fallback box.`,
+          );
+        }
+
+        const chaosAlloc = allocateChaosSlot({
+          stream: targetStream,
+          locations: workingLocations,
+          incomingQty: Math.max(1, item.quantity),
+          now,
+        });
+
+        const sIdx = workingStreams.findIndex((s) => s.id === targetStream.id);
+        if (sIdx >= 0) {
+          workingStreams[sIdx] = chaosAlloc.updatedStream;
+          updatedStreamIds.add(targetStream.id);
+        }
+        for (const bin of chaosAlloc.upsertedBins) {
+          const bIdx = workingLocations.findIndex((l) => l.id === bin.id);
+          if (bIdx >= 0) {
+            workingLocations[bIdx] = bin;
+          } else {
+            workingLocations.push(bin);
+          }
+          updatedLocationIds.add(bin.id);
+        }
+
+        chaosAlloc.allocations.forEach((chunk, idx) => {
+          updatedItems.push({
+            ...item,
+            id: idx === 0 ? item.id : crypto.randomUUID(),
+            sku: idx === 0 ? item.sku : `${item.sku}-${idx + 1}`,
+            quantity: chunk.quantity,
+            location_id: chunk.bin.id,
+            location_slot: chunk.slotCode,
+            slot_position: chunk.bin.bin_number ?? null,
+            updated_at: now,
+          });
+        });
+
+        manifestItems.push({
+          inventoryItemId: item.id,
+          sku: item.sku,
+          title: item.title,
+          setName: item.set_name,
+          condition: item.condition,
+          quantity: item.quantity,
+          fromLocationName: fromLoc?.name ?? 'Unassigned',
+          fromSlot: item.location_slot ?? '—',
+          toLocationName: chaosAlloc.primaryBin.name,
+          toSlot: chaosAlloc.allocations.map((a) => a.slotCode).join(', '),
         });
       } else if (toLoc) {
         const alloc = await allocateLocationSlot(orgId, toLoc.id);
@@ -3813,8 +3977,13 @@ export default function App() {
       items: manifestItems,
     };
 
+    const changedLocations = workingLocations.filter((l) => updatedLocationIds.has(l.id));
+    const changedStreams = workingStreams.filter((s) => updatedStreamIds.has(s.id));
+
     await persistWorkspaceDiff(orgId, {
       inventoryItems: {upserts: updatedItems},
+      storageLocations: changedLocations.length > 0 ? {upserts: changedLocations} : undefined,
+      chaosStreams: changedStreams.length > 0 ? {upserts: changedStreams} : undefined,
       activityLog: {
         inserts: [
           {
@@ -4877,6 +5046,7 @@ export default function App() {
                   onDeleteLocation={handleDeleteLocation}
                   onSaveChaosStream={handleSaveChaosStream}
                   onDeleteChaosStream={handleDeleteChaosStream}
+                  onAutoAssignUnassigned={handleAutoAssignUnassigned}
                   onMergeDuplicateGroup={handleMergeDuplicateGroup}
                   onImportCsvRows={handleImportCsvRows}
                   mode={runtimeMode}

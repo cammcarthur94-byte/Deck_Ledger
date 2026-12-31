@@ -201,7 +201,7 @@ export function LocationCardsModal({
 
   const modalContent = (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/40 backdrop-blur-[2px] sm:p-6"
+      className="fixed inset-0 z-50 flex justify-end bg-slate-900/25 backdrop-blur-[2px]"
       role="dialog"
       aria-modal="true"
       aria-labelledby="location-cards-modal-title"
@@ -211,7 +211,7 @@ export function LocationCardsModal({
         }
       }}
     >
-      <div className="animate-sheet-up sm:animate-modal-in flex max-h-[90vh] w-full sm:max-w-5xl flex-col rounded-t-2xl sm:rounded-2xl border border-slate-200 bg-white shadow-2xl overflow-hidden overscroll-contain-strict">
+      <div className="animate-slide-in-right flex h-full w-full max-w-3xl flex-col border-l border-slate-200 bg-white shadow-2xl overflow-hidden overscroll-contain-strict">
         <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-6 py-4">
           <div className="flex items-start gap-3 min-w-0">
             <div className="mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-700">

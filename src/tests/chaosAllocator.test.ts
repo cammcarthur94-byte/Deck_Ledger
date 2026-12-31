@@ -1,8 +1,10 @@
 import {describe, expect, it} from 'vitest';
 import {
+  advanceChaosStreamPosition,
   allocateChaosSlot,
   compareChaosLocations,
   formatChaosCode,
+  incrementBoxLabel,
   resolveChaosStreamForCard,
 } from '@/src/lib/locations/chaosAllocator';
 import {buildPickListRows} from '@/src/lib/orders/pickList';
@@ -281,5 +283,65 @@ describe('Chaos Allocator & Rollover Engine', () => {
     });
 
     expect(rows.map((r) => r.locationSlot)).toEqual(['MTG-63-0019', 'MTG-63-0032']);
+  });
+
+  it('7. incrementBoxLabel handles numeric, alphabetic, and alphanumeric box IDs', () => {
+    expect(incrementBoxLabel('1')).toBe('2');
+    expect(incrementBoxLabel('34')).toBe('35');
+    expect(incrementBoxLabel('01')).toBe('02');
+    expect(incrementBoxLabel('A')).toBe('B');
+    expect(incrementBoxLabel('Z')).toBe('AA');
+    expect(incrementBoxLabel('AZ')).toBe('BA');
+    expect(incrementBoxLabel('1A')).toBe('1B');
+    expect(incrementBoxLabel('1Z')).toBe('2A');
+    expect(incrementBoxLabel('A1')).toBe('A2');
+    expect(incrementBoxLabel('B09')).toBe('B10');
+  });
+
+  it('8. formatChaosCode & advanceChaosStreamPosition support alphanumeric box labels', () => {
+    expect(formatChaosCode('MTG', '1A', 1, 3)).toBe('MTG-1A-001');
+    expect(formatChaosCode('MTG', 'A', 1, 3)).toBe('MTG-A-001');
+
+    const stream = makeStream({
+      current_box_label: '1A',
+      current_box_number: 1,
+      current_bin_number: 4,
+      bin_padding: 3,
+    });
+    const nextBox = advanceChaosStreamPosition(stream, 'new_box');
+    expect(nextBox.current_box_label).toBe('1B');
+    expect(nextBox.current_bin_number).toBe(1);
+    expect(
+      formatChaosCode(
+        nextBox.prefix,
+        nextBox.current_box_label ?? nextBox.current_box_number,
+        nextBox.current_bin_number,
+        nextBox.bin_padding,
+      ),
+    ).toBe('MTG-1B-001');
+  });
+
+  it('9. compareChaosLocations sorts alphanumeric and pure-letter boxes in natural walk order', () => {
+    const mixed = [
+      'MTG-10A-001',
+      'MTG-2A-001',
+      'MTG-1B-001',
+      'MTG-1A-002',
+      'MTG-1A-001',
+    ];
+    expect(mixed.slice().sort(compareChaosLocations)).toEqual([
+      'MTG-1A-001',
+      'MTG-1A-002',
+      'MTG-1B-001',
+      'MTG-2A-001',
+      'MTG-10A-001',
+    ]);
+
+    const alpha = ['MTG-AA-001', 'MTG-B-001', 'MTG-A-001'];
+    expect(alpha.slice().sort(compareChaosLocations)).toEqual([
+      'MTG-A-001',
+      'MTG-B-001',
+      'MTG-AA-001',
+    ]);
   });
 });

@@ -263,10 +263,12 @@ export interface ChaosStream {
   prefix: string;
   name: string;
   current_box_number: number;
+  current_box_label?: string;
   current_bin_number: number;
   bin_padding: number;
   max_cards_per_bin: number;
   max_bins_per_box: number | null;
+  auto_rollover_box?: boolean;
   routing_rules: ChaosRoutingRules;
   priority: number;
   is_active: boolean;
@@ -282,6 +284,7 @@ export interface StorageLocation {
   zone: string;
   stream_id?: string | null;
   box_number?: number | null;
+  box_label?: string | null;
   bin_number?: number | null;
   is_closed?: boolean;
   pick_sequence?: number;
