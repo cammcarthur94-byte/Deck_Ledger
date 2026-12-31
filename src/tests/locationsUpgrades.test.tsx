@@ -197,7 +197,7 @@ describe('LocationsView practical upgrades', () => {
     }
   });
 
-  it('tucks Auto-space by 10s into More menu and renders prominent Transfer Inventory button', () => {
+  it('removes Pick Order column and renders prominent Transfer Inventory button', () => {
     const container = document.createElement('div');
     document.body.appendChild(container);
     const root = createRoot(container);
@@ -219,7 +219,7 @@ describe('LocationsView practical upgrades', () => {
         );
       });
 
-      // Auto-space by 10s is tucked inside More; Transfer Inventory is directly visible
+      expect(container.textContent).not.toContain('Pick Order');
       expect(container.textContent).not.toContain('Auto-space by 10s');
       const transferBtn = Array.from(container.querySelectorAll('button')).find((b) =>
         b.textContent?.includes('Transfer Inventory'),
@@ -229,17 +229,6 @@ describe('LocationsView practical upgrades', () => {
         transferBtn?.click();
       });
       expect(onTransfer).toHaveBeenCalledTimes(1);
-
-      const moreBtn = Array.from(container.querySelectorAll('button')).find((b) =>
-        b.textContent?.trim() === 'More',
-      );
-      expect(moreBtn).toBeTruthy();
-
-      act(() => {
-        moreBtn?.click();
-      });
-
-      expect(container.textContent).toContain('Auto-space by 10s');
     } finally {
       act(() => {
         root.unmount();

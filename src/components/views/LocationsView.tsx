@@ -6,7 +6,6 @@ import {
   Eye,
   Layers,
   MapPin,
-  MoreHorizontal,
   Pencil,
   Plus,
   Printer,
@@ -42,7 +41,6 @@ import {
   parseChaosCode,
 } from '@/src/lib/locations/chaosAllocator';
 import {
-  autoSpacePickSequences,
   sortLocationsByPickSequence,
 } from '@/src/lib/locations/chaosInventory';
 import {
@@ -138,8 +136,6 @@ export function LocationsView({
   const [groupByBox, setGroupByBox] = useState<boolean>(false);
   const [groupSearch, setGroupSearch] = useState<string>('');
   const [expandedBoxes, setExpandedBoxes] = useState<Record<string, boolean>>({});
-  const [moreMenuOpen, setMoreMenuOpen] = useState<boolean>(false);
-  const moreMenuRef = useRef<HTMLDivElement | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editingLocation, setEditingLocation] = useState<StorageLocation | null>(null);
   const [deletingLocation, setDeletingLocation] = useState<StorageLocation | null>(null);
@@ -149,26 +145,7 @@ export function LocationsView({
   const [labelPrintPreset, setLabelPrintPreset] =
     useState<DividerLabelPrintPreset | null>(null);
   const [allocatingId, setAllocatingId] = useState<string | null>(null);
-  const [autoSpacing, setAutoSpacing] = useState(false);
   const [autoAssigning, setAutoAssigning] = useState(false);
-
-  useEffect(() => {
-    if (!moreMenuOpen) return;
-    const onPointerDown = (e: MouseEvent) => {
-      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
-        setMoreMenuOpen(false);
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setMoreMenuOpen(false);
-    };
-    document.addEventListener('mousedown', onPointerDown);
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', onPointerDown);
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  }, [moreMenuOpen]);
 
   useEffect(() => {
     if (initialOpenCreateDrawer) {
@@ -329,37 +306,6 @@ export function LocationsView({
     }
     return groups;
   }, [filteredLocations, chaosStreams, groupSearch]);
-
-  const handleAutoSpacePickOrder = async () => {
-    if (workspace.storageLocations.length === 0) return;
-    setAutoSpacing(true);
-    try {
-      const spaced = autoSpacePickSequences(workspace.storageLocations, 10, 10);
-      const changed = spaced.filter((loc) => {
-        const prev = workspace.storageLocations.find((o) => o.id === loc.id);
-        return (prev?.pick_sequence ?? 10) !== loc.pick_sequence;
-      });
-      for (const loc of changed) {
-        await onUpdateLocation({
-          ...loc,
-          updated_at: new Date().toISOString(),
-        });
-      }
-      pushToast({
-        tone: 'success',
-        title: 'Pick order auto-spaced by 10s',
-        description: `Updated ${changed.length} storage location(s) starting at 10.`,
-      });
-    } catch (err) {
-      pushToast({
-        tone: 'error',
-        title: 'Failed to update pick order',
-        description: err instanceof Error ? err.message : 'Please try again.',
-      });
-    } finally {
-      setAutoSpacing(false);
-    }
-  };
 
   const handleAutoAssign = async () => {
     if (!onAutoAssignUnassigned || unassignedItems.length === 0 || autoAssigning) return;
@@ -626,18 +572,6 @@ export function LocationsView({
   };
 
   const columns: DataTableColumn<StorageLocation>[] = [
-    {
-      id: 'pick_sequence',
-      header: 'Pick Order',
-      accessor: (loc) => String(loc.pick_sequence ?? 1000),
-      sortValue: (loc) => loc.pick_sequence ?? 1000,
-      sortType: 'number',
-      render: (loc) => (
-        <span className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono-tabular text-xs font-semibold tabular-nums text-slate-700">
-          {loc.pick_sequence ?? 1000}
-        </span>
-      ),
-    },
     {
       id: 'name',
       header: 'Box / Binder',
@@ -1350,38 +1284,6 @@ export function LocationsView({
                 ))}
               </select>
             )}
-            <div ref={moreMenuRef} className="relative">
-              <button
-                type="button"
-                aria-haspopup="menu"
-                aria-expanded={moreMenuOpen}
-                onClick={() => setMoreMenuOpen((prev) => !prev)}
-                className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap"
-              >
-                <MoreHorizontal className="h-3.5 w-3.5 shrink-0" />
-                <span>More</span>
-                <ChevronDown className="h-3.5 w-3.5 text-slate-400 shrink-0" />
-              </button>
-              {moreMenuOpen && (
-                <div
-                  role="menu"
-                  className="absolute right-0 z-30 mt-1.5 w-52 rounded-xl border border-slate-200 bg-white py-1 shadow-lg"
-                >
-                  <button
-                    type="button"
-                    role="menuitem"
-                    disabled={autoSpacing || workspace.storageLocations.length === 0}
-                    onClick={() => {
-                      setMoreMenuOpen(false);
-                      void handleAutoSpacePickOrder();
-                    }}
-                    className="flex w-full items-center gap-2 px-3.5 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-                  >
-                    <span>{autoSpacing ? 'Spacing...' : 'Auto-space by 10s'}</span>
-                  </button>
-                </div>
-              )}
-            </div>
             {onOpenLocationTransfer && (
               <button
                 type="button"
@@ -1603,7 +1505,7 @@ export function LocationsView({
             getRowId={(loc) => loc.id}
             onRowClick={(loc) => setViewingLocation(loc)}
             searchPlaceholder="Search box name, room, or slot label..."
-            initialSort={{columnId: 'pick_sequence', direction: 'asc'}}
+            initialSort={{columnId: 'prefix', direction: 'asc'}}
             defaultDensity="comfortable"
             defaultPageSize={25}
             renderMobileCard={(loc) => renderMobileLocationCard(loc)}

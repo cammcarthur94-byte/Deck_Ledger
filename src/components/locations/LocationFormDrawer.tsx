@@ -610,53 +610,29 @@ export function LocationFormDrawer({
             </div>
           </div>
 
-          {/* 5. Warehouse Zone + Pick Sequence (balanced 2-column grid) */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 items-start">
-            <div>
-              <span className="block text-xs font-semibold text-slate-800">
-                Warehouse Zone
-              </span>
-              <div className="mt-1.5 grid grid-cols-4 rounded-xl bg-slate-100 p-1 gap-1">
-                {WAREHOUSE_ZONES.map((z) => {
-                  const active = zone.trim().toLowerCase() === z.id;
-                  return (
-                    <button
-                      key={z.id}
-                      type="button"
-                      onClick={() => setZone(z.id)}
-                      className={`min-h-[32px] rounded-lg px-1.5 py-1 text-[11px] transition-colors whitespace-nowrap ${
-                        active
-                          ? 'bg-white text-slate-900 font-semibold shadow-sm'
-                          : 'text-slate-600 font-medium hover:text-slate-900'
-                      }`}
-                    >
-                      {z.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div>
-              <label
-                htmlFor="loc-form-pick-seq"
-                className="block text-xs font-semibold text-slate-800"
-              >
-                Pick Sequence
-              </label>
-              <input
-                id="loc-form-pick-seq"
-                type="number"
-                min={0}
-                step={10}
-                value={pickSequenceInput}
-                onChange={(e) => setPickSequenceInput(e.target.value)}
-                placeholder="e.g., 1020"
-                className="mt-1.5 w-full min-h-[36px] rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-sm font-semibold tabular-nums text-slate-900 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 focus:outline-none transition-colors"
-              />
-              <p className="mt-1 text-[11px] text-slate-500 leading-snug">
-                Order to walk when pulling orders (lower = first). Count by 10s so you can insert a box between two others later (e.g., 1005).
-              </p>
+          {/* 5. Warehouse Zone */}
+          <div>
+            <span className="block text-xs font-semibold text-slate-800">
+              Warehouse Zone
+            </span>
+            <div className="mt-1.5 grid grid-cols-4 rounded-xl bg-slate-100 p-1 gap-1">
+              {WAREHOUSE_ZONES.map((z) => {
+                const active = zone.trim().toLowerCase() === z.id;
+                return (
+                  <button
+                    key={z.id}
+                    type="button"
+                    onClick={() => setZone(z.id)}
+                    className={`min-h-[32px] rounded-lg px-1.5 py-1 text-[11px] transition-colors whitespace-nowrap ${
+                      active
+                        ? 'bg-white text-slate-900 font-semibold shadow-sm'
+                        : 'text-slate-600 font-medium hover:text-slate-900'
+                    }`}
+                  >
+                    {z.label}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
