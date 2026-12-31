@@ -9,8 +9,8 @@ export interface MobileBottomTab {
 }
 
 export const MOBILE_BOTTOM_TABS: MobileBottomTab[] = [
-  {id: 'home', label: 'Home', viewId: 'dashboard'},
-  {id: 'scan', label: 'Scan', viewId: 'scanning'},
+  {id: 'home', label: 'Dashboard', viewId: 'dashboard'},
+  {id: 'scan', label: 'Scanning', viewId: 'scanning'},
   {id: 'inventory', label: 'Inventory', viewId: 'inventory'},
   {id: 'orders', label: 'Orders', viewId: 'orders'},
   {id: 'more', label: 'More'},

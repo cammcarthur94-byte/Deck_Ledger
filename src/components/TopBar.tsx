@@ -1,4 +1,4 @@
-import {BellRing, Menu, Plus, ScanLine, UserCircle2} from 'lucide-react';
+import {BellRing, Plus, ScanLine, UserCircle2} from 'lucide-react';
 import {FEATURES} from '@/src/config/features';
 import type {OrgBillingRecord} from '@/src/lib/billing/plans';
 import {SETTINGS_NAV_ITEM, SIDEBAR_SECTIONS, type NavViewId} from '@/src/types/domain';
@@ -22,7 +22,7 @@ export function TopBar({
   userEmail,
   orgBilling: _orgBilling,
   actionCount = 0,
-  onOpenMobileMenu,
+  onOpenMobileMenu: _onOpenMobileMenu,
   onOpenAddInventory,
   onQuickScan,
   onOpenActionCenter,
@@ -54,14 +54,6 @@ export function TopBar({
   return (
     <header className="sticky top-0 z-20 flex flex-nowrap items-center justify-between gap-2 sm:gap-4 bg-white/95 backdrop-blur-md border-b border-slate-200 pt-safe px-3 sm:px-6 py-2 sm:py-3 print:hidden">
       <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
-        <button
-          type="button"
-          onClick={onOpenMobileMenu}
-          className="md:hidden inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 hover:text-slate-900 motion-safe:transition-colors motion-safe:duration-150"
-          aria-label="Open navigation"
-        >
-          <Menu className="h-5 w-5" />
-        </button>
         <div className="flex items-center gap-2 text-sm min-w-0">
           <span className="hidden sm:inline text-slate-500 whitespace-nowrap">{sectionLabel}</span>
           <span className="hidden sm:inline text-slate-300" aria-hidden="true">/</span>

@@ -27,6 +27,7 @@ import {LocationTransferModal} from '@/src/components/growth/LocationTransferMod
 import {LotBundleBuilderModal} from '@/src/components/growth/LotBundleBuilderModal';
 import {PhotoWatermarkStudioModal} from '@/src/components/growth/PhotoWatermarkStudioModal';
 import {PublicBinderModal, PublicBinderView} from '@/src/components/growth/PublicBinderModal';
+import {MobileBottomNav} from '@/src/components/MobileBottomNav';
 import {Sidebar} from '@/src/components/Sidebar';
 import {TopBar} from '@/src/components/TopBar';
 import {
@@ -3339,6 +3340,7 @@ export default function App() {
       !FEATURES.buylistEnabled && requestedView === 'buylist' ? 'dashboard' : requestedView;
     const targetTab = targetView === 'dashboard' && requestedView === 'buylist' ? null : (preset?.tab ?? mapped?.tab ?? null);
 
+    setMobileMenuOpen(false);
     setActiveView(targetView);
     setHubTab(targetTab);
     setNavPreset(preset ?? {});
@@ -4695,7 +4697,7 @@ export default function App() {
           onOpenAccountModal={() => setAuthModalOpen(true)}
         />
 
-        <main className="flex-1 p-4 sm:p-6 max-w-[1440px] w-full mx-auto">
+        <main className="flex-1 p-4 sm:p-6 pb-[calc(4.5rem+env(safe-area-inset-bottom))] sm:pb-[calc(4.5rem+env(safe-area-inset-bottom))] md:pb-0 max-w-[1440px] w-full mx-auto">
           {loading ? (
             <div className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
@@ -5206,6 +5208,12 @@ export default function App() {
           )}
         </main>
       </div>
+
+      <MobileBottomNav
+        activeView={activeView}
+        onSelectView={navigateToView}
+        onOpenMore={() => setMobileMenuOpen(true)}
+      />
 
       {workspace && (
         <AddInventoryModal
