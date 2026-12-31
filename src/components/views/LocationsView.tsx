@@ -1379,27 +1379,24 @@ export function LocationsView({
                   >
                     <span>{autoSpacing ? 'Spacing...' : 'Auto-space by 10s'}</span>
                   </button>
-                  {onOpenLocationTransfer && (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setMoreMenuOpen(false);
-                        onOpenLocationTransfer();
-                      }}
-                      className="flex w-full items-center gap-2 px-3.5 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                    >
-                      <ArrowRightLeft className="h-3.5 w-3.5 text-slate-500 shrink-0" />
-                      <span>Transfer Manifest</span>
-                    </button>
-                  )}
                 </div>
               )}
             </div>
+            {onOpenLocationTransfer && (
+              <button
+                type="button"
+                onClick={onOpenLocationTransfer}
+                title="Move cards between boxes, binders, or Chaos Box streams"
+                className="inline-flex min-h-[44px] md:min-h-[40px] items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-emerald-700 motion-safe:transition-colors whitespace-nowrap"
+              >
+                <ArrowRightLeft className="h-4 w-4 shrink-0" />
+                <span>Transfer Inventory</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={openCreateDrawer}
-              className="inline-flex min-h-[44px] md:min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 motion-safe:transition-colors whitespace-nowrap"
+              className="inline-flex min-h-[44px] md:min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 motion-safe:transition-colors whitespace-nowrap"
             >
               <Plus className="h-4 w-4 shrink-0" />
               <span>New Manual Box</span>

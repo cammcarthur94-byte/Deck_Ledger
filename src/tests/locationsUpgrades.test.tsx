@@ -197,7 +197,7 @@ describe('LocationsView practical upgrades', () => {
     }
   });
 
-  it('tucks Auto-space by 10s and Transfer Manifest into the More menu', () => {
+  it('tucks Auto-space by 10s into More menu and renders prominent Transfer Inventory button', () => {
     const container = document.createElement('div');
     document.body.appendChild(container);
     const root = createRoot(container);
@@ -219,9 +219,16 @@ describe('LocationsView practical upgrades', () => {
         );
       });
 
-      // Not directly visible in top toolbar before opening More
+      // Auto-space by 10s is tucked inside More; Transfer Inventory is directly visible
       expect(container.textContent).not.toContain('Auto-space by 10s');
-      expect(container.textContent).not.toContain('Transfer Manifest');
+      const transferBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('Transfer Inventory'),
+      );
+      expect(transferBtn).toBeTruthy();
+      act(() => {
+        transferBtn?.click();
+      });
+      expect(onTransfer).toHaveBeenCalledTimes(1);
 
       const moreBtn = Array.from(container.querySelectorAll('button')).find((b) =>
         b.textContent?.trim() === 'More',
@@ -233,15 +240,6 @@ describe('LocationsView practical upgrades', () => {
       });
 
       expect(container.textContent).toContain('Auto-space by 10s');
-      expect(container.textContent).toContain('Transfer Manifest');
-
-      const transferBtn = Array.from(container.querySelectorAll('[role="menuitem"]')).find((b) =>
-        b.textContent?.includes('Transfer Manifest'),
-      ) as HTMLButtonElement | undefined;
-      act(() => {
-        transferBtn?.click();
-      });
-      expect(onTransfer).toHaveBeenCalledTimes(1);
     } finally {
       act(() => {
         root.unmount();
