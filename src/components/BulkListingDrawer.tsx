@@ -220,6 +220,7 @@ export function BulkListingDrawer({
 
           const listingId = crypto.randomUUID();
           const isConnected = conn?.status === 'connected';
+          const isLiveChannel = isConnected && conn?.mode === 'live';
           listings.push({
             id: listingId,
             org_id: orgId,
@@ -227,7 +228,7 @@ export function BulkListingDrawer({
             connection_id: conn?.id ?? null,
             platform,
             external_listing_id: null,
-            status: isConnected ? 'active' : 'draft',
+            status: isConnected ? (isLiveChannel ? 'pending' : 'active') : 'draft',
             currency: currencyCtx.baseCurrency,
             listed_price: resolvedPrice,
             listed_quantity: item.quantity,

@@ -52,7 +52,8 @@ export function computeNextSyncRetry(
 export interface MarketplaceListingPublishUpdate {
   id: string;
   external_listing_id?: string | null;
-  status: 'active' | 'error';
+  status: 'active' | 'error' | 'failed' | 'pending';
+  last_error?: string | null;
   last_synced_at?: string | null;
   updated_at: string;
 }
@@ -129,6 +130,7 @@ export async function processSyncQueueItem(
         listingUpdate = {
           id: job.listing_id,
           status: 'active',
+          last_error: null,
           last_synced_at: nowIso,
           updated_at: nowIso,
           ...(createdExternalId ? {external_listing_id: createdExternalId} : {}),
@@ -193,7 +195,8 @@ export async function processSyncQueueItem(
         ? {
             listingUpdate: {
               id: job.listing_id,
-              status: 'error' as const,
+              status: 'failed' as const,
+              last_error: transition.lastError,
               updated_at: nowIso,
             },
           }

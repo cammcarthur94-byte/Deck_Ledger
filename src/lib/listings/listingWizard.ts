@@ -425,9 +425,12 @@ export function buildWizardBatchPayload(params: {
       }
 
       const listingId = crypto.randomUUID();
+      const isLiveChannel = isConnected && conn?.mode === 'live';
       const shouldQueueLive = hasValidPrice && isConnected;
       const listingStatus: MarketplaceListing['status'] = shouldQueueLive
-        ? 'active'
+        ? isLiveChannel
+          ? 'pending'
+          : 'active'
         : 'draft';
 
       if (shouldQueueLive) {

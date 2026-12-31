@@ -120,6 +120,11 @@ import {
 } from '@/src/lib/locations/putAwaySummary';
 import {planDeleteLocationWithReassignment} from '@/src/lib/locations/helpers';
 import {buildCrossChannelSyncJobs} from '@/src/lib/marketplaces/syncQueue';
+import {
+  summarizeMarketplaceSyncOutcome,
+  triggerMarketplaceSyncWorker,
+  type MarketplaceSyncOutcomeSummary,
+} from '@/src/lib/marketplaces/publishSync';
 import {generateRepricingProposals} from '@/src/lib/repricing/engine';
 import {evaluateRepricingRules} from '@/src/lib/repricingEngine';
 import {
@@ -377,6 +382,36 @@ export default function App() {
     return initialDemoSandbox;
   });
   const runtimeMode: 'demo' | 'supabase' = demoSandboxActive ? 'demo' : baseRuntimeMode;
+
+  const triggerPublishSync = async (
+    orgId: string,
+    jobCount: number,
+  ): Promise<MarketplaceSyncOutcomeSummary | null> => {
+    if (jobCount === 0 || runtimeMode === 'demo') return null;
+    let result;
+    try {
+      result = await triggerMarketplaceSyncWorker(orgId);
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Marketplace sync worker request failed.';
+      pushToast({tone: 'error', title: 'Marketplace sync failed', description: message});
+      throw err;
+    }
+    const summary = summarizeMarketplaceSyncOutcome(result, jobCount);
+    if (summary.tone === 'error') {
+      const message = summary.message ?? 'Marketplace sync failed.';
+      pushToast({tone: 'error', title: 'Marketplace sync failed', description: message});
+      throw new Error(message);
+    }
+    if (summary.tone === 'warning') {
+      pushToast({
+        tone: 'warning',
+        title: 'Listings saved — sync pending',
+        description: summary.message ?? undefined,
+      });
+    }
+    return summary;
+  };
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -1574,6 +1609,7 @@ export default function App() {
 
     const newListings: MarketplaceListing[] = [];
     const syncJobs: MarketplaceSyncQueueItem[] = [];
+    let livePublishJobCount = 0;
 
     if (action === 'add_and_list') {
       const effectiveSelections: BinListChannelSelection[] =
@@ -1594,6 +1630,7 @@ export default function App() {
       for (const sel of fallbackSelections) {
         const conn =
           workspace.marketplaceConnections.find((c) => c.platform === sel.platform) ?? null;
+        const isLiveChannel = conn?.status === 'connected' && conn.mode === 'live';
         const limitCheck = checkChannelListingLimit({
           platform: sel.platform,
           existingListings: workspace.marketplaceListings,
@@ -1651,8 +1688,10 @@ export default function App() {
           connection_id: conn?.id ?? null,
           platform: sel.platform,
           currency: channelCurrency,
-          external_listing_id: `DL-${sel.platform.slice(0, 3).toUpperCase()}-${Math.floor(10000 + Math.random() * 90000)}`,
-          status: 'active',
+          external_listing_id: isLiveChannel
+            ? null
+            : `DL-${sel.platform.slice(0, 3).toUpperCase()}-${Math.floor(10000 + Math.random() * 90000)}`,
+          status: isLiveChannel ? 'pending' : 'active',
           listed_price: listPrice,
           listed_quantity: 1,
           estimated_fees: calc.estimatedFees,
@@ -1667,11 +1706,12 @@ export default function App() {
             shippingConfig: rendered.shippingConfig,
             platformAttributes: rendered.platformAttributes,
           },
-          last_synced_at: now,
+          last_synced_at: isLiveChannel ? null : now,
           created_at: now,
           updated_at: now,
         });
 
+        if (isLiveChannel) livePublishJobCount += 1;
         syncJobs.push({
           id: crypto.randomUUID(),
           org_id: orgId,
@@ -1689,8 +1729,8 @@ export default function App() {
             condition: rendered.condition,
             tags: rendered.tags,
           },
-          status: 'succeeded',
-          attempts: 1,
+          status: isLiveChannel ? 'queued' : 'succeeded',
+          attempts: isLiveChannel ? 0 : 1,
           max_attempts: 5,
           next_attempt_at: now,
           last_error: null,
@@ -1756,7 +1796,14 @@ export default function App() {
         ],
       },
     });
+    let syncError: unknown = null;
+    try {
+      await triggerPublishSync(orgId, livePublishJobCount);
+    } catch (err) {
+      syncError = err;
+    }
     await reloadCurrentOrg();
+    if (syncError) throw syncError;
 
     presentPutAwayOutcome([
       {
@@ -2203,6 +2250,7 @@ export default function App() {
     const now = new Date().toISOString();
     const upserts: MarketplaceListing[] = [];
     const syncJobs: MarketplaceSyncQueueItem[] = [];
+    let livePublishJobCount = 0;
 
     for (const ch of payload.channels) {
       const existing = workspace.marketplaceListings.find(
@@ -2210,6 +2258,7 @@ export default function App() {
       );
       const conn =
         workspace.marketplaceConnections.find((c) => c.platform === ch.platform) ?? null;
+      const isLiveChannel = conn?.status === 'connected' && conn.mode === 'live';
       const limitCheck = checkChannelListingLimit({
         platform: ch.platform,
         existingListings: workspace.marketplaceListings,
@@ -2232,10 +2281,11 @@ export default function App() {
         connection_id: ch.connectionId,
         platform: ch.platform,
         currency: ch.currency,
-        external_listing_id:
-          existing?.external_listing_id ??
-          `DL-${ch.platform.slice(0, 3).toUpperCase()}-${Math.floor(10000 + Math.random() * 90000)}`,
-        status: 'active',
+        external_listing_id: isLiveChannel
+          ? null
+          : (existing?.external_listing_id ??
+            `DL-${ch.platform.slice(0, 3).toUpperCase()}-${Math.floor(10000 + Math.random() * 90000)}`),
+        status: isLiveChannel ? 'pending' : 'active',
         listed_price: ch.listedPrice,
         listed_quantity: ch.listedQuantity,
         estimated_fees: calc.estimatedFees,
@@ -2244,11 +2294,12 @@ export default function App() {
         rendered_title: ch.renderedTitle,
         rendered_description: ch.renderedDescription,
         rendered_payload: ch.renderedPayload,
-        last_synced_at: now,
+        last_synced_at: isLiveChannel ? null : now,
         created_at: existing?.created_at ?? now,
         updated_at: now,
       });
 
+      if (isLiveChannel) livePublishJobCount += 1;
       syncJobs.push({
         id: crypto.randomUUID(),
         org_id: orgId,
@@ -2264,8 +2315,8 @@ export default function App() {
           price: ch.listedPrice,
           quantity: ch.listedQuantity,
         },
-        status: 'succeeded',
-        attempts: 1,
+        status: isLiveChannel ? 'queued' : 'succeeded',
+        attempts: isLiveChannel ? 0 : 1,
         max_attempts: 5,
         next_attempt_at: now,
         last_error: null,
@@ -2323,7 +2374,14 @@ export default function App() {
         ],
       },
     });
+    let syncError: unknown = null;
+    try {
+      await triggerPublishSync(orgId, livePublishJobCount);
+    } catch (err) {
+      syncError = err;
+    }
     await reloadCurrentOrg();
+    if (syncError) throw syncError;
   };
 
   const handleSimulateOrder = async (params: {
@@ -4756,7 +4814,8 @@ export default function App() {
                 }}
                 onSaveRepricingRule={handleSaveRepricingRule}
                 onPublish={async (payload: WizardPublishPayload) => {
-                  await persistWorkspaceDiff(workspace.organization.id, {
+                  const orgId = workspace.organization.id;
+                  await persistWorkspaceDiff(orgId, {
                     listingBatches: {upserts: [payload.batch]},
                     marketplaceListings: {upserts: payload.listings},
                     syncQueue:
@@ -4764,11 +4823,30 @@ export default function App() {
                         ? {upserts: payload.jobs}
                         : undefined,
                   });
+                  let syncError: unknown = null;
+                  let syncOutcome: MarketplaceSyncOutcomeSummary | null = null;
+                  try {
+                    syncOutcome = await triggerPublishSync(orgId, payload.jobs.length);
+                  } catch (err) {
+                    syncError = err;
+                  }
                   await reloadCurrentOrg();
+                  if (syncError) throw syncError;
                   setWizardInitialItemIds([]);
                   navigateToView('listings');
+                  if (
+                    payload.jobs.length > 0 &&
+                    runtimeMode !== 'demo' &&
+                    syncOutcome?.tone !== 'success'
+                  ) {
+                    return;
+                  }
+                  const syncSummary =
+                    syncOutcome?.tone === 'success'
+                      ? `${payload.publishedCount} synced`
+                      : `${payload.publishedCount} queued for sync`;
                   pushToast(
-                    `Created ${payload.listings.length} listing${payload.listings.length === 1 ? '' : 's'} (${payload.publishedCount} queued for sync, ${payload.draftCount} saved as draft).`,
+                    `Created ${payload.listings.length} listing${payload.listings.length === 1 ? '' : 's'} (${syncSummary}, ${payload.draftCount} saved as draft).`,
                     'success',
                   );
                 }}
@@ -5289,12 +5367,20 @@ export default function App() {
           onClose={() => setBulkListingItems(null)}
           onUpdateItemInline={handleUpdateInventoryItem}
           onEnqueueBatch={async (payload: BulkListingEnqueuePayload) => {
-            await persistWorkspaceDiff(workspace.organization.id, {
+            const orgId = workspace.organization.id;
+            await persistWorkspaceDiff(orgId, {
               listingBatches: {upserts: [payload.batch]},
               marketplaceListings: {upserts: payload.listings},
               syncQueue: payload.jobs.length > 0 ? {upserts: payload.jobs} : undefined,
             });
+            let syncError: unknown = null;
+            try {
+              await triggerPublishSync(orgId, payload.jobs.length);
+            } catch (err) {
+              syncError = err;
+            }
             await reloadCurrentOrg();
+            if (syncError) throw syncError;
           }}
           onRetryFailedJobs={async (failed) => {
             const now = new Date().toISOString();

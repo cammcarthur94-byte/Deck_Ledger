@@ -162,7 +162,8 @@ export default async function handler(req: Request, res: Response) {
         if (job.operation === 'publish_listing' && job.listing_id) {
           await persistListingPublishUpdate(supabase, job.org_id, {
             id: job.listing_id,
-            status: 'error',
+            status: 'failed',
+            last_error: transition.lastError,
             updated_at: new Date().toISOString(),
           });
         }

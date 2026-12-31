@@ -85,7 +85,7 @@ describe('marketplace_listings publish guard', () => {
       'org-1',
       {
         marketplaceListings: {
-          upserts: [baseListing, {...baseListing, id: 'lst-failed', status: 'error'}],
+          upserts: [baseListing, {...baseListing, id: 'lst-failed', status: 'failed'}],
         },
       },
       fakeSupabase as never,
@@ -95,7 +95,7 @@ describe('marketplace_listings publish guard', () => {
     expect(upsertedPayloads[0]).toHaveLength(2);
     expect(upsertedPayloads[0][0].external_listing_id).toBeNull();
     expect(upsertedPayloads[0][1].external_listing_id).toBeNull();
-    expect(upsertedPayloads[0][1].status).toBe('error');
+    expect(upsertedPayloads[0][1].status).toBe('failed');
   });
 
   it('persists the live adapter external ID and marks the listing active', async () => {
@@ -106,6 +106,7 @@ describe('marketplace_listings publish guard', () => {
       id: 'lst-1',
       external_listing_id: 'SHOP-123',
       status: 'active',
+      last_error: null,
       last_synced_at: NOW.toISOString(),
       updated_at: NOW.toISOString(),
     });
@@ -140,7 +141,7 @@ describe('marketplace_listings publish guard', () => {
     });
   });
 
-  it('fails loudly and marks the listing error when a live adapter returns a null or empty ID', async () => {
+  it('fails loudly and marks the listing failed with last_error when a live adapter returns a null or empty ID', async () => {
     for (const externalListingId of [null, '', '   ']) {
       const adapter = makeAdapter({
         createListing: async () => ({externalListingId, mode: 'live' as const}),
@@ -151,13 +152,15 @@ describe('marketplace_listings publish guard', () => {
       expect(updated.last_error).toMatch(/no external listing ID/i);
       expect(updated.listingUpdate).toEqual({
         id: 'lst-1',
-        status: 'error',
+        status: 'failed',
+        last_error: updated.last_error,
         updated_at: NOW.toISOString(),
       });
 
       const terminal = await processSyncQueueItem(makeJob({attempts: 4}), adapter, NOW);
       expect(terminal.status).toBe('dead_letter');
-      expect(terminal.listingUpdate?.status).toBe('error');
+      expect(terminal.listingUpdate?.status).toBe('failed');
+      expect(terminal.listingUpdate?.last_error).toMatch(/no external listing ID/i);
     }
   });
 
@@ -173,6 +176,7 @@ describe('marketplace_listings publish guard', () => {
     expect(updated.listingUpdate).toEqual({
       id: 'lst-1',
       status: 'active',
+      last_error: null,
       last_synced_at: NOW.toISOString(),
       updated_at: NOW.toISOString(),
     });

@@ -392,7 +392,7 @@ export interface MarketplaceListing {
   connection_id: string | null;
   platform: MarketplacePlatform;
   external_listing_id: string | null;
-  status: 'draft' | 'active' | 'paused' | 'ended' | 'error' | 'sold_out';
+  status: 'draft' | 'pending' | 'active' | 'paused' | 'ended' | 'error' | 'failed' | 'sold_out';
   currency?: SupportedCurrency;
   listed_price: number;
   listed_quantity: number;
@@ -407,6 +407,7 @@ export interface MarketplaceListing {
   pricing_source?: PricingSource;
   is_price_locked?: boolean;
   expected_rule_price?: number | null;
+  last_error?: string | null;
   last_synced_at: string | null;
   created_at: string;
   updated_at: string;

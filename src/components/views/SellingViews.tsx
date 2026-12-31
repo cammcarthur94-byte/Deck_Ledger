@@ -582,12 +582,15 @@ export function SellingViews({
         sortable: true,
         render: (lst) => (
           <span
+            title={lst.last_error ?? undefined}
             className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-semibold capitalize whitespace-nowrap ${
               lst.status === 'active'
                 ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                : lst.status === 'error'
+                : lst.status === 'failed' || lst.status === 'error'
                   ? 'bg-red-50 text-red-700 border border-red-200'
-                  : 'bg-slate-100 text-slate-700 border border-slate-200'
+                  : lst.status === 'pending'
+                    ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                    : 'bg-slate-100 text-slate-700 border border-slate-200'
             }`}
           >
             {lst.status.replace('_', ' ')}
@@ -785,9 +788,11 @@ export function SellingViews({
         allLabel: 'Statuses',
         options: [
           {value: 'active', label: 'Active'},
+          {value: 'pending', label: 'Pending'},
           {value: 'draft', label: 'Draft'},
           {value: 'paused', label: 'Paused'},
           {value: 'sold_out', label: 'Sold Out'},
+          {value: 'failed', label: 'Failed'},
           {value: 'error', label: 'Error'},
         ],
         predicate: (row, val) => row.status === val,

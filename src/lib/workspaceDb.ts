@@ -41,7 +41,7 @@ export const ORDERS_LIST_COLUMNS =
 export const ORDER_ITEMS_LIST_COLUMNS =
   'id,org_id,order_id,inventory_item_id,sku,title,quantity,unit_price,created_at';
 export const MARKETPLACE_LISTINGS_LIST_COLUMNS =
-  'id,org_id,inventory_item_id,connection_id,platform,external_listing_id,status,currency,listed_price,listed_quantity,estimated_fees,estimated_earnings,template_id,rendered_title,rendered_description,rendered_payload,manual_price_override,last_synced_at,created_at,updated_at';
+  'id,org_id,inventory_item_id,connection_id,platform,external_listing_id,status,currency,listed_price,listed_quantity,estimated_fees,estimated_earnings,template_id,rendered_title,rendered_description,rendered_payload,manual_price_override,last_error,last_synced_at,created_at,updated_at';
 export const REPRICING_PROPOSALS_LIST_COLUMNS =
   'id,org_id,rule_id,listing_id,inventory_item_id,platform,current_price,proposed_price,estimated_fees,estimated_earnings,status,reason,created_at,updated_at';
 export const SCAN_ITEMS_LIST_COLUMNS =
