@@ -1363,24 +1363,169 @@ export function InventoryViews({
                     )}
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
-                    {setIcon && (
-                      <img
-                        src={setIcon.iconUrl}
-                        alt=""
-                        className="h-3.5 w-3.5 shrink-0 object-contain"
-                        onError={(e) => {
-                          e.currentTarget.style.display = 'none';
-                        }}
-                      />
-                    )}
-                    <span className="truncate">
-                      {displaySetName}
-                      {showCodeSuffix ? ` (${displayCode})` : ''}
-                      {displayNum ? ` · #${displayNum}` : ''}
-                    </span>
                     {meta.rarity && <RarityBadge rarity={meta.rarity} />}
                   </div>
                 </div>
+              )}
+            </div>
+          );
+        },
+      },
+      {
+        id: 'set',
+        header: 'Set',
+        className: '!px-2.5',
+        headerClassName: '!px-2.5',
+        accessor: (item) => {
+          const {displaySetName, displayCode} = resolveItemSetDisplay(item);
+          return `${displaySetName} ${displayCode ?? ''}`;
+        },
+        sortValue: (item) => resolveItemSetDisplay(item).displaySetName,
+        render: (item) => {
+          const isEditingSet =
+            editingInvCell?.id === item.id && editingInvCell.field === 'set';
+          const {displaySetName, displayCode, setIcon} = resolveItemSetDisplay(item);
+          const showCodeSuffix =
+            Boolean(displayCode) &&
+            !displaySetName.toUpperCase().includes(`(${displayCode!.toUpperCase()})`) &&
+            displaySetName.toUpperCase() !== displayCode!.toUpperCase();
+
+          return (
+            <div
+              onClick={(e) => {
+                e.stopPropagation();
+                if (!isEditingSet) {
+                  setInvDraftText(displaySetName);
+                  setEditingInvCell({id: item.id, field: 'set'});
+                }
+              }}
+              title="Click to edit set"
+              className="min-w-[150px] max-w-[220px] cursor-text rounded-lg px-1.5 py-1 hover:bg-slate-100/70"
+            >
+              {isEditingSet ? (
+                <input
+                  type="text"
+                  autoFocus
+                  aria-label={`Edit set for ${item.title}`}
+                  value={invDraftText}
+                  onChange={(e) => setInvDraftText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      const nextSet = invDraftText.trim() || item.set_name;
+                      setEditingInvCell(null);
+                      if (nextSet !== item.set_name) {
+                        void onUpdateInventoryItem({...item, set_name: nextSet}).then(() =>
+                          flashSaved(`${item.id}:set`, 'Set updated', nextSet),
+                        );
+                      }
+                    } else if (e.key === 'Escape') {
+                      setEditingInvCell(null);
+                    }
+                  }}
+                  onBlur={() => {
+                    const nextSet = invDraftText.trim() || item.set_name;
+                    setEditingInvCell(null);
+                    if (nextSet !== item.set_name) {
+                      void onUpdateInventoryItem({...item, set_name: nextSet}).then(() =>
+                        flashSaved(`${item.id}:set`, 'Set updated', nextSet),
+                      );
+                    }
+                  }}
+                  className="w-full rounded-lg border border-emerald-500 bg-white px-2 py-0.5 text-xs font-medium text-slate-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+                />
+              ) : (
+                <div className="flex items-center gap-1.5 text-xs font-medium text-slate-800">
+                  {setIcon && (
+                    <img
+                      src={setIcon.iconUrl}
+                      alt=""
+                      className="h-[18px] w-[18px] shrink-0 object-contain"
+                      onError={(e) => {
+                        e.currentTarget.style.display = 'none';
+                      }}
+                    />
+                  )}
+                  <span className="truncate">
+                    {displaySetName}
+                    {showCodeSuffix && (
+                      <span className="ml-1 text-[11px] font-normal text-slate-400">
+                        ({displayCode})
+                      </span>
+                    )}
+                  </span>
+                </div>
+              )}
+            </div>
+          );
+        },
+      },
+      {
+        id: 'card_number',
+        header: 'Card #',
+        className: '!px-2',
+        headerClassName: '!px-2',
+        accessor: (item) => getInventoryCollectorNumber(item),
+        sortValue: (item) => getInventoryCollectorNumber(item),
+        render: (item) => {
+          const isEditingNum =
+            editingInvCell?.id === item.id && editingInvCell.field === 'card_number';
+          const displayNum = getInventoryCollectorNumber(item);
+
+          return (
+            <div
+              onClick={(e) => {
+                e.stopPropagation();
+                if (!isEditingNum) {
+                  setInvDraftCardNum(displayNum);
+                  setEditingInvCell({id: item.id, field: 'card_number'});
+                }
+              }}
+              title="Click to edit card number"
+              className="min-w-[84px] cursor-text rounded-lg px-1.5 py-1 hover:bg-slate-100/70"
+            >
+              {isEditingNum ? (
+                <input
+                  type="text"
+                  autoFocus
+                  aria-label={`Edit card number for ${item.title}`}
+                  value={invDraftCardNum}
+                  onChange={(e) => setInvDraftCardNum(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      const nextNum = invDraftCardNum.trim();
+                      setEditingInvCell(null);
+                      if (nextNum !== displayNum) {
+                        void onUpdateInventoryItem({
+                          ...item,
+                          card_number: nextNum,
+                          collector_number: nextNum,
+                        }).then(() =>
+                          flashSaved(`${item.id}:num`, 'Card # updated', nextNum || '—'),
+                        );
+                      }
+                    } else if (e.key === 'Escape') {
+                      setEditingInvCell(null);
+                    }
+                  }}
+                  onBlur={() => {
+                    const nextNum = invDraftCardNum.trim();
+                    setEditingInvCell(null);
+                    if (nextNum !== displayNum) {
+                      void onUpdateInventoryItem({
+                        ...item,
+                        card_number: nextNum,
+                        collector_number: nextNum,
+                      }).then(() =>
+                        flashSaved(`${item.id}:num`, 'Card # updated', nextNum || '—'),
+                      );
+                    }
+                  }}
+                  className="w-24 rounded-lg border border-emerald-500 bg-white px-2 py-0.5 text-xs tabular-nums font-medium text-slate-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+                />
+              ) : (
+                <span className="text-xs font-medium tabular-nums text-slate-700 whitespace-nowrap">
+                  {displayNum ? `#${displayNum}` : '—'}
+                </span>
               )}
             </div>
           );

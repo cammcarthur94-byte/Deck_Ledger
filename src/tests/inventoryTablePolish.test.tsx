@@ -118,8 +118,8 @@ describe('Inventory Table Polish & Data Mapping', () => {
     );
     expect(headers).toContain('Image');
     expect(headers).toContain('Card');
-    expect(headers).not.toContain('Set');
-    expect(headers).not.toContain('Card #');
+    expect(headers).toContain('Set');
+    expect(headers).toContain('Card #');
     expect(headers).not.toContain('Rarity');
     expect(headers).toContain('Finish');
     expect(headers).toContain('Qty');
@@ -132,8 +132,10 @@ describe('Inventory Table Polish & Data Mapping', () => {
     expect(headers).not.toContain('Language');
     expect(headers).not.toContain('Days in Stock');
 
-    // Mega Charizard X ex resolves to Phantasmal Flames (PFL) + #013/094 + Double Rare inside Card cell
-    expect(container.textContent).toContain('Phantasmal Flames (PFL) · #013/094');
+    // Mega Charizard X ex resolves to Phantasmal Flames (PFL) in Set column, #013/094 in Card # column, and Double Rare in Card cell
+    expect(container.textContent).toContain('Phantasmal Flames');
+    expect(container.textContent).toContain('(PFL)');
+    expect(container.textContent).toContain('#013/094');
     expect(container.textContent).toContain('Double Rare');
 
     // Identical Charizard ex rows merge into 1 row with "2 lots", summed Qty 3, and deduplicated B-#006 (×3)
