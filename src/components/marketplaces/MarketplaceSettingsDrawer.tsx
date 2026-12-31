@@ -347,6 +347,18 @@ export function MarketplaceSettingsDrawer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, orgId, connection]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose, open]);
+
   if (!open || !connection || !draft) {
     return null;
   }
@@ -518,17 +530,6 @@ export function MarketplaceSettingsDrawer({
   const policiesNeedReconnect = Boolean(
     policiesNote && /reconnect/i.test(policiesNote) && connection.platform === 'ebay',
   );
-
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose]);
 
   const drawerContent = (
     <div
