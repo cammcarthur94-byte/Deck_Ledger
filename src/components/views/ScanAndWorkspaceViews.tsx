@@ -1347,7 +1347,7 @@ export function ScanAndWorkspaceViews({
         {(orgNameInput.trim() !== workspace.organization.name ||
           baseCurrency !== currencyCtx.baseCurrency ||
           fxBufferInput !== String(currencyCtx.fxBufferPct)) && (
-          <div className="sticky bottom-4 z-20 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-white/95 backdrop-blur px-5 py-3.5 shadow-lg">
+          <div className="sticky bottom-[var(--mobile-nav-h)] md:bottom-4 z-20 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-white/95 backdrop-blur px-5 py-3.5 shadow-lg">
             <span className="text-xs font-semibold text-slate-700">
               You have unsaved workspace settings changes.
             </span>

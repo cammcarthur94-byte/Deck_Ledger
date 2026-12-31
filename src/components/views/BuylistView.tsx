@@ -2090,7 +2090,7 @@ export function BuylistView({
 
           {/* Sticky Summary Footer */}
           {activeSession && (
-            <div className="sm:sticky sm:bottom-3 z-20 mt-4 rounded-xl border border-slate-200 bg-white/95 backdrop-blur-xs shadow-sm px-4 py-3 sm:px-5 sm:py-4 print:hidden">
+            <div className="sm:sticky sm:bottom-[var(--mobile-nav-h)] md:bottom-3 z-20 mt-4 rounded-xl border border-slate-200 bg-white/95 backdrop-blur-xs shadow-sm px-4 py-3 sm:px-5 sm:py-4 print:hidden">
               <div className="flex flex-wrap items-center justify-between gap-3 sm:gap-4">
                 <div className="flex flex-wrap items-center gap-3 sm:gap-6">
                   <div>

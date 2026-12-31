@@ -1650,7 +1650,7 @@ export function DataTable<T>({
 
       {/* Floating thumb-reachable bulk action bar */}
       {mobileBulkBar && (
-        <div className="fixed left-3 right-3 bottom-[calc(4rem+var(--safe-bottom))] md:left-auto md:right-6 md:bottom-5 z-30 rounded-xl border border-slate-200 bg-white/95 backdrop-blur-md shadow-lg px-3.5 py-2.5 animate-sheet-up print:hidden">
+        <div className="fixed left-3 right-3 bottom-[var(--mobile-nav-h)] md:left-auto md:right-6 md:bottom-5 z-30 rounded-xl border border-slate-200 bg-white/95 backdrop-blur-md shadow-lg px-3.5 py-2.5 animate-sheet-up print:hidden">
           {mobileBulkBar}
         </div>
       )}
