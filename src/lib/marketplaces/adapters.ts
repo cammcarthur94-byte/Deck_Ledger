@@ -28,6 +28,7 @@ function asNumber(val: unknown, fallback = 0): number {
 export class SimulatedAdapter implements MarketplaceAdapter {
   public readonly platform: MarketplacePlatform;
   public readonly mode = 'simulated' as const;
+  public readonly requiresExternalListingId = false;
   private readonly reason: string;
 
   constructor(platform: MarketplacePlatform, reason = 'Simulated sandbox channel active.') {
@@ -176,6 +177,7 @@ function redactSecrets(text: string, secrets: Array<string | null | undefined>):
 export class ShopifyAdapter implements MarketplaceAdapter {
   public readonly platform = 'shopify' as const;
   public readonly mode = 'live' as const;
+  public readonly requiresExternalListingId = true;
   private accessToken: string;
   private refreshToken: string | null;
   private tokenExpiresAt: string | null;
@@ -786,6 +788,7 @@ export class ShopifyAdapter implements MarketplaceAdapter {
 export class SquareAdapter implements MarketplaceAdapter {
   public readonly platform = 'square' as const;
   public readonly mode = 'live' as const;
+  public readonly requiresExternalListingId = true;
   private readonly accessToken: string;
   private readonly locationId: string;
 
@@ -875,9 +878,13 @@ export class SquareAdapter implements MarketplaceAdapter {
     if (!res.ok) {
       throw new Error(`Square catalog upsert failed (HTTP ${res.status})`);
     }
-    const json = (await res.json()) as {catalog_object?: {id: string}};
+    const json = (await res.json()) as {catalog_object?: {id?: string}};
+    const externalListingId = json.catalog_object?.id?.trim();
+    if (!externalListingId) {
+      throw new Error('Square catalog upsert returned no catalog object id.');
+    }
     return {
-      externalListingId: json.catalog_object?.id ?? `SQR-${input.sku}`,
+      externalListingId,
       mode: 'live',
       rawResponse: json as unknown as Record<string, unknown>,
     };
@@ -984,6 +991,7 @@ export class SquareAdapter implements MarketplaceAdapter {
 export class WixAdapter implements MarketplaceAdapter {
   public readonly platform = 'wix' as const;
   public readonly mode = 'live' as const;
+  public readonly requiresExternalListingId = true;
   private readonly accessToken: string;
   private readonly siteId: string;
 
@@ -1072,9 +1080,13 @@ export class WixAdapter implements MarketplaceAdapter {
     if (!res.ok) {
       throw new Error(`Wix product creation failed (HTTP ${res.status})`);
     }
-    const json = (await res.json()) as {product?: {id: string}};
+    const json = (await res.json()) as {product?: {id?: string}};
+    const externalListingId = json.product?.id?.trim();
+    if (!externalListingId) {
+      throw new Error('Wix product creation returned no product id.');
+    }
     return {
-      externalListingId: json.product?.id ?? `WIX-${input.sku}`,
+      externalListingId,
       mode: 'live',
       rawResponse: json as unknown as Record<string, unknown>,
     };
@@ -1157,6 +1169,7 @@ export class WixAdapter implements MarketplaceAdapter {
 export class EbayAdapter implements MarketplaceAdapter {
   public readonly platform = 'ebay' as const;
   public readonly mode = 'live' as const;
+  public readonly requiresExternalListingId = true;
   private readonly accessToken: string;
   private readonly settings: EbayChannelSettings;
 
@@ -1264,80 +1277,78 @@ export class EbayAdapter implements MarketplaceAdapter {
       !placeholderIds.has(this.settings.paymentPolicyId) &&
       !placeholderIds.has(this.settings.returnPolicyId);
 
-    if (hasLivePolicies) {
-      const siteToMarketplace: Record<EbayChannelSettings['marketplaceSite'], {id: string; currency: string}> = {
-        'ebay.ca': {id: 'EBAY_CA', currency: 'CAD'},
-        'ebay.com': {id: 'EBAY_US', currency: 'USD'},
-        'ebay.co.uk': {id: 'EBAY_GB', currency: 'GBP'},
-        'ebay.com.au': {id: 'EBAY_AU', currency: 'AUD'},
-      };
-      const mp = siteToMarketplace[this.settings.marketplaceSite] ?? {id: 'EBAY_CA', currency: 'CAD'};
-      const categoryId =
-        this.settings.defaultCategory === 'sports_cards' ? '261328' : '183454';
+    if (!hasLivePolicies) {
+      throw new Error('eBay listing was not created because Business Policies are not configured.');
+    }
 
-      const offerRes = await fetch('https://api.ebay.com/sell/inventory/v1/offer', {
+    const siteToMarketplace: Record<EbayChannelSettings['marketplaceSite'], {id: string; currency: string}> = {
+      'ebay.ca': {id: 'EBAY_CA', currency: 'CAD'},
+      'ebay.com': {id: 'EBAY_US', currency: 'USD'},
+      'ebay.co.uk': {id: 'EBAY_GB', currency: 'GBP'},
+      'ebay.com.au': {id: 'EBAY_AU', currency: 'AUD'},
+    };
+    const mp = siteToMarketplace[this.settings.marketplaceSite] ?? {id: 'EBAY_CA', currency: 'CAD'};
+    const categoryId =
+      this.settings.defaultCategory === 'sports_cards' ? '261328' : '183454';
+
+    const offerRes = await fetch('https://api.ebay.com/sell/inventory/v1/offer', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${this.accessToken}`,
+        'Content-Type': 'application/json',
+        'Content-Language': 'en-US',
+      },
+      body: JSON.stringify({
+        sku: input.sku,
+        marketplaceId: mp.id,
+        format: 'FIXED_PRICE',
+        availableQuantity: Math.max(1, qty),
+        categoryId,
+        listingDescription: input.description,
+        listingDuration: 'GTC',
+        merchantLocationKey: this.settings.merchantLocationKey || undefined,
+        pricingSummary: {
+          price: {
+            value: input.price.toFixed(2),
+            currency: mp.currency,
+          },
+        },
+        listingPolicies: {
+          fulfillmentPolicyId: this.settings.fulfillmentPolicyId,
+          paymentPolicyId: this.settings.paymentPolicyId,
+          returnPolicyId: this.settings.returnPolicyId,
+          ...(this.settings.bestOfferEnabled
+            ? {bestOfferTerms: {bestOfferEnabled: true}}
+            : {}),
+        },
+      }),
+    });
+    if (!offerRes.ok) {
+      throw new Error(`eBay offer creation failed (HTTP ${offerRes.status})`);
+    }
+    const offerJson = (await offerRes.json()) as {offerId?: string};
+    const offerId = offerJson.offerId?.trim();
+    if (!offerId) {
+      throw new Error('eBay offer creation returned no offer id.');
+    }
+
+    const publishRes = await fetch(
+      `https://api.ebay.com/sell/inventory/v1/offer/${encodeURIComponent(offerId)}/publish`,
+      {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${this.accessToken}`,
           'Content-Type': 'application/json',
-          'Content-Language': 'en-US',
         },
-        body: JSON.stringify({
-          sku: input.sku,
-          marketplaceId: mp.id,
-          format: 'FIXED_PRICE',
-          availableQuantity: Math.max(1, qty),
-          categoryId,
-          listingDescription: input.description,
-          listingDuration: 'GTC',
-          merchantLocationKey: this.settings.merchantLocationKey || undefined,
-          pricingSummary: {
-            price: {
-              value: input.price.toFixed(2),
-              currency: mp.currency,
-            },
-          },
-          listingPolicies: {
-            fulfillmentPolicyId: this.settings.fulfillmentPolicyId,
-            paymentPolicyId: this.settings.paymentPolicyId,
-            returnPolicyId: this.settings.returnPolicyId,
-            ...(this.settings.bestOfferEnabled
-              ? {bestOfferTerms: {bestOfferEnabled: true}}
-              : {}),
-          },
-        }),
-      });
-
-      if (offerRes.ok) {
-        const offerJson = (await offerRes.json()) as {offerId?: string};
-        if (offerJson.offerId) {
-          const publishRes = await fetch(
-            `https://api.ebay.com/sell/inventory/v1/offer/${encodeURIComponent(offerJson.offerId)}/publish`,
-            {
-              method: 'POST',
-              headers: {
-                Authorization: `Bearer ${this.accessToken}`,
-                'Content-Type': 'application/json',
-              },
-            },
-          );
-          if (publishRes.ok) {
-            const pubJson = (await publishRes.json()) as {listingId?: string};
-            return {
-              externalListingId: pubJson.listingId || offerJson.offerId,
-              mode: 'live',
-            };
-          }
-          return {
-            externalListingId: offerJson.offerId,
-            mode: 'live',
-          };
-        }
-      }
+      },
+    );
+    if (!publishRes.ok) {
+      throw new Error(`eBay offer publish failed (HTTP ${publishRes.status})`);
     }
-
+    const pubJson = (await publishRes.json().catch(() => ({}))) as {listingId?: string};
+    const listingId = pubJson.listingId?.trim();
     return {
-      externalListingId: `EBY-${input.sku}`,
+      externalListingId: listingId || offerId,
       mode: 'live',
     };
   }
@@ -1431,6 +1442,7 @@ function parseRetryAfterHeader(res: Response, fallbackSeconds = 60): number {
 export class ManaPoolAdapter implements MarketplaceAdapter {
   public readonly platform = 'mana_pool' as const;
   public readonly mode = 'live' as const;
+  public readonly requiresExternalListingId = true;
   private readonly email: string;
   private readonly accessToken: string;
 
@@ -1509,9 +1521,13 @@ export class ManaPoolAdapter implements MarketplaceAdapter {
     if (!res.ok) {
       throw new Error(`Mana Pool create listing failed (HTTP ${res.status})`);
     }
-    const json = (await res.json().catch(() => ({}))) as {id?: string | number};
+    const json = (await res.json().catch(() => ({}))) as {id?: string | number | null};
+    const externalListingId = json.id === undefined || json.id === null ? '' : String(json.id).trim();
+    if (!externalListingId) {
+      throw new Error('Mana Pool create listing returned no inventory id.');
+    }
     return {
-      externalListingId: String(json.id ?? `MP-${input.sku}`),
+      externalListingId,
       mode: 'live',
     };
   }
@@ -1584,6 +1600,7 @@ export class ManaPoolAdapter implements MarketplaceAdapter {
 export class WooCommerceAdapter implements MarketplaceAdapter {
   public readonly platform = 'woocommerce' as const;
   public readonly mode = 'live' as const;
+  public readonly requiresExternalListingId = true;
   private readonly storeUrl: string;
   private readonly basicAuth: string;
 
@@ -1656,9 +1673,13 @@ export class WooCommerceAdapter implements MarketplaceAdapter {
     if (!res.ok) {
       throw new Error(`WooCommerce product create failed (HTTP ${res.status})`);
     }
-    const json = (await res.json()) as {id?: number | string};
+    const json = (await res.json()) as {id?: number | string | null};
+    const externalListingId = json.id === undefined || json.id === null ? '' : String(json.id).trim();
+    if (!externalListingId) {
+      throw new Error('WooCommerce product create returned no product id.');
+    }
     return {
-      externalListingId: String(json.id ?? `WOO-${input.sku}`),
+      externalListingId,
       mode: 'live',
     };
   }
@@ -1711,6 +1732,10 @@ export class WooCommerceAdapter implements MarketplaceAdapter {
 export class TcgplayerAdapter implements MarketplaceAdapter {
   public readonly platform = 'tcgplayer' as const;
   public readonly mode = 'live' as const;
+
+  get requiresExternalListingId(): boolean {
+    return this.connectionMode === 'api';
+  }
   private readonly connectionMode: 'csv' | 'api';
 
   constructor(creds: LiveAdapterCredentials) {
@@ -1756,6 +1781,10 @@ export class TcgplayerAdapter implements MarketplaceAdapter {
 export class CardmarketAdapter implements MarketplaceAdapter {
   public readonly platform = 'cardmarket' as const;
   public readonly mode = 'live' as const;
+
+  get requiresExternalListingId(): boolean {
+    return this.connectionMode === 'api';
+  }
   private readonly connectionMode: 'csv' | 'api';
 
   constructor(creds: LiveAdapterCredentials) {

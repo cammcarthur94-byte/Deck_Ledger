@@ -1,3 +1,4 @@
+import type {SupabaseClient} from '@supabase/supabase-js';
 import type {MarketplaceAdapter} from '@/src/lib/marketplaces/types';
 import type {
   MarketplaceConnectionSafe,
@@ -48,20 +49,64 @@ export function computeNextSyncRetry(
   };
 }
 
+export interface MarketplaceListingPublishUpdate {
+  id: string;
+  external_listing_id?: string | null;
+  status: 'active' | 'error';
+  last_synced_at?: string | null;
+  updated_at: string;
+}
+
+export type MarketplaceSyncQueueResult = MarketplaceSyncQueueItem & {
+  listingUpdate?: MarketplaceListingPublishUpdate;
+};
+
+function adapterRequiresExternalListingIdForPublish(adapter: MarketplaceAdapter): boolean {
+  if (adapter.requiresExternalListingId !== undefined) {
+    return adapter.requiresExternalListingId;
+  }
+  if (adapter.mode !== 'live') {
+    return false;
+  }
+  return adapter.platform !== 'tcgplayer' && adapter.platform !== 'cardmarket';
+}
+
+export async function persistListingPublishUpdate(
+  supabase: SupabaseClient,
+  orgId: string,
+  update: MarketplaceListingPublishUpdate,
+): Promise<{error: {message: string} | null}> {
+  const {id, ...patch} = update;
+  const res = await supabase
+    .from('marketplace_listings')
+    .update(patch)
+    .eq('id', id)
+    .eq('org_id', orgId);
+  return {error: res.error};
+}
+
+export class MissingExternalListingIdError extends Error {
+  constructor(platform: string) {
+    super(`Live ${platform} adapter returned no external listing ID; listing was not marked active.`);
+    this.name = 'MissingExternalListingIdError';
+  }
+}
+
 export async function processSyncQueueItem(
   job: MarketplaceSyncQueueItem,
   adapter: MarketplaceAdapter,
   now: Date = new Date(),
-): Promise<MarketplaceSyncQueueItem> {
+): Promise<MarketplaceSyncQueueResult> {
   const nowIso = now.toISOString();
   try {
     const sku = String(job.payload.sku ?? '');
     const externalListingId = job.payload.externalListingId
       ? String(job.payload.externalListingId)
       : undefined;
+    let listingUpdate: MarketplaceListingPublishUpdate | undefined;
 
     if (job.operation === 'publish_listing') {
-      await adapter.createListing({
+      const created = await adapter.createListing({
         listingId: job.listing_id ?? undefined,
         inventoryItemId: String(job.payload.inventoryItemId ?? ''),
         sku,
@@ -75,6 +120,20 @@ export async function processSyncQueueItem(
         shippingConfig: (job.payload.shippingConfig as Record<string, unknown>) ?? undefined,
         platformAttributes: (job.payload.platformAttributes as Record<string, unknown>) ?? undefined,
       });
+      const createdExternalId =
+        typeof created?.externalListingId === 'string' ? created.externalListingId.trim() : '';
+      if (adapterRequiresExternalListingIdForPublish(adapter) && !createdExternalId) {
+        throw new MissingExternalListingIdError(adapter.platform);
+      }
+      if (job.listing_id) {
+        listingUpdate = {
+          id: job.listing_id,
+          status: 'active',
+          last_synced_at: nowIso,
+          updated_at: nowIso,
+          ...(createdExternalId ? {external_listing_id: createdExternalId} : {}),
+        };
+      }
     } else if (job.operation === 'update_price') {
       await adapter.updatePrice({
         externalListingId: externalListingId || sku,
@@ -100,6 +159,7 @@ export async function processSyncQueueItem(
       attempts: job.attempts + 1,
       last_error: null,
       updated_at: nowIso,
+      ...(listingUpdate ? {listingUpdate} : {}),
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Marketplace sync failed';
@@ -107,13 +167,21 @@ export async function processSyncQueueItem(
       err && typeof err === 'object' && 'retryAfterSeconds' in err
         ? Number((err as {retryAfterSeconds?: unknown}).retryAfterSeconds)
         : undefined;
-    const transition = computeNextSyncRetry(
-      job.attempts,
-      job.max_attempts || 5,
-      msg,
-      now,
-      Number.isFinite(retryAfterSeconds) ? retryAfterSeconds : undefined,
-    );
+    const transition =
+      err instanceof MissingExternalListingIdError
+        ? ({
+            status: 'dead_letter' as const,
+            attempts: job.attempts + 1,
+            nextAttemptAt: nowIso,
+            lastError: msg,
+          })
+        : computeNextSyncRetry(
+            job.attempts,
+            job.max_attempts || 5,
+            msg,
+            now,
+            Number.isFinite(retryAfterSeconds) ? retryAfterSeconds : undefined,
+          );
     return {
       ...job,
       status: transition.status,
@@ -121,6 +189,15 @@ export async function processSyncQueueItem(
       next_attempt_at: transition.nextAttemptAt,
       last_error: transition.lastError,
       updated_at: nowIso,
+      ...(job.operation === 'publish_listing' && job.listing_id
+        ? {
+            listingUpdate: {
+              id: job.listing_id,
+              status: 'error' as const,
+              updated_at: nowIso,
+            },
+          }
+        : {}),
     };
   }
 }

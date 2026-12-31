@@ -26,7 +26,7 @@ export interface AdapterCreateListingInput {
 }
 
 export interface AdapterCreateListingResult {
-  externalListingId: string;
+  externalListingId: string | null;
   mode: 'live' | 'simulated';
   rawResponse?: Record<string, unknown>;
 }
@@ -83,6 +83,7 @@ export interface WebhookParsedOrder {
 export interface MarketplaceAdapter {
   readonly platform: MarketplacePlatform;
   readonly mode: 'live' | 'simulated';
+  readonly requiresExternalListingId?: boolean;
   verifyConnection(): Promise<ConnectionHealthCheck>;
   createListing(input: AdapterCreateListingInput): Promise<AdapterCreateListingResult>;
   updatePrice(input: AdapterUpdatePriceInput): Promise<AdapterSyncResult>;

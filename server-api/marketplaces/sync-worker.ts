@@ -10,6 +10,7 @@ import {
 } from '../../src/lib/marketplaces/serverClient';
 import {
   computeNextSyncRetry,
+  persistListingPublishUpdate,
   processSyncQueueItem,
   runSyncJobsWithBoundedConcurrency,
 } from '../../src/lib/marketplaces/syncQueue';
@@ -158,6 +159,13 @@ export default async function handler(req: Request, res: Response) {
           msg,
           new Date(),
         );
+        if (job.operation === 'publish_listing' && job.listing_id) {
+          await persistListingPublishUpdate(supabase, job.org_id, {
+            id: job.listing_id,
+            status: 'error',
+            updated_at: new Date().toISOString(),
+          });
+        }
         await supabase
           .from('marketplace_sync_queue')
           .update({
@@ -175,6 +183,10 @@ export default async function handler(req: Request, res: Response) {
         return job;
       }
       const updated = await processSyncQueueItem(job, adapter, new Date());
+
+      if (updated.listingUpdate) {
+        await persistListingPublishUpdate(supabase, job.org_id, updated.listingUpdate);
+      }
 
       await supabase
         .from('marketplace_sync_queue')
