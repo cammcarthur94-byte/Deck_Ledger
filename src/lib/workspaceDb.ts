@@ -993,11 +993,26 @@ function normalizeInventoryCondition(
     }
   }
 
+  const persistedListingIdByClientId = new Map<string, string>();
   if (diff.marketplaceListings?.upserts?.length) {
-    const payload = diff.marketplaceListings.upserts.map((r) => ({...r, org_id: orgId}));
-    let res = await supabase
-      .from('marketplace_listings')
-      .upsert(payload, {onConflict: 'id'});
+    const clientIdToKey = new Map<string, string>();
+    const dedupedByKey = new Map<string, Record<string, unknown>>();
+    for (const listing of diff.marketplaceListings.upserts) {
+      const key = `${orgId}:${listing.inventory_item_id}:${listing.platform}`;
+      if (listing.id) clientIdToKey.set(listing.id, key);
+      const {id: _clientId, ...withoutId} = listing;
+      dedupedByKey.set(key, {...withoutId, org_id: orgId});
+    }
+    const payload = Array.from(dedupedByKey.values());
+    const runListingUpsert = async (rows: Array<Record<string, unknown>>) => {
+      const query = supabase
+        .from('marketplace_listings')
+        .upsert(rows, {onConflict: 'org_id,inventory_item_id,platform'});
+      return typeof (query as {select?: unknown}).select === 'function'
+        ? await query.select('*')
+        : await query;
+    };
+    let res = await runListingUpsert(payload);
     if (
       res.error &&
       /external_listing_id/i.test(res.error.message ?? '') &&
@@ -1010,13 +1025,21 @@ function normalizeInventoryCondition(
         ...row,
         external_listing_id:
           row.external_listing_id ||
-          `DL-DRAFT-${String(row.platform ?? 'MKT').slice(0, 3).toUpperCase()}-${String(row.id ?? crypto.randomUUID()).replace(/-/g, '').slice(0, 10).toUpperCase()}`,
+          `DL-DRAFT-${String(row.platform ?? 'MKT').slice(0, 3).toUpperCase()}-${String(row.inventory_item_id ?? row.id ?? crypto.randomUUID()).replace(/-/g, '').slice(0, 10).toUpperCase()}`,
       }));
-      res = await supabase
-        .from('marketplace_listings')
-        .upsert(fallbackPayload, {onConflict: 'id'});
+      res = await runListingUpsert(fallbackPayload);
     }
     assertOk(res, 'Failed to upsert marketplace_listings');
+    const persistedRows = Array.isArray(res.data) ? (res.data as Array<Record<string, unknown>>) : [];
+    const persistedIdByKey = new Map<string, string>();
+    for (const row of persistedRows) {
+      const key = `${String(row.org_id ?? orgId)}:${String(row.inventory_item_id ?? '')}:${String(row.platform ?? '')}`;
+      if (typeof row.id === 'string' && row.id) persistedIdByKey.set(key, row.id);
+    }
+    for (const [clientId, key] of clientIdToKey) {
+      const persistedId = persistedIdByKey.get(key);
+      if (persistedId) persistedListingIdByClientId.set(clientId, persistedId);
+    }
   }
 
   if (diff.repricingRules?.upserts?.length) {
@@ -1134,9 +1157,25 @@ function normalizeInventoryCondition(
   }
 
   if (diff.syncQueue?.upserts?.length) {
+    const queuedJobs = diff.syncQueue.upserts.map((job) => {
+      const oldListingId =
+        job.listing_id ??
+        (typeof job.payload?.listingId === 'string' ? job.payload.listingId : null);
+      const persistedId = oldListingId ? persistedListingIdByClientId.get(oldListingId) : undefined;
+      if (!persistedId) return {...job, org_id: orgId};
+      return {
+        ...job,
+        org_id: orgId,
+        listing_id: persistedId,
+        payload:
+          job.payload && typeof job.payload === 'object' && 'listingId' in job.payload
+            ? {...job.payload, listingId: persistedId}
+            : job.payload,
+      };
+    });
     const res = await supabase
       .from('marketplace_sync_queue')
-      .upsert(diff.syncQueue.upserts.map((r) => ({...r, org_id: orgId})), {onConflict: 'id'});
+      .upsert(queuedJobs, {onConflict: 'id'});
     assertOk(res, 'Failed to upsert marketplace_sync_queue');
   }
 

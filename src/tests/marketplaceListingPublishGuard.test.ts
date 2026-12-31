@@ -54,9 +54,11 @@ describe('marketplace_listings publish guard', () => {
     const upsertedPayloads: Array<Array<Record<string, unknown>>> = [];
     const fakeSupabase = {
       from: () => ({
-        upsert: async (rows: Array<Record<string, unknown>>) => {
+        upsert: (rows: Array<Record<string, unknown>>) => {
           upsertedPayloads.push(rows);
-          return {error: null};
+          return {
+            select: async () => ({data: rows, error: null}),
+          };
         },
       }),
     };
@@ -85,7 +87,7 @@ describe('marketplace_listings publish guard', () => {
       'org-1',
       {
         marketplaceListings: {
-          upserts: [baseListing, {...baseListing, id: 'lst-failed', status: 'failed'}],
+          upserts: [baseListing, {...baseListing, id: 'lst-failed', inventory_item_id: 'inv-2', status: 'failed'}],
         },
       },
       fakeSupabase as never,

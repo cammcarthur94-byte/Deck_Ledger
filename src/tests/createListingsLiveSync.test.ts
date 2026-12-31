@@ -202,4 +202,109 @@ describe('Create Listings live marketplace sync', () => {
     expect(summary.failed).toBe(1);
     expect(summary.message).toMatch(/failed/i);
   });
+  it('re-submitting an existing card and platform updates the existing row and queues the job with the persisted listing id', async () => {
+    const listingUpserts: Array<{
+      rows: Array<Record<string, unknown>>;
+      options?: Record<string, unknown>;
+    }> = [];
+    const queueUpserts: Array<Record<string, unknown>> = [];
+    const existingRowId = '11111111-1111-4111-8111-111111111111';
+    const clientListingId = '22222222-2222-4222-8222-222222222222';
+    const duplicateClientId = '33333333-3333-4333-8333-333333333333';
+    const fakeSupabase = {
+      from: (table: string) => ({
+        upsert: (rows: Array<Record<string, unknown>>, options?: Record<string, unknown>) => {
+          if (table === 'marketplace_listings') {
+            listingUpserts.push({rows, options});
+            const persisted = rows.map((row) => ({
+              ...row,
+              id:
+                row.org_id === 'org-1' &&
+                row.inventory_item_id === 'item-1' &&
+                row.platform === 'shopify'
+                  ? existingRowId
+                  : '44444444-4444-4444-8444-444444444444',
+            }));
+            return {select: async () => ({data: persisted, error: null})};
+          }
+          if (table === 'marketplace_sync_queue') {
+            queueUpserts.push(...rows);
+          }
+          return {error: null};
+        },
+      }),
+    };
+
+    const baseListing = {
+      id: clientListingId,
+      org_id: 'org-1',
+      inventory_item_id: 'item-1',
+      connection_id: 'conn-shopify',
+      platform: 'shopify' as const,
+      external_listing_id: null,
+      status: 'pending' as const,
+      listed_price: 15,
+      currency: 'CAD' as const,
+      listed_quantity: 1,
+      estimated_fees: 1,
+      estimated_earnings: 14,
+      template_id: null,
+      rendered_title: 'Pikachu',
+      rendered_description: 'Near Mint',
+      rendered_payload: {condition: 'NM'},
+      last_synced_at: null,
+      created_at: '2026-12-31T12:00:00.000Z',
+      updated_at: '2026-12-31T12:00:00.000Z',
+    };
+
+    await persistWorkspaceDiff(
+      'org-1',
+      {
+        marketplaceListings: {
+          upserts: [
+            baseListing,
+            {...baseListing, id: duplicateClientId, listed_price: 16},
+          ],
+        },
+        syncQueue: {
+          upserts: [
+            {
+              id: 'job-1',
+              org_id: 'org-1',
+              connection_id: 'conn-shopify',
+              listing_id: clientListingId,
+              platform: 'shopify',
+              operation: 'publish_listing',
+              payload: {
+                listingId: clientListingId,
+                inventoryItemId: 'item-1',
+                price: 16,
+              },
+              status: 'queued',
+              attempts: 0,
+              max_attempts: 5,
+              next_attempt_at: '2026-12-31T12:00:00.000Z',
+              last_error: null,
+              created_at: '2026-12-31T12:00:00.000Z',
+              updated_at: '2026-12-31T12:00:00.000Z',
+            },
+          ],
+        },
+      },
+      fakeSupabase as never,
+    );
+
+    expect(listingUpserts).toHaveLength(1);
+    expect(listingUpserts[0].options).toEqual({
+      onConflict: 'org_id,inventory_item_id,platform',
+    });
+    expect(listingUpserts[0].rows).toHaveLength(1);
+    expect(listingUpserts[0].rows[0]).not.toHaveProperty('id');
+    expect(listingUpserts[0].rows[0].listed_price).toBe(16);
+
+    expect(queueUpserts).toHaveLength(1);
+    expect(queueUpserts[0].listing_id).toBe(existingRowId);
+    expect((queueUpserts[0].payload as Record<string, unknown>).listingId).toBe(existingRowId);
+  });
+
 });
