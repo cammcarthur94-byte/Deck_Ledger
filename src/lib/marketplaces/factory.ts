@@ -66,34 +66,28 @@ export function resolveMarketplaceAdapter(
 
   const keyValue = (encryptionKey ?? process.env.MARKETPLACE_ENCRYPTION_KEY ?? '').trim();
   if (!keyValue) {
-    const reason = 'Missing MARKETPLACE_ENCRYPTION_KEY on server; falling back to Simulated.';
-    return {
-      adapter: new SimulatedAdapter(platform, reason),
-      badge: 'Missing Key',
-      isLiveReady: false,
-      reason,
-    };
+    throw new Error(
+      `Live ${platform} connection ${connection.id} cannot be resolved: MARKETPLACE_ENCRYPTION_KEY is missing on the server.`,
+    );
   }
 
   const missingPlatformEnv = REQUIRED_ENV_BY_PLATFORM[platform].filter((envName) => !process.env[envName]);
   if (missingPlatformEnv.length > 0) {
-    const reason = `Missing server env keys: ${missingPlatformEnv.join(', ')}`;
-    return {
-      adapter: new SimulatedAdapter(platform, reason),
-      badge: 'Missing Key',
-      isLiveReady: false,
-      reason,
-    };
+    throw new Error(
+      `Live ${platform} connection ${connection.id} is missing server env keys: ${missingPlatformEnv.join(', ')}.`,
+    );
+  }
+
+  if (platform === 'shopify' && !connection.external_store_id?.trim()) {
+    throw new Error(
+      `Live shopify connection ${connection.id} is missing shop_domain (external_store_id). Reconnect it in Marketplaces.`,
+    );
   }
 
   if (!connection.encrypted_access_token) {
-    const reason = `Live mode selected for ${platform}, but no encrypted OAuth token is stored.`;
-    return {
-      adapter: new SimulatedAdapter(platform, reason),
-      badge: 'Missing Key',
-      isLiveReady: false,
-      reason,
-    };
+    throw new Error(
+      `Live ${platform} connection ${connection.id} is missing access_token_encrypted (encrypted_access_token). Reconnect it in Marketplaces.`,
+    );
   }
 
   let accessToken: string;
@@ -101,12 +95,9 @@ export function resolveMarketplaceAdapter(
     accessToken = decryptSecret(connection.encrypted_access_token, keyValue);
   } catch (err) {
     const reason = err instanceof Error ? err.message : 'Unable to decrypt stored access token';
-    return {
-      adapter: new SimulatedAdapter(platform, reason),
-      badge: 'Auth Error',
-      isLiveReady: false,
-      reason,
-    };
+    throw new Error(
+      `Live ${platform} connection ${connection.id} has an unreadable access token: ${reason}`,
+    );
   }
 
   const creds = {

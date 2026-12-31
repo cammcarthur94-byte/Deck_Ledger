@@ -9,6 +9,7 @@ import {
   getServiceSupabase,
 } from '../../src/lib/marketplaces/serverClient';
 import {
+  computeNextSyncRetry,
   processSyncQueueItem,
   runSyncJobsWithBoundedConcurrency,
 } from '../../src/lib/marketplaces/syncQueue';
@@ -145,7 +146,34 @@ export default async function handler(req: Request, res: Response) {
     async (job) => {
       const conn =
         connections.find((c) => c.org_id === job.org_id && c.platform === job.platform) ?? null;
-      const {adapter} = resolveMarketplaceAdapter(conn);
+      let adapter;
+      try {
+        ({adapter} = resolveMarketplaceAdapter(conn));
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : 'Unable to resolve marketplace credentials';
+        const transition = computeNextSyncRetry(
+          job.attempts,
+          job.max_attempts || 5,
+          msg,
+          new Date(),
+        );
+        await supabase
+          .from('marketplace_sync_queue')
+          .update({
+            status: transition.status,
+            attempts: transition.attempts,
+            next_attempt_at: transition.nextAttemptAt,
+            last_error: transition.lastError,
+          })
+          .eq('id', job.id);
+        if (transition.status === 'dead_letter') {
+          deadLettered += 1;
+        } else {
+          retrying += 1;
+        }
+        return job;
+      }
       const updated = await processSyncQueueItem(job, adapter, new Date());
 
       await supabase

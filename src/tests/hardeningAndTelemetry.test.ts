@@ -9,7 +9,7 @@ import {
 import {ShopifyAdapter} from '@/src/lib/marketplaces/adapters';
 import {resolveMarketPriceQuote} from '@/src/lib/pricing/router';
 
-describe('Hardening, Telemetry, Shopify 2026-07, Pricing & Health', () => {
+describe('Hardening, Telemetry, Shopify 2026-10, Pricing & Health', () => {
   it('summarizes 50-card Gemini scan batch telemetry around target cost', () => {
     const events: ScanTelemetryEvent[] = Array.from({length: 50}, (_, idx) => {
       const promptTokens = 820 + (idx % 5) * 10;
@@ -39,7 +39,7 @@ describe('Hardening, Telemetry, Shopify 2026-07, Pricing & Health', () => {
     expect(summary.totalEstimatedCostUsd).toBeGreaterThan(0);
   });
 
-  it('uses Shopify 2026-07 inventorySetQuantities without deprecated ignoreCompareQuantity', async () => {
+  it('uses Shopify 2026-10 inventorySetQuantities without deprecated ignoreCompareQuantity', async () => {
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
       status: 200,
@@ -70,7 +70,7 @@ describe('Hardening, Telemetry, Shopify 2026-07, Pricing & Health', () => {
       expect(res.ok).toBe(true);
       expect(fetchMock).toHaveBeenCalledTimes(1);
       const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
-      expect(url).toContain('/admin/api/2026-07/graphql.json');
+      expect(url).toContain('/admin/api/2026-10/graphql.json');
       const bodyStr = String(init.body ?? '');
       expect(bodyStr).not.toContain('ignoreCompareQuantity');
       const parsedBody = JSON.parse(bodyStr) as {

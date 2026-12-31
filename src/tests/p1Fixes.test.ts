@@ -102,7 +102,10 @@ describe('P1 Fixes Verification Suite', () => {
                       platform: 'shopify',
                       mode: 'live',
                       status: 'connected',
-                      encrypted_access_token: null,
+                      encrypted_access_token: (await import('@/src/lib/marketplaces/crypto')).encryptSecret(
+                        'shpat_test',
+                        process.env.MARKETPLACE_ENCRYPTION_KEY,
+                      ),
                       encrypted_refresh_token: null,
                       encrypted_webhook_secret: null,
                       external_store_id: 'shop-1',
@@ -137,6 +140,8 @@ describe('P1 Fixes Verification Suite', () => {
       .mockReturnValue(mockSupabase as never);
 
     const prevSecret = process.env.SHOPIFY_WEBHOOK_SECRET;
+    const prevKey = process.env.MARKETPLACE_ENCRYPTION_KEY;
+    process.env.MARKETPLACE_ENCRYPTION_KEY = 'f'.repeat(64);
     process.env.SHOPIFY_WEBHOOK_SECRET = 'test_secret';
     try {
       const crypto = await import('crypto');
@@ -177,6 +182,8 @@ describe('P1 Fixes Verification Suite', () => {
       spySupa.mockRestore();
       if (prevSecret === undefined) delete process.env.SHOPIFY_WEBHOOK_SECRET;
       else process.env.SHOPIFY_WEBHOOK_SECRET = prevSecret;
+      if (prevKey === undefined) delete process.env.MARKETPLACE_ENCRYPTION_KEY;
+      else process.env.MARKETPLACE_ENCRYPTION_KEY = prevKey;
     }
   });
 

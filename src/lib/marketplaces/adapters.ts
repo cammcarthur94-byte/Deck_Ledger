@@ -135,6 +135,26 @@ export interface LiveAdapterCredentials {
   settings?: Record<string, unknown> | null;
 }
 
+interface ShopifyUserError {
+  field?: string[] | string | null;
+  message?: string;
+  code?: string | null;
+}
+
+function formatShopifyUserErrors(errors: ShopifyUserError[], fallback: string): string {
+  const parts = errors
+    .map((err) => {
+      const field = Array.isArray(err.field) ? err.field.join('.') : err.field;
+      const message = err.message || 'Unknown Shopify error';
+      const suffix = err.code ? ` (${err.code})` : '';
+      return field ? `${field}: ${message}${suffix}` : `${message}${suffix}`;
+    })
+    .filter(Boolean);
+  return parts.length > 0 ? parts.join('; ') : fallback;
+}
+
+const SHOPIFY_PRODUCT_GID = /^gid:\/\/shopify\/Product\/\d+$/;
+
 export class ShopifyAdapter implements MarketplaceAdapter {
   public readonly platform = 'shopify' as const;
   public readonly mode = 'live' as const;
@@ -145,7 +165,7 @@ export class ShopifyAdapter implements MarketplaceAdapter {
   constructor(creds: LiveAdapterCredentials) {
     this.accessToken = creds.accessToken;
     this.shopDomain = creds.externalStoreId.replace(/^https?:\/\//i, '').replace(/\/+$/, '');
-    this.apiVersion = creds.apiVersion || process.env.SHOPIFY_API_VERSION || '2026-07';
+    this.apiVersion = creds.apiVersion || process.env.SHOPIFY_API_VERSION || '2026-10';
   }
 
   private async graphql<T>(query: string, variables?: Record<string, unknown>): Promise<T> {
@@ -178,10 +198,17 @@ export class ShopifyAdapter implements MarketplaceAdapter {
       }
       const json = (await res.json()) as {
         data?: T;
-        errors?: Array<{message: string}>;
+        errors?: Array<{message?: string; extensions?: {code?: string}}>;
       };
       if (json.errors && json.errors.length > 0) {
-        throw new Error(json.errors.map((e) => e.message).join('; '));
+        const message = json.errors
+          .map((e) => {
+            const code = e.extensions?.code;
+            const text = e.message || 'Shopify GraphQL error';
+            return code ? `${code}: ${text}` : text;
+          })
+          .join('; ');
+        throw new Error(message);
       }
       if (!json.data) {
         throw new Error('Shopify GraphQL returned empty data');
@@ -190,6 +217,71 @@ export class ShopifyAdapter implements MarketplaceAdapter {
     }
 
     throw lastError ?? new Error('Shopify GraphQL request failed');
+  }
+
+  private async resolveVariant(productId: string): Promise<{variantId: string; inventoryItemId: string}> {
+    const data = await this.graphql<{
+      product: {variants: {nodes: Array<{id: string; inventoryItem?: {id?: string}}>}} | null;
+    }>(
+      `query ProductVariant($id: ID!) {
+        product(id: $id) {
+          variants(first: 1) { nodes { id inventoryItem { id } } }
+        }
+      }`,
+      {id: productId},
+    );
+    const variant = data.product?.variants?.nodes?.[0];
+    if (!variant?.id) {
+      throw new Error(`Shopify product variant not found for ${productId}.`);
+    }
+    return {variantId: variant.id, inventoryItemId: variant.inventoryItem?.id ?? ''};
+  }
+
+  private async resolveLocationId(platformLocationId?: unknown): Promise<string> {
+    if (typeof platformLocationId === 'string' && platformLocationId.trim()) {
+      return platformLocationId.trim();
+    }
+    const data = await this.graphql<{locations: {nodes: Array<{id: string}>}}>(
+      `query Locations { locations(first: 1) { nodes { id } } }`,
+    );
+    const locationId = data.locations?.nodes?.[0]?.id;
+    if (!locationId) {
+      throw new Error('No Shopify location found for this store.');
+    }
+    return locationId;
+  }
+
+  private async resolveOnlineStorePublicationId(): Promise<string> {
+    const data = await this.graphql<{
+      publications: {
+        nodes: Array<{
+          id: string;
+          name?: string;
+          channels?: {nodes: Array<{name?: string; handle?: string}>};
+        }>;
+      };
+    }>(
+      `query Publications {
+        publications(first: 20) {
+          nodes {
+            id
+            name
+            channels(first: 5) { nodes { name handle } }
+          }
+        }
+      }`,
+    );
+    const online = (data.publications?.nodes ?? []).find(
+      (node) =>
+        /online[-_ ]?store/i.test(node.name ?? '') ||
+        (node.channels?.nodes ?? []).some((channel) =>
+          /online[-_ ]?store/i.test(`${channel.name ?? ''} ${channel.handle ?? ''}`),
+        ),
+    );
+    if (!online?.id) {
+      throw new Error('Shopify Online Store publication not found for this store.');
+    }
+    return online.id;
   }
 
   async verifyConnection(): Promise<ConnectionHealthCheck> {
@@ -221,18 +313,17 @@ export class ShopifyAdapter implements MarketplaceAdapter {
   }
 
   async createListing(input: AdapterCreateListingInput): Promise<AdapterCreateListingResult> {
-    const mutation = `
-      mutation ProductCreate($input: ProductInput!) {
-        productCreate(input: $input) {
+    // 2026-10: productCreate no longer accepts inline variants/images. Create the
+    // product shell, then set the variant, inventory quantity and Online Store publication.
+    const createMutation = `
+      mutation ProductCreate($product: ProductCreateInput!) {
+        productCreate(product: $product) {
           product {
             id
-            title
             variants(first: 1) {
-              edges {
-                node {
-                  id
-                  inventoryItem { id }
-                }
+              nodes {
+                id
+                inventoryItem { id }
               }
             }
           }
@@ -247,73 +338,132 @@ export class ShopifyAdapter implements MarketplaceAdapter {
       vendor: String(input.categoryConfig?.vendor ?? 'DeckLedger'),
       tags: input.tags ?? [],
       status: 'ACTIVE',
-      variants: [
-        {
-          price: input.price.toFixed(2),
-          sku: input.sku,
-          inventoryPolicy: 'DENY',
-          inventoryManagement: 'SHOPIFY',
-        },
-      ],
     };
 
-    const data = await this.graphql<{
+    const created = await this.graphql<{
       productCreate: {
         product: {
           id: string;
-          variants: {edges: Array<{node: {id: string; inventoryItem?: {id: string}}}>};
+          variants?: {nodes?: Array<{id: string; inventoryItem?: {id?: string}}>};
         } | null;
-        userErrors: Array<{field?: string[]; message: string}>;
+        userErrors: ShopifyUserError[];
       };
-    }>(mutation, {input: productInput});
+    }>(createMutation, {product: productInput});
 
-    const userErrors = data.productCreate.userErrors;
-    if (userErrors.length > 0 || !data.productCreate.product) {
-      throw new Error(userErrors.map((e) => e.message).join('; ') || 'Shopify productCreate failed');
+    const createErrors = created.productCreate.userErrors ?? [];
+    if (createErrors.length > 0 || !created.productCreate.product?.id) {
+      throw new Error(formatShopifyUserErrors(createErrors, 'Shopify productCreate failed'));
+    }
+    const product = created.productCreate.product;
+    if (!SHOPIFY_PRODUCT_GID.test(product.id)) {
+      throw new Error(`Shopify productCreate returned an invalid product id "${product.id}".`);
     }
 
-    const variantNode = data.productCreate.product.variants.edges[0]?.node;
-    if (variantNode?.inventoryItem?.id && input.platformAttributes?.location_id) {
+    let variant = product.variants?.nodes?.[0];
+    if (!variant?.id) {
+      const resolved = await this.resolveVariant(product.id);
+      variant = {id: resolved.variantId, inventoryItem: {id: resolved.inventoryItemId}};
+    }
+
+    const variantMutation = `
+      mutation VariantUpdate($productId: ID!, $variants: [ProductVariantsBulkInput!]!) {
+        productVariantsBulkUpdate(productId: $productId, variants: $variants) {
+          productVariants { id inventoryItem { id } }
+          userErrors { field message code }
+        }
+      }
+    `;
+    const updated = await this.graphql<{
+      productVariantsBulkUpdate: {
+        productVariants?: Array<{id: string; inventoryItem?: {id?: string}}>;
+        userErrors: ShopifyUserError[];
+      };
+    }>(variantMutation, {
+      productId: product.id,
+      variants: [
+        {
+          id: variant.id,
+          price: input.price.toFixed(2),
+          inventoryPolicy: 'DENY',
+          inventoryItem: {tracked: true, sku: input.sku || undefined},
+        },
+      ],
+    });
+    const variantErrors = updated.productVariantsBulkUpdate.userErrors ?? [];
+    if (variantErrors.length > 0) {
+      throw new Error(formatShopifyUserErrors(variantErrors, 'Shopify productVariantsBulkUpdate failed'));
+    }
+    const updatedVariant = updated.productVariantsBulkUpdate.productVariants?.[0];
+    const variantId = updatedVariant?.id || variant.id;
+    const inventoryItemId = updatedVariant?.inventoryItem?.id || variant.inventoryItem?.id || '';
+
+    if (!inventoryItemId) {
+      throw new Error('Shopify variant has no inventory item id.');
+    }
+    if (input.quantity >= 0) {
+      const locationId = await this.resolveLocationId(input.platformAttributes?.location_id);
       await this.syncQuantity({
-        externalListingId: data.productCreate.product.id,
+        externalListingId: product.id,
         sku: input.sku,
         quantity: input.quantity,
-        inventoryItemExternalId: variantNode.inventoryItem.id,
-        locationExternalId: String(input.platformAttributes.location_id),
+        inventoryItemExternalId: inventoryItemId,
+        locationExternalId: locationId,
       });
     }
 
+    const publicationId = await this.resolveOnlineStorePublicationId();
+    const publishMutation = `
+      mutation PublishProduct($id: ID!, $input: [PublicationInput!]!) {
+        publishablePublish(id: $id, input: $input) {
+          userErrors { field message }
+        }
+      }
+    `;
+    const published = await this.graphql<{
+      publishablePublish: {userErrors: ShopifyUserError[]};
+    }>(publishMutation, {id: product.id, input: [{publicationId}]});
+    const publishErrors = published.publishablePublish.userErrors ?? [];
+    if (publishErrors.length > 0) {
+      throw new Error(formatShopifyUserErrors(publishErrors, 'Shopify publishablePublish failed'));
+    }
+
     return {
-      externalListingId: data.productCreate.product.id,
+      externalListingId: product.id,
       mode: 'live',
-      rawResponse: data.productCreate.product as unknown as Record<string, unknown>,
+      rawResponse: {productId: product.id, variantId, inventoryItemId, publicationId},
     };
   }
 
   async updatePrice(input: AdapterUpdatePriceInput): Promise<AdapterSyncResult> {
+    let variantId = input.variantId;
+    if (!variantId) {
+      const resolved = await this.resolveVariant(input.externalListingId);
+      variantId = resolved.variantId;
+    }
     const mutation = `
       mutation ProductVariantsBulkUpdate($productId: ID!, $variants: [ProductVariantsBulkInput!]!) {
         productVariantsBulkUpdate(productId: $productId, variants: $variants) {
           productVariants { id price }
-          userErrors { field message }
+          userErrors { field message code }
         }
       }
     `;
     const data = await this.graphql<{
       productVariantsBulkUpdate: {
-        userErrors: Array<{message: string}>;
+        userErrors: ShopifyUserError[];
       };
     }>(mutation, {
       productId: input.externalListingId,
       variants: [
         {
-          ...(input.variantId ? {id: input.variantId} : {}),
+          id: variantId,
           price: input.price.toFixed(2),
         },
       ],
     });
-    if (data.productVariantsBulkUpdate.userErrors.length > 0) {
-      throw new Error(data.productVariantsBulkUpdate.userErrors.map((e) => e.message).join('; '));
+    const userErrors = data.productVariantsBulkUpdate.userErrors ?? [];
+    if (userErrors.length > 0) {
+      throw new Error(formatShopifyUserErrors(userErrors, 'Shopify price update failed'));
     }
     return {
       ok: true,
@@ -324,26 +474,33 @@ export class ShopifyAdapter implements MarketplaceAdapter {
   }
 
   async syncQuantity(input: AdapterSyncQuantityInput): Promise<AdapterSyncResult> {
-    if (!input.inventoryItemExternalId || !input.locationExternalId) {
-      return {
-        ok: true,
-        mode: 'live',
-        externalId: input.externalListingId ?? input.sku,
-        message: `Queued Shopify inventory sync (${input.quantity} units) for SKU ${input.sku}`,
-      };
+    let inventoryItemId = input.inventoryItemExternalId || '';
+    let locationId = input.locationExternalId || '';
+    if (!inventoryItemId || !locationId) {
+      if (!input.externalListingId) {
+        throw new Error(
+          `Shopify inventory sync requires inventoryItemExternalId and locationExternalId for SKU ${input.sku}.`,
+        );
+      }
+      const resolved = await this.resolveVariant(input.externalListingId);
+      inventoryItemId = inventoryItemId || resolved.inventoryItemId;
+      locationId = locationId || (await this.resolveLocationId());
+    }
+    if (!inventoryItemId) {
+      throw new Error(`Shopify variant has no inventory item id for SKU ${input.sku}.`);
     }
 
     const mutation = `
       mutation InventorySetQuantities($input: InventorySetQuantitiesInput!) {
         inventorySetQuantities(input: $input) {
           inventoryAdjustmentGroup { createdAt }
-          userErrors { field message }
+          userErrors { field message code }
         }
       }
     `;
     const data = await this.graphql<{
       inventorySetQuantities: {
-        userErrors: Array<{message: string}>;
+        userErrors: ShopifyUserError[];
       };
     }>(mutation, {
       input: {
@@ -351,50 +508,63 @@ export class ShopifyAdapter implements MarketplaceAdapter {
         reason: 'correction',
         quantities: [
           {
-            inventoryItemId: input.inventoryItemExternalId,
-            locationId: input.locationExternalId,
+            inventoryItemId,
+            locationId,
             quantity: Math.max(0, Math.round(input.quantity)),
             changeFromQuantity: null,
           },
         ],
       },
     });
-    if (data.inventorySetQuantities.userErrors.length > 0) {
-      throw new Error(data.inventorySetQuantities.userErrors.map((e) => e.message).join('; '));
+    const userErrors = data.inventorySetQuantities.userErrors ?? [];
+    if (userErrors.length > 0) {
+      throw new Error(formatShopifyUserErrors(userErrors, 'Shopify inventorySetQuantities failed'));
     }
     return {
       ok: true,
       mode: 'live',
-      externalId: input.externalListingId ?? input.inventoryItemExternalId,
+      externalId: input.externalListingId ?? inventoryItemId,
       message: `Synced Shopify inventory to ${input.quantity}`,
     };
   }
 
   async endListing(input: AdapterEndListingInput): Promise<AdapterSyncResult> {
     const mutation = `
-      mutation ProductArchive($input: ProductInput!) {
-        productUpdate(input: $input) {
+      mutation ProductArchive($product: ProductUpdateInput!) {
+        productUpdate(product: $product) {
           product { id status }
-          userErrors { message }
+          userErrors { field message code }
         }
       }
     `;
     const data = await this.graphql<{
-      productUpdate: {userErrors: Array<{message: string}>};
+      productUpdate: {userErrors: ShopifyUserError[]};
     }>(mutation, {
-      input: {
+      product: {
         id: input.externalListingId,
-        status: 'ARCHIVED',
+        status: 'DRAFT',
       },
     });
-    if (data.productUpdate.userErrors.length > 0) {
-      throw new Error(data.productUpdate.userErrors.map((e) => e.message).join('; '));
+    const userErrors = data.productUpdate.userErrors ?? [];
+    if (userErrors.length > 0) {
+      throw new Error(formatShopifyUserErrors(userErrors, 'Shopify productUpdate failed'));
+    }
+    const resolved = await this.resolveVariant(input.externalListingId);
+    if (resolved.inventoryItemId) {
+      const locationId = await this.resolveLocationId();
+      await this.syncQuantity({
+        externalListingId: input.externalListingId,
+        sku: input.sku,
+        quantity: 0,
+        inventoryItemExternalId: resolved.inventoryItemId,
+        locationExternalId: locationId,
+      });
     }
     return {
       ok: true,
       mode: 'live',
       externalId: input.externalListingId,
-      message: 'Archived Shopify product listing.',
+      message: 'Set Shopify product to DRAFT and zeroed inventory.',
     };
   }
 

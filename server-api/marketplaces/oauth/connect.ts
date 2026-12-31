@@ -151,7 +151,7 @@ export default async function handler(req: Request, res: Response) {
 
   let authorizeUrl = '';
   if (platform === 'shopify' && process.env.SHOPIFY_CLIENT_ID && cleanShop) {
-    const scopes = 'read_products,write_products,read_inventory,write_inventory,read_orders';
+    const scopes = 'read_products,write_products,read_inventory,write_inventory,read_orders,read_publications,write_publications';
     authorizeUrl = `https://${cleanShop}/admin/oauth/authorize?client_id=${encodeURIComponent(
       process.env.SHOPIFY_CLIENT_ID,
     )}&scope=${encodeURIComponent(scopes)}&redirect_uri=${encodeURIComponent(

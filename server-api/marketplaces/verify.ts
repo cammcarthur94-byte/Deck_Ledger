@@ -105,7 +105,19 @@ export default async function handler(req: Request, res: Response) {
 
   for (const platform of targetPlatforms) {
     const row = rows.find((r) => r.platform === platform) ?? null;
-    const resolution = resolveMarketplaceAdapter(row);
+    let resolution: ReturnType<typeof resolveMarketplaceAdapter>;
+    try {
+      resolution = resolveMarketplaceAdapter(row);
+    } catch (err) {
+      results.push({
+        platform,
+        badge: 'Auth Error',
+        mode: row?.mode ?? 'live',
+        message: err instanceof Error ? err.message : 'Unable to resolve marketplace credentials.',
+        checkedAt: new Date().toISOString(),
+      });
+      continue;
+    }
 
     if (!resolution.isLiveReady) {
       results.push({
