@@ -17,6 +17,7 @@ import {
 import {resolveOrderShippingFields} from '@/src/lib/orders/shippingCost';
 import {getSupabaseClient, isSupabaseConfigured} from '@/src/lib/supabaseClient';
 import {normalizeInventoryItemForWrite} from '@/src/lib/inventory/normalize';
+import {normalizeFinish} from '@/src/lib/scanning/foil-detection';
 import {buildDefaultTemplateForPlatform} from '@/src/lib/templates/defaults';
 import type {
   ActivityLogEntry,
@@ -890,6 +891,7 @@ function normalizeInventoryCondition(
         ...dbRow,
         rarity: typeof dbRow.rarity === 'string' ? dbRow.rarity : '',
         condition: normalizeInventoryCondition(dbRow.condition),
+        finish: normalizeFinish(dbRow.finish),
         image_url: sanitizeInventoryImageUrl(dbRow.image_url),
         notes,
         org_id: orgId,
