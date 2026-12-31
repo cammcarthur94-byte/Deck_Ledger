@@ -37,6 +37,7 @@ import {
   type LightboxImageTarget,
 } from '@/src/components/ui/CardTableCells';
 import {CommitNumberInput} from '@/src/components/ui/CommitNumberInput';
+import {CompactInventoryCard} from '@/src/components/ui/CompactInventoryCard';
 import {
   BULK_FIELD_LABELS,
   BulkConfirmModal,
@@ -2168,6 +2169,26 @@ export function InventoryViews({
           subtitle="Search, customize columns, edit quantities or prices inline, and publish directly to your storefronts."
           rows={groupedInventory}
           columns={invColumns}
+          renderMobileCard={(item) => {
+            const {meta, displayCode} = resolveItemSetDisplay(item);
+            const loc =
+              workspace.storageLocations.find((l) => l.id === item.location_id) ?? null;
+            const isListed =
+              (activeListingsByItemId.get(item.id)?.length ?? 0) > 0 ||
+              item.status === 'listed';
+            return (
+              <CompactInventoryCard
+                item={item}
+                location={loc}
+                currencyCtx={currencyCtx}
+                thumbnailSrc={resolveItemThumbUrl(item)}
+                setCode={displayCode ?? meta.setCode}
+                cardNumber={getInventoryCollectorNumber(item)}
+                rarity={meta.rarity}
+                listed={isListed}
+              />
+            );
+          }}
           expandedRowIds={expandedGroupIds}
           renderExpandedRow={(item) => {
             const lots = lotsByPrimaryId.get(item.id);

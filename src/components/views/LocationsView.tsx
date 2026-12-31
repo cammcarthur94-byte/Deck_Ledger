@@ -156,8 +156,8 @@ export function LocationsView({
   }, [initialOpenCreateDrawer, onCreateDrawerPresetConsumed]);
 
   const summary = useMemo(
-    () => computeLocationsSummary(workspace.storageLocations),
-    [workspace.storageLocations],
+    () => computeLocationsSummary(workspace.storageLocations, workspace.inventoryItems),
+    [workspace.storageLocations, workspace.inventoryItems],
   );
 
   const chaosStreams = useMemo(
@@ -200,12 +200,12 @@ export function LocationsView({
       });
 
     return sorted.filter((loc) => {
-      if (summaryFilter === 'full' && getLocationStatus(loc).status !== 'full') {
+      if (summaryFilter === 'full' && getLocationStatus(loc, workspace.inventoryItems).status !== 'full') {
         return false;
       }
       if (
         summaryFilter === 'open' &&
-        (loc.is_closed || getLocationStatus(loc).status === 'full')
+        (loc.is_closed || getLocationStatus(loc, workspace.inventoryItems).status === 'full')
       ) {
         return false;
       }
@@ -219,7 +219,7 @@ export function LocationsView({
       }
       return true;
     });
-  }, [workspace.storageLocations, summaryFilter, prefixFilter, boxFilter]);
+  }, [workspace.storageLocations, workspace.inventoryItems, summaryFilter, prefixFilter, boxFilter]);
 
   const unassignedItems = useMemo(
     () => findMissingLocationItems(workspace.inventoryItems),
@@ -290,7 +290,7 @@ export function LocationsView({
         map.set(key, group);
       }
       group.bins.push(loc);
-      const st = getLocationStatus(loc);
+      const st = getLocationStatus(loc, workspace.inventoryItems);
       group.totalCards += st.used;
       group.totalCapacity += st.capacity;
       if (!loc.is_closed && st.status !== 'full') {
@@ -629,13 +629,13 @@ export function LocationsView({
       id: 'usage',
       header: 'Cards / Limit',
       accessor: (loc) => {
-        const st = getLocationStatus(loc);
+        const st = getLocationStatus(loc, workspace.inventoryItems);
         return `${st.used}/${st.capacity} ${st.label}`;
       },
       sortValue: (loc) => loc.last_sequence_num / Math.max(1, loc.max_capacity),
       sortType: 'number',
       render: (loc) => {
-        const st = getLocationStatus(loc);
+        const st = getLocationStatus(loc, workspace.inventoryItems);
         return (
           <button
             type="button"
@@ -759,7 +759,7 @@ export function LocationsView({
   ];
 
   const renderMobileLocationCard = (loc: StorageLocation) => {
-    const st = getLocationStatus(loc);
+    const st = getLocationStatus(loc, workspace.inventoryItems);
     const nextSlot = getNextOpenSlotDisplay(loc);
     const isAllocating = allocatingId === loc.id;
 
@@ -887,11 +887,11 @@ export function LocationsView({
   return (
     <div className="space-y-5">
       {/* Clickable 4-Stat Summary Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4 lg:gap-3.5">
         <button
           type="button"
           onClick={() => setSummaryFilter('all')}
-          className={`text-left rounded-2xl border bg-white px-5 py-4 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] hover:shadow-md motion-safe:transition-all min-h-[84px] ${
+          className={`text-left rounded-2xl border bg-white p-3 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] hover:shadow-md motion-safe:transition-all lg:min-h-[84px] lg:px-5 lg:py-4 ${
             summaryFilter === 'all'
               ? 'border-slate-200 bg-emerald-50/25 ring-1 ring-emerald-500/20'
               : 'border-slate-200/80 hover:border-slate-300'
@@ -908,7 +908,7 @@ export function LocationsView({
           </div>
         </button>
 
-        <div className="rounded-2xl border border-slate-200/80 bg-white px-5 py-4 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] min-h-[84px]">
+        <div className="rounded-2xl border border-slate-200/80 bg-white p-3 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] lg:min-h-[84px] lg:px-5 lg:py-4">
           <div className="text-xs font-semibold text-slate-500">Cards Stored</div>
           <div className="mt-1 flex items-baseline justify-between gap-2">
             <span className="tabular-nums text-2xl font-bold text-slate-900">
@@ -928,7 +928,7 @@ export function LocationsView({
           onClick={() =>
             setSummaryFilter((prev) => (prev === 'full' ? 'all' : 'full'))
           }
-          className={`text-left rounded-2xl border bg-white px-5 py-4 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] hover:shadow-md motion-safe:transition-all min-h-[84px] ${
+          className={`text-left rounded-2xl border bg-white p-3 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] hover:shadow-md motion-safe:transition-all lg:min-h-[84px] lg:px-5 lg:py-4 ${
             summaryFilter === 'full'
               ? 'border-amber-400 ring-2 ring-amber-500/20 bg-amber-50/30'
               : 'border-slate-200/80 hover:border-slate-300'
@@ -960,7 +960,7 @@ export function LocationsView({
         </button>
 
         <div
-          className={`rounded-2xl border bg-white px-5 py-4 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] min-h-[84px] flex flex-col justify-between ${
+          className={`flex flex-col justify-between rounded-2xl border bg-white p-3 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] lg:min-h-[84px] lg:px-5 lg:py-4 ${
             unassignedItems.length > 0
               ? 'border-amber-200 bg-amber-50/25'
               : 'border-slate-200/80'
@@ -987,7 +987,7 @@ export function LocationsView({
                 type="button"
                 disabled={autoAssigning || !onAutoAssignUnassigned}
                 onClick={() => void handleAutoAssign()}
-                className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 transition-colors whitespace-nowrap"
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 transition-colors whitespace-nowrap"
               >
                 <Sparkles className="h-3 w-3 shrink-0" />
                 <span>{autoAssigning ? 'Assigning...' : 'Auto-Assign by Chaos Rules'}</span>
@@ -1238,71 +1238,79 @@ export function LocationsView({
           </div>
         );
 
+        const groupByBoxButton = (
+          <button
+            type="button"
+            aria-pressed={groupByBox}
+            onClick={() => setGroupByBox((prev) => !prev)}
+            className={`inline-flex min-h-[44px] md:min-h-[38px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+              groupByBox
+                ? 'border-emerald-600 bg-emerald-50 text-emerald-800'
+                : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <Layers className="h-3.5 w-3.5 shrink-0" />
+            <span>Group by Box</span>
+          </button>
+        );
+
         const toolbarControls = (
-          <div className="flex flex-wrap items-center gap-2">
-            {statusFilterPills}
-            <button
-              type="button"
-              aria-pressed={groupByBox}
-              onClick={() => setGroupByBox((prev) => !prev)}
-              className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
-                groupByBox
-                  ? 'border-emerald-600 bg-emerald-50 text-emerald-800'
-                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-              }`}
-            >
-              <Layers className="h-3.5 w-3.5 shrink-0" />
-              <span>Group by Box</span>
-            </button>
-            {availablePrefixes.length > 0 && (
-              <select
-                aria-label="Filter bins by prefix"
-                value={prefixFilter}
-                onChange={(e) => setPrefixFilter(e.target.value)}
-                className="min-h-[38px] rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700"
-              >
-                <option value="all">All Prefixes</option>
-                {availablePrefixes.map((p) => (
-                  <option key={p} value={p}>
-                    Prefix: {p}
-                  </option>
-                ))}
-              </select>
-            )}
-            {availableBoxes.length > 0 && (
-              <select
-                aria-label="Filter bins by box number"
-                value={boxFilter}
-                onChange={(e) => setBoxFilter(e.target.value)}
-                className="min-h-[38px] rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700"
-              >
-                <option value="all">All Boxes</option>
-                {availableBoxes.map((b) => (
-                  <option key={b} value={String(b)}>
-                    Box #{b}
-                  </option>
-                ))}
-              </select>
-            )}
-            {onOpenLocationTransfer && (
+          <div className="flex flex-col gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {statusFilterPills}
+              {availablePrefixes.length > 0 && (
+                <select
+                  aria-label="Filter bins by prefix"
+                  value={prefixFilter}
+                  onChange={(e) => setPrefixFilter(e.target.value)}
+                  className="min-h-[44px] md:min-h-[38px] rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700"
+                >
+                  <option value="all">All Prefixes</option>
+                  {availablePrefixes.map((p) => (
+                    <option key={p} value={p}>
+                      Prefix: {p}
+                    </option>
+                  ))}
+                </select>
+              )}
+              {availableBoxes.length > 0 && (
+                <select
+                  aria-label="Filter bins by box number"
+                  value={boxFilter}
+                  onChange={(e) => setBoxFilter(e.target.value)}
+                  className="min-h-[44px] md:min-h-[38px] rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700"
+                >
+                  <option value="all">All Boxes</option>
+                  {availableBoxes.map((b) => (
+                    <option key={b} value={String(b)}>
+                      Box #{b}
+                    </option>
+                  ))}
+                </select>
+              )}
               <button
                 type="button"
-                onClick={onOpenLocationTransfer}
-                title="Move cards between boxes, binders, or Chaos Box streams"
-                className="inline-flex min-h-[44px] md:min-h-[40px] items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-emerald-700 motion-safe:transition-colors whitespace-nowrap"
+                onClick={openCreateDrawer}
+                className="inline-flex min-h-[44px] md:min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 motion-safe:transition-colors whitespace-nowrap"
               >
-                <ArrowRightLeft className="h-4 w-4 shrink-0" />
-                <span>Transfer Inventory</span>
+                <Plus className="h-4 w-4 shrink-0" />
+                <span>New Manual Box</span>
               </button>
-            )}
-            <button
-              type="button"
-              onClick={openCreateDrawer}
-              className="inline-flex min-h-[44px] md:min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 motion-safe:transition-colors whitespace-nowrap"
-            >
-              <Plus className="h-4 w-4 shrink-0" />
-              <span>New Manual Box</span>
-            </button>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {groupByBoxButton}
+              {onOpenLocationTransfer && (
+                <button
+                  type="button"
+                  onClick={onOpenLocationTransfer}
+                  title="Move cards between boxes, binders, or Chaos Box streams"
+                  className="inline-flex min-h-[44px] md:min-h-[40px] items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 motion-safe:transition-colors whitespace-nowrap"
+                >
+                  <ArrowRightLeft className="h-4 w-4 shrink-0" />
+                  <span>Transfer Inventory</span>
+                </button>
+              )}
+            </div>
           </div>
         );
 
@@ -1321,13 +1329,13 @@ export function LocationsView({
                   </div>
                   {toolbarControls}
                 </div>
-                <div className="relative max-w-sm">
+                <div className="relative w-full sm:max-w-sm">
                   <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                   <input
                     type="search"
                     value={groupSearch}
                     onChange={(e) => setGroupSearch(e.target.value)}
-                    placeholder="Search box name, room, or slot label..."
+                    placeholder="Search boxes..."
                     className="w-full rounded-xl border border-slate-200 bg-slate-50/60 py-2 pl-9 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:bg-white focus:outline-none"
                   />
                 </div>
@@ -1413,7 +1421,7 @@ export function LocationsView({
                         {isExpanded && (
                           <div className="border-t border-slate-100 bg-slate-50/40 divide-y divide-slate-100">
                             {group.bins.map((loc) => {
-                              const st = getLocationStatus(loc);
+                              const st = getLocationStatus(loc, workspace.inventoryItems);
                               const nextSlot = getNextOpenSlotDisplay(loc);
                               return (
                                 <div
@@ -1504,10 +1512,11 @@ export function LocationsView({
             columns={columns}
             getRowId={(loc) => loc.id}
             onRowClick={(loc) => setViewingLocation(loc)}
-            searchPlaceholder="Search box name, room, or slot label..."
+            searchPlaceholder="Search boxes..."
             initialSort={{columnId: 'prefix', direction: 'asc'}}
             defaultDensity="comfortable"
             defaultPageSize={25}
+            hidePagination={filteredLocations.length <= 25}
             renderMobileCard={(loc) => renderMobileLocationCard(loc)}
             emptyTitle="No storage boxes yet"
             emptyDescription="Add your first cabinet, binder, or row box so DeckLedger can assign numbered slots automatically."

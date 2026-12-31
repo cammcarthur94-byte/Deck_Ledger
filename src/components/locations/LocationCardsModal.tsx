@@ -8,6 +8,7 @@ import {
   RarityBadge,
   resolveInventoryThumbnailUrl,
 } from '@/src/components/ui/CardTableCells';
+import {CompactInventoryCard} from '@/src/components/ui/CompactInventoryCard';
 import {DataTable, type DataTableColumn} from '@/src/components/ui/DataTable';
 import {
   formatMoney,
@@ -58,7 +59,12 @@ export function LocationCardsModal({
   const locationItems = useMemo(() => {
     if (!location) return [];
     const matching = workspace.inventoryItems.filter(
-      (item) => !item.deleted_at && item.location_id === location.id,
+      (item) =>
+        !item.deleted_at &&
+        item.location_id === location.id &&
+        item.status !== 'archived' &&
+        item.status !== 'sold_out' &&
+        item.quantity > 0,
     );
     return groupInventoryItems(matching).groupedInventory;
   }, [location, workspace.inventoryItems]);
@@ -212,52 +218,70 @@ export function LocationCardsModal({
       }}
     >
       <div className="animate-slide-in-right flex h-full w-full max-w-3xl flex-col border-l border-slate-200 bg-white shadow-2xl overflow-hidden overscroll-contain-strict">
-        <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-6 py-4">
-          <div className="flex items-start gap-3 min-w-0">
-            <div className="mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-700">
-              <Layers className="h-5 w-5" />
+        <div className="sticky top-0 z-20 flex shrink-0 items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3 sm:px-5">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-700">
+              <Layers className="h-4 w-4" />
             </div>
             <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                Location Inventory
+              </div>
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                 <h2
                   id="location-cards-modal-title"
-                  className="text-base font-bold text-slate-900 leading-snug truncate"
+                  className="truncate text-base font-bold leading-snug text-slate-900"
                 >
                   {location.name}
                 </h2>
-                <span className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono-tabular text-xs font-semibold text-slate-700">
+                <span className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono-tabular text-xs font-semibold text-slate-700">
                   <MapPin className="h-3 w-3 text-emerald-600" />
                   {location.prefix}
                 </span>
+                <span className="text-xs text-slate-500 tabular-nums">
+                  {locationItems.length} {locationItems.length === 1 ? 'title' : 'titles'} ·{' '}
+                  {totalCopies.toLocaleString('en-US')} total{' '}
+                  {totalCopies === 1 ? 'copy' : 'copies'}
+                </span>
               </div>
-              <p className="mt-0.5 text-xs text-slate-500 tabular-nums">
-                {locationItems.length} {locationItems.length === 1 ? 'title' : 'titles'} ·{' '}
-                {totalCopies.toLocaleString('en-US')} total{' '}
-                {totalCopies === 1 ? 'copy' : 'copies'} stored in this location
-              </p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label={`Close ${location.name} inventory`}
-            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition-colors"
+            className="inline-flex h-11 w-11 md:h-9 md:w-9 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition-colors"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-4 sm:p-5 bg-slate-50/50">
+        <div className="flex-1 overflow-y-auto bg-slate-50/50">
           <DataTable
-            title="Location Inventory"
-            subtitle={`Showing only cards assigned to ${location.name}.`}
             rows={locationItems}
             columns={columns}
             getRowId={(item) => item.id}
-            searchPlaceholder={`Search cards in ${location.name}...`}
+            renderMobileCard={(item) => {
+              const meta = extractCardMetadata(item);
+              return (
+                <CompactInventoryCard
+                  item={item}
+                  location={location}
+                  currencyCtx={currencyCtx}
+                  thumbnailSrc={resolveInventoryThumbnailUrl(item)}
+                  setCode={meta.setCode}
+                  cardNumber={getInventoryCollectorNumber(item)}
+                  rarity={meta.rarity}
+                  listed={item.status === 'listed' || item.list_price > 0}
+                />
+              );
+            }}
+            searchPlaceholder="Search cards..."
             initialSort={{columnId: 'slot', direction: 'asc'}}
             defaultDensity="compact"
             defaultPageSize={25}
+            hidePagination={locationItems.length <= 25}
+            compactToolbar
             emptyTitle={`No cards in ${location.name}`}
             emptyDescription="Assign cards to this box or binder from Shop Inventory or Quick Scan to see them listed here."
             emptySearchTitle="No matching cards in this location"

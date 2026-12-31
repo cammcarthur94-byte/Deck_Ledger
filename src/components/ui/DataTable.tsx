@@ -103,6 +103,8 @@ export interface DataTableProps<T> {
   onVisibleRowIdsChange?: (rowIds: string[]) => void;
   /** Custom stacked mobile card renderer (< 768px). When omitted, a clean auto card layout is used. */
   renderMobileCard?: (row: T, meta: {isActive: boolean; isFlashed: boolean}) => ReactNode;
+  /** Compact toolbar sizing/wrapping for narrow slide-over drawers. */
+  compactToolbar?: boolean;
   /** Pin the first column sticky during horizontal table scrolling (default true). */
   stickyFirstColumn?: boolean;
   /** Optional floating sticky bottom action bar when rows are selected on touch/desktop. */
@@ -245,6 +247,7 @@ export function DataTable<T>({
   searchInputRef,
   onVisibleRowIdsChange,
   renderMobileCard,
+  compactToolbar,
   stickyFirstColumn = true,
   mobileBulkBar,
   storageKey,
@@ -936,9 +939,19 @@ export function DataTable<T>({
       )}
 
       {showControlsBar && !isSidebarLayout && (
-        <div className="border-b border-slate-200 bg-slate-50/50 px-4 sm:px-5 py-3.5 space-y-3">
+        <div
+          className={`border-b border-slate-200 bg-slate-50/50 px-4 sm:px-5 ${
+            compactToolbar ? 'py-2.5 space-y-2' : 'py-3.5 space-y-3'
+          }`}
+        >
           <div className="flex flex-wrap items-center gap-2.5">
-            <div className="relative flex-1 min-w-[200px]">
+            <div
+              className={`relative ${
+                compactToolbar
+                  ? 'basis-full sm:basis-auto flex-1 min-w-0 sm:min-w-[180px]'
+                  : 'flex-1 min-w-[200px]'
+              }`}
+            >
               <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
               <input
                 ref={searchInputRef}
@@ -949,7 +962,11 @@ export function DataTable<T>({
                   setPage(1);
                 }}
                 placeholder={searchPlaceholder}
-                className="w-full min-h-[44px] md:min-h-[38px] rounded-lg border border-slate-200 bg-white pl-9 pr-10 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none transition-colors"
+                className={`w-full ${
+                  compactToolbar
+                    ? 'h-10 min-h-[40px] md:h-10 md:min-h-[40px]'
+                    : 'min-h-[44px] md:min-h-[38px]'
+                } rounded-lg border border-slate-200 bg-white pl-9 pr-10 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none transition-colors`}
               />
               {search && (
                 <button
@@ -1063,7 +1080,9 @@ export function DataTable<T>({
                     }
                     setPage(1);
                   }}
-                  className="min-h-[44px] rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800 focus:border-emerald-600 focus:outline-none whitespace-nowrap"
+                  className={`${
+                    compactToolbar ? 'h-10 min-h-[40px] px-2 max-w-[128px]' : 'min-h-[44px] px-3'
+                  } rounded-lg border border-slate-200 bg-white py-2 text-sm text-slate-800 focus:border-emerald-600 focus:outline-none whitespace-nowrap`}
                 >
                   <option value="">Sort: Default</option>
                   {sortableColumns.map((col) => (
@@ -1091,7 +1110,9 @@ export function DataTable<T>({
                 <button
                   type="button"
                   onClick={() => setMobileMode('cards')}
-                  className={`relative z-10 inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold whitespace-nowrap motion-safe:transition-colors ${
+                  className={`relative z-10 inline-flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-semibold whitespace-nowrap motion-safe:transition-colors ${
+                    compactToolbar ? 'h-9 min-h-[36px] px-2.5' : 'min-h-[40px] px-3'
+                  } ${
                     mobileMode === 'cards'
                       ? 'text-slate-900'
                       : 'text-slate-600 hover:text-slate-900'
@@ -1103,7 +1124,9 @@ export function DataTable<T>({
                 <button
                   type="button"
                   onClick={() => setMobileMode('table')}
-                  className={`relative z-10 inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold whitespace-nowrap motion-safe:transition-colors ${
+                  className={`relative z-10 inline-flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-semibold whitespace-nowrap motion-safe:transition-colors ${
+                    compactToolbar ? 'h-9 min-h-[36px] px-2.5' : 'min-h-[40px] px-3'
+                  } ${
                     mobileMode === 'table'
                       ? 'text-slate-900'
                       : 'text-slate-600 hover:text-slate-900'

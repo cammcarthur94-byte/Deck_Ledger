@@ -314,7 +314,7 @@ describe('LocationsView practical upgrades', () => {
       });
 
       expect(container.textContent).toContain('PKMN · Box 1');
-      expect(container.textContent).toContain('2/100 bins · 62 cards');
+      expect(container.textContent).toContain('2/100 bins · 1 card');
 
       // Expand PKMN · Box 1
       const boxSummaryRow = Array.from(container.querySelectorAll('[role="button"]')).find((el) =>
@@ -355,7 +355,7 @@ describe('LocationsView practical upgrades', () => {
       act(() => {
         fullPill?.click();
       });
-      expect(container.textContent).toContain('1/100 bins · 50 cards');
+      expect(container.textContent).toContain('1/100 bins · 0 cards');
     } finally {
       act(() => {
         root.unmount();

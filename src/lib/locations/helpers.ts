@@ -96,6 +96,24 @@ export function getLocationActiveCardCount(
   ).length;
 }
 
+export function getLocationActiveStoredCopies(
+  locationId: string,
+  inventoryItems: InventoryItem[],
+): number {
+  return inventoryItems.reduce((sum, item) => {
+    if (
+      item.location_id !== locationId ||
+      item.deleted_at ||
+      item.status === 'archived' ||
+      item.status === 'sold_out' ||
+      !(item.quantity > 0)
+    ) {
+      return sum;
+    }
+    return sum + item.quantity;
+  }, 0);
+}
+
 export function getLocationUsedCount(
   loc: StorageLocation,
   inventoryItems?: InventoryItem[],
@@ -104,25 +122,32 @@ export function getLocationUsedCount(
   return Math.max(0, loc.last_sequence_num, activeCards);
 }
 
-export function getLocationStatus(loc: StorageLocation): LocationStatusInfo {
+export function getLocationStatus(
+  loc: StorageLocation,
+  inventoryItems?: InventoryItem[],
+): LocationStatusInfo {
   const capacity = Math.max(1, loc.max_capacity);
-  const used = Math.max(0, loc.last_sequence_num);
+  const slotUsed = Math.max(0, loc.last_sequence_num);
+  const used = inventoryItems
+    ? getLocationActiveStoredCopies(loc.id, inventoryItems)
+    : slotUsed;
   const rawPct = Math.round((used / capacity) * 100);
   const percent = Math.min(100, rawPct);
-  const openSlots = Math.max(0, capacity - used);
+  const openSlots = Math.max(0, capacity - slotUsed);
+  const slotPct = Math.round((slotUsed / capacity) * 100);
 
-  if (used >= capacity) {
+  if (slotUsed >= capacity) {
     return {
       status: 'full',
       label: 'Full',
       used,
       capacity,
-      percent: 100,
+      percent,
       openSlots: 0,
     };
   }
 
-  if (rawPct >= 85) {
+  if (slotPct >= 85) {
     return {
       status: 'almost_full',
       label: 'Almost Full',
@@ -279,7 +304,10 @@ export function validateLocationDraft(params: {
   };
 }
 
-export function computeLocationsSummary(locations: StorageLocation[]): {
+export function computeLocationsSummary(
+  locations: StorageLocation[],
+  inventoryItems?: InventoryItem[],
+): {
   totalBoxes: number;
   totalUsed: number;
   totalCapacity: number;
@@ -292,7 +320,7 @@ export function computeLocationsSummary(locations: StorageLocation[]): {
   let almostFullCount = 0;
 
   for (const loc of locations) {
-    const st = getLocationStatus(loc);
+    const st = getLocationStatus(loc, inventoryItems);
     totalUsed += st.used;
     totalCapacity += st.capacity;
     if (st.status === 'full') {
