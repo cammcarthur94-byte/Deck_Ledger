@@ -2826,15 +2826,13 @@ export default function App() {
     if (!workspace) {
       return [];
     }
-    const supabase = getSupabaseClient();
-    const session = supabase ? await supabase.auth.getSession() : null;
-    const accessToken = session?.data.session?.access_token;
+    const authHeaders = await getSupabaseAuthHeaders();
 
     const res = await fetch('/api/marketplaces/verify', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        ...(accessToken ? {Authorization: `Bearer ${accessToken}`} : {}),
+        ...authHeaders,
       },
       body: JSON.stringify({
         orgId: workspace.organization.id,
@@ -2861,8 +2859,22 @@ export default function App() {
       orgId: workspace.organization.id,
       ...(shopDomain ? {shopDomain} : {}),
     });
+    const authHeaders = await getSupabaseAuthHeaders();
+    if (!authHeaders.Authorization) {
+      pushToast({
+        tone: 'error',
+        title: `${platform} connection failed`,
+        description: 'Your session expired — please sign in again.',
+      });
+      return;
+    }
     const res = await fetch(`/api/marketplaces/oauth/connect?${qs.toString()}`, {
-      headers: {Accept: 'application/json'},
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        ...authHeaders,
+      },
     });
     if (!res.ok) {
       const errJson = (await res.json().catch(() => ({}))) as {error?: string};
@@ -3097,15 +3109,13 @@ export default function App() {
       return;
     }
     const orgId = workspace.organization.id;
-    const supabase = getSupabaseClient();
-    const session = supabase ? await supabase.auth.getSession() : null;
-    const accessToken = session?.data.session?.access_token;
+    const authHeaders = await getSupabaseAuthHeaders();
 
     await fetch('/api/marketplaces/sync-worker', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        ...(accessToken ? {Authorization: `Bearer ${accessToken}`} : {}),
+        ...authHeaders,
       },
       body: JSON.stringify({orgId, retryJobId: jobId}),
     }).catch(() => {});

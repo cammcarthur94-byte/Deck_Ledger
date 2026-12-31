@@ -50,7 +50,11 @@ export async function getSupabaseAuthHeaders(): Promise<Record<string, string>> 
   if (!client) return {};
   try {
     const {data} = await client.auth.getSession();
-    const token = data.session?.access_token;
+    let token = data.session?.access_token;
+    if (!token) {
+      const refreshed = await client.auth.refreshSession();
+      token = refreshed.data.session?.access_token;
+    }
     return token ? {Authorization: `Bearer ${token}`} : {};
   } catch {
     return {};
