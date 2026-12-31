@@ -888,6 +888,7 @@ function normalizeInventoryCondition(
           : dbRow.notes;
       return {
         ...dbRow,
+        rarity: typeof dbRow.rarity === 'string' ? dbRow.rarity : '',
         condition: normalizeInventoryCondition(dbRow.condition),
         image_url: sanitizeInventoryImageUrl(dbRow.image_url),
         notes,
