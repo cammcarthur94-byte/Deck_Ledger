@@ -569,15 +569,19 @@ export class ShopifyAdapter implements MarketplaceAdapter {
 
     const publicationId = await this.resolveOnlineStorePublicationId();
     const publishMutation = `
-      mutation PublishProduct($id: ID!, $input: [PublicationInput!]!) {
-        publishablePublish(id: $id, input: $input) {
+      mutation PublishProduct($id: ID!, $input: [PublicationInput!]!, $idempotencyKey: String!) {
+        publishablePublish(id: $id, input: $input) @idempotent(key: $idempotencyKey) {
           userErrors { field message }
         }
       }
     `;
     const published = await this.graphql<{
       publishablePublish: {userErrors: ShopifyUserError[]};
-    }>(publishMutation, {id: product.id, input: [{publicationId}]});
+    }>(publishMutation, {
+      id: product.id,
+      input: [{publicationId}],
+      idempotencyKey: crypto.randomUUID(),
+    });
     const publishErrors = published.publishablePublish.userErrors ?? [];
     if (publishErrors.length > 0) {
       throw new Error(formatShopifyUserErrors(publishErrors, 'Shopify publishablePublish failed'));
@@ -1259,7 +1263,9 @@ export class EbayAdapter implements MarketplaceAdapter {
       },
     );
     if (!res.ok) {
-      throw new Error(`eBay inventory_item PUT failed (HTTP ${res.status})`);
+      const text = await res.text().catch(() => '');
+      const snippet = text.replace(/s+/g, ' ').trim().slice(0, 500);
+      throw new Error(`eBay inventory_item PUT failed (HTTP ${res.status})${snippet ? `: ${snippet}` : ''}`);
     }
 
     const placeholderIds = new Set([
@@ -1324,7 +1330,9 @@ export class EbayAdapter implements MarketplaceAdapter {
       }),
     });
     if (!offerRes.ok) {
-      throw new Error(`eBay offer creation failed (HTTP ${offerRes.status})`);
+      const text = await offerRes.text().catch(() => '');
+      const snippet = text.replace(/s+/g, ' ').trim().slice(0, 500);
+      throw new Error(`eBay offer creation failed (HTTP ${offerRes.status})${snippet ? `: ${snippet}` : ''}`);
     }
     const offerJson = (await offerRes.json()) as {offerId?: string};
     const offerId = offerJson.offerId?.trim();
@@ -1343,7 +1351,9 @@ export class EbayAdapter implements MarketplaceAdapter {
       },
     );
     if (!publishRes.ok) {
-      throw new Error(`eBay offer publish failed (HTTP ${publishRes.status})`);
+      const text = await publishRes.text().catch(() => '');
+      const snippet = text.replace(/s+/g, ' ').trim().slice(0, 500);
+      throw new Error(`eBay offer publish failed (HTTP ${publishRes.status})${snippet ? `: ${snippet}` : ''}`);
     }
     const pubJson = (await publishRes.json().catch(() => ({}))) as {listingId?: string};
     const listingId = pubJson.listingId?.trim();
