@@ -4,6 +4,7 @@ import {
   BarChart3,
   Boxes,
   Camera,
+  ChevronDown,
   Download,
   Layers,
   Printer,
@@ -322,6 +323,7 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
     readInitialRangeFromUrl(),
   );
   const [comparePrevious, setComparePrevious] = useState(false);
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [salesChannelFilter, setSalesChannelFilter] = useState<'all' | OrderPlatform>('all');
   const [salesChartKindOverride, setSalesChartKindOverride] = useState<
     'area' | 'line' | 'bar' | null
@@ -785,7 +787,7 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
                   : 'Export current tab to CSV'
               }
               onClick={handleExportTabCsv}
-              className="print:hidden inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/40 hover:text-emerald-800 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:border-slate-200 disabled:hover:bg-white disabled:hover:text-slate-700 motion-safe:transition-colors motion-safe:duration-150 whitespace-nowrap"
+              className="print:hidden hidden min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/40 hover:text-emerald-800 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:border-slate-200 disabled:hover:bg-white disabled:hover:text-slate-700 motion-safe:transition-colors motion-safe:duration-150 whitespace-nowrap sm:inline-flex sm:min-h-[38px]"
             >
               <Download className="h-3.5 w-3.5 text-emerald-600" />
               <span>Export CSV</span>
@@ -793,18 +795,57 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
             <button
               type="button"
               onClick={() => window.print()}
-              className="print:hidden inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 motion-safe:transition-colors motion-safe:duration-150 whitespace-nowrap"
+              className="print:hidden hidden min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 motion-safe:transition-colors motion-safe:duration-150 whitespace-nowrap sm:inline-flex sm:min-h-[38px]"
             >
               <Printer className="h-3.5 w-3.5 text-slate-600" />
               <span>Print / PDF</span>
             </button>
+            <div className="relative sm:hidden">
+              <button
+                type="button"
+                onClick={() => setExportMenuOpen((prev) => !prev)}
+                aria-expanded={exportMenuOpen}
+                className="print:hidden inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+              >
+                <Download className="h-3.5 w-3.5 text-emerald-600" />
+                <span>Export</span>
+                <ChevronDown className="h-3.5 w-3.5 text-slate-500" />
+              </button>
+              {exportMenuOpen && (
+                <div className="absolute right-0 z-30 mt-1 w-44 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg">
+                  <button
+                    type="button"
+                    disabled={exportRowCount === 0}
+                    onClick={() => {
+                      setExportMenuOpen(false);
+                      handleExportTabCsv();
+                    }}
+                    className="flex w-full min-h-[44px] items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    <Download className="h-3.5 w-3.5 text-emerald-600" />
+                    <span>Export CSV</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExportMenuOpen(false);
+                      window.print();
+                    }}
+                    className="flex w-full min-h-[44px] items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    <Printer className="h-3.5 w-3.5 text-slate-600" />
+                    <span>Print / PDF</span>
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         </div>
 
         <div
           role="tablist"
           aria-label="Analytics sections"
-          className="print:hidden inline-flex flex-nowrap items-center gap-1 overflow-x-auto no-scrollbar rounded-xl bg-slate-100 p-1 self-start"
+          className="print:hidden flex w-full max-w-full flex-nowrap items-center gap-1 overflow-x-auto whitespace-nowrap no-scrollbar rounded-xl bg-slate-100 p-1 self-start sm:inline-flex sm:w-auto"
         >
           {ANALYTICS_TABS.map((tab) => {
             const active = activeTab === tab.id;
@@ -1022,6 +1063,8 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
             </div>
           )}
 
+          {hasSalesInPeriod && (
+            <>
           {/* Row 1: 65% Sales & Profit Trend / 35% Sales by Channel */}
           <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,65fr)_minmax(0,35fr)] gap-6">
             <div className="rounded-2xl border border-slate-200 bg-white p-5 flex flex-col justify-between gap-3">
@@ -1386,6 +1429,8 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
               </div>
             )}
           </div>
+            </>
+          )}
 
           {/* Row 3: Top Movers & Stock Health (50% / 50%) */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">

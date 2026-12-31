@@ -289,6 +289,12 @@ export function SellingViews({
   const [expandedDetailsByPlatform, setExpandedDetailsByPlatform] = useState<
     Partial<Record<MarketplacePlatform, boolean>>
   >({});
+  const [channelStatusFilter, setChannelStatusFilter] = useState<
+    'all' | 'connected' | 'needs_attention'
+  >('all');
+  const [expandedFeesByPlatform, setExpandedFeesByPlatform] = useState<
+    Partial<Record<MarketplacePlatform, boolean>>
+  >({});
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
   const [savedListingId, setSavedListingId] = useState<string | null>(null);
   const [listingDensity, setListingDensity] = useState<TableDensity>('comfortable');
@@ -1189,6 +1195,34 @@ export function SellingViews({
         </div>
       )}
 
+      <div
+        role="group"
+        aria-label="Filter channels by connection status"
+        className="flex w-fit max-w-full flex-wrap items-center gap-1 rounded-xl bg-slate-100 p-1"
+      >
+        {(
+          [
+            {id: 'all', label: 'All'},
+            {id: 'connected', label: 'Connected'},
+            {id: 'needs_attention', label: 'Needs Attention'},
+          ] as const
+        ).map((opt) => (
+          <button
+            key={opt.id}
+            type="button"
+            aria-pressed={channelStatusFilter === opt.id}
+            onClick={() => setChannelStatusFilter(opt.id)}
+            className={`inline-flex min-h-[44px] items-center whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold motion-safe:transition-colors sm:min-h-[34px] ${
+              channelStatusFilter === opt.id
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            {opt.label}
+          </button>
+        ))}
+      </div>
+
       <div ref={menuContainerRef} className="grid grid-cols-1 md:grid-cols-2 gap-4 items-stretch">
         {(
           [
@@ -1216,6 +1250,8 @@ export function SellingViews({
             conn && (conn.status === 'error' || healthIndicatesError),
           );
           const isHealthyActive = Boolean(conn && isActive && !needsReconnect);
+          if (channelStatusFilter === 'connected' && !isHealthyActive) return null;
+          if (channelStatusFilter === 'needs_attention' && !needsReconnect) return null;
           const isCsvChannel =
             (platform === 'tcgplayer' || platform === 'cardmarket') &&
             conn?.mode === 'live' &&
@@ -1380,95 +1416,123 @@ export function SellingViews({
                   ).find((f) => f.platform === platform);
                   if (!feeCfg) return null;
                   const channelCurr = normalizeCurrency(feeCfg.currency, baseCurr);
+                  const percentLabel = `${Number(feeCfg.percent_fee.toFixed(2))}%`;
+                  const fixedLabel = formatMoneyOrDash(feeCfg.fixed_fee, channelCurr);
+                  const isFeesOpen = Boolean(expandedFeesByPlatform[platform]);
                   return (
-                    <div className="mt-3 rounded-xl border border-slate-200/80 bg-slate-50/60 px-3 py-2.5">
-                      <div className="text-[11px] font-semibold text-slate-600 mb-1.5">
-                        Channel Fees
-                      </div>
-                      <div className="grid grid-cols-3 gap-2">
-                        <label className="block text-[11px] text-slate-500">
-                          <span>Currency</span>
-                          <select
-                            value={channelCurr}
-                            onChange={(e) =>
-                              void onUpdateFeeConfig({
-                                ...feeCfg,
-                                currency: e.target.value as SupportedCurrency,
-                              })
-                            }
-                            aria-label={`${PLATFORM_NAMES[platform]} currency`}
-                            className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-semibold text-slate-900"
-                          >
-                            {SUPPORTED_CURRENCIES.map((code) => (
-                              <option key={code} value={code}>
-                                {code}
-                              </option>
-                            ))}
-                          </select>
-                        </label>
-                        <label className="block text-[11px] text-slate-500">
-                          <span>Percent (%)</span>
-                          <input
-                            type="number"
-                            step="0.01"
-                            min={0}
-                            key={`${platform}-pct-${feeCfg.percent_fee}`}
-                            defaultValue={feeCfg.percent_fee}
-                            onBlur={(e) => {
-                              const parsed = Math.max(0, Number.parseFloat(e.target.value) || 0);
-                              if (Math.abs(parsed - feeCfg.percent_fee) >= 0.001) {
-                                void onUpdateFeeConfig({
-                                  ...feeCfg,
-                                  percent_fee: parsed,
-                                });
-                              }
-                            }}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') {
-                                e.currentTarget.blur();
-                              }
-                            }}
-                            aria-label={`${PLATFORM_NAMES[platform]} percent fee`}
-                            className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-right tabular-nums text-xs text-slate-900"
-                          />
-                        </label>
-                        <label className="block text-[11px] text-slate-500">
-                          <span>Fixed ({channelCurr})</span>
-                          <input
-                            type="number"
-                            step="0.01"
-                            min={0}
-                            key={`${platform}-fix-${feeCfg.fixed_fee}`}
-                            defaultValue={feeCfg.fixed_fee}
-                            onBlur={(e) => {
-                              const parsed = Math.max(0, Number.parseFloat(e.target.value) || 0);
-                              if (Math.abs(parsed - feeCfg.fixed_fee) >= 0.001) {
-                                void onUpdateFeeConfig({
-                                  ...feeCfg,
-                                  fixed_fee: parsed,
-                                });
-                              }
-                            }}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') {
-                                e.currentTarget.blur();
-                              }
-                            }}
-                            aria-label={`${PLATFORM_NAMES[platform]} fixed fee`}
-                            className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-right tabular-nums text-xs text-slate-900"
-                          />
-                        </label>
-                      </div>
+                    <div className="mt-3 rounded-xl border border-slate-200/80 bg-slate-50/60">
+                      <button
+                        type="button"
+                        aria-expanded={isFeesOpen}
+                        onClick={() =>
+                          setExpandedFeesByPlatform((prev) => ({
+                            ...prev,
+                            [platform]: !prev[platform],
+                          }))
+                        }
+                        className="flex min-h-[44px] w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs text-slate-600 hover:bg-white/70 motion-safe:transition-colors sm:min-h-[36px]"
+                      >
+                        <span className="min-w-0 truncate tabular-nums">
+                          <span className="font-semibold text-slate-700">Fees:</span>{' '}
+                          {percentLabel} + {fixedLabel}
+                        </span>
+                        <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-semibold text-emerald-700">
+                          Edit
+                          {isFeesOpen ? (
+                            <ChevronUp className="h-3 w-3" />
+                          ) : (
+                            <ChevronDown className="h-3 w-3" />
+                          )}
+                        </span>
+                      </button>
+                      {isFeesOpen && (
+                        <div className="border-t border-slate-200/70 px-3 py-2.5">
+                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                            <label className="block text-[11px] text-slate-500">
+                              <span>Currency</span>
+                              <select
+                                value={channelCurr}
+                                onChange={(e) =>
+                                  void onUpdateFeeConfig({
+                                    ...feeCfg,
+                                    currency: e.target.value as SupportedCurrency,
+                                  })
+                                }
+                                aria-label={`${PLATFORM_NAMES[platform]} currency`}
+                                className="mt-0.5 min-h-[44px] w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-semibold text-slate-900 sm:min-h-[32px]"
+                              >
+                                {SUPPORTED_CURRENCIES.map((code) => (
+                                  <option key={code} value={code}>
+                                    {code}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+                            <label className="block text-[11px] text-slate-500">
+                              <span>Percent (%)</span>
+                              <input
+                                type="number"
+                                step="0.01"
+                                min={0}
+                                key={`${platform}-pct-${feeCfg.percent_fee}`}
+                                defaultValue={feeCfg.percent_fee}
+                                onBlur={(e) => {
+                                  const parsed = Math.max(0, Number.parseFloat(e.target.value) || 0);
+                                  if (Math.abs(parsed - feeCfg.percent_fee) >= 0.001) {
+                                    void onUpdateFeeConfig({
+                                      ...feeCfg,
+                                      percent_fee: parsed,
+                                    });
+                                  }
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.currentTarget.blur();
+                                  }
+                                }}
+                                aria-label={`${PLATFORM_NAMES[platform]} percent fee`}
+                                className="mt-0.5 min-h-[44px] w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-right tabular-nums text-xs text-slate-900 sm:min-h-[32px]"
+                              />
+                            </label>
+                            <label className="block text-[11px] text-slate-500">
+                              <span>Fixed ({channelCurr})</span>
+                              <input
+                                type="number"
+                                step="0.01"
+                                min={0}
+                                key={`${platform}-fix-${feeCfg.fixed_fee}`}
+                                defaultValue={feeCfg.fixed_fee}
+                                onBlur={(e) => {
+                                  const parsed = Math.max(0, Number.parseFloat(e.target.value) || 0);
+                                  if (Math.abs(parsed - feeCfg.fixed_fee) >= 0.001) {
+                                    void onUpdateFeeConfig({
+                                      ...feeCfg,
+                                      fixed_fee: parsed,
+                                    });
+                                  }
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.currentTarget.blur();
+                                  }
+                                }}
+                                aria-label={`${PLATFORM_NAMES[platform]} fixed fee`}
+                                className="mt-0.5 min-h-[44px] w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-right tabular-nums text-xs text-slate-900 sm:min-h-[32px]"
+                              />
+                            </label>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   );
                 })()}
               </div>
 
               <div className="mt-auto pt-4">
-                <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
                   {conn ? (
                     <>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-1 flex-wrap items-center gap-2">
                         {needsReconnect ? (
                           <button
                             type="button"
@@ -1495,7 +1559,7 @@ export function SellingViews({
                               }
                               void onConnectOAuth(platform, resolvedShop);
                             }}
-                            className="inline-flex min-h-[44px] sm:min-h-[38px] items-center rounded-xl bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 whitespace-nowrap motion-safe:transition-colors"
+                            className="inline-flex min-h-[44px] sm:min-h-[38px] flex-1 sm:flex-initial items-center justify-center rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap motion-safe:transition-colors"
                           >
                             Reconnect {PLATFORM_NAMES[platform]}
                           </button>
@@ -1503,7 +1567,7 @@ export function SellingViews({
                           <button
                             type="button"
                             onClick={() => setSettingsConnection(conn)}
-                            className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 whitespace-nowrap motion-safe:transition-colors"
+                            className="inline-flex min-h-[44px] sm:min-h-[38px] flex-1 sm:flex-initial items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap motion-safe:transition-colors"
                           >
                             <Settings className="h-3.5 w-3.5" />
                             <span>Settings</span>
@@ -1624,7 +1688,7 @@ export function SellingViews({
                             );
                           });
                         }}
-                        className="inline-flex min-h-[44px] sm:min-h-[38px] items-center rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap motion-safe:transition-colors"
+                        className="inline-flex min-h-[44px] sm:min-h-[38px] flex-1 sm:flex-initial items-center justify-center rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap motion-safe:transition-colors"
                       >
                         Add Practice Mode
                       </button>
@@ -1649,7 +1713,7 @@ export function SellingViews({
                             platform === 'shopify' ? shopifyDomainInput.trim() : undefined,
                           );
                         }}
-                        className="inline-flex min-h-[44px] sm:min-h-[38px] items-center rounded-xl bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 whitespace-nowrap motion-safe:transition-colors"
+                        className="inline-flex min-h-[44px] sm:min-h-[38px] flex-1 sm:flex-initial items-center justify-center rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap motion-safe:transition-colors"
                       >
                         Connect {PLATFORM_NAMES[platform]}
                       </button>

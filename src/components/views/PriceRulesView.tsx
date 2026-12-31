@@ -643,6 +643,251 @@ export function PriceRulesView({
 
   const totalRulesCount = workspace.repricingRules.length + (workspace.priceRules?.length ?? 0);
 
+  const toggleRuleActive = (row: UnifiedRuleRow) => {
+    if (row.kind === 'channel_markup') {
+      const r = row.rule;
+      void onSaveRepricingRule({
+        ...r,
+        is_active: !r.is_active,
+        updated_at: new Date().toISOString(),
+      }).then(() => {
+        showToast(`${r.name} ${r.is_active ? 'paused' : 'activated'}.`, 'success');
+      });
+    } else if (onSavePriceRule) {
+      const r = row.rule;
+      void onSavePriceRule({
+        ...r,
+        is_active: !r.is_active,
+        updated_at: new Date().toISOString(),
+      }).then(() => {
+        showToast(`${r.name} ${r.is_active ? 'paused' : 'activated'}.`, 'success');
+      });
+    }
+  };
+
+  const deleteRuleNow = (row: UnifiedRuleRow) => {
+    const delPromise =
+      row.kind === 'channel_markup'
+        ? onDeleteRepricingRule(row.rule.id)
+        : onDeletePriceRule?.(row.rule.id);
+    setConfirmDeleteRuleId(null);
+    if (delPromise) {
+      void delPromise
+        .then(() => {
+          showToast(`Deleted price rule "${row.rule.name}".`, 'info');
+        })
+        .catch((err) => {
+          showToast(
+            err instanceof Error ? err.message : 'Failed to delete price rule.',
+            'error',
+          );
+        });
+    }
+  };
+
+  const swapRulePriority = (row: UnifiedRuleRow, offset: -1 | 1) => {
+    const idx = unifiedRules.findIndex((u) => u.id === row.id);
+    if (idx < 0) return;
+    const neighbor = unifiedRules[idx + offset];
+    if (!neighbor) return;
+    const now = new Date().toISOString();
+    const currentPrio = (idx + 1) * 10;
+    const neighborPrio = (idx + offset + 1) * 10;
+    const saveRow = (target: UnifiedRuleRow, nextPrio: number) => {
+      if (target.kind === 'channel_markup') {
+        void onSaveRepricingRule({
+          ...target.rule,
+          priority: nextPrio,
+          updated_at: now,
+        });
+      } else if (onSavePriceRule) {
+        void onSavePriceRule({
+          ...target.rule,
+          priority: nextPrio,
+          updated_at: now,
+        });
+      }
+    };
+    saveRow(row, neighborPrio);
+    saveRow(neighbor, currentPrio);
+  };
+
+  const getRuleScopeLabel = (row: UnifiedRuleRow) => {
+    if (row.kind === 'channel_markup') {
+      return row.rule.category || 'All Games';
+    }
+    return row.rule.scope?.games?.length ? row.rule.scope.games.join(', ') : 'All Games';
+  };
+
+  const getRuleFormulaLabel = (row: UnifiedRuleRow) => {
+    if (row.kind === 'channel_markup') {
+      return formatRuleActionParts(row.rule, currencyCtx.baseCurrency).actionLabel;
+    }
+    const r = row.rule;
+    if (r.trigger_type === 'aging_unsold') {
+      const tiers = (r.trigger_config as AgingUnsoldTriggerConfig).tiers ?? [];
+      return (
+        tiers
+          .map(
+            (t) =>
+              `${t.days}d → ${t.value >= 0 ? '+' : ''}${t.value}${t.adjustment_type === 'flat_vs_market' ? '$' : '%'}`,
+          )
+          .join(' · ') || 'Aging tiers'
+      );
+    }
+    if (r.trigger_type === 'market_delta_pct') {
+      const cfg = r.trigger_config as MarketDeltaTriggerConfig;
+      return `Market ${cfg.direction} ≥ ${cfg.threshold_pct}% → ${cfg.action === 'match_market' ? 'Match Market' : `Market ${cfg.value ?? 0}%`}`;
+    }
+    const cfg = r.trigger_config as MarketDriftTriggerConfig;
+    return `Drift ≥ ${cfg.threshold_pct}% → Match Market`;
+  };
+
+  const renderMobileRuleCard = (row: UnifiedRuleRow) => {
+    const idx = unifiedRules.findIndex((u) => u.id === row.id);
+    const rank = idx >= 0 ? idx + 1 : 1;
+    const r = row.rule;
+    const isConfirmingDelete = confirmDeleteRuleId === r.id;
+    const targets = row.kind === 'channel_markup' ? getRulePlatforms(row.rule) : [];
+    const firstPlat = targets.find((p) => p !== 'manual') as MarketplacePlatform | undefined;
+
+    const pills: string[] = [getRuleFormulaLabel(row)];
+    if (row.kind === 'channel_markup') {
+      const cm = row.rule;
+      const {roundLabel} = formatRuleActionParts(cm, currencyCtx.baseCurrency);
+      pills.push(roundLabel);
+      pills.push(
+        cm.floor_price
+          ? `Min ${formatMoneyOrDash(cm.floor_price, currencyCtx.baseCurrency)}`
+          : 'No floor',
+      );
+    } else {
+      const g = row.rule.guardrails ?? {};
+      pills.push(
+        `Min ${formatMoneyOrDash(g.min_price_floor ?? 0.25, currencyCtx.baseCurrency)}`,
+      );
+    }
+    pills.push(getRuleScopeLabel(row));
+
+    return (
+      <div className="space-y-2.5">
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            {firstPlat ? (
+              <MarketplaceChannelBadge platform={firstPlat} />
+            ) : (
+              <span className="inline-flex min-h-[26px] items-center whitespace-nowrap rounded-full border border-slate-200 bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold text-slate-700">
+                All Channels
+              </span>
+            )}
+            <span className="min-w-0 truncate text-sm font-semibold text-slate-900">
+              {r.name}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => toggleRuleActive(row)}
+            aria-label={`Toggle status for ${r.name}`}
+            className={`inline-flex min-h-[40px] shrink-0 items-center whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold ${
+              r.is_active
+                ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                : 'border-slate-200 bg-slate-50 text-slate-500'
+            }`}
+          >
+            {r.is_active ? 'Active' : 'Paused'}
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {pills.map((label, pillIdx) => (
+            <span
+              key={`${row.id}-pill-${pillIdx}`}
+              className={`inline-flex items-center whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-semibold ${
+                pillIdx === 0
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                  : 'border-slate-200 bg-slate-50 text-slate-600'
+              }`}
+            >
+              {label}
+            </span>
+          ))}
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+          <div className="inline-flex items-center gap-1 tabular-nums text-xs text-slate-600">
+            <button
+              type="button"
+              disabled={idx <= 0}
+              onClick={() => swapRulePriority(row, -1)}
+              title="Move higher priority"
+              aria-label={`Increase priority for ${r.name}`}
+              className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50 disabled:opacity-30"
+            >
+              <ArrowUp className="h-3.5 w-3.5" />
+            </button>
+            <span className="min-w-[28px] text-center font-semibold text-slate-700">
+              #{rank}
+            </span>
+            <button
+              type="button"
+              disabled={idx < 0 || idx >= unifiedRules.length - 1}
+              onClick={() => swapRulePriority(row, 1)}
+              title="Move lower priority"
+              aria-label={`Decrease priority for ${r.name}`}
+              className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50 disabled:opacity-30"
+            >
+              <ArrowDown className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {isConfirmingDelete ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => deleteRuleNow(row)}
+                  className="inline-flex min-h-[40px] items-center rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100"
+                >
+                  Delete
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteRuleId(null)}
+                  className="inline-flex min-h-[40px] items-center rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+              </>
+            ) : (
+              <>
+                {row.kind === 'channel_markup' && (
+                  <button
+                    type="button"
+                    onClick={() => openEditRepricingRule(row.rule)}
+                    aria-label={`Edit ${r.name}`}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-800"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                    <span>Edit</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteRuleId(r.id)}
+                  aria-label={`Delete rule ${r.name}`}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-red-200 bg-white px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>Delete</span>
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  };
+
   const ruleColumns: DataTableColumn<UnifiedRuleRow>[] = [
     {
       id: 'type',
@@ -1153,7 +1398,7 @@ export function PriceRulesView({
               }`}
             >
               <Eye className="h-3.5 w-3.5" />
-              <span>Preview (Dry Run)</span>
+              <span>Preview</span>
             </button>
             <button
               type="button"
@@ -1277,8 +1522,8 @@ export function PriceRulesView({
         )}
 
         {/* Type Filter + Channel Dropdown */}
-        <div className="rounded-2xl border border-slate-200/80 bg-white px-4 py-3 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white px-4 py-3 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
+          <div className="flex w-full flex-col gap-2.5 sm:w-auto sm:flex-row sm:items-center sm:gap-3">
             <div className="flex items-center gap-2">
               <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                 Type
@@ -1315,8 +1560,8 @@ export function PriceRulesView({
 
             <span className="hidden sm:block h-5 w-px bg-slate-200" aria-hidden="true" />
 
-            <label className="inline-flex items-center gap-2 text-xs">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+            <label className="flex w-full items-center justify-between gap-2 text-xs sm:inline-flex sm:w-auto sm:justify-start">
+              <span className="shrink-0 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                 Channel
               </span>
               <select
@@ -1325,7 +1570,7 @@ export function PriceRulesView({
                   setChannelFilter(e.target.value as 'all' | MarketplacePlatform | 'manual')
                 }
                 aria-label="Filter rules by channel"
-                className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 focus:border-emerald-600 focus:outline-none"
+                className="min-h-[40px] min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 focus:border-emerald-600 focus:outline-none sm:min-h-0 sm:flex-initial"
               >
                 <option value="all">All Channels</option>
                 <option value="ebay">eBay</option>
@@ -1441,6 +1686,7 @@ export function PriceRulesView({
             rows={unifiedRules}
             rowKey={(r) => r.id}
             columns={ruleColumns}
+            renderMobileCard={(row) => renderMobileRuleCard(row)}
             showControlsBar={unifiedRules.length > 25}
             hidePagination={unifiedRules.length <= 25}
             searchPlaceholder="Search rules by name, type, channel, or game..."

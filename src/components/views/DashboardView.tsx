@@ -577,14 +577,14 @@ export function DashboardView({
         aria-label="Channel health and active batches"
         className="rounded-2xl border border-slate-200 bg-white px-4 py-2.5 space-y-2"
       >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs font-semibold text-slate-600 mr-1">Channel Health</span>
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto pb-1 sm:flex-wrap sm:overflow-visible sm:pb-0">
+            <span className="mr-1 shrink-0 whitespace-nowrap text-xs font-semibold text-slate-600">Channel Health</span>
             {channelHealth.length === 0 ? (
               <button
                 type="button"
                 onClick={() => onNavigate('marketplaces')}
-                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-medium text-slate-600 hover:border-emerald-300 hover:text-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+                className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-medium text-slate-600 hover:border-emerald-300 hover:text-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 sm:min-h-[34px]"
               >
                 <span className="h-2 w-2 rounded-full bg-slate-400" aria-hidden="true" />
                 <span>No channels configured · Connect</span>
@@ -618,7 +618,7 @@ export function DashboardView({
                           ? `${ch.label}: Connected & live`
                           : `${ch.label}: Configured only — not yet authenticated or live`
                     }
-                    className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 motion-safe:transition-colors ${pillBorder}`}
+                    className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 motion-safe:transition-colors sm:min-h-[34px] ${pillBorder}`}
                   >
                     <MarketplaceLogo platform={ch.platform} size="xs" />
                     <span>{ch.label}</span>
@@ -637,7 +637,7 @@ export function DashboardView({
           <button
             type="button"
             onClick={() => onNavigate('marketplaces')}
-            className="inline-flex min-h-[34px] items-center gap-1 text-xs font-semibold text-emerald-700 hover:text-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 whitespace-nowrap"
+            className="inline-flex min-h-[44px] shrink-0 items-center gap-1 whitespace-nowrap text-xs font-semibold text-emerald-700 hover:text-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 sm:min-h-[34px]"
           >
             <span>Manage Channels</span>
             <ArrowRight className="h-3.5 w-3.5" />
@@ -766,9 +766,9 @@ export function DashboardView({
               return (
                 <div
                   key={item.id}
-                  className={`flex flex-wrap items-center justify-between gap-3 px-5 py-3 motion-safe:transition-colors motion-safe:duration-150 ${rowUrgencyStyle}`}
+                  className={`flex flex-col items-stretch gap-3 px-5 py-3 motion-safe:transition-colors motion-safe:duration-150 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between ${rowUrgencyStyle}`}
                 >
-                  <div className="min-w-0 flex-1">
+                  <div className="w-full min-w-0 sm:flex-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <span
                         className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-semibold ${badgeStyle}`}
@@ -782,7 +782,7 @@ export function DashboardView({
                     <p className="mt-1 text-xs text-slate-500">{item.detail}</p>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:shrink-0">
                     {item.id === 'missing-price' && onAutoPriceAll && (
                       <button
                         type="button"
@@ -791,7 +791,7 @@ export function DashboardView({
                           setAutoPricing(true);
                           void onAutoPriceAll().finally(() => setAutoPricing(false));
                         }}
-                        className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 motion-safe:transition-colors motion-safe:duration-150 whitespace-nowrap shrink-0"
+                        className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 motion-safe:transition-colors motion-safe:duration-150 sm:min-h-[38px] sm:flex-initial"
                       >
                         <Sparkles className="h-3.5 w-3.5" />
                         <span>{autoPricing ? 'Auto-Pricing...' : 'Auto-Price All'}</span>
@@ -812,7 +812,7 @@ export function DashboardView({
                         }
                         onNavigate(item.targetView, item.preset);
                       }}
-                      className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/50 hover:text-emerald-800 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 motion-safe:transition-colors motion-safe:duration-150 whitespace-nowrap shrink-0"
+                      className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/50 hover:text-emerald-800 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 motion-safe:transition-colors motion-safe:duration-150 sm:min-h-[38px] sm:flex-initial"
                     >
                       <span>
                         {item.actionType === 'sync_price_drift' && syncingDrift
@@ -908,7 +908,7 @@ export function DashboardView({
       {/* 3. Full-Width Trend Chart */}
       <section className="space-y-3.5">
         <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 flex flex-col justify-between gap-3.5">
-          <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex flex-col items-stretch gap-3 sm:flex-row sm:flex-wrap sm:items-start sm:justify-between">
             <div className="min-w-0 flex-1">
               <h2 className="text-sm font-semibold text-slate-900">
                 {trendMetric === 'cards_added' ? 'Inventory Intake Trend' : 'Sales & Profit Trend'}
@@ -926,12 +926,12 @@ export function DashboardView({
               </p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:flex-wrap sm:items-center">
               {/* Metric sliding segmented control */}
               <div
                 role="tablist"
                 aria-label="Trend metric"
-                className="relative grid grid-cols-3 rounded-xl bg-slate-100 p-1"
+                className="relative grid w-full grid-cols-3 rounded-xl bg-slate-100 p-1 sm:w-auto"
               >
                 <span
                   aria-hidden="true"
@@ -951,7 +951,7 @@ export function DashboardView({
                     role="tab"
                     aria-selected={trendMetric === opt.id}
                     onClick={() => setTrendMetric(opt.id)}
-                    className={`relative z-10 min-h-[36px] sm:min-h-[32px] px-2.5 py-1 text-xs font-semibold whitespace-nowrap motion-safe:transition-colors motion-safe:duration-150 ${
+                    className={`relative z-10 min-h-[44px] px-2.5 py-1 text-xs font-semibold whitespace-nowrap motion-safe:transition-colors motion-safe:duration-150 sm:min-h-[32px] ${
                       trendMetric === opt.id ? 'text-slate-900' : 'text-slate-600 hover:text-slate-900'
                     }`}
                   >
@@ -964,7 +964,7 @@ export function DashboardView({
               <div
                 role="tablist"
                 aria-label="Trend timeframe"
-                className="relative grid grid-cols-3 rounded-xl bg-slate-100 p-1"
+                className="relative grid w-full grid-cols-3 rounded-xl bg-slate-100 p-1 sm:w-auto"
               >
                 <span
                   aria-hidden="true"
@@ -984,7 +984,7 @@ export function DashboardView({
                     role="tab"
                     aria-selected={timeframe === opt.id}
                     onClick={() => setTimeframe(opt.id)}
-                    className={`relative z-10 min-h-[36px] sm:min-h-[32px] px-2.5 py-1 text-xs font-semibold whitespace-nowrap motion-safe:transition-colors motion-safe:duration-150 ${
+                    className={`relative z-10 min-h-[44px] px-2.5 py-1 text-xs font-semibold whitespace-nowrap motion-safe:transition-colors motion-safe:duration-150 sm:min-h-[32px] ${
                       timeframe === opt.id ? 'text-slate-900' : 'text-slate-600 hover:text-slate-900'
                     }`}
                   >

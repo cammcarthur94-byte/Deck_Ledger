@@ -126,7 +126,7 @@ describe('Consolidated PriceRulesView', () => {
 
     // Trigger Preview (Dry Run) and Run Rules from single header
     const previewBtn = Array.from(container.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('Preview (Dry Run)'),
+      b.textContent?.trim() === 'Preview',
     );
     expect(previewBtn).toBeTruthy();
     await act(async () => {
@@ -222,7 +222,7 @@ describe('Consolidated PriceRulesView', () => {
     });
 
     const previewBtn = Array.from(container.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('Preview (Dry Run)'),
+      b.textContent?.trim() === 'Preview',
     ) as HTMLButtonElement | undefined;
     const runBtn = Array.from(container.querySelectorAll('button')).find((b) =>
       b.textContent?.includes('Run Rules'),
