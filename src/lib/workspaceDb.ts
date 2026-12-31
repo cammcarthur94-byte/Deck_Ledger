@@ -994,9 +994,28 @@ function normalizeInventoryCondition(
   }
 
   if (diff.marketplaceListings?.upserts?.length) {
-    const res = await supabase
+    const payload = diff.marketplaceListings.upserts.map((r) => ({...r, org_id: orgId}));
+    let res = await supabase
       .from('marketplace_listings')
-      .upsert(diff.marketplaceListings.upserts.map((r) => ({...r, org_id: orgId})), {onConflict: 'id'});
+      .upsert(payload, {onConflict: 'id'});
+    if (
+      res.error &&
+      /external_listing_id/i.test(res.error.message ?? '') &&
+      /null value|null constraint|not-null/i.test(res.error.message ?? '')
+    ) {
+      // Some hosted databases enforce NOT NULL on external_listing_id even though
+      // drafts intentionally store null. Retry with a stable local placeholder so
+      // draft saves still succeed until the column is made nullable.
+      const fallbackPayload = payload.map((row) => ({
+        ...row,
+        external_listing_id:
+          row.external_listing_id ||
+          `DL-DRAFT-${String(row.platform ?? 'MKT').slice(0, 3).toUpperCase()}-${String(row.id ?? crypto.randomUUID()).replace(/-/g, '').slice(0, 10).toUpperCase()}`,
+      }));
+      res = await supabase
+        .from('marketplace_listings')
+        .upsert(fallbackPayload, {onConflict: 'id'});
+    }
     assertOk(res, 'Failed to upsert marketplace_listings');
   }
 
