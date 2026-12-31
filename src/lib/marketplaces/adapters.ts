@@ -169,7 +169,9 @@ export class ShopifyAdapter implements MarketplaceAdapter {
   }
 
   private async graphql<T>(query: string, variables?: Record<string, unknown>): Promise<T> {
-    const endpoint = `https://${this.shopDomain}/admin/api/${this.apiVersion}/graphql.json`;
+    const endpointPath = `/admin/api/${this.apiVersion}/graphql.json`;
+    const endpoint = `https://${this.shopDomain}${endpointPath}`;
+    const operationName = query.match(/(?:query|mutation)\s+([A-Za-z0-9_]+)/)?.[1] ?? 'GraphQL';
     const maxAttempts = 3;
     let lastError: Error | null = null;
 
@@ -184,7 +186,11 @@ export class ShopifyAdapter implements MarketplaceAdapter {
       });
 
       if (res.status === 401 || res.status === 403) {
-        throw new Error(`AUTH_ERROR: Shopify returned HTTP ${res.status}`);
+        const text = await res.text().catch(() => '');
+        const snippet = text.replace(/\s+/g, ' ').trim().slice(0, 240);
+        throw new Error(
+          `AUTH_ERROR: Shopify returned HTTP ${res.status} on ${operationName} (${endpointPath})${snippet ? `: ${snippet}` : ''}`,
+        );
       }
       if ((res.status === 429 || res.status >= 500) && attempt < maxAttempts - 1) {
         const delayMs = 250 * 2 ** attempt + Math.floor(Math.random() * 80);
@@ -194,7 +200,10 @@ export class ShopifyAdapter implements MarketplaceAdapter {
       }
       if (!res.ok) {
         const text = await res.text();
-        throw new Error(`Shopify GraphQL HTTP ${res.status}: ${text.slice(0, 200)}`);
+        const snippet = text.replace(/\s+/g, ' ').trim().slice(0, 240);
+        throw new Error(
+          `Shopify GraphQL HTTP ${res.status} on ${operationName} (${endpointPath}): ${snippet}`,
+        );
       }
       const json = (await res.json()) as {
         data?: T;
