@@ -135,8 +135,9 @@ import {
 } from '@/src/lib/scanning/sessions';
 import type {SorterScanHardwareResponse} from '@/src/lib/sorter/bridge';
 import {
+  SessionExpiredError,
+  fetchWithAuth,
   getRuntimeMode,
-  getSupabaseAuthHeaders,
   getSupabaseClient,
   isSupabaseConfigured,
   signInWithGoogle,
@@ -2765,10 +2766,9 @@ export default function App() {
       return;
     }
 
-    const authHeaders = await getSupabaseAuthHeaders();
-    const res = await fetch('/api/marketplaces/connect-credentials', {
+    const res = await fetchWithAuth('/api/marketplaces/connect-credentials', {
       method: 'POST',
-      headers: {'Content-Type': 'application/json', ...authHeaders},
+      headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({orgId, ...payload}),
     });
     const data = (await res.json()) as {error?: string};
@@ -2826,20 +2826,23 @@ export default function App() {
     if (!workspace) {
       return [];
     }
-    const authHeaders = await getSupabaseAuthHeaders();
-
-    const res = await fetch('/api/marketplaces/verify', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...authHeaders,
-      },
-      body: JSON.stringify({
-        orgId: workspace.organization.id,
-        platform,
-        connections: runtimeMode === 'demo' ? workspace.marketplaceConnections : undefined,
-      }),
-    });
+    let res: Response;
+    try {
+      res = await fetchWithAuth('/api/marketplaces/verify', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          orgId: workspace.organization.id,
+          platform,
+          connections: runtimeMode === 'demo' ? workspace.marketplaceConnections : undefined,
+        }),
+      });
+    } catch (err) {
+      if (err instanceof SessionExpiredError) {
+        pushToast({tone: 'error', title: 'Connection check failed', description: err.message});
+      }
+      return [];
+    }
     if (!res.ok) {
       return [];
     }
@@ -2859,23 +2862,28 @@ export default function App() {
       orgId: workspace.organization.id,
       ...(shopDomain ? {shopDomain} : {}),
     });
-    const authHeaders = await getSupabaseAuthHeaders();
-    if (!authHeaders.Authorization) {
+    let res: Response;
+    try {
+      res = await fetchWithAuth(`/api/marketplaces/${platform}/connect?${qs.toString()}`, {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+        },
+      });
+    } catch (err) {
       pushToast({
         tone: 'error',
         title: `${platform} connection failed`,
-        description: 'Your session expired — please sign in again.',
+        description:
+          err instanceof SessionExpiredError
+            ? err.message
+            : err instanceof Error
+              ? err.message
+              : `Could not start ${platform} authorization.`,
       });
       return;
     }
-    const res = await fetch(`/api/marketplaces/oauth/connect?${qs.toString()}`, {
-      method: 'POST',
-      headers: {
-        Accept: 'application/json',
-        'Content-Type': 'application/json',
-        ...authHeaders,
-      },
-    });
     if (!res.ok) {
       const errJson = (await res.json().catch(() => ({}))) as {error?: string};
       pushToast({
@@ -2885,123 +2893,21 @@ export default function App() {
       });
       return;
     }
-    const {authorizeUrl} = (await res.json()) as {authorizeUrl: string};
-    const popup = window.open(
-      authorizeUrl,
-      `deckledger_oauth_${platform}`,
-      'width=540,height=680',
-    );
-    if (!popup) {
+    const connectData = (await res.json()) as {
+      authorizeUrl?: string;
+      authUrl?: string;
+      url?: string;
+    };
+    const authorizeUrl = connectData.authorizeUrl ?? connectData.authUrl ?? connectData.url;
+    if (!authorizeUrl) {
       pushToast({
         tone: 'error',
-        title: 'Popup blocked',
-        description: 'Please allow popups for DeckLedger to connect your marketplace.',
+        title: `${platform} connection failed`,
+        description: 'Authorization URL was not returned by the server.',
       });
       return;
     }
-
-    let handled = false;
-    let closeTimer: number | null = null;
-    let bc: BroadcastChannel | null = null;
-
-    const cleanup = () => {
-      window.removeEventListener('message', onMessage);
-      if (closeTimer !== null) {
-        window.clearInterval(closeTimer);
-        closeTimer = null;
-      }
-      if (bc) {
-        try {
-          bc.close();
-        } catch {
-          // ignore
-        }
-        bc = null;
-      }
-    };
-
-    const handleOAuthPayload = async (data: {
-      type?: string;
-      platform?: string;
-      message?: string;
-    }) => {
-      if (handled || !data?.type) return;
-      if (data.type === 'OAUTH_AUTH_ERROR') {
-        handled = true;
-        cleanup();
-        if (!popup.closed) {
-          popup.close();
-        }
-        pushToast({
-          tone: 'error',
-          title: `${platform} connection failed`,
-          description: String(data.message || 'OAuth authorization could not be completed.'),
-        });
-        return;
-      }
-      if (data.type === 'OAUTH_AUTH_SUCCESS' && data.platform === platform) {
-        handled = true;
-        cleanup();
-        if (!popup.closed) {
-          popup.close();
-        }
-        if (runtimeMode === 'demo') {
-          const existing = workspace.marketplaceConnections.find((c) => c.platform === platform);
-          const now = new Date().toISOString();
-          await persistWorkspaceDiff(workspace.organization.id, {
-            marketplaceConnections: {
-              upserts: [
-                existing
-                  ? {
-                      ...existing,
-                      status: 'connected',
-                      account_label: shopDomain || `${workspace.organization.slug}-${platform}`,
-                      last_synced_at: now,
-                      updated_at: now,
-                    }
-                  : {
-                      id: crypto.randomUUID(),
-                      org_id: workspace.organization.id,
-                      platform,
-                      account_label: shopDomain || `${workspace.organization.slug}-${platform}`,
-                      external_store_id: shopDomain || null,
-                      status: 'connected',
-                      mode: 'simulated',
-                      token_expires_at: null,
-                      last_synced_at: now,
-                      created_at: now,
-                      updated_at: now,
-                    },
-              ],
-            },
-          });
-        }
-        await reloadCurrentOrg();
-      }
-    };
-
-    const onMessage = (ev: MessageEvent) => {
-      void handleOAuthPayload(ev.data as {type?: string; platform?: string; message?: string});
-    };
-
-    window.addEventListener('message', onMessage);
-    if (typeof BroadcastChannel !== 'undefined') {
-      try {
-        bc = new BroadcastChannel('deckledger_oauth');
-        bc.onmessage = (ev) => {
-          void handleOAuthPayload(ev.data as {type?: string; platform?: string; message?: string});
-        };
-      } catch {
-        bc = null;
-      }
-    }
-    closeTimer = window.setInterval(() => {
-      if (popup.closed && !handled) {
-        handled = true;
-        cleanup();
-        void reloadCurrentOrg();
-      }
-    }, 600);
+    window.location.assign(authorizeUrl);
   };
 
   const handleSyncPriceDrift = async (drifted: PriceDriftListingItem[]) => {
@@ -3109,16 +3015,18 @@ export default function App() {
       return;
     }
     const orgId = workspace.organization.id;
-    const authHeaders = await getSupabaseAuthHeaders();
-
-    await fetch('/api/marketplaces/sync-worker', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...authHeaders,
-      },
-      body: JSON.stringify({orgId, retryJobId: jobId}),
-    }).catch(() => {});
+    try {
+      await fetchWithAuth('/api/marketplaces/sync-worker', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({orgId, retryJobId: jobId}),
+      });
+    } catch (err) {
+      if (err instanceof SessionExpiredError) {
+        pushToast({tone: 'error', title: 'Sync retry failed', description: err.message});
+        return;
+      }
+    }
 
     if (runtimeMode === 'demo') {
       const existing = workspace.syncQueue.find((j) => j.id === jobId);

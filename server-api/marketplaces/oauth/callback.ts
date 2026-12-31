@@ -33,6 +33,7 @@ function resolveTargetOrigin(): string {
 function renderPopupHtml(payload: {type: string; platform: string; mode: string; message: string}) {
   const safeJson = JSON.stringify(payload).replace(/</g, '\\u003c');
   const safeTargetOrigin = JSON.stringify(resolveTargetOrigin()).replace(/</g, '\\u003c');
+  const safeReturnUrl = JSON.stringify(`${resolveTargetOrigin()}/marketplaces`).replace(/</g, '\\u003c');
   return `<!doctype html>
 <html>
 <head><meta charset="utf-8"><title>DeckLedger Channel Authorization</title></head>
@@ -54,6 +55,10 @@ function renderPopupHtml(payload: {type: string; platform: string; mode: string;
           window.opener.postMessage(data, ${safeTargetOrigin});
         }
       } catch (e) {}
+      if (data.type === 'OAUTH_AUTH_SUCCESS' && (!window.opener || window.opener.closed)) {
+        window.location.replace(${safeReturnUrl});
+        return;
+      }
       window.close();
     })();
   </script>

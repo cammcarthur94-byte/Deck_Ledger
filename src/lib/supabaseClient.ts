@@ -45,21 +45,83 @@ export function getRuntimeMode(): 'supabase' | 'demo' {
   return isSupabaseConfigured() ? 'supabase' : 'demo';
 }
 
-export async function getSupabaseAuthHeaders(): Promise<Record<string, string>> {
-  const client = getSupabaseClient();
-  if (!client) return {};
-  try {
-    const {data} = await client.auth.getSession();
-    let token = data.session?.access_token;
-    if (!token) {
-      const refreshed = await client.auth.refreshSession();
-      token = refreshed.data.session?.access_token;
-    }
-    return token ? {Authorization: `Bearer ${token}`} : {};
-  } catch {
-    return {};
+export class SessionExpiredError extends Error {
+  constructor(message = 'Your session expired. Please sign in again.') {
+    super(message);
+    this.name = 'SessionExpiredError';
   }
 }
+
+const SESSION_REFRESH_WINDOW_MS = 60_000;
+
+async function resolveSupabaseAccessToken(forceRefresh = false): Promise<string | null> {
+  const client = getSupabaseClient();
+  if (!client) return null;
+  try {
+    if (!forceRefresh) {
+      const {data} = await client.auth.getSession();
+      const session = data.session;
+      const token = session?.access_token;
+      const expiresAtMs = typeof session?.expires_at === 'number' ? session.expires_at * 1000 : 0;
+      const isFresh =
+        Boolean(token) && (!expiresAtMs || expiresAtMs - Date.now() > SESSION_REFRESH_WINDOW_MS);
+      if (isFresh && token) return token;
+    }
+    const refreshed = await client.auth.refreshSession();
+    return refreshed.data.session?.access_token ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function getSupabaseAuthHeaders(): Promise<Record<string, string>> {
+  const token = await resolveSupabaseAccessToken();
+  return token ? {Authorization: `Bearer ${token}`} : {};
+}
+
+function mergeAuthHeader(headers: HeadersInit | undefined, token: string): Record<string, string> {
+  const merged: Record<string, string> = {};
+  if (headers) {
+    if (typeof Headers !== 'undefined' && headers instanceof Headers) {
+      headers.forEach((value, key) => {
+        merged[key] = value;
+      });
+    } else if (Array.isArray(headers)) {
+      for (const [key, value] of headers) merged[key] = value;
+    } else {
+      Object.assign(merged, headers);
+    }
+  }
+  for (const key of Object.keys(merged)) {
+    if (key.toLowerCase() === 'authorization') delete merged[key];
+  }
+  merged.Authorization = `Bearer ${token}`;
+  return merged;
+}
+
+export async function fetchWithAuth(
+  input: RequestInfo | URL,
+  init: RequestInit = {},
+): Promise<Response> {
+  let token = await resolveSupabaseAccessToken();
+  if (!token) throw new SessionExpiredError();
+
+  let res = await fetch(input, {...init, headers: mergeAuthHeader(init.headers, token)});
+  if (res.status === 401) {
+    try {
+      await res.body?.cancel();
+    } catch {
+      // ignore
+    }
+    token = await resolveSupabaseAccessToken(true);
+    if (!token) throw new SessionExpiredError();
+    res = await fetch(input, {...init, headers: mergeAuthHeader(init.headers, token)});
+    if (res.status === 401) throw new SessionExpiredError();
+  }
+  return res;
+}
+
+export const marketplaceFetch = fetchWithAuth;
 
 export function getAppUrl(): string {
   const configured = readEnv('VITE_APP_URL');

@@ -38,7 +38,7 @@ import {
   type WixChannelSettings,
   type WooCommerceChannelSettings,
 } from '@/src/lib/marketplaces/settings';
-import {getSupabaseAuthHeaders} from '@/src/lib/supabaseClient';
+import {SessionExpiredError, fetchWithAuth} from '@/src/lib/supabaseClient';
 import {
   SUPPORTED_CURRENCIES,
   normalizeCurrency,
@@ -267,10 +267,9 @@ export function MarketplaceSettingsDrawer({
     setPoliciesLoading(true);
     setPoliciesNote(null);
     try {
-      const authHeaders = await getSupabaseAuthHeaders();
-      const res = await fetch('/api/marketplaces/ebay/policies', {
+      const res = await fetchWithAuth('/api/marketplaces/ebay/policies', {
         method: 'POST',
-        headers: {'Content-Type': 'application/json', ...authHeaders},
+        headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({
           orgId,
           marketplaceId: EBAY_SITE_TO_MARKETPLACE_ID[site] ?? 'EBAY_CA',
@@ -322,8 +321,12 @@ export function MarketplaceSettingsDrawer({
       } else {
         setPoliciesNote('Could not refresh policies right now. Using saved presets.');
       }
-    } catch {
-      setPoliciesNote('Could not reach eBay right now. Using saved presets.');
+    } catch (err) {
+      setPoliciesNote(
+        err instanceof SessionExpiredError
+          ? err.message
+          : 'Could not reach eBay right now. Using saved presets.',
+      );
     } finally {
       setPoliciesLoading(false);
     }

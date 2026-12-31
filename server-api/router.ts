@@ -77,6 +77,17 @@ export default async function handler(req: Request, res: Response) {
   const pathname = (queryPath ?? urlObj.pathname).replace(/\/+$/, '') || '/';
   const target = ROUTE_TABLE[pathname];
   if (!target) {
+    const platformConnectMatch = pathname.match(
+      /^\/api\/marketplaces\/(shopify|ebay|square|wix)\/connect$/,
+    );
+    if (platformConnectMatch) {
+      req.query = {
+        ...(req.query ?? {}),
+        platform: platformConnectMatch[1],
+      } as Request['query'];
+      await marketplaceOAuthConnectHandler(req, res);
+      return;
+    }
     res.status(404).json({error: `API route not found: ${pathname}`});
     return;
   }
