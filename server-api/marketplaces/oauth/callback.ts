@@ -128,16 +128,30 @@ export default async function handler(req: Request, res: Response) {
       } else {
         const tokenRes = await fetch(`https://${cleanShop}/admin/oauth/access_token`, {
           method: 'POST',
-          headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({
+          headers: {
+            'Content-Type': 'application/x-www-form-urlencoded',
+            Accept: 'application/json',
+          },
+          body: new URLSearchParams({
             client_id: process.env.SHOPIFY_CLIENT_ID,
             client_secret: process.env.SHOPIFY_CLIENT_SECRET,
             code,
-          }),
+            expiring: '1',
+          }).toString(),
         });
         if (tokenRes.ok) {
-          const tokenJson = (await tokenRes.json()) as {access_token?: string};
+          const tokenJson = (await tokenRes.json()) as {
+            access_token?: string;
+            expires_in?: number;
+            refresh_token?: string;
+            refresh_token_expires_in?: number;
+          };
           if (tokenJson.access_token) {
+            const expiresIn =
+              typeof tokenJson.expires_in === 'number' && Number.isFinite(tokenJson.expires_in)
+                ? tokenJson.expires_in
+                : 3600;
+            const tokenExpiresAt = new Date(Date.now() + expiresIn * 1000).toISOString();
             const {error: upsertErr} = await supabase.from('marketplace_connections').upsert(
               {
                 org_id: entry.orgId,
@@ -147,6 +161,10 @@ export default async function handler(req: Request, res: Response) {
                 status: 'connected',
                 mode: 'live',
                 encrypted_access_token: encryptToken(tokenJson.access_token),
+                encrypted_refresh_token: tokenJson.refresh_token
+                  ? encryptToken(tokenJson.refresh_token)
+                  : null,
+                token_expires_at: tokenExpiresAt,
                 last_synced_at: new Date().toISOString(),
               },
               {onConflict: 'org_id,platform'},

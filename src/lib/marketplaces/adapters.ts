@@ -133,6 +133,14 @@ export interface LiveAdapterCredentials {
   externalStoreId: string;
   apiVersion?: string;
   settings?: Record<string, unknown> | null;
+  refreshToken?: string | null;
+  tokenExpiresAt?: string | null;
+  onTokensRefreshed?: (tokens: {
+    accessToken: string;
+    refreshToken: string | null;
+    tokenExpiresAt: string | null;
+  }) => Promise<void>;
+  onRefreshFailed?: (message: string) => Promise<void>;
 }
 
 interface ShopifyUserError {
@@ -155,17 +163,145 @@ function formatShopifyUserErrors(errors: ShopifyUserError[], fallback: string): 
 
 const SHOPIFY_PRODUCT_GID = /^gid:\/\/shopify\/Product\/\d+$/;
 
+function redactSecrets(text: string, secrets: Array<string | null | undefined>): string {
+  let redacted = text;
+  for (const secret of secrets) {
+    if (secret && secret.length >= 6) {
+      redacted = redacted.split(secret).join('[redacted]');
+    }
+  }
+  return redacted;
+}
+
 export class ShopifyAdapter implements MarketplaceAdapter {
   public readonly platform = 'shopify' as const;
   public readonly mode = 'live' as const;
-  private readonly accessToken: string;
+  private accessToken: string;
+  private refreshToken: string | null;
+  private tokenExpiresAt: string | null;
   private readonly shopDomain: string;
   private readonly apiVersion: string;
+  private readonly onTokensRefreshed?: LiveAdapterCredentials['onTokensRefreshed'];
+  private readonly onRefreshFailed?: LiveAdapterCredentials['onRefreshFailed'];
+  private refreshPromise: Promise<string> | null = null;
 
   constructor(creds: LiveAdapterCredentials) {
     this.accessToken = creds.accessToken;
+    this.refreshToken = creds.refreshToken ?? null;
+    this.tokenExpiresAt = creds.tokenExpiresAt ?? null;
+    this.onTokensRefreshed = creds.onTokensRefreshed;
+    this.onRefreshFailed = creds.onRefreshFailed;
     this.shopDomain = creds.externalStoreId.replace(/^https?:\/\//i, '').replace(/\/+$/, '');
     this.apiVersion = creds.apiVersion || process.env.SHOPIFY_API_VERSION || '2026-10';
+  }
+
+  private async refreshAccessToken(): Promise<string> {
+    const refreshToken = this.refreshToken;
+    if (!refreshToken) {
+      throw new Error(
+        'AUTH_ERROR: Shopify access token expired and no refresh token is stored. Reconnect Shopify in Marketplaces.',
+      );
+    }
+    const clientId = process.env.SHOPIFY_CLIENT_ID?.trim();
+    const clientSecret = process.env.SHOPIFY_CLIENT_SECRET?.trim();
+    if (!clientId || !clientSecret) {
+      throw new Error(
+        'AUTH_ERROR: Shopify token refresh is not configured. Missing SHOPIFY_CLIENT_ID or SHOPIFY_CLIENT_SECRET.',
+      );
+    }
+
+    const endpointPath = '/admin/oauth/access_token';
+    const res = await fetch(`https://${this.shopDomain}${endpointPath}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Accept: 'application/json',
+      },
+      body: new URLSearchParams({
+        client_id: clientId,
+        client_secret: clientSecret,
+        grant_type: 'refresh_token',
+        refresh_token: refreshToken,
+      }).toString(),
+    });
+    let text = '';
+    try {
+      if (typeof res.text === 'function') {
+        text = await res.text();
+      } else if (typeof res.json === 'function') {
+        text = JSON.stringify(await res.json());
+      }
+    } catch {
+      text = '';
+    }
+    let payload: {access_token?: string; refresh_token?: string; expires_in?: number} = {};
+    try {
+      payload = JSON.parse(text) as typeof payload;
+    } catch {
+      payload = {};
+    }
+    const snippet = redactSecrets(
+      text.replace(/\s+/g, ' ').trim().slice(0, 240),
+      [this.accessToken, refreshToken, clientSecret],
+    );
+
+    if (!res.ok) {
+      const invalidGrant = res.status === 401 || /invalid_grant/i.test(text);
+      const message = `AUTH_ERROR: Shopify token refresh failed (HTTP ${res.status}) on RefreshToken (${endpointPath})${snippet ? `: ${snippet}` : ''}${invalidGrant ? ' Reconnect Shopify in Marketplaces.' : ''}`;
+      if (invalidGrant) {
+        try {
+          await this.onRefreshFailed?.(message);
+        } catch {
+          // Keep the original auth error if persistence fails.
+        }
+      }
+      throw new Error(message);
+    }
+
+    if (!payload.access_token) {
+      const message = `AUTH_ERROR: Shopify token refresh returned no access_token on RefreshToken (${endpointPath}). Reconnect Shopify in Marketplaces.`;
+      try {
+        await this.onRefreshFailed?.(message);
+      } catch {
+        // Keep the original auth error if persistence fails.
+      }
+      throw new Error(message);
+    }
+
+    const expiresIn =
+      typeof payload.expires_in === 'number' && Number.isFinite(payload.expires_in)
+        ? payload.expires_in
+        : 3600;
+    this.accessToken = payload.access_token;
+    this.refreshToken = payload.refresh_token || refreshToken;
+    this.tokenExpiresAt = new Date(Date.now() + expiresIn * 1000).toISOString();
+    await this.onTokensRefreshed?.({
+      accessToken: this.accessToken,
+      refreshToken: this.refreshToken,
+      tokenExpiresAt: this.tokenExpiresAt,
+    });
+    return this.accessToken;
+  }
+
+  private refreshAccessTokenOnce(): Promise<string> {
+    if (!this.refreshPromise) {
+      this.refreshPromise = this.refreshAccessToken().finally(() => {
+        this.refreshPromise = null;
+      });
+    }
+    return this.refreshPromise;
+  }
+
+  private async ensureFreshToken(): Promise<boolean> {
+    if (!this.refreshToken || !this.tokenExpiresAt) {
+      return false;
+    }
+    const expiresAtMs = Date.parse(this.tokenExpiresAt);
+    if (!Number.isNaN(expiresAtMs) && expiresAtMs - Date.now() > 5 * 60 * 1000) {
+      return false;
+    }
+    await this.refreshAccessTokenOnce();
+    return true;
   }
 
   private async graphql<T>(query: string, variables?: Record<string, unknown>): Promise<T> {
@@ -174,6 +310,7 @@ export class ShopifyAdapter implements MarketplaceAdapter {
     const operationName = query.match(/(?:query|mutation)\s+([A-Za-z0-9_]+)/)?.[1] ?? 'GraphQL';
     const maxAttempts = 3;
     let lastError: Error | null = null;
+    let refreshedThisCall = await this.ensureFreshToken();
 
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       const res = await fetch(endpoint, {
@@ -185,6 +322,14 @@ export class ShopifyAdapter implements MarketplaceAdapter {
         body: JSON.stringify({query, variables}),
       });
 
+      if (res.status === 401 && this.refreshToken && !refreshedThisCall) {
+        if (typeof res.text === 'function') {
+          await res.text().catch(() => '');
+        }
+        refreshedThisCall = true;
+        await this.refreshAccessTokenOnce();
+        continue;
+      }
       if (res.status === 401 || res.status === 403) {
         const text = await res.text().catch(() => '');
         const snippet = text.replace(/\s+/g, ' ').trim().slice(0, 240);

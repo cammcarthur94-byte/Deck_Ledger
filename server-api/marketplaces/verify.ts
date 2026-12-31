@@ -91,7 +91,7 @@ export default async function handler(req: Request, res: Response) {
   const {data: connRows, error: connErr} = await supabase
     .from('marketplace_connections')
     .select(
-      'id, org_id, platform, account_label, external_store_id, status, mode, encrypted_access_token, encrypted_refresh_token, encrypted_webhook_secret',
+      'id, org_id, platform, account_label, external_store_id, status, mode, encrypted_access_token, encrypted_refresh_token, encrypted_webhook_secret, token_expires_at',
     )
     .eq('org_id', orgId);
 

@@ -8,8 +8,10 @@ import {
   TcgplayerAdapter,
   WixAdapter,
   WooCommerceAdapter,
+  type LiveAdapterCredentials,
 } from '@/src/lib/marketplaces/adapters';
-import {decryptSecret} from '@/src/lib/marketplaces/crypto';
+import {decryptSecret, encryptSecret} from '@/src/lib/marketplaces/crypto';
+import {getServiceSupabase} from '@/src/lib/marketplaces/serverClient';
 import type {MarketplaceAdapter} from '@/src/lib/marketplaces/types';
 import type {ConnectionHealthLabel, MarketplacePlatform} from '@/src/types/domain';
 
@@ -24,6 +26,7 @@ export interface ServerConnectionRecord {
   encrypted_access_token?: string | null;
   encrypted_refresh_token?: string | null;
   encrypted_webhook_secret?: string | null;
+  token_expires_at?: string | null;
   settings?: Record<string, unknown> | null;
 }
 
@@ -100,10 +103,54 @@ export function resolveMarketplaceAdapter(
     );
   }
 
+  let refreshToken: string | null = null;
+  if (platform === 'shopify' && connection.encrypted_refresh_token) {
+    try {
+      refreshToken = decryptSecret(connection.encrypted_refresh_token, keyValue);
+    } catch {
+      refreshToken = null;
+    }
+  }
+
+  const persistShopifyTokens: LiveAdapterCredentials['onTokensRefreshed'] = async (tokens) => {
+    const supabase = getServiceSupabase();
+    if (!supabase) {
+      throw new Error('Supabase service client unavailable; cannot persist refreshed Shopify tokens.');
+    }
+    const patch: Record<string, unknown> = {
+      encrypted_access_token: encryptSecret(tokens.accessToken, keyValue),
+      token_expires_at: tokens.tokenExpiresAt,
+      updated_at: new Date().toISOString(),
+    };
+    if (tokens.refreshToken) {
+      patch.encrypted_refresh_token = encryptSecret(tokens.refreshToken, keyValue);
+    }
+    const {error} = await supabase
+      .from('marketplace_connections')
+      .update(patch)
+      .eq('id', connection.id);
+    if (error) {
+      throw new Error(`Failed to persist refreshed Shopify tokens: ${error.message}`);
+    }
+  };
+
+  const markShopifyNeedsReconnect: LiveAdapterCredentials['onRefreshFailed'] = async () => {
+    const supabase = getServiceSupabase();
+    if (!supabase) return;
+    await supabase
+      .from('marketplace_connections')
+      .update({status: 'error', updated_at: new Date().toISOString()})
+      .eq('id', connection.id);
+  };
+
   const creds = {
     accessToken,
     externalStoreId: connection.external_store_id || connection.account_label || '',
     settings: connection.settings ?? null,
+    refreshToken: platform === 'shopify' ? refreshToken : null,
+    tokenExpiresAt: platform === 'shopify' ? connection.token_expires_at ?? null : null,
+    onTokensRefreshed: platform === 'shopify' ? persistShopifyTokens : undefined,
+    onRefreshFailed: platform === 'shopify' ? markShopifyNeedsReconnect : undefined,
   };
 
   let adapter: MarketplaceAdapter;
