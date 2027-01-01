@@ -1356,6 +1356,29 @@ export class EbayAdapter implements MarketplaceAdapter {
     const imageUrl = input.imageUrl?.trim();
     const imageUrls =
       imageUrl && imageUrl.startsWith('https://') && imageUrl.length <= 500 ? [imageUrl] : undefined;
+    const aspectText = [
+      input.title,
+      input.description,
+      ...(input.tags ?? []),
+      typeof input.platformAttributes?.game === 'string' ? input.platformAttributes.game : '',
+    ].join(' ');
+    const game = /pok[eé]mon/i.test(aspectText)
+      ? 'Pokémon TCG'
+      : /yu-?gi-?oh/i.test(aspectText)
+        ? 'Yu-Gi-Oh! TCG'
+        : /one piece/i.test(aspectText)
+          ? 'One Piece CCG'
+          : /digimon/i.test(aspectText)
+            ? 'Digimon CCG'
+            : /lorcana/i.test(aspectText)
+              ? 'Disney Lorcana TCG'
+              : /magic/i.test(aspectText)
+                ? 'Magic: The Gathering'
+                : /flesh and blood/i.test(aspectText)
+                  ? 'Flesh and Blood TCG'
+                  : typeof input.platformAttributes?.game === 'string' && input.platformAttributes.game.trim()
+                    ? input.platformAttributes.game.trim()
+                    : 'Pokémon TCG';
     const res = await this.ebayFetch(
       `https://api.ebay.com/sell/inventory/v1/inventory_item/${encodeURIComponent(input.sku)}`,
       {
@@ -1370,6 +1393,7 @@ export class EbayAdapter implements MarketplaceAdapter {
             title: input.title,
             description: input.description,
             ...(imageUrls ? {imageUrls} : {}),
+            aspects: {Game: [game]},
           },
           condition: 'USED_VERY_GOOD',
           conditionDescriptors: [
