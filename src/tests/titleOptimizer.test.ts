@@ -125,6 +125,42 @@ describe('optimizeListingTitle', () => {
     expect(result.title).not.toMatch(/\b(?:Stoppin|Posi|Possibl)\b/i);
   });
 
+  it('stays within 80 chars for a single oversized word without cutting it', () => {
+    const result = optimizeListingTitle({
+      cardName: 'Supercalifragilisticexpialidocious'.repeat(3),
+      cardNumber: '001',
+      setName: 'Set',
+      condition: 'NM',
+      game: 'Pokemon',
+    });
+    expect(result.title.length).toBeLessThanOrEqual(80);
+    expect(result.title).not.toMatch(/Supercalifragilistic/i);
+    expect(result.title.length).toBeGreaterThan(0);
+  });
+
+  it('uses a whole-word fallback instead of mid-word slicing for tiny limits', () => {
+    const result = optimizeListingTitle(
+      {cardName: 'Supercalifragilistic', cardNumber: '', setName: ''},
+      {maxLength: 4},
+    );
+    expect(result.title.length).toBeLessThanOrEqual(4);
+    expect(result.title).toBe('Card');
+  });
+
+  it('skips an oversized card-name word and keeps later shorter words', () => {
+    const result = optimizeListingTitle(
+      {
+        cardName: 'Supercalifragilisticexpialidocious Dragonite',
+        cardNumber: '091',
+        setName: 'Set',
+      },
+      {maxLength: 30},
+    );
+    expect(result.title.length).toBeLessThanOrEqual(30);
+    expect(result.title).toContain('Dragonite');
+    expect(result.title).not.toMatch(/Supercalifragilistic/i);
+  });
+
   it('respects a configurable maximum length', () => {
     const result = optimizeListingTitle(
       {

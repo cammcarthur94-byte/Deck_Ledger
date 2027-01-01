@@ -1,5 +1,6 @@
 import {describe, expect, it} from 'vitest';
 import {
+  buildPreviewBrackets,
   buildPriceRulePreview,
   createPriceRuleEvaluator,
   createRepricingRuleEvaluator,
@@ -179,6 +180,31 @@ describe('priceRulePreview', () => {
       '$5–$25',
       '> $25',
     ]);
+  });
+
+  it('builds ordered threshold brackets so edited thresholds render boundary cards', () => {
+    const brackets = buildPreviewBrackets([
+      {id: 'ceiling', label: 'Ceiling', value: 50},
+      {id: 'floor', label: 'Min floor', value: 5},
+      {id: 'ignored', label: 'Ignored', value: 0},
+    ]);
+
+    expect(brackets.map((bracket) => bracket.label)).toEqual([
+      'Below Min floor',
+      'Min floor to Ceiling',
+      'At/above Ceiling',
+    ]);
+
+    const preview = buildPriceRulePreview({
+      evaluate: (marketPrice) => ({calculatedPrice: marketPrice}),
+      currency: 'USD',
+      brackets,
+    });
+    const boundaries = preview.samples
+      .filter((sample) => sample.label === 'Bracket Edge')
+      .map((sample) => sample.marketPrice);
+    expect(boundaries).toEqual([4.99, 5, 49.99, 50]);
+    expect(boundaries).not.toContain(10);
   });
 
   it('flags $0.00 and negative outputs and returns a blocking warning', () => {

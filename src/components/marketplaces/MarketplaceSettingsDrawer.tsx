@@ -52,6 +52,7 @@ import {
   formatRoundingModeLabel,
 } from '@/src/lib/merchantLabels';
 import {
+  buildPreviewBrackets,
   buildPriceRulePreview,
   createRepricingRuleEvaluator,
 } from '@/src/lib/pricing/priceRulePreview';
@@ -167,15 +168,20 @@ function ToggleRow({
         role="switch"
         aria-checked={checked}
         onClick={() => onChange(!checked)}
-        className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent motion-safe:transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-emerald-600/30 ${
-          checked ? 'bg-emerald-600' : 'bg-slate-300'
-        }`}
+        className="inline-flex min-h-[44px] min-w-[44px] shrink-0 cursor-pointer items-center justify-center rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/30"
       >
         <span
-          className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm ring-0 motion-safe:transition duration-200 ${
-            checked ? 'translate-x-5' : 'translate-x-0'
+          aria-hidden="true"
+          className={`relative inline-flex h-6 w-11 items-center rounded-full border-2 border-transparent motion-safe:transition-colors duration-200 ${
+            checked ? 'bg-emerald-600' : 'bg-slate-300'
           }`}
-        />
+        >
+          <span
+            className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm ring-0 motion-safe:transition duration-200 ${
+              checked ? 'translate-x-5' : 'translate-x-0'
+            }`}
+          />
+        </span>
       </button>
     </div>
   );
@@ -376,6 +382,9 @@ export function MarketplaceSettingsDrawer({
       created_at: '',
       updated_at: '',
     };
+    const brackets = buildPreviewBrackets([
+      {id: 'floor', label: 'Min floor', value: Math.max(0, Number(ruleFloorDraft) || 0) || null},
+    ]);
     return buildPriceRulePreview({
       evaluate: createRepricingRuleEvaluator({
         rule: draftRule,
@@ -384,6 +393,7 @@ export function MarketplaceSettingsDrawer({
         currency: channelRuleCurrency,
       }),
       currency: channelRuleCurrency,
+      brackets,
     });
   }, [
     connection,
@@ -1399,7 +1409,11 @@ export function MarketplaceSettingsDrawer({
                   </div>
                   <ToggleRow
                     label="Use Shopify Native Trading Card Category & Filters"
-                    description="ON by default when metaobject scopes are present. If Shopify denies access, publishing still succeeds."
+                    description={
+                      hasMetaobjectScopes
+                        ? 'Sets the standard Trading Cards category and category filters on publish. If Shopify denies access, publishing still succeeds.'
+                        : 'Sets the standard Trading Cards category on publish. Category filters stay off until you reconnect Shopify to grant metaobject scopes.'
+                    }
                     checked={taxonomyEnabled}
                     onChange={(next) => setDraft({...d, shopifyTaxonomyEnabled: next})}
                   />
@@ -1433,7 +1447,7 @@ export function MarketplaceSettingsDrawer({
                     <div className="rounded-xl border border-amber-200 bg-amber-50/80 px-3.5 py-3 text-xs text-amber-900">
                       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                         <span>
-                          Reconnect Shopify to enable native category filters. Publishing still works without metaobject scopes.
+                          Category lookup still works. Reconnect Shopify to enable native category filters (metaobject scopes). Publishing still works without them.
                         </span>
                         {onReconnect && (
                           <button

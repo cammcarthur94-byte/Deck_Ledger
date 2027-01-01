@@ -49,6 +49,7 @@ export interface ShopifyTaxonomyCache {
   resolvedAt?: string;
   metaobjects?: Record<string, string>;
   attributes?: Array<{id: string; name: string}>;
+  attributesByCategoryId?: Record<string, Array<{id: string; name: string}>>;
 }
 
 export interface ShopifyChannelSettings extends ChannelListingLimitSettings {

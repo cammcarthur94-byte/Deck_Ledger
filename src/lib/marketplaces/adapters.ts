@@ -199,17 +199,18 @@ export class ShopifyAdapter implements MarketplaceAdapter {
   private readonly onSettingsUpdated?: LiveAdapterCredentials['onSettingsUpdated'];
   private readonly settings: Record<string, unknown>;
   private refreshPromise: Promise<string> | null = null;
-  private taxonomyCategoryCache: {
-    gid: string;
-    name: string;
-    fullName: string;
-    kind: 'sports' | 'tcg';
-  } | null = null;
+  private readonly taxonomyCategoriesByKind = new Map<
+    'sports' | 'tcg',
+    {gid: string; name: string; fullName: string; kind: 'sports' | 'tcg'}
+  >();
+  private readonly taxonomyAttributesByCategoryId = new Map<
+    string,
+    Array<{id: string; name: string}>
+  >();
   private readonly metaobjectCache = new Map<string, string>();
   private readonly taxonomyWarnings: string[] = [];
   private metaobjectAccessDenied = false;
   private metafieldDefinitionsCache: Record<string, string> | null = null;
-  private taxonomyAttributesCache: Array<{id: string; name: string}> | null = null;
 
   constructor(creds: LiveAdapterCredentials) {
     this.accessToken = creds.accessToken;
@@ -223,12 +224,17 @@ export class ShopifyAdapter implements MarketplaceAdapter {
     this.apiVersion = creds.apiVersion || process.env.SHOPIFY_API_VERSION || '2026-10';
     const cache = (this.settings.shopifyTaxonomyCache ?? null) as ShopifyTaxonomyCache | null;
     if (cache?.categoryGid && cache.categoryFullName && cache.categoryKind) {
-      this.taxonomyCategoryCache = {
+      this.taxonomyCategoriesByKind.set(cache.categoryKind, {
         gid: cache.categoryGid,
         name: cache.categoryName ?? cache.categoryFullName,
         fullName: cache.categoryFullName,
         kind: cache.categoryKind,
-      };
+      });
+    }
+    if (cache?.attributesByCategoryId && typeof cache.attributesByCategoryId === 'object') {
+      for (const [categoryId, attrs] of Object.entries(cache.attributesByCategoryId)) {
+        if (Array.isArray(attrs)) this.taxonomyAttributesByCategoryId.set(categoryId, attrs);
+      }
     }
     if (cache?.metaobjects && typeof cache.metaobjects === 'object') {
       for (const [key, value] of Object.entries(cache.metaobjects)) {
@@ -250,8 +256,12 @@ export class ShopifyAdapter implements MarketplaceAdapter {
   }
 
   private isNativeTaxonomyEnabled(): boolean {
-    if (this.settings.shopifyTaxonomyEnabled === false) return false;
-    if (this.settings.shopifyTaxonomyEnabled === true) return true;
+    // Standard taxonomy.categories lookup only needs read/write_products, so it also
+    // works on legacy Shopify connections that lack metaobject scopes.
+    return this.settings.shopifyTaxonomyEnabled !== false;
+  }
+
+  private hasMetaobjectScopes(): boolean {
     return hasShopifyMetaobjectScopes(this.settings as {grantedScopes?: string[]});
   }
 
@@ -265,6 +275,10 @@ export class ShopifyAdapter implements MarketplaceAdapter {
       metaobjects: {
         ...(existing.metaobjects ?? {}),
         ...(patch.metaobjects ?? {}),
+      },
+      attributesByCategoryId: {
+        ...(existing.attributesByCategoryId ?? {}),
+        ...(patch.attributesByCategoryId ?? {}),
       },
     };
     this.settings.shopifyTaxonomyCache = next;
@@ -286,8 +300,9 @@ export class ShopifyAdapter implements MarketplaceAdapter {
         ? input.platformAttributes.game
         : '');
     const kind = resolveShopifyCategoryKind(game);
-    if (this.taxonomyCategoryCache?.kind === kind) {
-      return this.taxonomyCategoryCache;
+    const cached = this.taxonomyCategoriesByKind.get(kind);
+    if (cached) {
+      return cached;
     }
     const data = await this.graphql<{
       taxonomy: {
@@ -328,7 +343,7 @@ export class ShopifyAdapter implements MarketplaceAdapter {
         'Arts & Entertainment > Hobbies & Creative Arts > Collectibles > Collectible Trading Cards',
       kind,
     };
-    this.taxonomyCategoryCache = resolved;
+    this.taxonomyCategoriesByKind.set(kind, resolved);
     await this.persistTaxonomyCache({
       categoryGid: resolved.gid,
       categoryName: resolved.name,
@@ -339,13 +354,15 @@ export class ShopifyAdapter implements MarketplaceAdapter {
     return resolved;
   }
 
-  private async fetchCategoryAttributes(): Promise<Array<{id: string; name: string}>> {
-    if (this.taxonomyAttributesCache) return this.taxonomyAttributesCache;
-    const cachedAttrs = (
-      (this.settings.shopifyTaxonomyCache ?? null) as ShopifyTaxonomyCache | null
-    )?.attributes;
+  private async fetchCategoryAttributes(
+    categoryId: string,
+  ): Promise<Array<{id: string; name: string}>> {
+    const memo = this.taxonomyAttributesByCategoryId.get(categoryId);
+    if (memo) return memo;
+    const taxonomyCache = (this.settings.shopifyTaxonomyCache ?? null) as ShopifyTaxonomyCache | null;
+    const cachedAttrs = taxonomyCache?.attributesByCategoryId?.[categoryId];
     if (Array.isArray(cachedAttrs)) {
-      this.taxonomyAttributesCache = cachedAttrs;
+      this.taxonomyAttributesByCategoryId.set(categoryId, cachedAttrs);
       return cachedAttrs;
     }
     try {
@@ -382,16 +399,14 @@ export class ShopifyAdapter implements MarketplaceAdapter {
         }`,
         {search: 'Trading Cards', first: 20},
       );
-      const target = this.taxonomyCategoryCache?.gid;
       const edges = data.taxonomy?.categories?.edges ?? [];
-      const node = target
-        ? edges.find((edge) => edge.node?.id === target)?.node
-        : edges[0]?.node;
+      const node =
+        edges.find((edge) => edge.node?.id === categoryId)?.node ?? edges[0]?.node;
       const attributes = (node?.attributes?.nodes ?? [])
         .filter((attr) => attr?.id && attr?.name)
         .map((attr) => ({id: String(attr.id), name: String(attr.name)}));
-      this.taxonomyAttributesCache = attributes;
-      await this.persistTaxonomyCache({attributes});
+      this.taxonomyAttributesByCategoryId.set(categoryId, attributes);
+      await this.persistTaxonomyCache({attributesByCategoryId: {[categoryId]: attributes}});
       return attributes;
     } catch (err) {
       this.warnTaxonomy(
@@ -593,7 +608,7 @@ export class ShopifyAdapter implements MarketplaceAdapter {
       const attrs = this.buildItemAttributeInput(input);
       const mapped = mapDeckLedgerCardToShopifyAttributes(attrs);
       if (mapped.length === 0) return warnings;
-      const categoryAttrs = await this.fetchCategoryAttributes();
+      const categoryAttrs = await this.fetchCategoryAttributes(categoryId);
       const categoryAttrKeys = new Set(
         categoryAttrs.map((attr) => attr.name.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()),
       );
@@ -926,11 +941,11 @@ export class ShopifyAdapter implements MarketplaceAdapter {
   }
 
   async createListing(input: AdapterCreateListingInput): Promise<AdapterCreateListingResult> {
-    // 2026-10: productCreate no longer accepts inline variants/images. Create the
-    // product shell, then set the variant, inventory quantity and Online Store publication.
+    // 2026-10: productCreate no longer accepts inline variants. Media is attached
+    // through the CreateMediaInput list on productCreate/productUpdate.
     const createMutation = `
-      mutation ProductCreate($product: ProductCreateInput!) {
-        productCreate(product: $product) {
+      mutation ProductCreate($product: ProductCreateInput!, $media: [CreateMediaInput!]) {
+        productCreate(product: $product, media: $media) {
           product {
             id
             variants(first: 1) {
@@ -940,7 +955,23 @@ export class ShopifyAdapter implements MarketplaceAdapter {
               }
             }
           }
-          userErrors { field message }
+          userErrors { field message code }
+        }
+      }
+    `;
+    const updateMutation = `
+      mutation ProductUpdate($product: ProductUpdateInput!, $media: [CreateMediaInput!]) {
+        productUpdate(product: $product, media: $media) {
+          product {
+            id
+            variants(first: 1) {
+              nodes {
+                id
+                inventoryItem { id }
+              }
+            }
+          }
+          userErrors { field message code }
         }
       }
     `;
@@ -961,6 +992,74 @@ export class ShopifyAdapter implements MarketplaceAdapter {
       }
     }
 
+    const trimmedImageUrl =
+      typeof input.imageUrl === 'string' ? input.imageUrl.trim() : '';
+    const imageUrl = /^https:\/\//i.test(trimmedImageUrl) ? trimmedImageUrl : '';
+    const mediaInput = imageUrl
+      ? [{originalSource: imageUrl, mediaContentType: 'IMAGE', alt: input.title}]
+      : undefined;
+
+    // Duplicate-product preflight: reuse an existing Shopify product when its
+    // variant SKU matches exactly so retries never create a second product.
+    let existingProduct: {
+      id: string;
+      featuredMediaId?: string | null;
+      variantId?: string;
+      inventoryItemId?: string;
+    } | null = null;
+    const sku = (input.sku ?? '').trim();
+    if (sku) {
+      try {
+        const escapedSku = sku.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+        const found = await this.graphql<{
+          products?: {
+            nodes?: Array<{
+              id: string;
+              featuredMedia?: {id?: string} | null;
+              variants?: {
+                nodes?: Array<{id: string; sku?: string | null; inventoryItem?: {id?: string}}>;
+              };
+            }>;
+          };
+        }>(
+          `query FindProductBySku($query: String!) {
+            products(first: 1, query: $query) {
+              nodes {
+                id
+                handle
+                onlineStoreUrl
+                featuredMedia { id }
+                variants(first: 1) {
+                  nodes {
+                    id
+                    sku
+                    inventoryItem { id }
+                  }
+                }
+              }
+            }
+          }`,
+          {query: `sku:${escapedSku}`},
+        );
+        const node = found.products?.nodes?.[0];
+        const variantNode = node?.variants?.nodes?.[0];
+        if (node?.id && variantNode?.sku?.trim() === sku) {
+          existingProduct = {
+            id: node.id,
+            featuredMediaId: node.featuredMedia?.id ?? null,
+            variantId: variantNode.id,
+            inventoryItemId: variantNode.inventoryItem?.id,
+          };
+        }
+      } catch (err) {
+        this.warnTaxonomy(
+          `Shopify SKU preflight skipped: ${
+            err instanceof Error ? err.message : 'lookup failed'
+          }`,
+        );
+      }
+    }
+
     const productInput = {
       title: input.title,
       descriptionHtml: input.description,
@@ -971,29 +1070,76 @@ export class ShopifyAdapter implements MarketplaceAdapter {
       ...(taxonomyCategoryGid ? {category: taxonomyCategoryGid} : {}),
     };
 
-    const created = await this.graphql<{
-      productCreate: {
-        product: {
-          id: string;
-          variants?: {nodes?: Array<{id: string; inventoryItem?: {id?: string}}>};
-        } | null;
-        userErrors: ShopifyUserError[];
+    let product: {
+      id: string;
+      variants?: {nodes?: Array<{id: string; inventoryItem?: {id?: string}}>};
+    };
+    if (existingProduct) {
+      const shouldAttachMedia = Boolean(mediaInput && !existingProduct.featuredMediaId);
+      const updatedProduct = await this.graphql<{
+        productUpdate: {
+          product: {
+            id: string;
+            variants?: {nodes?: Array<{id: string; inventoryItem?: {id?: string}}>};
+          } | null;
+          userErrors: ShopifyUserError[];
+        };
+      }>(updateMutation, {
+        product: {...productInput, id: existingProduct.id},
+        media: shouldAttachMedia ? mediaInput : undefined,
+      });
+      const updateErrors = updatedProduct.productUpdate.userErrors ?? [];
+      if (updateErrors.length > 0 && !shouldAttachMedia) {
+        throw new Error(
+          formatShopifyUserErrors(updateErrors, 'Shopify productUpdate failed'),
+        );
+      }
+      if (updateErrors.length > 0) {
+        this.warnTaxonomy(
+          `Shopify media/productUpdate warning: ${formatShopifyUserErrors(updateErrors, 'media update failed')}`,
+        );
+      }
+      const updatedNode = updatedProduct.productUpdate.product;
+      product = {
+        id: updatedNode?.id || existingProduct.id,
+        variants:
+          updatedNode?.variants ??
+          (existingProduct.variantId
+            ? {
+                nodes: [
+                  {
+                    id: existingProduct.variantId,
+                    inventoryItem: {id: existingProduct.inventoryItemId},
+                  },
+                ],
+              }
+            : undefined),
       };
-    }>(createMutation, {product: productInput});
+    } else {
+      const created = await this.graphql<{
+        productCreate: {
+          product: {
+            id: string;
+            variants?: {nodes?: Array<{id: string; inventoryItem?: {id?: string}}>};
+          } | null;
+          userErrors: ShopifyUserError[];
+        };
+      }>(createMutation, {product: productInput, media: mediaInput});
 
-    const createErrors = created.productCreate.userErrors ?? [];
-    if (createErrors.length > 0 || !created.productCreate.product?.id) {
-      throw new Error(formatShopifyUserErrors(createErrors, 'Shopify productCreate failed'));
+      const createErrors = created.productCreate.userErrors ?? [];
+      if (createErrors.length > 0 || !created.productCreate.product?.id) {
+        throw new Error(formatShopifyUserErrors(createErrors, 'Shopify productCreate failed'));
+      }
+      product = created.productCreate.product;
     }
-    const product = created.productCreate.product;
     if (!SHOPIFY_PRODUCT_GID.test(product.id)) {
-      throw new Error(`Shopify productCreate returned an invalid product id "${product.id}".`);
+      throw new Error(`Shopify invalid product id "${product.id}" returned for ${sku || input.title}.`);
     }
 
     // Keep DeckLedger custom metafields intact, and attach native Shopify category
     // metaobject filters when the store grants metaobject scopes. Both are non-fatal.
     await this.attachCustomMetafields(product.id, input);
-    if (taxonomyCategoryGid) {
+    if (taxonomyCategoryGid && this.hasMetaobjectScopes()) {
       await this.attachCategoryMetafields(product.id, input, taxonomyCategoryGid);
     }
 

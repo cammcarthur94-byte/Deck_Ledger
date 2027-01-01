@@ -1,4 +1,4 @@
-import {describe, expect, it, vi} from 'vitest';
+import {afterAll, beforeAll, describe, expect, it, vi} from 'vitest';
 import {
   ACTIVE_SCHEDULE_TCGCSV_CATEGORY_IDS,
   executeScheduledTcgcsvSync,
@@ -20,6 +20,26 @@ import {
   type TcgcsvProduct,
 } from '@/src/lib/catalog/tcgcsvMapper';
 import {runTcgcsvSync, type TcgcsvFetchFn} from '@/src/lib/catalog/tcgcsvSync';
+
+const originalSupabaseEnv = {
+  url: process.env.SUPABASE_URL,
+  key: process.env.SUPABASE_SERVICE_ROLE_KEY,
+};
+
+beforeAll(() => {
+  // Schedule tests mock the sync engine; the handler only checks env presence.
+  if (!process.env.SUPABASE_URL) process.env.SUPABASE_URL = 'https://test.supabase.co';
+  if (!process.env.SUPABASE_SERVICE_ROLE_KEY) {
+    process.env.SUPABASE_SERVICE_ROLE_KEY = 'test-service-role-key';
+  }
+});
+
+afterAll(() => {
+  if (originalSupabaseEnv.url === undefined) delete process.env.SUPABASE_URL;
+  else process.env.SUPABASE_URL = originalSupabaseEnv.url;
+  if (originalSupabaseEnv.key === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+  else process.env.SUPABASE_SERVICE_ROLE_KEY = originalSupabaseEnv.key;
+});
 
 describe('TCGCSV Catalog & Price Mapper', () => {
   it('enables the Big 5 games by default in the configurable category map', () => {

@@ -4206,6 +4206,7 @@ export default function App() {
             ...item,
             image_url: persistedImageUrl,
             watermarked_image_url: persistedImageUrl,
+            scan_image_url: item.scan_image_url ?? item.image_url,
             updated_at: now,
           },
         ],

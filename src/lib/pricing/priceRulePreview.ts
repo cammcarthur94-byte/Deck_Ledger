@@ -120,6 +120,49 @@ export function deriveBracketBoundaries(
   return Array.from(boundaries).sort((a, b) => a - b);
 }
 
+export interface PriceRulePreviewThreshold {
+  id: string;
+  label: string;
+  value?: number | null;
+}
+
+/**
+ * Builds ordered market-price brackets from positive editable thresholds so the
+ * preview renders boundary cards (threshold - 0.01 and threshold) live as the
+ * merchant edits those values.
+ */
+export function buildPreviewBrackets(
+  thresholds: readonly PriceRulePreviewThreshold[],
+): PriceRulePreviewBracket[] {
+  const cleaned: Array<{id: string; label: string; value: number}> = [];
+  for (const threshold of thresholds) {
+    const id = threshold.id || 'threshold';
+    const label = threshold.label || id;
+    const value = threshold.value;
+    if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) continue;
+    if (cleaned.some((item) => item.value === value)) continue;
+    cleaned.push({id, label, value});
+  }
+  cleaned.sort((a, b) => a.value - b.value);
+  if (cleaned.length === 0) return [];
+  const brackets: PriceRulePreviewBracket[] = [
+    {id: `below-${cleaned[0].id}`, label: `Below ${cleaned[0].label}`, max: cleaned[0].value},
+  ];
+  for (let index = 0; index < cleaned.length; index += 1) {
+    const current = cleaned[index];
+    const next = cleaned[index + 1];
+    brackets.push({
+      id: `range-${current.id}`,
+      label: next
+        ? `${current.label} to ${next.label}`
+        : `At/above ${current.label}`,
+      min: current.value,
+      ...(next ? {max: next.value} : {}),
+    });
+  }
+  return brackets;
+}
+
 export function buildPriceRulePreview(
   params: BuildPriceRulePreviewParams,
 ): PriceRulePreviewSummary {

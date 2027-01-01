@@ -168,22 +168,14 @@ export default async function handler(req: Request, res: Response) {
                 token_expires_at: tokenExpiresAt,
                 last_synced_at: new Date().toISOString(),
                 settings: {
-                  grantedScopes: (tokenJson.scope
-                    ? tokenJson.scope.split(',')
-                    : [
-                        'read_products',
-                        'write_products',
-                        'read_inventory',
-                        'write_inventory',
-                        'read_locations',
-                        'read_publications',
-                        'write_publications',
-                        'read_metaobjects',
-                        'write_metaobjects',
-                      ]
-                  )
-                    .map((scope) => scope.trim())
-                    .filter(Boolean),
+                  // Store only the scopes Shopify actually returned. Never assume
+                  // metaobject scopes when the token response omits scope.
+                  grantedScopes: tokenJson.scope
+                    ? tokenJson.scope
+                        .split(',')
+                        .map((scope) => scope.trim())
+                        .filter(Boolean)
+                    : null,
                   shopifyTaxonomyEnabled: true,
                 },
               },

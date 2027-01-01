@@ -388,18 +388,34 @@ export async function applyAutoWatermarkToScanUrl(
   if (!normalized.enabled || !normalized.text) return null;
   if (!isAllowedWatermarkImageUrl(params.scanUrl)) return null;
 
-  const image = await loadImageForWatermark(params.scanUrl);
-  const blob = await renderWatermarkedImage(image, params.settings, {
-    shopName: params.shopName,
-  });
+  let image: HTMLImageElement;
+  let blob: Blob;
+  try {
+    image = await loadImageForWatermark(params.scanUrl);
+    blob = await renderWatermarkedImage(image, params.settings, {
+      shopName: params.shopName,
+    });
+  } catch (err) {
+    // CORS/tainted-canvas failures fall back cleanly to the unwatermarked scan URL.
+    console.warn(
+      '[watermark] Using unwatermarked scan URL:',
+      err instanceof Error ? err.message : String(err),
+    );
+    return null;
+  }
   const extension = blob.type === 'image/jpeg' ? 'jpg' : 'webp';
-  const uploaded = await uploadCardPhotoToStorage({
-    orgId: params.orgId,
-    itemId: `watermarked-${params.itemId}`,
-    file: blob,
-    extension,
-    contentType: blob.type || 'image/webp',
-  });
+  let uploaded: Awaited<ReturnType<typeof uploadCardPhotoToStorage>>;
+  try {
+    uploaded = await uploadCardPhotoToStorage({
+      orgId: params.orgId,
+      itemId: `watermarked-${params.itemId}`,
+      file: blob,
+      extension,
+      contentType: blob.type || 'image/webp',
+    });
+  } catch {
+    return null;
+  }
   if (!uploaded?.signedUrl) return null;
   return {
     watermarkedUrl: uploaded.signedUrl,

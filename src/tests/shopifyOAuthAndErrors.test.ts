@@ -229,6 +229,7 @@ describe('Shopify OAuth scopes and 403 diagnostics', () => {
       {onConflict: string},
     ];
     expect(options.onConflict).toBe('org_id,platform');
+    expect((payload.settings as {grantedScopes?: unknown}).grantedScopes).toBeNull();
     expect(payload.status).toBe('connected');
     expect(payload.mode).toBe('live');
     expect(String(payload.encrypted_access_token)).not.toContain('shpat_expiring_access');

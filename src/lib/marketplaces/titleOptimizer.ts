@@ -224,7 +224,8 @@ export function optimizeListingTitle(
       const status = appendWords(word, numberReserve);
       if (status === 'overflow') {
         wasTruncated = true;
-        break;
+        // Skip one oversized word and keep scanning later shorter words.
+        continue;
       }
     }
   }
@@ -268,7 +269,7 @@ export function optimizeListingTitle(
     for (const word of splitWords('Trading Card')) {
       if (appendWords(word) === 'overflow') {
         wasTruncated = true;
-        break;
+        continue;
       }
     }
   }
@@ -280,7 +281,13 @@ export function optimizeListingTitle(
     .trim();
 
   if (!title) {
-    title = 'Trading Card'.slice(0, maxLength).replace(/[\s\-—|/,;:.]+$/g, '').trim();
+    // Very small custom limits: use whole words first, then only hard-cut if even
+    // the shortest fallback word cannot fit.
+    const fallbackWords = ['Trading', 'Card'].filter((word) => word.length <= maxLength);
+    title = fallbackWords.join(' ');
+    if (!title) {
+      title = 'Trading Card'.slice(0, maxLength).replace(/[\s\-—|/,;:.]+$/g, '').trim();
+    }
   } else if (title.length > maxLength) {
     // Final safety net: drop whole trailing words only.
     const words = title.split(' ');

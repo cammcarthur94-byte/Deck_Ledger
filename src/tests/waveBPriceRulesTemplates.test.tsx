@@ -162,6 +162,59 @@ describe('Wave B PriceRulesView previews', () => {
     expect(desktopTable?.querySelectorAll('thead th')).toHaveLength(5);
   });
 
+  it('renders new bracket-edge preview cards when the Floor Price threshold is edited', async () => {
+    mount(
+      <ToastProvider>
+        <PriceRulesView
+          workspace={makeImpactWorkspace()}
+          categories={['Pokémon']}
+          onUpdateFeeConfig={vi.fn()}
+          onSaveRepricingRule={vi.fn()}
+          onDeleteRepricingRule={vi.fn()}
+          onRunRepricing={vi.fn()}
+          onApproveProposal={vi.fn()}
+          onRejectProposal={vi.fn()}
+          onClearManualOverride={vi.fn()}
+          onSavePriceRule={vi.fn()}
+          onDeletePriceRule={vi.fn()}
+          onEvaluatePriceRules={vi.fn(async () => ({
+            queuedCount: 0,
+            autoAppliedCount: 0,
+            candidates: [],
+          }))}
+          onOpenMarketplaces={vi.fn()}
+        />
+      </ToastProvider>,
+    );
+
+    const newRuleBtn = Array.from(container?.querySelectorAll('button') ?? []).find(
+      (button) => button.textContent?.trim() === 'New Rule',
+    ) as HTMLButtonElement | undefined;
+    expect(newRuleBtn).toBeTruthy();
+    await act(async () => {
+      newRuleBtn?.click();
+    });
+
+    const floorLabel = Array.from(document.body.querySelectorAll('label')).find((label) =>
+      label.textContent?.includes('Floor Price'),
+    );
+    const floorInput = (floorLabel?.nextElementSibling ??
+      floorLabel?.parentElement?.querySelector('input')) as HTMLInputElement | null;
+    expect(floorInput).toBeTruthy();
+    expect(document.body.textContent).toContain('Below Min floor');
+
+    const setNativeValue = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )?.set;
+    await act(async () => {
+      setNativeValue?.call(floorInput, '5');
+      floorInput?.dispatchEvent(new Event('input', {bubbles: true}));
+    });
+
+    expect(document.body.textContent).toContain('4.99');
+  });
+
   it('opens an impact drill-down with winning rule names and skip reasons', async () => {
     mount(
       <ToastProvider>

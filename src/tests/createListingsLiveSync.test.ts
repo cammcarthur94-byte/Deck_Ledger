@@ -307,4 +307,44 @@ describe('Create Listings live marketplace sync', () => {
     expect((queueUpserts[0].payload as Record<string, unknown>).listingId).toBe(existingRowId);
   });
 
+  it('marks a Wizard Step 3 photo-source override on the queued publish job', () => {
+    const item = {
+      ...makeItem(),
+      scan_image_url: 'https://storage.example.com/card-photos/org-1/scan.webp',
+      catalog_image_url: 'https://cdn.example.com/catalog.webp',
+      listing_image_source: 'auto',
+    } as unknown as InventoryItem;
+    const row: WizardCardPriceRow = {
+      item,
+      marketInCurrency: 10,
+      acquisitionCost: 2,
+      price: 15,
+      expectedRulePrice: null,
+      appliedRuleId: null,
+      pricingSource: 'manual_lock',
+      isPriceLocked: true,
+      needsPrice: false,
+      estFees: 1,
+      estNet: 14,
+      estProfit: 12,
+    };
+    const payload = buildWizardBatchPayload({
+      orgId: 'org-1',
+      selectedPlatforms: ['shopify'],
+      rowsByPlatform: {shopify: [row]} as Record<MarketplacePlatform, WizardCardPriceRow[]>,
+      templateIdByPlatform: {shopify: ''} as Record<MarketplacePlatform, string>,
+      connections: [makeConnection('shopify')],
+      templates: [],
+      feeConfigs: FEE_CONFIGS,
+      currencyCtx: CURRENCY_CTX,
+      saveUnpricedAsDraft: false,
+      orgSettings: {photoSourceThreshold: 20, watermarkEnabled: false},
+      imageSourceOverridesByItem: {[item.id]: 'scan'},
+    });
+
+    const jobPayload = payload.jobs[0].payload as Record<string, unknown>;
+    expect(jobPayload.imageSourceOverride).toBe('scan');
+    expect(jobPayload.explicitImageUrl).toBe(true);
+    expect(jobPayload.imageUrl).toBe('https://storage.example.com/card-photos/org-1/scan.webp');
+  });
 });

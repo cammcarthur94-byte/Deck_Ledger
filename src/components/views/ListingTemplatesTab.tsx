@@ -546,7 +546,7 @@ export function ListingTemplatesTab({
                       );
                       setEditing({...editing, title_template: optimized.title});
                     }}
-                    className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100"
+                    className="inline-flex min-h-[44px] items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 sm:min-h-[34px]"
                   >
                     <Sparkles className="h-3.5 w-3.5" />
                     Optimize for {editing.max_title_length || 80} chars

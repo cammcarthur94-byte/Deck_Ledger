@@ -1551,7 +1551,7 @@ export function CreateListingWizard({
                                 e.stopPropagation();
                                 cycleItemImageSource(item);
                               }}
-                              className="min-h-[32px] rounded-full border border-slate-200 bg-white px-2 text-[11px] font-semibold text-slate-700"
+                              className="min-h-[44px] rounded-full border border-slate-200 bg-white px-2 text-[11px] font-semibold text-slate-700 sm:min-h-[32px]"
                               aria-label={`Photo source for ${item.title}`}
                             >
                               {getEffectiveImageSource(item) === 'scan'
@@ -1688,7 +1688,7 @@ export function CreateListingWizard({
                                       e.stopPropagation();
                                       cycleItemImageSource(item);
                                     }}
-                                    className="mt-0.5 rounded-full border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-white"
+                                    className="mt-0.5 min-h-[44px] rounded-full border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-white sm:min-h-[32px]"
                                     aria-label={`Photo source for ${item.title}`}
                                   >
                                     {getEffectiveImageSource(item) === 'scan'
@@ -2273,7 +2273,7 @@ export function CreateListingWizard({
                               return next;
                             });
                           }}
-                          className="min-h-[34px] rounded-lg border border-slate-200 bg-white px-2 text-[11px] font-semibold text-slate-700 hover:border-emerald-300 hover:bg-emerald-50"
+                          className="min-h-[44px] rounded-lg border border-slate-200 bg-white px-2 text-[11px] font-semibold text-slate-700 hover:border-emerald-300 hover:bg-emerald-50 sm:min-h-[34px]"
                         >
                           {source === 'scan'
                             ? 'Use My Photo'

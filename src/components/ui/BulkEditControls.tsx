@@ -310,7 +310,7 @@ export function BulkEditBar({
               type="button"
               disabled={busy}
               onClick={() => onSetPhotoSource('scan')}
-              className="min-h-[36px] rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-emerald-300 hover:bg-emerald-50 disabled:opacity-45"
+              className="min-h-[44px] rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-emerald-300 hover:bg-emerald-50 disabled:opacity-45 sm:min-h-[36px]"
             >
               Use My Photo
             </button>
@@ -318,7 +318,7 @@ export function BulkEditBar({
               type="button"
               disabled={busy}
               onClick={() => onSetPhotoSource('catalog')}
-              className="min-h-[36px] rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-emerald-300 hover:bg-emerald-50 disabled:opacity-45"
+              className="min-h-[44px] rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-emerald-300 hover:bg-emerald-50 disabled:opacity-45 sm:min-h-[36px]"
             >
               Use Catalog Image
             </button>
@@ -326,7 +326,7 @@ export function BulkEditBar({
               type="button"
               disabled={busy}
               onClick={() => onSetPhotoSource('auto')}
-              className="min-h-[36px] rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-emerald-300 hover:bg-emerald-50 disabled:opacity-45"
+              className="min-h-[44px] rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-emerald-300 hover:bg-emerald-50 disabled:opacity-45 sm:min-h-[36px]"
             >
               Auto ($20+ Rule)
             </button>

@@ -1,4 +1,4 @@
-import {describe, expect, it} from 'vitest';
+import {describe, expect, it, vi} from 'vitest';
 import {
   applyAutoWatermarkToScanUrl,
   computeWatermarkFontSize,
@@ -70,6 +70,57 @@ describe('watermark utilities', () => {
     expect(isAllowedWatermarkImageUrl('http://example.com/scan.webp')).toBe(false);
     expect(isAllowedWatermarkImageUrl('javascript:alert(1)')).toBe(false);
     expect(isAllowedWatermarkImageUrl('')).toBe(false);
+  });
+
+  it('returns null (unwatermarked fallback) when the canvas export throws SecurityError', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    class FakeImage {
+      crossOrigin: string | null = null;
+      naturalWidth = 800;
+      naturalHeight = 1000;
+      width = 800;
+      height = 1000;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      set src(_value: string) {
+        queueMicrotask(() => this.onload?.());
+      }
+    }
+    vi.stubGlobal('Image', FakeImage);
+    const originalCreateElement = document.createElement.bind(document);
+    const fakeCanvas = {
+      width: 0,
+      height: 0,
+      getContext: () => ({
+        save: () => {},
+        restore: () => {},
+        measureText: () => ({width: 40}),
+        fillRect: () => {},
+        drawImage: () => {},
+      }),
+      toBlob: () => {
+        throw new DOMException('Tainted canvases may not be exported.', 'SecurityError');
+      },
+    };
+    vi.spyOn(document, 'createElement').mockImplementation((tagName: string) => {
+      if (tagName.toLowerCase() === 'canvas') {
+        return fakeCanvas as unknown as HTMLCanvasElement;
+      }
+      return originalCreateElement(tagName);
+    });
+
+    const result = await applyAutoWatermarkToScanUrl({
+      scanUrl: 'https://example.com/scan.jpg',
+      orgId: 'org-1',
+      itemId: 'item-1',
+      source: 'scan',
+      settings: {enabled: true, text: 'Shop'},
+    });
+
+    expect(result).toBeNull();
+    expect(warnSpy).toHaveBeenCalled();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 
   it('never watermarks catalog images or disabled settings', async () => {

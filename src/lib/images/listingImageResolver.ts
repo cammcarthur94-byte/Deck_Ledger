@@ -155,3 +155,17 @@ export function resolveListingImageUrl(
 ): string | null {
   return resolveListingImageSelection(item, orgSettings).url;
 }
+
+/**
+ * Chooses between a freshly resolved DB image and an image queued by the wizard.
+ * An explicit Step 3 photo-source override (preferFallback) wins over stale DB
+ * listing_image_source values.
+ */
+export function pickPublishImageCandidate(
+  resolved: string | null | undefined,
+  fallbackUrl: string,
+  preferFallback = false,
+): string | undefined {
+  if (preferFallback) return fallbackUrl || resolved || undefined;
+  return resolved || fallbackUrl || undefined;
+}

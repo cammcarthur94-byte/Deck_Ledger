@@ -5,6 +5,7 @@ import {PriceRulePreviewStrip} from '@/src/components/pricing/PriceRulePreviewSt
 import {useToast} from '@/src/components/ui/ToastProvider';
 import {getOrgCurrencyContext} from '@/src/lib/currency';
 import {
+  buildPreviewBrackets,
   buildPriceRulePreview,
   createPriceRuleEvaluator,
 } from '@/src/lib/pricing/priceRulePreview';
@@ -172,12 +173,18 @@ export function AutoRepricingRuleForm({
       created_at: '',
       updated_at: '',
     };
+    const brackets = buildPreviewBrackets([
+      {id: 'min-market', label: 'Min market', value: Number.parseFloat(scopeMinMarket) || null},
+      {id: 'max-market', label: 'Max market', value: Number.parseFloat(scopeMaxMarket) || null},
+      {id: 'min-floor', label: 'Min floor', value: Number.parseFloat(minFloor) || null},
+    ]);
     return buildPriceRulePreview({
       evaluate: createPriceRuleEvaluator({
         rule: draftRule,
         currency: currencyCtx.baseCurrency,
       }),
       currency: currencyCtx.baseCurrency,
+      brackets,
     });
   }, [
     workspace.organization.id,
@@ -192,6 +199,8 @@ export function AutoRepricingRuleForm({
     deltaAction,
     deltaActionValue,
     excludeBulk,
+    scopeMinMarket,
+    scopeMaxMarket,
     minFloor,
     minMarginPct,
     maxDropPct,
@@ -843,12 +852,18 @@ export function AutoRepricingRulesSection({
       created_at: '',
       updated_at: '',
     };
+    const brackets = buildPreviewBrackets([
+      {id: 'min-market', label: 'Min market', value: Number.parseFloat(scopeMinMarket) || null},
+      {id: 'max-market', label: 'Max market', value: Number.parseFloat(scopeMaxMarket) || null},
+      {id: 'min-floor', label: 'Min floor', value: Number.parseFloat(minFloor) || null},
+    ]);
     return buildPriceRulePreview({
       evaluate: createPriceRuleEvaluator({
         rule: draftRule,
         currency: currencyCtx.baseCurrency,
       }),
       currency: currencyCtx.baseCurrency,
+      brackets,
     });
   }, [
     workspace.organization.id,
@@ -863,6 +878,8 @@ export function AutoRepricingRulesSection({
     deltaAction,
     deltaActionValue,
     excludeBulk,
+    scopeMinMarket,
+    scopeMaxMarket,
     minFloor,
     minMarginPct,
     maxDropPct,

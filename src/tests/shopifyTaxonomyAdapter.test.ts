@@ -15,13 +15,71 @@ function opName(init?: RequestInit): string {
   return query.match(/(?:query|mutation)\s+([A-Za-z0-9_]+)/)?.[1] ?? '';
 }
 
-function createTaxonomyFetchMock(options?: {denyMetaobjects?: boolean}) {
+function variablesOf(init?: RequestInit): Record<string, unknown> {
+  try {
+    return (JSON.parse(String(init?.body ?? '{}')) as {variables?: Record<string, unknown>})
+      .variables ?? {};
+  } catch {
+    return {};
+  }
+}
+
+const TAXONOMY_ATTRS = [
+  {id: 'attr-1', name: 'Condition'},
+  {id: 'attr-2', name: 'Finish'},
+  {id: 'attr-3', name: 'Grading'},
+  {id: 'attr-4', name: 'Rarity'},
+  {id: 'attr-5', name: 'Game'},
+];
+
+function createTaxonomyFetchMock(options?: {
+  denyMetaobjects?: boolean;
+  existingProduct?: {
+    id: string;
+    variantId: string;
+    inventoryItemId: string;
+    featuredMediaId?: string | null;
+  };
+}) {
   let productSeq = 0;
   const counts: Record<string, number> = {};
   const productInputs: Array<Record<string, unknown>> = [];
+  const productUpdateInputs: Array<Record<string, unknown>> = [];
+  const mediaInputs: unknown[] = [];
   const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
     const op = opName(init);
     counts[op] = (counts[op] ?? 0) + 1;
+    if (op === 'FindProductBySku') {
+      if (options?.existingProduct) {
+        const query = String((variablesOf(init).query as string) ?? '');
+        const sku = query.replace(/^sku:/, '').replace(/^"|"$/g, '');
+        const existing = options.existingProduct;
+        return jsonResponse({
+          products: {
+            nodes: [
+              {
+                id: existing.id,
+                handle: 'existing-product',
+                onlineStoreUrl: 'https://shop.example/products/existing-product',
+                featuredMedia: existing.featuredMediaId
+                  ? {id: existing.featuredMediaId}
+                  : null,
+                variants: {
+                  nodes: [
+                    {
+                      id: existing.variantId,
+                      sku,
+                      inventoryItem: {id: existing.inventoryItemId},
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        });
+      }
+      return jsonResponse({products: {nodes: []}});
+    }
     if (op === 'SearchTaxonomyCategories') {
       return jsonResponse({
         taxonomy: {
@@ -33,6 +91,17 @@ function createTaxonomyFetchMock(options?: {denyMetaobjects?: boolean}) {
                   name: 'Collectible Trading Cards',
                   fullName:
                     'Arts & Entertainment > Hobbies & Creative Arts > Collectibles > Collectible Trading Cards',
+                  level: 3,
+                  isLeaf: true,
+                  parentId: 'gid://shopify/TaxonomyCategory/collectibles',
+                },
+              },
+              {
+                node: {
+                  id: 'gid://shopify/TaxonomyCategory/sports',
+                  name: 'Sports Trading Cards',
+                  fullName:
+                    'Arts & Entertainment > Hobbies & Creative Arts > Collectibles > Sports Trading Cards',
                   level: 3,
                   isLeaf: true,
                   parentId: 'gid://shopify/TaxonomyCategory/collectibles',
@@ -51,15 +120,13 @@ function createTaxonomyFetchMock(options?: {denyMetaobjects?: boolean}) {
               {
                 node: {
                   id: 'gid://shopify/TaxonomyCategory/tcg',
-                  attributes: {
-                    nodes: [
-                      {id: 'attr-1', name: 'Condition'},
-                      {id: 'attr-2', name: 'Finish'},
-                      {id: 'attr-3', name: 'Grading'},
-                      {id: 'attr-4', name: 'Rarity'},
-                      {id: 'attr-5', name: 'Game'},
-                    ],
-                  },
+                  attributes: {nodes: TAXONOMY_ATTRS},
+                },
+              },
+              {
+                node: {
+                  id: 'gid://shopify/TaxonomyCategory/sports',
+                  attributes: {nodes: TAXONOMY_ATTRS},
                 },
               },
             ],
@@ -90,15 +157,13 @@ function createTaxonomyFetchMock(options?: {denyMetaobjects?: boolean}) {
           }),
         };
       }
-      const body = JSON.parse(String(init?.body ?? '{}')) as {
-        variables: {handle: {type: string; handle: string}};
-      };
+      const body = variablesOf(init) as {handle: {type: string; handle: string}};
       return jsonResponse({
         metaobjectUpsert: {
           metaobject: {
-            id: `gid://shopify/Metaobject/${productSeq}-${body.variables.handle.handle}`,
-            handle: body.variables.handle.handle,
-            type: body.variables.handle.type,
+            id: `gid://shopify/Metaobject/${productSeq}-${body.handle.handle}`,
+            handle: body.handle.handle,
+            type: body.handle.type,
           },
           userErrors: [],
         },
@@ -109,10 +174,12 @@ function createTaxonomyFetchMock(options?: {denyMetaobjects?: boolean}) {
     }
     if (op === 'ProductCreate') {
       productSeq += 1;
-      const body = JSON.parse(String(init?.body ?? '{}')) as {
-        variables: {product: Record<string, unknown>};
+      const variables = variablesOf(init) as {
+        product: Record<string, unknown>;
+        media?: unknown;
       };
-      productInputs.push(body.variables.product);
+      productInputs.push(variables.product);
+      mediaInputs.push(variables.media);
       return jsonResponse({
         productCreate: {
           product: {
@@ -122,6 +189,33 @@ function createTaxonomyFetchMock(options?: {denyMetaobjects?: boolean}) {
                 {
                   id: `gid://shopify/ProductVariant/${productSeq}`,
                   inventoryItem: {id: `gid://shopify/InventoryItem/${productSeq}`},
+                },
+              ],
+            },
+          },
+          userErrors: [],
+        },
+      });
+    }
+    if (op === 'ProductUpdate') {
+      const variables = variablesOf(init) as {
+        product: Record<string, unknown> & {id: string};
+        media?: unknown;
+      };
+      productUpdateInputs.push(variables.product);
+      mediaInputs.push(variables.media);
+      const existing = options?.existingProduct;
+      return jsonResponse({
+        productUpdate: {
+          product: {
+            id: existing?.id ?? variables.product.id,
+            variants: {
+              nodes: [
+                {
+                  id: existing?.variantId ?? 'gid://shopify/ProductVariant/9',
+                  inventoryItem: {
+                    id: existing?.inventoryItemId ?? 'gid://shopify/InventoryItem/9',
+                  },
                 },
               ],
             },
@@ -145,14 +239,18 @@ function createTaxonomyFetchMock(options?: {denyMetaobjects?: boolean}) {
       });
     }
     if (op === 'VariantUpdate' || op === 'ProductVariantsBulkUpdate') {
+      const variables = variablesOf(init) as {
+        productId: string;
+        variants: Array<{id: string}>;
+      };
+      const existing = options?.existingProduct;
+      const variantId =
+        existing?.variantId ?? variables.variants?.[0]?.id ?? `gid://shopify/ProductVariant/${productSeq}`;
+      const inventoryItemId =
+        existing?.inventoryItemId ?? `gid://shopify/InventoryItem/${productSeq}`;
       return jsonResponse({
         productVariantsBulkUpdate: {
-          productVariants: [
-            {
-              id: `gid://shopify/ProductVariant/${productSeq}`,
-              inventoryItem: {id: `gid://shopify/InventoryItem/${productSeq}`},
-            },
-          ],
+          productVariants: [{id: variantId, inventoryItem: {id: inventoryItemId}}],
           userErrors: [],
         },
       });
@@ -180,7 +278,7 @@ function createTaxonomyFetchMock(options?: {denyMetaobjects?: boolean}) {
     }
     throw new Error(`Unexpected Shopify operation: ${op}`);
   });
-  return {fetchMock, counts, productInputs};
+  return {fetchMock, counts, productInputs, productUpdateInputs, mediaInputs};
 }
 
 const baseInput = {
@@ -255,8 +353,73 @@ describe('Shopify native taxonomy adapter', () => {
     expect(counts.SetShopifyCategoryMetafields).toBe(2);
   });
 
+  it('attaches the resolved card image to productCreate as media', async () => {
+    const {fetchMock, mediaInputs} = createTaxonomyFetchMock();
+    vi.stubGlobal('fetch', fetchMock);
+    const adapter = createAdapter();
+
+    await adapter.createListing({
+      ...baseInput,
+      imageUrl: 'https://cdn.example.com/cards/dragonite.jpg',
+    });
+
+    expect(mediaInputs[0]).toEqual([
+      {
+        originalSource: 'https://cdn.example.com/cards/dragonite.jpg',
+        mediaContentType: 'IMAGE',
+        alt: baseInput.title,
+      },
+    ]);
+  });
+
+  it('reuses an existing SKU-matched product and calls productUpdate instead of productCreate', async () => {
+    const {fetchMock, counts, productUpdateInputs, productInputs} = createTaxonomyFetchMock({
+      existingProduct: {
+        id: 'gid://shopify/Product/777',
+        variantId: 'gid://shopify/ProductVariant/777',
+        inventoryItemId: 'gid://shopify/InventoryItem/777',
+        featuredMediaId: null,
+      },
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const adapter = createAdapter();
+
+    const result = await adapter.createListing({
+      ...baseInput,
+      imageUrl: 'https://cdn.example.com/cards/dragonite.jpg',
+    });
+
+    expect(result.externalListingId).toBe('gid://shopify/Product/777');
+    expect(counts.FindProductBySku).toBe(1);
+    expect(counts.ProductCreate).toBeUndefined();
+    expect(counts.ProductUpdate).toBe(1);
+    expect(productInputs).toHaveLength(0);
+    expect(productUpdateInputs[0].id).toBe('gid://shopify/Product/777');
+    expect(counts.InventorySetQuantities).toBe(1);
+    expect(counts.PublishProduct).toBe(1);
+  });
+
+  it('caches sports and TCG categories and attributes separately in a mixed batch', async () => {
+    const {fetchMock, counts, productInputs} = createTaxonomyFetchMock();
+    vi.stubGlobal('fetch', fetchMock);
+    const adapter = createAdapter();
+
+    await adapter.createListing(baseInput);
+    await adapter.createListing({
+      ...baseInput,
+      sku: 'BKB-001',
+      itemAttributes: {...baseInput.itemAttributes, game: 'Basketball', sku: 'BKB-001'},
+    });
+
+    expect(productInputs[0].category).toBe('gid://shopify/TaxonomyCategory/tcg');
+    expect(productInputs[1].category).toBe('gid://shopify/TaxonomyCategory/sports');
+    expect(counts.SearchTaxonomyCategories).toBe(2);
+    expect(counts.TaxonomyCategoryAttributes).toBe(2);
+    expect(counts.SetShopifyCategoryMetafields).toBe(2);
+  });
+
   it('succeeds non-fatally with a reconnect warning when metaobject scopes return ACCESS_DENIED', async () => {
-    const {fetchMock, productInputs} = createTaxonomyFetchMock({denyMetaobjects: true});
+    const {fetchMock, counts, productInputs} = createTaxonomyFetchMock({denyMetaobjects: true});
     vi.stubGlobal('fetch', fetchMock);
     const adapter = createAdapter();
 
@@ -267,6 +430,21 @@ describe('Shopify native taxonomy adapter', () => {
     const warnings = (result.rawResponse?.taxonomyWarnings as string[]) ?? [];
     expect(warnings.join(' ')).toContain('Reconnect Shopify');
     expect(console.warn).toHaveBeenCalled();
+    expect(counts.InventorySetQuantities).toBe(1);
+    expect(counts.PublishProduct).toBe(1);
+  });
+
+  it('still sets the category on legacy connections without metaobject scopes', async () => {
+    const {fetchMock, counts, productInputs} = createTaxonomyFetchMock();
+    vi.stubGlobal('fetch', fetchMock);
+    const adapter = createAdapter({grantedScopes: ['read_products', 'write_products']});
+
+    const result = await adapter.createListing(baseInput);
+
+    expect(result.externalListingId).toBe('gid://shopify/Product/1');
+    expect(productInputs[0].category).toBe('gid://shopify/TaxonomyCategory/tcg');
+    expect(counts.UpsertShopifyMetaobject).toBeUndefined();
+    expect(counts.SetShopifyCategoryMetafields).toBeUndefined();
   });
 
   it('does not call taxonomy or metaobject APIs when native taxonomy is disabled', async () => {

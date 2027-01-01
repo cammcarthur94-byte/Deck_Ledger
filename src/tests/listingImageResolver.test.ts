@@ -1,5 +1,6 @@
 import {describe, expect, it} from 'vitest';
 import {
+  pickPublishImageCandidate,
   resolveListingImageSelection,
   resolveListingImageUrl,
 } from '@/src/lib/images/listingImageResolver';
@@ -104,6 +105,14 @@ describe('listingImageResolver', () => {
         {photoSourceThreshold: 20},
       ),
     ).toBeNull();
+  });
+
+  it('prefers an explicit wizard override over the stale DB-resolved image', () => {
+    expect(pickPublishImageCandidate(scan, catalog, false)).toBe(scan);
+    expect(pickPublishImageCandidate(scan, catalog, true)).toBe(catalog);
+    expect(pickPublishImageCandidate(null, catalog, true)).toBe(catalog);
+    expect(pickPublishImageCandidate(scan, '', true)).toBe(scan);
+    expect(pickPublishImageCandidate(null, '', true)).toBeUndefined();
   });
 
   it('does not watermark catalog-only items', () => {

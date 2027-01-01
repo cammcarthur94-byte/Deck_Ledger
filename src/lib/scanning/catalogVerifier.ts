@@ -50,6 +50,7 @@ export type CatalogMismatchReason =
   | 'rarity_mismatch'
   | 'set_number_name_mismatch'
   | 'ambiguous_reprint'
+  | 'language_mismatch'
   | 'unreadable_set_code';
 
 export interface CatalogVerificationResult {
@@ -1322,7 +1323,13 @@ async function lookupLiveFreeCatalog(
     }
     const candidates = Array.from(candidateSet);
     const reqLang = normalizeLanguage(query.language);
-    const langs = reqLang === 'JP' ? ['ja', 'en'] : ['en'];
+    // Never fall back to English catalog data for non-English scans.
+    const langs =
+      reqLang === 'JP'
+        ? ['ja']
+        : reqLang && reqLang !== 'UNKNOWN' && reqLang !== 'EN'
+          ? []
+          : ['en'];
 
     for (const targetSet of setTargets) {
       for (const langSlug of langs) {
@@ -1537,6 +1544,26 @@ export async function verifyCardAgainstCatalog(
       mismatchReason: 'not_found',
       priceStale,
     });
+  }
+
+  if (source !== 'custom_lookup') {
+    const queryLang = query.language ? normalizeLanguage(query.language) : null;
+    const recordLang = record.language ? normalizeLanguage(record.language) : null;
+    if (
+      queryLang &&
+      queryLang !== 'UNKNOWN' &&
+      recordLang &&
+      recordLang !== 'UNKNOWN' &&
+      recordLang !== queryLang
+    ) {
+      return cacheAndReturn({
+        matched: false,
+        source,
+        record: null,
+        mismatchReason: 'language_mismatch',
+        priceStale,
+      });
+    }
   }
 
   if (source !== 'live_catalog' && !isSetNameCompatible(query.setName, record.setName)) {

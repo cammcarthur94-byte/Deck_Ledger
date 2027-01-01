@@ -15,6 +15,7 @@ import {
   runSyncJobsWithBoundedConcurrency,
 } from '../../src/lib/marketplaces/syncQueue';
 import {
+  pickPublishImageCandidate,
   resolveListingImageUrl,
   type ListingImageCandidateItem,
   type ListingImageOrgSettings,
@@ -159,6 +160,7 @@ export default async function handler(req: Request, res: Response) {
     inventoryItemId: string,
     orgId: string,
     fallback?: unknown,
+    preferFallback = false,
   ): Promise<string | undefined> => {
     const fallbackRaw = typeof fallback === 'string' ? fallback.trim() : '';
     const fallbackUrl = /^https:\/\//i.test(fallbackRaw) && !/^data:/i.test(fallbackRaw)
@@ -186,7 +188,9 @@ export default async function handler(req: Request, res: Response) {
       (itemRes.data ?? null) as ListingImageCandidateItem | null,
       orgSettingsByOrg.get(orgId),
     );
-    const candidate = resolved || fallbackUrl;
+    // A Wizard Step 3 photo-source override is explicit merchant intent and takes
+    // precedence over re-resolving the persisted listing_image_source.
+    const candidate = pickPublishImageCandidate(resolved, fallbackUrl, preferFallback);
     if (!candidate) return undefined;
     const signMarker = '/storage/v1/object/sign/card-photos/';
     const publicMarker = '/storage/v1/object/public/card-photos/';
@@ -286,6 +290,7 @@ export default async function handler(req: Request, res: Response) {
           String(job.payload.inventoryItemId ?? ''),
           job.org_id,
           job.payload.imageUrl,
+          Boolean(job.payload.imageSourceOverride || job.payload.explicitImageUrl),
         );
         if (imageUrl) jobForProcess = {...job, payload: {...job.payload, imageUrl}};
         const itemAttributes = await resolvePublishItemAttributes(

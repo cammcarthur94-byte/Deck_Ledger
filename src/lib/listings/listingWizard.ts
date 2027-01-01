@@ -473,6 +473,7 @@ export function buildWizardBatchPayload(params: {
       if (titleOverride) {
         rendered.title = titleOverride;
       }
+      const imageSourceOverride = imageSourceOverridesByItem?.[row.item.id];
 
       const listing: MarketplaceListing = {
         id: listingId,
@@ -528,13 +529,17 @@ export function buildWizardBatchPayload(params: {
             batch_id: batchId,
             listingId,
             inventoryItemId: row.item.id,
+            // Explicit Step 3 photo-source overrides win over stale DB source
+            // values in the sync worker.
+            ...(imageSourceOverride
+              ? {imageSourceOverride, explicitImageUrl: true}
+              : {}),
             imageUrl:
               resolveListingImageUrl(
                 {
                   ...row.item,
                   listing_image_source:
-                    imageSourceOverridesByItem?.[row.item.id] ??
-                    row.item.listing_image_source,
+                    imageSourceOverride ?? row.item.listing_image_source,
                   list_price: resolvedPrice,
                 },
                 orgSettings,

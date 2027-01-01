@@ -21,6 +21,7 @@ import {DataTable, type DataTableColumn} from '@/src/components/ui/DataTable';
 import {useToast} from '@/src/components/ui/ToastProvider';
 import {calculateListingPrice} from '@/src/lib/pricing/calculateListingPrice';
 import {
+  buildPreviewBrackets,
   buildPriceRulePreview,
   createRepricingRuleEvaluator,
 } from '@/src/lib/pricing/priceRulePreview';
@@ -668,6 +669,11 @@ export function PriceRulesView({
       created_at: '',
       updated_at: '',
     };
+    const brackets = buildPreviewBrackets([
+      {id: 'min-market', label: 'Min market', value: Number.parseFloat(minMarketPrice) || null},
+      {id: 'floor', label: 'Min floor', value: Number.parseFloat(floorPrice) || null},
+      {id: 'ceiling', label: 'Ceiling', value: Number.parseFloat(ceilingPrice) || null},
+    ]);
     return buildPriceRulePreview({
       evaluate: createRepricingRuleEvaluator({
         rule: draftRule,
@@ -677,6 +683,7 @@ export function PriceRulesView({
         currency: currencyCtx.baseCurrency,
       }),
       currency: currencyCtx.baseCurrency,
+      brackets,
     });
   }, [
     workspace.organization.id,
