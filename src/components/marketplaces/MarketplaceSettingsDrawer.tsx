@@ -158,10 +158,10 @@ function ToggleRow({
   onChange: (next: boolean) => void;
 }) {
   return (
-    <div className="flex w-full items-center justify-between gap-4 rounded-xl border border-slate-200/80 bg-slate-50/50 px-3.5 py-3">
+    <div className="flex w-full items-center justify-between gap-4 rounded-xl border border-slate-200/80 bg-slate-50/50 px-3.5 py-2.5">
       <div className="min-w-0">
-        <p className="text-xs font-semibold text-slate-800">{label}</p>
-        {description && <p className="text-[11px] text-slate-500 mt-0.5">{description}</p>}
+        <p className="text-xs font-medium text-slate-800">{label}</p>
+        {description && <p className="text-xs text-slate-500 mt-0.5">{description}</p>}
       </div>
       <button
         type="button"
@@ -184,6 +184,59 @@ function ToggleRow({
         </span>
       </button>
     </div>
+  );
+}
+
+function SettingsSectionCard({
+  title,
+  subtitle,
+  pill,
+  action,
+  status,
+  children,
+}: {
+  title: string;
+  subtitle: string;
+  pill?: string;
+  action?: ReactNode;
+  status?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-sm font-semibold text-slate-900">{title}</h3>
+            {pill && (
+              <span className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
+                {pill}
+              </span>
+            )}
+          </div>
+          <p className="text-xs text-slate-500 mt-0.5">{subtitle}</p>
+        </div>
+        {action}
+      </div>
+      {status && (
+        <div className="rounded-xl border border-slate-200/80 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600">
+          {status}
+        </div>
+      )}
+      {children}
+    </section>
+  );
+}
+
+function SettingsFieldGrid({
+  children,
+  className,
+}: {
+  children: ReactNode;
+  className?: string;
+}) {
+  return (
+    <div className={`grid grid-cols-1 sm:grid-cols-2 gap-4 ${className ?? ''}`}>{children}</div>
   );
 }
 
@@ -817,7 +870,7 @@ export function MarketplaceSettingsDrawer({
                       : 'border-slate-200 bg-slate-100 text-slate-700'
                   }`}
                 >
-                  {isLive ? 'Live Store' : 'Practice Mode'}
+                  {isLive ? 'Live Store' : 'Disconnected'}
                 </span>
               </div>
               <p className="text-xs text-slate-500 truncate mt-0.5">{connection.account_label}</p>
@@ -897,14 +950,19 @@ export function MarketplaceSettingsDrawer({
               <div className="space-y-5">
                 {/* Business Policies Card */}
                 <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <h3 className="text-sm font-semibold text-slate-900">Business Policies</h3>
-                      {ebayPolicies?.source === 'live_ebay' && (
-                        <span className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
-                          Synced from eBay
-                        </span>
-                      )}
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="text-sm font-semibold text-slate-900">Business Policies</h3>
+                        {ebayPolicies?.source === 'live_ebay' && (
+                          <span className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
+                            Synced from eBay
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        Fulfillment, payment, and return policies applied to new eBay listings.
+                      </p>
                     </div>
                     <button
                       type="button"
@@ -963,7 +1021,7 @@ export function MarketplaceSettingsDrawer({
                         Policy ID: <span className="font-mono text-slate-400">{d.fulfillmentPolicyId}</span>
                       </span>
                     </label>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                       <label className="block text-xs font-medium text-slate-700">
                         Payment Policy
                         <select
@@ -1010,7 +1068,7 @@ export function MarketplaceSettingsDrawer({
                       Marketplace region, category, and condition mapping for new listings.
                     </p>
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <label className="block text-xs font-medium text-slate-700">
                       Marketplace Site
                       <select
@@ -1085,7 +1143,7 @@ export function MarketplaceSettingsDrawer({
                       Warehouse location, dispatch window, and Best Offer automation.
                     </p>
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <label className="block text-xs font-medium text-slate-700">
                       Default Merchant Location
                       <input
@@ -1114,7 +1172,7 @@ export function MarketplaceSettingsDrawer({
 
                   <div className="border-t border-slate-100 pt-4 space-y-3">
                     <div className="text-xs font-semibold text-slate-700">Shipping Package</div>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                       <label className="block text-xs font-medium text-slate-700 sm:col-span-2">
                         Package Type
                         <select
@@ -1156,7 +1214,7 @@ export function MarketplaceSettingsDrawer({
                         </div>
                       </label>
                     </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-[1fr_1fr_1fr_auto] gap-3 items-end">
+                    <div className="grid grid-cols-1 sm:grid-cols-[1fr_1fr_1fr_auto] gap-4 items-end">
                       {(['packageLength', 'packageWidth', 'packageHeight'] as const).map((field) => (
                         <label key={field} className="block text-xs font-medium text-slate-700">
                           {field === 'packageLength' ? 'Length' : field === 'packageWidth' ? 'Width' : 'Height'} ({d.packageDimensionUnit === 'INCH' ? 'in' : 'cm'})
@@ -1196,7 +1254,7 @@ export function MarketplaceSettingsDrawer({
                     />
 
                     {d.bestOfferEnabled && (
-                      <div className="grid grid-cols-2 gap-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <label className="block text-xs font-medium text-slate-700">
                           Auto-Accept (% of price)
                           <input
@@ -1289,28 +1347,74 @@ export function MarketplaceSettingsDrawer({
               'Arts & Entertainment > Hobbies & Creative Arts > Collectibles > Collectible Trading Cards';
             return (
               <div className="space-y-5">
-                <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
-                  <h3 className="text-sm font-semibold text-slate-900">Store &amp; Location</h3>
-                  <label className="block text-xs font-medium text-slate-700">
-                    Default Inventory Location
-                    <input
-                      type="text"
-                      value={d.defaultLocationName}
-                      onChange={(e) => setDraft({...d, defaultLocationName: e.target.value})}
-                      className={INPUT_CLASS}
-                    />
-                  </label>
+                <SettingsSectionCard
+                  title="Store & Location"
+                  subtitle="Default inventory location, sales channels, and collection routing."
+                  pill={isLive ? 'Synced from Shopify' : undefined}
+                  action={
+                    isLive ? (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const nextDraft = {
+                            ...d,
+                            shopifyTaxonomyCache: undefined,
+                          } as ShopifyChannelSettings;
+                          setDraft(nextDraft);
+                          await onSave(connection, nextDraft);
+                          onNotify?.(
+                            'Shopify category cache cleared. It will refresh on the next publish.',
+                            'success',
+                          );
+                        }}
+                        className="inline-flex min-h-[44px] sm:min-h-[34px] items-center justify-center rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                      >
+                        Refresh from Shopify
+                      </button>
+                    ) : undefined
+                  }
+                  status="Synced live locations, collections, and sales channels from your Shopify store."
+                >
+                  <SettingsFieldGrid>
+                    <label className="block text-xs font-medium text-slate-700">
+                      Default Inventory Location
+                      <input
+                        type="text"
+                        value={d.defaultLocationName}
+                        onChange={(e) => setDraft({...d, defaultLocationName: e.target.value})}
+                        className={INPUT_CLASS}
+                      />
+                    </label>
+                    <label className="block text-xs font-medium text-slate-700">
+                      Publish Status
+                      <select
+                        value={d.publishStatus}
+                        onChange={(e) =>
+                          setDraft({
+                            ...d,
+                            publishStatus: e.target.value as ShopifyChannelSettings['publishStatus'],
+                          })
+                        }
+                        className={INPUT_CLASS}
+                      >
+                        <option value="active">Active (Live immediately)</option>
+                        <option value="draft">Draft (Review before publishing)</option>
+                      </select>
+                    </label>
+                  </SettingsFieldGrid>
                   <ToggleRow
                     label="Publish to Online Store sales channel"
                     description="Make newly synced cards visible on your Shopify storefront."
                     checked={d.onlineStoreEnabled}
                     onChange={(next) => setDraft({...d, onlineStoreEnabled: next})}
                   />
-                </section>
+                </SettingsSectionCard>
 
-                <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
-                  <h3 className="text-sm font-semibold text-slate-900">Product Defaults</h3>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <SettingsSectionCard
+                  title="Product Defaults"
+                  subtitle="Default product type, vendor, publish status, and automatic card tags."
+                >
+                  <SettingsFieldGrid>
                     <label className="block text-xs font-medium text-slate-700">
                       Default Product Type
                       <input
@@ -1329,45 +1433,61 @@ export function MarketplaceSettingsDrawer({
                         className={INPUT_CLASS}
                       />
                     </label>
-                  </div>
-                  <label className="block text-xs font-medium text-slate-700">
-                    Publish Status
-                    <select
-                      value={d.publishStatus}
-                      onChange={(e) =>
-                        setDraft({
-                          ...d,
-                          publishStatus: e.target.value as ShopifyChannelSettings['publishStatus'],
-                        })
-                      }
-                      className={INPUT_CLASS}
-                    >
-                      <option value="active">Active (Live immediately)</option>
-                      <option value="draft">Draft (Review before publishing)</option>
-                    </select>
-                  </label>
-                  <div className="space-y-2.5">
+                    <label className="block text-xs font-medium text-slate-700">
+                      SKU Format
+                      <select
+                        value={d.skuFormat}
+                        onChange={(e) =>
+                          setDraft({
+                            ...d,
+                            skuFormat: e.target.value as ShopifyChannelSettings['skuFormat'],
+                          })
+                        }
+                        className={INPUT_CLASS}
+                      >
+                        <option value="game_set_num_finish">
+                          Standard (Game-Set-Number-Condition)
+                        </option>
+                        <option value="custom_sku">Use DeckLedger SKU as-is</option>
+                      </select>
+                    </label>
+                    <label className="block text-xs font-medium text-slate-700">
+                      Category / Taxonomy
+                      <input
+                        type="text"
+                        value={cachedCategoryPath}
+                        readOnly
+                        className={`${INPUT_CLASS} bg-slate-50 text-slate-600`}
+                      />
+                    </label>
+                  </SettingsFieldGrid>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <ToggleRow
                       label="Auto-tag Game"
+                      description="Add the card game name as a product tag."
                       checked={d.autoTagGame}
                       onChange={(next) => setDraft({...d, autoTagGame: next})}
                     />
                     <ToggleRow
                       label="Auto-tag Set Name"
+                      description="Add the set name as a product tag."
                       checked={d.autoTagSet}
                       onChange={(next) => setDraft({...d, autoTagSet: next})}
                     />
                     <ToggleRow
                       label="Auto-tag Finish (Foil / Holo)"
+                      description="Add foil or holo finish as a product tag."
                       checked={d.autoTagFinish}
                       onChange={(next) => setDraft({...d, autoTagFinish: next})}
                     />
                   </div>
-                </section>
+                </SettingsSectionCard>
 
-                <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
-                  <h3 className="text-sm font-semibold text-slate-900">Pricing &amp; Tax</h3>
-                  <div className="space-y-2.5">
+                <SettingsSectionCard
+                  title="Pricing & Tax"
+                  subtitle="Compare-at pricing, tax, and product tagging rules for new Shopify listings."
+                >
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <ToggleRow
                       label="Include Compare-at Price"
                       description="Show market price as compare-at price when discounted."
@@ -1376,37 +1496,17 @@ export function MarketplaceSettingsDrawer({
                     />
                     <ToggleRow
                       label="Charge sales tax on products"
+                      description="Use Shopify's store tax settings for new listings."
                       checked={d.chargeTax}
                       onChange={(next) => setDraft({...d, chargeTax: next})}
                     />
                   </div>
-                  <label className="block text-xs font-medium text-slate-700 max-w-md">
-                    SKU Format
-                    <select
-                      value={d.skuFormat}
-                      onChange={(e) =>
-                        setDraft({
-                          ...d,
-                          skuFormat: e.target.value as ShopifyChannelSettings['skuFormat'],
-                        })
-                      }
-                      className={INPUT_CLASS}
-                    >
-                      <option value="game_set_num_finish">
-                        Standard (Game-Set-Number-Condition)
-                      </option>
-                      <option value="custom_sku">Use DeckLedger SKU as-is</option>
-                    </select>
-                  </label>
-                </section>
+                </SettingsSectionCard>
 
-                <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
-                  <div>
-                    <h3 className="text-sm font-semibold text-slate-900">Shopify Native Category &amp; Filters</h3>
-                    <p className="text-xs text-slate-500 mt-0.5">
-                      Map trading card condition, finish, grading, and rarity to Shopify's standard Trading Cards category and category metaobjects. DeckLedger custom metafields stay attached.
-                    </p>
-                  </div>
+                <SettingsSectionCard
+                  title="Shopify Native Category & Filters"
+                  subtitle="Map trading card condition, finish, grading, and rarity to Shopify's standard Trading Cards category."
+                >
                   <ToggleRow
                     label="Use Shopify Native Trading Card Category & Filters"
                     description={
@@ -1461,7 +1561,7 @@ export function MarketplaceSettingsDrawer({
                       </div>
                     </div>
                   )}
-                </section>
+                </SettingsSectionCard>
               </div>
             );
           })()}
@@ -1470,52 +1570,67 @@ export function MarketplaceSettingsDrawer({
             const d = draft as SquareChannelSettings;
             return (
               <div className="space-y-5">
-                <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
-                  <h3 className="text-sm font-semibold text-slate-900">POS Location &amp; Catalog</h3>
-                  <label className="block text-xs font-medium text-slate-700">
-                    Target Retail Location
-                    <input
-                      type="text"
-                      value={d.posLocationName}
-                      onChange={(e) => setDraft({...d, posLocationName: e.target.value})}
-                      className={INPUT_CLASS}
+                <SettingsSectionCard
+                  title="POS Location & Catalog"
+                  subtitle="Register location, catalog category, and register visibility for in-person sales."
+                  pill={isLive ? 'Synced from Square' : undefined}
+                  status="Synced live register locations and catalog categories from your Square account."
+                >
+                  <SettingsFieldGrid>
+                    <label className="block text-xs font-medium text-slate-700">
+                      Target Retail Location
+                      <input
+                        type="text"
+                        value={d.posLocationName}
+                        onChange={(e) => setDraft({...d, posLocationName: e.target.value})}
+                        className={INPUT_CLASS}
+                      />
+                    </label>
+                    <label className="block text-xs font-medium text-slate-700">
+                      Default Catalog Category
+                      <input
+                        type="text"
+                        value={d.defaultCategory}
+                        onChange={(e) => setDraft({...d, defaultCategory: e.target.value})}
+                        className={INPUT_CLASS}
+                      />
+                    </label>
+                  </SettingsFieldGrid>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <ToggleRow
+                      label="Show synced cards on Square POS register"
+                      description="Display synced cards in the Square POS item grid."
+                      checked={d.posVisible}
+                      onChange={(next) => setDraft({...d, posVisible: next})}
                     />
-                  </label>
-                  <label className="block text-xs font-medium text-slate-700">
-                    Default Catalog Category
-                    <input
-                      type="text"
-                      value={d.defaultCategory}
-                      onChange={(e) => setDraft({...d, defaultCategory: e.target.value})}
-                      className={INPUT_CLASS}
+                    <ToggleRow
+                      label="Apply store tax settings"
+                      description="Use Square's store tax rules on card sales."
+                      checked={d.chargeTax}
+                      onChange={(next) => setDraft({...d, chargeTax: next})}
                     />
-                  </label>
-                  <ToggleRow
-                    label="Show synced cards on Square POS register"
-                    checked={d.posVisible}
-                    onChange={(next) => setDraft({...d, posVisible: next})}
-                  />
-                  <ToggleRow
-                    label="Apply store tax settings"
-                    checked={d.chargeTax}
-                    onChange={(next) => setDraft({...d, chargeTax: next})}
-                  />
-                </section>
+                  </div>
+                </SettingsSectionCard>
 
-                <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
-                  <h3 className="text-sm font-semibold text-slate-900">Order &amp; Stock Sync</h3>
-                  <ToggleRow
-                    label="Auto-deduct inventory on in-person sale"
-                    description="Immediately reduce DeckLedger stock when a card sells at the register."
-                    checked={d.autoDeductOnInPersonSale}
-                    onChange={(next) => setDraft({...d, autoDeductOnInPersonSale: next})}
-                  />
-                  <ToggleRow
-                    label="Restock quantity automatically on refund/return"
-                    checked={d.restockOnRefund}
-                    onChange={(next) => setDraft({...d, restockOnRefund: next})}
-                  />
-                </section>
+                <SettingsSectionCard
+                  title="Order & Stock Sync"
+                  subtitle="In-person sale, refund, and restock inventory behavior."
+                >
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <ToggleRow
+                      label="Auto-deduct inventory on in-person sale"
+                      description="Immediately reduce DeckLedger stock when a card sells at the register."
+                      checked={d.autoDeductOnInPersonSale}
+                      onChange={(next) => setDraft({...d, autoDeductOnInPersonSale: next})}
+                    />
+                    <ToggleRow
+                      label="Restock quantity automatically on refund/return"
+                      description="Add sold stock back to DeckLedger when a Square sale is refunded."
+                      checked={d.restockOnRefund}
+                      onChange={(next) => setDraft({...d, restockOnRefund: next})}
+                    />
+                  </div>
+                </SettingsSectionCard>
               </div>
             );
           })()}
@@ -1524,81 +1639,90 @@ export function MarketplaceSettingsDrawer({
             const d = draft as WixChannelSettings;
             return (
               <div className="space-y-5">
-                <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
-                  <h3 className="text-sm font-semibold text-slate-900">Storefront &amp; Inventory</h3>
-                  <label className="block text-xs font-medium text-slate-700">
-                    Default Store Collection
-                    <input
-                      type="text"
-                      value={d.defaultCollection}
-                      onChange={(e) => setDraft({...d, defaultCollection: e.target.value})}
-                      className={INPUT_CLASS}
-                    />
-                  </label>
+                <SettingsSectionCard
+                  title="Storefront & Inventory"
+                  subtitle="Default store collection, stock tracking, and storefront visibility."
+                  pill={isLive ? 'Synced from Wix' : undefined}
+                  status="Synced live storefront collections and inventory settings from your Wix store."
+                >
+                  <SettingsFieldGrid>
+                    <label className="block text-xs font-medium text-slate-700">
+                      Default Store Collection
+                      <input
+                        type="text"
+                        value={d.defaultCollection}
+                        onChange={(e) => setDraft({...d, defaultCollection: e.target.value})}
+                        className={INPUT_CLASS}
+                      />
+                    </label>
+                    <label className="block text-xs font-medium text-slate-700">
+                      Storefront Visibility
+                      <select
+                        value={d.visibility}
+                        onChange={(e) =>
+                          setDraft({
+                            ...d,
+                            visibility: e.target.value as WixChannelSettings['visibility'],
+                          })
+                        }
+                        className={INPUT_CLASS}
+                      >
+                        <option value="visible">Visible on storefront</option>
+                        <option value="hidden">Hidden until reviewed</option>
+                      </select>
+                    </label>
+                  </SettingsFieldGrid>
                   <ToggleRow
                     label="Track stock quantity in Wix Stores"
+                    description="Reduce Wix inventory when a card sells in DeckLedger."
                     checked={d.trackInventory}
                     onChange={(next) => setDraft({...d, trackInventory: next})}
                   />
-                  <label className="block text-xs font-medium text-slate-700">
-                    Storefront Visibility
-                    <select
-                      value={d.visibility}
-                      onChange={(e) =>
-                        setDraft({
-                          ...d,
-                          visibility: e.target.value as WixChannelSettings['visibility'],
-                        })
-                      }
-                      className={INPUT_CLASS}
-                    >
-                      <option value="visible">Visible on storefront</option>
-                      <option value="hidden">Hidden until reviewed</option>
-                    </select>
-                  </label>
-                </section>
+                </SettingsSectionCard>
 
-                <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
-                  <h3 className="text-sm font-semibold text-slate-900">
-                    Shipping &amp; Fulfillment
-                  </h3>
-                  <label className="block text-xs font-medium text-slate-700">
-                    Default Package &amp; Weight Profile
-                    <select
-                      value={d.packageProfile}
-                      onChange={(e) =>
-                        setDraft({
-                          ...d,
-                          packageProfile: e.target.value as WixChannelSettings['packageProfile'],
-                        })
-                      }
-                      className={INPUT_CLASS}
-                    >
-                      <option value="single_card_envelope">Single Card Toploader (25g)</option>
-                      <option value="graded_slab_mailer">Graded Slab Bubble Mailer (110g)</option>
-                      <option value="sealed_box">Sealed Booster Box / Bundle (650g)</option>
-                    </select>
-                  </label>
-                  <label className="block text-xs font-medium text-slate-700">
-                    Fulfillment Status Mapping
-                    <select
-                      value={d.fulfillmentStatusMapping}
-                      onChange={(e) =>
-                        setDraft({
-                          ...d,
-                          fulfillmentStatusMapping: e.target
-                            .value as WixChannelSettings['fulfillmentStatusMapping'],
-                        })
-                      }
-                      className={INPUT_CLASS}
-                    >
-                      <option value="auto_fulfilled_on_ship">
-                        Mark Fulfilled in Wix when packed in DeckLedger
-                      </option>
-                      <option value="manual_fulfillment">Manual fulfillment in Wix</option>
-                    </select>
-                  </label>
-                </section>
+                <SettingsSectionCard
+                  title="Shipping & Fulfillment"
+                  subtitle="Default package weight profile and order fulfillment sync behavior."
+                >
+                  <SettingsFieldGrid>
+                    <label className="block text-xs font-medium text-slate-700">
+                      Default Package & Weight Profile
+                      <select
+                        value={d.packageProfile}
+                        onChange={(e) =>
+                          setDraft({
+                            ...d,
+                            packageProfile: e.target.value as WixChannelSettings['packageProfile'],
+                          })
+                        }
+                        className={INPUT_CLASS}
+                      >
+                        <option value="single_card_envelope">Single Card Toploader (25g)</option>
+                        <option value="graded_slab_mailer">Graded Slab Bubble Mailer (110g)</option>
+                        <option value="sealed_box">Sealed Booster Box / Bundle (650g)</option>
+                      </select>
+                    </label>
+                    <label className="block text-xs font-medium text-slate-700">
+                      Fulfillment Status Mapping
+                      <select
+                        value={d.fulfillmentStatusMapping}
+                        onChange={(e) =>
+                          setDraft({
+                            ...d,
+                            fulfillmentStatusMapping: e.target
+                              .value as WixChannelSettings['fulfillmentStatusMapping'],
+                          })
+                        }
+                        className={INPUT_CLASS}
+                      >
+                        <option value="auto_fulfilled_on_ship">
+                          Mark Fulfilled in Wix when packed in DeckLedger
+                        </option>
+                        <option value="manual_fulfillment">Manual fulfillment in Wix</option>
+                      </select>
+                    </label>
+                  </SettingsFieldGrid>
+                </SettingsSectionCard>
               </div>
             );
           })()}
@@ -1607,30 +1731,29 @@ export function MarketplaceSettingsDrawer({
             const d = draft as ManaPoolChannelSettings;
             return (
               <div className="space-y-5">
-                <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
-                  <div className="flex items-center justify-between gap-2">
-                    <h3 className="text-sm font-semibold text-slate-900">Inventory &amp; Pricing</h3>
-                    <span className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-700">
-                      {isLive ? 'API Active' : 'Practice Mode'}
-                    </span>
-                  </div>
-                  <label className="block text-xs font-medium text-slate-700">
-                    Default Pricing Source
-                    <select
-                      value={d.pricingSource}
-                      onChange={(e) =>
-                        setDraft({
-                          ...d,
-                          pricingSource: e.target.value as ManaPoolChannelSettings['pricingSource'],
-                        })
-                      }
-                      className={INPUT_CLASS}
-                    >
-                      <option value="market_price">Match Market Price</option>
-                      <option value="custom_markup">Custom Markup %</option>
-                    </select>
-                  </label>
-                  {d.pricingSource === 'custom_markup' && (
+                <SettingsSectionCard
+                  title="Inventory & Pricing"
+                  subtitle="Pricing source, markup, and inventory sync for Mana Pool."
+                  pill={isLive ? 'Synced from Mana Pool' : undefined}
+                  status="Synced live inventory and pricing settings from your Mana Pool account."
+                >
+                  <SettingsFieldGrid>
+                    <label className="block text-xs font-medium text-slate-700">
+                      Default Pricing Source
+                      <select
+                        value={d.pricingSource}
+                        onChange={(e) =>
+                          setDraft({
+                            ...d,
+                            pricingSource: e.target.value as ManaPoolChannelSettings['pricingSource'],
+                          })
+                        }
+                        className={INPUT_CLASS}
+                      >
+                        <option value="market_price">Match Market Price</option>
+                        <option value="custom_markup">Custom Markup %</option>
+                      </select>
+                    </label>
                     <label className="block text-xs font-medium text-slate-700">
                       Markup Percentage (%)
                       <input
@@ -1638,13 +1761,14 @@ export function MarketplaceSettingsDrawer({
                         inputMode="decimal"
                         step="0.5"
                         value={d.markupPercent}
+                        disabled={d.pricingSource !== 'custom_markup'}
                         onChange={(e) =>
                           setDraft({...d, markupPercent: Number(e.target.value || 0)})
                         }
-                        className={`${INPUT_CLASS} tabular-nums`}
+                        className={`${INPUT_CLASS} tabular-nums ${d.pricingSource !== 'custom_markup' ? 'bg-slate-50 text-slate-500' : ''}`}
                       />
                     </label>
-                  )}
+                  </SettingsFieldGrid>
                   <ToggleRow
                     label="Auto-sync inventory quantities"
                     description="Push quantity updates to Mana Pool whenever cards sell or restock."
@@ -1656,26 +1780,30 @@ export function MarketplaceSettingsDrawer({
                       API Token: <span className="font-mono text-slate-700">{d.maskedTokenPreview}</span>
                     </p>
                   )}
-                </section>
+                </SettingsSectionCard>
 
-                <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
-                  <h3 className="text-sm font-semibold text-slate-900">Order Sync</h3>
-                  <ToggleRow
-                    label="Auto-deduct stock on order"
-                    description="Reduce DeckLedger inventory immediately when a Mana Pool order arrives."
-                    checked={d.autoDeductOnOrder}
-                    onChange={(next) => setDraft({...d, autoDeductOnOrder: next})}
-                  />
-                  <label className="block text-xs font-medium text-slate-700">
-                    Shipping &amp; Fulfillment Note
-                    <input
-                      type="text"
-                      value={d.shippingNote}
-                      onChange={(e) => setDraft({...d, shippingNote: e.target.value})}
-                      className={INPUT_CLASS}
+                <SettingsSectionCard
+                  title="Order Sync"
+                  subtitle="Order deduction and shipping notes for Mana Pool purchases."
+                >
+                  <SettingsFieldGrid>
+                    <ToggleRow
+                      label="Auto-deduct stock on order"
+                      description="Reduce DeckLedger inventory immediately when a Mana Pool order arrives."
+                      checked={d.autoDeductOnOrder}
+                      onChange={(next) => setDraft({...d, autoDeductOnOrder: next})}
                     />
-                  </label>
-                </section>
+                    <label className="block text-xs font-medium text-slate-700">
+                      Shipping & Fulfillment Note
+                      <input
+                        type="text"
+                        value={d.shippingNote}
+                        onChange={(e) => setDraft({...d, shippingNote: e.target.value})}
+                        className={INPUT_CLASS}
+                      />
+                    </label>
+                  </SettingsFieldGrid>
+                </SettingsSectionCard>
               </div>
             );
           })()}
@@ -1684,18 +1812,22 @@ export function MarketplaceSettingsDrawer({
             const d = draft as WooCommerceChannelSettings;
             return (
               <div className="space-y-5">
-                <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
-                  <h3 className="text-sm font-semibold text-slate-900">Store &amp; Catalog</h3>
-                  <label className="block text-xs font-medium text-slate-700">
-                    Default Product Category
-                    <input
-                      type="text"
-                      value={d.defaultCategory}
-                      onChange={(e) => setDraft({...d, defaultCategory: e.target.value})}
-                      className={INPUT_CLASS}
-                    />
-                  </label>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <SettingsSectionCard
+                  title="Store & Catalog"
+                  subtitle="Default product category, publish status, SKU format, and stock management."
+                  pill={isLive ? 'Synced from WooCommerce' : undefined}
+                  status="Synced live store catalog and inventory settings from your WooCommerce store."
+                >
+                  <SettingsFieldGrid>
+                    <label className="block text-xs font-medium text-slate-700">
+                      Default Product Category
+                      <input
+                        type="text"
+                        value={d.defaultCategory}
+                        onChange={(e) => setDraft({...d, defaultCategory: e.target.value})}
+                        className={INPUT_CLASS}
+                      />
+                    </label>
                     <label className="block text-xs font-medium text-slate-700">
                       Publish Status
                       <select
@@ -1728,33 +1860,36 @@ export function MarketplaceSettingsDrawer({
                         <option value="custom_sku">DeckLedger SKU as-is</option>
                       </select>
                     </label>
-                  </div>
+                  </SettingsFieldGrid>
                   <ToggleRow
                     label="Manage stock in WooCommerce"
+                    description="Track and update WooCommerce stock quantities from DeckLedger."
                     checked={d.manageStock}
                     onChange={(next) => setDraft({...d, manageStock: next})}
                   />
-                </section>
+                </SettingsSectionCard>
 
-                <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
-                  <h3 className="text-sm font-semibold text-slate-900">Pricing &amp; Sync</h3>
-                  <label className="block text-xs font-medium text-slate-700">
-                    Price Mapping
-                    <select
-                      value={d.priceMapping}
-                      onChange={(e) =>
-                        setDraft({
-                          ...d,
-                          priceMapping: e.target.value as WooCommerceChannelSettings['priceMapping'],
-                        })
-                      }
-                      className={INPUT_CLASS}
-                    >
-                      <option value="regular_only">Regular Price Only</option>
-                      <option value="regular_and_sale">Regular + Sale Price</option>
-                    </select>
-                  </label>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <SettingsSectionCard
+                  title="Pricing & Sync"
+                  subtitle="Price mapping, tax class, and webhook retry behavior for WooCommerce."
+                >
+                  <SettingsFieldGrid>
+                    <label className="block text-xs font-medium text-slate-700">
+                      Price Mapping
+                      <select
+                        value={d.priceMapping}
+                        onChange={(e) =>
+                          setDraft({
+                            ...d,
+                            priceMapping: e.target.value as WooCommerceChannelSettings['priceMapping'],
+                          })
+                        }
+                        className={INPUT_CLASS}
+                      >
+                        <option value="regular_only">Regular Price Only</option>
+                        <option value="regular_and_sale">Regular + Sale Price</option>
+                      </select>
+                    </label>
                     <label className="block text-xs font-medium text-slate-700">
                       Default Tax Class
                       <select
@@ -1783,16 +1918,16 @@ export function MarketplaceSettingsDrawer({
                         onChange={(e) =>
                           setDraft({...d, webhookRetries: Number(e.target.value || 3)})
                         }
-                        className={`${INPUT_CLASS} tabular-nums`}
+                        className={`${INPUT_CLASS} min-w-[88px] tabular-nums`}
                       />
                     </label>
-                  </div>
+                  </SettingsFieldGrid>
                   {d.maskedKeyPreview && (
                     <p className="text-[11px] text-slate-500">
                       Consumer Key: <span className="font-mono text-slate-700">{d.maskedKeyPreview}</span>
                     </p>
                   )}
-                </section>
+                </SettingsSectionCard>
               </div>
             );
           })()}
@@ -1801,9 +1936,11 @@ export function MarketplaceSettingsDrawer({
             const d = draft as TcgplayerChannelSettings;
             return (
               <div className="space-y-5">
-                <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
-                  <h3 className="text-sm font-semibold text-slate-900">Export &amp; Pricing</h3>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <SettingsSectionCard
+                  title="Export & Pricing"
+                  subtitle="CSV format, markup, condition mapping, and inventory export tools."
+                >
+                  <SettingsFieldGrid>
                     <label className="block text-xs font-medium text-slate-700">
                       Default CSV Format
                       <select
@@ -1833,25 +1970,26 @@ export function MarketplaceSettingsDrawer({
                         className={`${INPUT_CLASS} tabular-nums`}
                       />
                     </label>
-                  </div>
-                  <label className="block text-xs font-medium text-slate-700">
-                    Condition Mapping
-                    <select
-                      value={d.conditionMapping}
-                      onChange={(e) =>
-                        setDraft({
-                          ...d,
-                          conditionMapping: e.target.value as TcgplayerChannelSettings['conditionMapping'],
-                        })
-                      }
-                      className={INPUT_CLASS}
-                    >
-                      <option value="standard_tcg">Standard TCGplayer (NM / LP / MP / HP / DMG)</option>
-                      <option value="strict_nm">Strict Near Mint Grading</option>
-                    </select>
-                  </label>
+                    <label className="block text-xs font-medium text-slate-700">
+                      Condition Mapping
+                      <select
+                        value={d.conditionMapping}
+                        onChange={(e) =>
+                          setDraft({
+                            ...d,
+                            conditionMapping: e.target.value as TcgplayerChannelSettings['conditionMapping'],
+                          })
+                        }
+                        className={INPUT_CLASS}
+                      >
+                        <option value="standard_tcg">Standard TCGplayer (NM / LP / MP / HP / DMG)</option>
+                        <option value="strict_nm">Strict Near Mint Grading</option>
+                      </select>
+                    </label>
+                  </SettingsFieldGrid>
                   <ToggleRow
                     label="Mark new listings Direct by TCGplayer eligible"
+                    description="Publish new listings with the Direct by TCGplayer shipping flag."
                     checked={d.directEligibleDefault}
                     onChange={(next) => setDraft({...d, directEligibleDefault: next})}
                   />
@@ -1884,25 +2022,20 @@ export function MarketplaceSettingsDrawer({
                       />
                     </label>
                   </div>
-                </section>
+                </SettingsSectionCard>
 
-                <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h3 className="text-sm font-semibold text-slate-900">Connection &amp; API Mode</h3>
+                <SettingsSectionCard
+                  title="Connection & API Mode"
+                  subtitle="API availability and CSV import/export fallback for TCGplayer."
+                  action={
                     <span className="inline-flex items-center rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-[11px] font-semibold text-slate-700">
                       CSV Sync (API: Legacy Only)
                     </span>
-                  </div>
+                  }
+                  status={`Current mode: ${d.connectionMode === 'api' ? 'Legacy API Only' : 'CSV Export / Import Mode'}`}
+                >
                   <p className="text-xs text-slate-600 leading-relaxed">
                     TCGplayer is not issuing new API keys. Only sellers with an existing legacy TCGplayer API key can sync all orders automatically without CSV exports/imports. Standard accounts use the built-in CSV import/export workflow.
-                  </p>
-                  <p className="text-xs text-slate-600 leading-relaxed">
-                    Current mode:{' '}
-                    <strong className="text-slate-900">
-                      {d.connectionMode === 'api'
-                        ? 'Legacy API Only'
-                        : 'CSV Export / Import Mode'}
-                    </strong>
                   </p>
                   <details className="rounded-xl border border-slate-200 bg-slate-50/60 p-3">
                     <summary className="cursor-pointer text-xs font-semibold text-slate-700 select-none">
@@ -1929,7 +2062,7 @@ export function MarketplaceSettingsDrawer({
                       </button>
                     </div>
                   </details>
-                </section>
+                </SettingsSectionCard>
               </div>
             );
           })()}
@@ -1938,9 +2071,13 @@ export function MarketplaceSettingsDrawer({
             const d = draft as CardmarketChannelSettings;
             return (
               <div className="space-y-5">
-                <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
-                  <h3 className="text-sm font-semibold text-slate-900">Region &amp; Pricing</h3>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <SettingsSectionCard
+                  title="Region & Pricing"
+                  subtitle="Currency, card language, condition mapping, and pricing rule."
+                  pill={isLive ? 'Synced from Cardmarket' : undefined}
+                  status="Synced live currency and pricing settings from your Cardmarket account."
+                >
+                  <SettingsFieldGrid>
                     <label className="block text-xs font-medium text-slate-700">
                       Currency
                       <input
@@ -2004,20 +2141,23 @@ export function MarketplaceSettingsDrawer({
                         <option value="avg7">7-Day Average</option>
                       </select>
                     </label>
-                  </div>
-                  <div className="space-y-2.5">
+                  </SettingsFieldGrid>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <ToggleRow
                       label="Default Foil"
+                      description="Mark new Cardmarket listings as foil by default."
                       checked={d.defaultFoil}
                       onChange={(next) => setDraft({...d, defaultFoil: next})}
                     />
                     <ToggleRow
                       label="Default Signed"
+                      description="Mark new Cardmarket listings as signed by default."
                       checked={d.defaultSigned}
                       onChange={(next) => setDraft({...d, defaultSigned: next})}
                     />
                     <ToggleRow
                       label="Default Altered"
+                      description="Mark new Cardmarket listings as altered by default."
                       checked={d.defaultAltered}
                       onChange={(next) => setDraft({...d, defaultAltered: next})}
                     />
@@ -2036,10 +2176,21 @@ export function MarketplaceSettingsDrawer({
                       <span>Export Inventory CSV</span>
                     </button>
                   </div>
-                </section>
+                </SettingsSectionCard>
 
-                <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
-                  <h3 className="text-sm font-semibold text-slate-900">API Credentials</h3>
+                <SettingsSectionCard
+                  title="API Credentials"
+                  subtitle="API connection status, masked token, and daily request limit."
+                  status={
+                    <span className="tabular-nums">
+                      Daily API request limit:{' '}
+                      <strong className="text-slate-800">
+                        {d.dailyRequestLimit.toLocaleString()}
+                      </strong>{' '}
+                      requests/day
+                    </span>
+                  }
+                >
                   <p className="text-xs text-slate-600">
                     Status:{' '}
                     <strong className="text-slate-900">
@@ -2054,10 +2205,7 @@ export function MarketplaceSettingsDrawer({
                       <span className="font-mono text-slate-700">{d.maskedTokenPreview}</span>
                     </p>
                   )}
-                  <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600 tabular-nums">
-                    Daily API request limit: <strong className="text-slate-800">{d.dailyRequestLimit.toLocaleString()}</strong> requests/day
-                  </div>
-                </section>
+                </SettingsSectionCard>
               </div>
             );
           })()}
@@ -2074,16 +2222,11 @@ export function MarketplaceSettingsDrawer({
             const periodLabel = limitPeriod === 'weekly' ? 'this week' : 'this month';
 
             return (
-              <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h3 className="text-sm font-semibold text-slate-900">Listing Limits</h3>
-                    <p className="text-xs text-slate-500 mt-0.5">
-                      Optionally cap how many new listings can be published to{' '}
-                      {PLATFORM_NAMES[connection.platform]} each week or month.
-                    </p>
-                  </div>
-                  {limitEnabled && (
+              <SettingsSectionCard
+                title="Listing Limits"
+                subtitle={`Optionally cap how many new listings can be published to ${PLATFORM_NAMES[connection.platform]} each week or month.`}
+                action={
+                  limitEnabled ? (
                     <span
                       className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold tabular-nums ${
                         usedInPeriod >= limitCount
@@ -2093,9 +2236,9 @@ export function MarketplaceSettingsDrawer({
                     >
                       {usedInPeriod} / {limitCount} used {periodLabel}
                     </span>
-                  )}
-                </div>
-
+                  ) : undefined
+                }
+              >
                 <ToggleRow
                   label={`Cap new ${PLATFORM_NAMES[connection.platform]} listings`}
                   description="Prevent publishing once your weekly or monthly seller allowance is reached."
@@ -2112,7 +2255,7 @@ export function MarketplaceSettingsDrawer({
 
                 {limitEnabled && (
                   <div className="space-y-3">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <SettingsFieldGrid>
                       <label className="block text-xs font-medium text-slate-700">
                         Limit Period
                         <select
@@ -2146,7 +2289,7 @@ export function MarketplaceSettingsDrawer({
                           className={`${INPUT_CLASS} tabular-nums`}
                         />
                       </label>
-                    </div>
+                    </SettingsFieldGrid>
                     <div className="space-y-1">
                       <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100">
                         <div
@@ -2164,7 +2307,7 @@ export function MarketplaceSettingsDrawer({
                     </div>
                   </div>
                 )}
-              </section>
+              </SettingsSectionCard>
             );
           })()}
 
@@ -2175,16 +2318,11 @@ export function MarketplaceSettingsDrawer({
               subtitle="Currency, fee percentages, and fixed fees"
               summary={`${feeConfig.percent_fee}% fee · ${feeConfig.fixed_fee} fixed`}
             >
-            <section className="rounded-xl border border-slate-200/80 bg-slate-50/50 p-4 space-y-3">
-              <div>
-                <h3 className="text-xs font-semibold text-slate-900">
-                  Channel Fee &amp; Currency
-                </h3>
-                <p className="text-[11px] text-slate-500 mt-0.5">
-                  Used to calculate net payout and minimum profit floors for {PLATFORM_NAMES[connection.platform]}.
-                </p>
-              </div>
-              <div className="grid grid-cols-3 gap-2.5">
+            <SettingsSectionCard
+              title="Channel Fee & Currency"
+              subtitle={`Used to calculate net payout and minimum profit floors for ${PLATFORM_NAMES[connection.platform]}.`}
+            >
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <label className="block text-[11px] font-medium text-slate-600">
                   <span>Currency</span>
                   <select
@@ -2218,7 +2356,7 @@ export function MarketplaceSettingsDrawer({
                         percent_fee: Math.max(0, Number.parseFloat(e.target.value) || 0),
                       })
                     }
-                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-right tabular-nums text-xs text-slate-900"
+                    className="mt-1 min-w-[88px] w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-right tabular-nums text-xs text-slate-900"
                   />
                 </label>
                 <label className="block text-[11px] font-medium text-slate-600">
@@ -2235,11 +2373,11 @@ export function MarketplaceSettingsDrawer({
                         fixed_fee: Math.max(0, Number.parseFloat(e.target.value) || 0),
                       })
                     }
-                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-right tabular-nums text-xs text-slate-900"
+                    className="mt-1 min-w-[88px] w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-right tabular-nums text-xs text-slate-900"
                   />
                 </label>
               </div>
-            </section>
+            </SettingsSectionCard>
             </MobileCollapsibleSection>
           )}
 
@@ -2516,11 +2654,14 @@ export function MarketplaceSettingsDrawer({
                       currency={channelRuleCurrency}
                     />
                     <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                      <ToggleRow
-                        label="Apply automatically without waiting for approval"
-                        checked={ruleAutoApplyDraft}
-                        onChange={setRuleAutoApplyDraft}
-                      />
+                      <div className="min-w-0 flex-1">
+                        <ToggleRow
+                          label="Apply automatically without waiting for approval"
+                          description="Reprice live listings immediately when market price changes."
+                          checked={ruleAutoApplyDraft}
+                          onChange={setRuleAutoApplyDraft}
+                        />
+                      </div>
                       <button
                         type="button"
                         disabled={savingRule || channelRulePreview.hasZeroOrNegative}
@@ -2734,6 +2875,7 @@ export function MarketplaceSettingsDrawer({
                     </label>
                     <ToggleRow
                       label={`Default for ${PLATFORM_NAMES[connection.platform]}`}
+                      description="Use this template automatically for new listings on this marketplace."
                       checked={editingTemplate.is_default}
                       onChange={(next) =>
                         setEditingTemplate({...editingTemplate, is_default: next})

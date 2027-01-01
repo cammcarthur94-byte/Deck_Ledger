@@ -88,6 +88,7 @@ export interface DataTableProps<T> {
   hasExternalFilter?: boolean;
   onClearExternalFilters?: () => void;
   emptyAction?: ReactNode;
+  emptyFooter?: ReactNode;
   toolbarLeft?: ReactNode;
   toolbarRight?: ReactNode;
   renderExpandedRow?: (row: T) => ReactNode;
@@ -233,6 +234,7 @@ export function DataTable<T>({
   hasExternalFilter = false,
   onClearExternalFilters,
   emptyAction,
+  emptyFooter,
   toolbarLeft,
   toolbarRight,
   renderExpandedRow,
@@ -1424,6 +1426,7 @@ export function DataTable<T>({
             )}
             {emptyAction}
           </div>
+          {emptyFooter && <div className="mt-3 text-center">{emptyFooter}</div>}
         </div>
       ) : (
         <>

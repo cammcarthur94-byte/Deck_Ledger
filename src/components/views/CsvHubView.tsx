@@ -33,6 +33,18 @@ import {
 } from '@/src/lib/csv/csvExporter';
 import {parseCsvAsync} from '@/src/lib/csv/csvParserWorker';
 import {
+  buildSourceMapping,
+  detectImportSource,
+  getImportSourcePresetLabel,
+  IMPORT_SOURCE_PRESETS,
+  type ImportSourceDetection,
+  type ImportSourcePresetId,
+} from '@/src/lib/csv/importPresets';
+import {
+  applyImportPricingOptions,
+  type ImportPricingOption,
+} from '@/src/lib/csv/importEngine';
+import {
   buildTemplateCsv,
   CSV_TEMPLATES,
   type CsvTemplateDefinition,
@@ -245,6 +257,11 @@ export function CsvHubView({
   const [dragActive, setDragActive] = useState(false);
 
   const [preset, setPreset] = useState<CsvImportPresetId>('custom');
+  const [sourcePreset, setSourcePreset] = useState<ImportSourcePresetId | 'auto'>('auto');
+  const [detection, setDetection] = useState<ImportSourceDetection | null>(null);
+  const [catalogEnrichEnabled, setCatalogEnrichEnabled] = useState(true);
+  const [importPricingMode, setImportPricingMode] = useState<ImportPricingOption>('csv');
+  const [selectedPriceRuleId, setSelectedPriceRuleId] = useState<string>('');
   const [dataset, setDataset] = useState<CsvImportDataset>('inventory');
   const [invMapping, setInvMapping] = useState<CsvColumnMapping>({});
   const [salesMapping, setSalesMapping] = useState<SalesCsvColumnMapping>({});
@@ -263,8 +280,26 @@ export function CsvHubView({
   const [mappedLocRows, setMappedLocRows] = useState<MappedLocationCsvRow[]>([]);
   const [matchingCatalog, setMatchingCatalog] = useState(false);
   const [includeNeedsReview, setIncludeNeedsReview] = useState(true);
-  const [duplicateMode, setDuplicateMode] = useState<DuplicateImportMode>('merge');
+  const [duplicateMode, setDuplicateMode] = useState<DuplicateImportMode>('separate');
   const [quantityMode, setQuantityMode] = useState<InventoryQuantityMode>('add');
+  const conflictStrategy: 'add_new' | 'merge_qty' | 'update_by_sku' =
+    duplicateMode === 'separate'
+      ? 'add_new'
+      : quantityMode === 'exact'
+        ? 'update_by_sku'
+        : 'merge_qty';
+  const handleConflictStrategyChange = (strategy: 'add_new' | 'merge_qty' | 'update_by_sku') => {
+    if (strategy === 'add_new') {
+      setDuplicateMode('separate');
+      setQuantityMode('add');
+    } else if (strategy === 'merge_qty') {
+      setDuplicateMode('merge');
+      setQuantityMode('add');
+    } else {
+      setDuplicateMode('merge');
+      setQuantityMode('exact');
+    }
+  };
   const [confirmFullSync, setConfirmFullSync] = useState(false);
   const [autoCreateLocations, setAutoCreateLocations] = useState(true);
   const [salesDateFormat, setSalesDateFormat] = useState<SalesDateFormat>('MM/DD/YYYY');
@@ -305,6 +340,25 @@ export function CsvHubView({
   const abortControllerRef = useRef<AbortController | null>(null);
 
   const parsedTable = parsedTableState;
+
+  const pricedInvRows = useMemo(
+    () =>
+      applyImportPricingOptions(mappedInvRows, {
+        mode: importPricingMode,
+        selectedRuleId: selectedPriceRuleId || null,
+        rules: workspace.repricingRules,
+        feeConfigs: workspace.platformFeeConfigs,
+        currencyCtx,
+      }),
+    [
+      mappedInvRows,
+      importPricingMode,
+      selectedPriceRuleId,
+      workspace.repricingRules,
+      workspace.platformFeeConfigs,
+      currencyCtx,
+    ],
+  );
 
   const sampleValuesByCol = useMemo(() => {
     const map = new Map<string, string[]>();
@@ -389,6 +443,64 @@ export function CsvHubView({
   };
 
   // ── Import Wizard Handlers ────────────────────────────────────────────────
+  const resolveImportSource = (
+    headers: string[],
+    preferred: ImportSourcePresetId | 'auto',
+  ): {
+    legacyPreset: CsvImportPresetId;
+    dataset: CsvImportDataset;
+    mapping: CsvColumnMapping;
+    detection: ImportSourceDetection | null;
+  } => {
+    const legacyPreset = detectCsvImportPreset(headers);
+    const legacyDataset = getPresetDefaultDataset(legacyPreset);
+    if (legacyDataset !== 'inventory') {
+      return {
+        legacyPreset,
+        dataset: legacyDataset,
+        mapping: buildInitialColumnMapping(headers, legacyPreset),
+        detection: null,
+      };
+    }
+    if (preferred === 'auto' && legacyPreset !== 'custom') {
+      return {
+        legacyPreset,
+        dataset: 'inventory',
+        mapping: buildInitialColumnMapping(headers, legacyPreset),
+        detection: null,
+      };
+    }
+    const detected = detectImportSource(headers);
+    const resolvedId: ImportSourcePresetId =
+      preferred === 'auto' ? detected.presetId : preferred;
+    const suggested =
+      preferred === 'auto'
+        ? detected.suggestedMapping
+        : buildSourceMapping(headers, preferred);
+    const mappedPreset: CsvImportPresetId =
+      resolvedId === 'tcgplayer'
+        ? 'tcgplayer'
+        : resolvedId === 'manabox'
+          ? 'manabox'
+          : 'custom';
+    return {
+      legacyPreset: mappedPreset,
+      dataset: 'inventory',
+      mapping: {...buildInitialColumnMapping(headers, mappedPreset), ...suggested},
+      detection: {...detected, presetId: resolvedId, suggestedMapping: suggested},
+    };
+  };
+
+  const handleSourcePresetSwitch = (nextPreset: ImportSourcePresetId | 'auto') => {
+    setSourcePreset(nextPreset);
+    if (parsedTable.headers.length === 0) return;
+    const resolved = resolveImportSource(parsedTable.headers, nextPreset);
+    setDataset(resolved.dataset);
+    setPreset(resolved.legacyPreset);
+    setDetection(resolved.detection);
+    if (resolved.dataset === 'inventory') setInvMapping(resolved.mapping);
+  };
+
   const handleFileLoad = (file: File) => {
     if (file.size > MAX_CSV_FILE_BYTES) {
       pushToast({
@@ -424,15 +536,15 @@ export function CsvHubView({
             tone: 'warning',
           });
         }
-        const detected = detectCsvImportPreset(parsed.headers);
-        const targetDs = getPresetDefaultDataset(detected);
+        const resolved = resolveImportSource(parsed.headers, sourcePreset);
         setFileName(file.name);
         setRawCsvText(text);
         setParsedTableState(parsed);
         setDecimalSeparator(parsed.detectedDecimalSeparator);
-        setPreset(detected);
-        setDataset(targetDs);
-        setInvMapping(buildInitialColumnMapping(parsed.headers, detected));
+        setPreset(resolved.legacyPreset);
+        setDataset(resolved.dataset);
+        setDetection(resolved.detection);
+        setInvMapping(resolved.mapping);
         setSalesMapping(buildSalesColumnMapping(parsed.headers));
         setLocMapping(buildLocationsColumnMapping(parsed.headers));
         setConfirmFullSync(false);
@@ -469,14 +581,14 @@ export function CsvHubView({
         });
         return;
       }
-      const detected = detectCsvImportPreset(parsed.headers);
-      const targetDs = getPresetDefaultDataset(detected);
+      const resolved = resolveImportSource(parsed.headers, sourcePreset);
       setFileName('pasted-import.csv');
       setParsedTableState(parsed);
       setDecimalSeparator(parsed.detectedDecimalSeparator);
-      setPreset(detected);
-      setDataset(targetDs);
-      setInvMapping(buildInitialColumnMapping(parsed.headers, detected));
+      setPreset(resolved.legacyPreset);
+      setDataset(resolved.dataset);
+      setDetection(resolved.detection);
+      setInvMapping(resolved.mapping);
       setSalesMapping(buildSalesColumnMapping(parsed.headers));
       setLocMapping(buildLocationsColumnMapping(parsed.headers));
       setConfirmFullSync(false);
@@ -493,9 +605,11 @@ export function CsvHubView({
       const parsed = await parseCsvAsync(rawCsvText, {delimiter: delim});
       setParsedTableState(parsed);
       setDecimalSeparator(parsed.detectedDecimalSeparator);
-      const detected = detectCsvImportPreset(parsed.headers);
-      setPreset(detected);
-      setInvMapping(buildInitialColumnMapping(parsed.headers, detected));
+      const resolved = resolveImportSource(parsed.headers, sourcePreset);
+      setPreset(resolved.legacyPreset);
+      setDataset(resolved.dataset);
+      setDetection(resolved.detection);
+      setInvMapping(resolved.mapping);
       setSalesMapping(buildSalesColumnMapping(parsed.headers));
       setLocMapping(buildLocationsColumnMapping(parsed.headers));
     } finally {
@@ -552,7 +666,9 @@ export function CsvHubView({
     setDataset(nextDataset);
     if (parsedTable.headers.length > 0) {
       if (nextDataset === 'inventory') {
-        setInvMapping(buildInitialColumnMapping(parsedTable.headers, preset));
+        setInvMapping(
+          detection ? detection.suggestedMapping : buildInitialColumnMapping(parsedTable.headers, preset),
+        );
       } else if (nextDataset === 'sales') {
         setSalesMapping(buildSalesColumnMapping(parsedTable.headers));
       } else {
@@ -609,7 +725,7 @@ export function CsvHubView({
     const validRows = validated.filter((r) => r.validationStatus === 'valid');
     if (validRows.length === 0) return;
 
-    if (mode === 'demo') {
+    if (mode === 'demo' || !catalogEnrichEnabled) {
       setMappedInvRows((prev) =>
         prev.map((row) => {
           if (row.validationStatus === 'invalid') return row;
@@ -617,7 +733,11 @@ export function CsvHubView({
           return {
             ...row,
             matchStatus: hasSetAndNum ? 'matched' : 'needs_review',
-            matchReason: hasSetAndNum ? undefined : 'Missing set or collector # (Demo mode)',
+            matchReason: hasSetAndNum
+              ? undefined
+              : catalogEnrichEnabled
+                ? 'Missing set or collector # (Demo mode)'
+                : 'Catalog enrichment off',
           };
         }),
       );
@@ -722,15 +842,15 @@ export function CsvHubView({
   // Counts & problem rows across the active dataset
   const previewStats = useMemo(() => {
     if (dataset === 'inventory') {
-      const ready = mappedInvRows.filter((r) => r.matchStatus === 'matched').length;
-      const needsReview = mappedInvRows.filter((r) => r.matchStatus === 'needs_review').length;
-      const invalid = mappedInvRows.filter((r) => r.validationStatus === 'invalid').length;
-      const importable = mappedInvRows.filter(
+      const ready = pricedInvRows.filter((r) => r.matchStatus === 'matched').length;
+      const needsReview = pricedInvRows.filter((r) => r.matchStatus === 'needs_review').length;
+      const invalid = pricedInvRows.filter((r) => r.validationStatus === 'invalid').length;
+      const importable = pricedInvRows.filter(
         (r) =>
           r.validationStatus === 'valid' &&
           (r.matchStatus === 'matched' || (includeNeedsReview && r.matchStatus === 'needs_review')),
       );
-      const problemRecords: CsvProblemRowRecord[] = mappedInvRows
+      const problemRecords: CsvProblemRowRecord[] = pricedInvRows
         .filter((r) => r.validationStatus === 'invalid' || r.matchStatus === 'needs_review')
         .map((r) => ({
           rowNumber: r.rowNumber,
@@ -739,7 +859,7 @@ export function CsvHubView({
           summary: `${r.title || 'Untitled'} (${r.set_name})`,
         }));
       return {
-        total: mappedInvRows.length,
+        total: pricedInvRows.length,
         ready,
         needsReview,
         invalid,
@@ -785,7 +905,7 @@ export function CsvHubView({
       importableCount: ready,
       problemRecords,
     };
-  }, [dataset, mappedInvRows, mappedSalesRows, mappedLocRows, includeNeedsReview]);
+  }, [dataset, pricedInvRows, mappedSalesRows, mappedLocRows, includeNeedsReview]);
 
   const missingLocationNames = useMemo(() => {
     if (dataset !== 'inventory') return [];
@@ -793,7 +913,7 @@ export function CsvHubView({
       workspace.storageLocations.map((l) => l.name.trim().toLowerCase()),
     );
     const missing = new Set<string>();
-    for (const r of mappedInvRows) {
+    for (const r of pricedInvRows) {
       if (r.validationStatus === 'invalid') continue;
       const loc = r.location_name?.trim();
       if (loc && !existingSet.has(loc.toLowerCase())) {
@@ -801,11 +921,11 @@ export function CsvHubView({
       }
     }
     return Array.from(missing);
-  }, [dataset, mappedInvRows, workspace.storageLocations]);
+  }, [dataset, pricedInvRows, workspace.storageLocations]);
 
   const invDiffSummary = useMemo(() => {
-    if (dataset !== 'inventory' || mappedInvRows.length === 0) return null;
-    const importable = mappedInvRows.filter(
+    if (dataset !== 'inventory' || pricedInvRows.length === 0) return null;
+    const importable = pricedInvRows.filter(
       (r) =>
         r.validationStatus === 'valid' &&
         (r.matchStatus === 'matched' || (includeNeedsReview && r.matchStatus === 'needs_review')),
@@ -827,7 +947,7 @@ export function CsvHubView({
     });
   }, [
     dataset,
-    mappedInvRows,
+    pricedInvRows,
     includeNeedsReview,
     workspace.organization,
     workspace.inventoryItems,
@@ -840,7 +960,7 @@ export function CsvHubView({
   const handleDownloadPreviewProblemRows = () => {
     const csv =
       dataset === 'inventory'
-        ? buildProblemRowsCsv(mappedInvRows)
+        ? buildProblemRowsCsv(pricedInvRows)
         : buildGenericProblemRowsCsv(previewStats.problemRecords);
     downloadCsvFile(`problem-rows-${fileName}`, includeBom ? `\uFEFF${csv}` : csv);
   };
@@ -911,7 +1031,7 @@ export function CsvHubView({
           }
         }
 
-        const importable = mappedInvRows.filter(
+        const importable = pricedInvRows.filter(
           (r) =>
             r.validationStatus === 'valid' &&
             (r.matchStatus === 'matched' || (includeNeedsReview && r.matchStatus === 'needs_review')),
@@ -1325,6 +1445,11 @@ export function CsvHubView({
     setWizardStep(1);
     setRawCsvText('');
     setShowPasteBox(false);
+    setSourcePreset('auto');
+    setDetection(null);
+    setCatalogEnrichEnabled(true);
+    setImportPricingMode('csv');
+    setSelectedPriceRuleId('');
     setMappedInvRows([]);
     setMappedSalesRows([]);
     setMappedLocRows([]);
@@ -1393,7 +1518,7 @@ export function CsvHubView({
 
   const previewDisplayRows = useMemo(() => {
     if (dataset === 'inventory') {
-      return mappedInvRows.map((r) => {
+      return pricedInvRows.map((r) => {
         const tone: 'invalid' | 'ready' | 'review' =
           r.validationStatus === 'invalid'
             ? 'invalid'
@@ -1457,7 +1582,7 @@ export function CsvHubView({
           ? r.validationErrors.join('; ')
           : `${r.zone} · Capacity ${r.max_capacity}`,
     }));
-  }, [dataset, mappedInvRows, mappedSalesRows, mappedLocRows, currencyCtx]);
+  }, [dataset, pricedInvRows, mappedSalesRows, mappedLocRows, currencyCtx]);
 
   const sortedPreviewRows = useMemo(() => {
     const list = [...previewDisplayRows];
@@ -2430,6 +2555,55 @@ export function CsvHubView({
       {/* ── TAB 3: IMPORT / UPLOAD (GUIDED 4-STEP WIZARD) ───────────────────── */}
       {activeTab === 'import' && (
         <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 space-y-6 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
+          {/* Import from Another Tool */}
+          {wizardStep === 1 && (
+            <div className="flex flex-col gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/60 p-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className="min-w-0">
+                <h2 className="text-sm font-semibold text-slate-900">
+                  Import from Another Tool
+                </h2>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  Switching from SortSwift, TCG Automate, or CardUploader? Drop your export and DeckLedger auto-maps bins, conditions, and images.
+                </p>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => handleSourcePresetSwitch('auto')}
+                    className={`min-h-[44px] sm:min-h-[32px] rounded-full px-2.5 py-0.5 text-[11px] font-semibold border transition-colors ${
+                      sourcePreset === 'auto'
+                        ? 'border-emerald-600 bg-emerald-600 text-white'
+                        : 'border-emerald-200 bg-white text-emerald-800 hover:bg-emerald-50'
+                    }`}
+                  >
+                    Auto-Detect
+                  </button>
+                  {(Object.keys(IMPORT_SOURCE_PRESETS) as ImportSourcePresetId[]).map((id) => (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => handleSourcePresetSwitch(id)}
+                      className={`min-h-[44px] sm:min-h-[32px] rounded-full px-2.5 py-0.5 text-[11px] font-semibold border transition-colors ${
+                        sourcePreset === id
+                          ? 'border-emerald-600 bg-emerald-600 text-white'
+                          : 'border-emerald-200 bg-white text-emerald-800 hover:bg-emerald-50'
+                      }`}
+                    >
+                      {IMPORT_SOURCE_PRESETS[id].label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => document.getElementById('csv-hub-file-input')?.click()}
+                className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                <span>Choose Export File</span>
+              </button>
+            </div>
+          )}
+
           {/* 4-Step Progress Indicator */}
           <div className="border-b border-slate-100 pb-4 text-xs">
             <div className="sm:hidden space-y-2">
@@ -2494,15 +2668,16 @@ export function CsvHubView({
                   {parsingFile ? 'Parsing CSV in background worker…' : 'Drag and drop your `.csv` file here'}
                 </p>
                 <p className="text-xs text-slate-500 mt-1">
-                  Auto-detects TCGInventory, TCGSales, TCGplayer, ManaBox, Collectr, Moxfield, DeckLedger templates, or Custom CSV.
+                  Auto-detects SortSwift, TCG Automate, CardUploader, TCGplayer, ManaBox, Shopify, TCGInventory, Collectr, DeckLedger templates, or Custom CSV.
                 </p>
                 <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
                   <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-medium text-white hover:bg-emerald-700">
                     <Upload className="h-3.5 w-3.5" />
                     <span>Choose CSV File</span>
                     <input
+                      id="csv-hub-file-input"
                       type="file"
-                      accept=".csv,text/csv"
+                      accept=".csv,text/csv,.tsv"
                       onChange={handleFileInputChange}
                       className="sr-only"
                     />
@@ -2566,7 +2741,11 @@ export function CsvHubView({
                   </span>
                   <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 font-medium text-emerald-700">
                     <Sparkles className="h-3 w-3" />
-                    <span>Detected: {CSV_PRESET_LABELS[preset]}</span>
+                    <span>
+                      {detection
+                        ? `Detected ${getImportSourcePresetLabel(detection.presetId)} Export · ${detection.matchedColumns}/${detection.totalColumns} columns matched`
+                        : `Detected: ${CSV_PRESET_LABELS[preset]}`}
+                    </span>
                   </span>
                 </div>
                 <div className="flex flex-wrap items-center gap-3">
@@ -2658,6 +2837,155 @@ export function CsvHubView({
                   </button>
                 </div>
               </div>
+
+              {/* Inventory import options: source override, conflicts, locations, catalog, pricing */}
+              {dataset === 'inventory' && (
+                <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/60 p-4">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="mr-1 text-xs font-semibold text-slate-900">Source:</span>
+                    <button
+                      type="button"
+                      onClick={() => handleSourcePresetSwitch('auto')}
+                      className={`min-h-[44px] sm:min-h-[32px] rounded-lg px-2.5 py-1 text-xs font-semibold border transition-colors ${
+                        sourcePreset === 'auto'
+                          ? 'bg-emerald-600 text-white border-emerald-600'
+                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      Auto-Detect
+                    </button>
+                    {(Object.keys(IMPORT_SOURCE_PRESETS) as ImportSourcePresetId[]).map((id) => (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => handleSourcePresetSwitch(id)}
+                        className={`min-h-[44px] sm:min-h-[32px] rounded-lg px-2.5 py-1 text-xs font-semibold border transition-colors ${
+                          sourcePreset === id
+                            ? 'bg-emerald-600 text-white border-emerald-600'
+                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        {IMPORT_SOURCE_PRESETS[id].label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                    <div>
+                      <div className="mb-1.5 text-xs font-semibold text-slate-900">
+                        Duplicate / Conflict Handling
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        {(
+                          [
+                            {id: 'add_new', label: 'Add New'},
+                            {id: 'merge_qty', label: 'Merge Qty'},
+                            {id: 'update_by_sku', label: 'Update by SKU'},
+                          ] as const
+                        ).map((option) => (
+                          <button
+                            key={option.id}
+                            type="button"
+                            onClick={() => handleConflictStrategyChange(option.id)}
+                            className={`min-h-[44px] sm:min-h-[34px] rounded-lg px-3 py-1.5 text-xs font-semibold border transition-colors ${
+                              conflictStrategy === option.id
+                                ? 'bg-emerald-600 text-white border-emerald-600'
+                                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                            }`}
+                          >
+                            {option.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="mb-1.5 text-xs font-semibold text-slate-900">Location Mode</div>
+                      <div className="flex flex-wrap gap-2">
+                        {(
+                          [
+                            {id: true, label: 'Auto-create from CSV'},
+                            {id: false, label: 'Single Default Bin'},
+                          ] as const
+                        ).map((option) => (
+                          <button
+                            key={String(option.id)}
+                            type="button"
+                            onClick={() => setAutoCreateLocations(option.id)}
+                            className={`min-h-[44px] sm:min-h-[34px] rounded-lg px-3 py-1.5 text-xs font-semibold border transition-colors ${
+                              autoCreateLocations === option.id
+                                ? 'bg-emerald-600 text-white border-emerald-600'
+                                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                            }`}
+                          >
+                            {option.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                    <label className="flex items-start gap-2 text-xs text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={catalogEnrichEnabled}
+                        onChange={(e) => setCatalogEnrichEnabled(e.target.checked)}
+                        className="mt-0.5 h-4 w-4 rounded border-slate-300 text-emerald-600"
+                      />
+                      <span>
+                        <strong className="font-semibold text-slate-900">
+                          Match against Card Catalog for missing prices &amp; images
+                        </strong>{' '}
+                        (local database lookup, no AI cost)
+                      </span>
+                    </label>
+
+                    <div>
+                      <div className="mb-1 text-[11px] font-medium text-slate-500">
+                        Pricing for rows without a CSV price
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <select
+                          aria-label="Pricing option for rows missing a CSV price"
+                          value={importPricingMode === 'rule' ? 'rule' : importPricingMode}
+                          onChange={(e) =>
+                            setImportPricingMode(e.target.value as ImportPricingOption)
+                          }
+                          className="min-h-[44px] sm:min-h-[34px] rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-800"
+                        >
+                          <option value="csv">Keep CSV prices as-is</option>
+                          <option value="market">Use Market Price when missing</option>
+                          <option value="rule">Use DeckLedger Price Rule</option>
+                        </select>
+                        {importPricingMode === 'rule' && (
+                          <select
+                            aria-label="Price rule for missing CSV prices"
+                            value={selectedPriceRuleId}
+                            onChange={(e) => setSelectedPriceRuleId(e.target.value)}
+                            className="min-h-[44px] sm:min-h-[34px] max-w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-800"
+                          >
+                            <option value="">Best matching active rule</option>
+                            {workspace.repricingRules
+                              .filter((rule) => rule.is_active !== false)
+                              .map((rule) => (
+                                <option key={rule.id} value={rule.id}>
+                                  {rule.name}
+                                </option>
+                              ))}
+                          </select>
+                        )}
+                      </div>
+                      {importPricingMode === 'rule' &&
+                        workspace.repricingRules.filter((rule) => rule.is_active !== false).length === 0 && (
+                          <p className="mt-1 text-[11px] text-amber-700">
+                            No active Price Rules yet. Missing prices fall back to market price.
+                          </p>
+                        )}
+                    </div>
+                  </div>
+                </div>
+              )}
 
               {/* Fallback Defaults */}
               {dataset === 'inventory' && (
@@ -2875,11 +3203,23 @@ export function CsvHubView({
           {wizardStep === 3 && (
             <div className="space-y-5">
               {/* Summary Badges */}
-              <div className="grid grid-cols-3 gap-3">
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                 <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3.5">
-                  <div className="text-[11px] font-medium text-emerald-700">Ready</div>
+                  <div className="text-[11px] font-medium text-emerald-700">New Items</div>
                   <div className="text-lg font-semibold text-emerald-900 tabular-nums mt-0.5">
-                    {previewStats.ready.toLocaleString()}
+                    {(duplicateMode === 'separate'
+                      ? previewStats.ready
+                      : invDiffSummary?.newRowsCount ?? previewStats.ready
+                    ).toLocaleString()}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-blue-200 bg-blue-50/60 p-3.5">
+                  <div className="text-[11px] font-medium text-blue-700">Matched / Updated</div>
+                  <div className="text-lg font-semibold text-blue-900 tabular-nums mt-0.5">
+                    {(duplicateMode === 'separate'
+                      ? 0
+                      : invDiffSummary?.updatedQuantityCount ?? 0
+                    ).toLocaleString()}
                   </div>
                 </div>
                 <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-3.5">
@@ -2889,9 +3229,9 @@ export function CsvHubView({
                   </div>
                 </div>
                 <div className="rounded-xl border border-rose-200 bg-rose-50/60 p-3.5">
-                  <div className="text-[11px] font-medium text-rose-700">Invalid</div>
+                  <div className="text-[11px] font-medium text-rose-700">Auto-Created Locations / Errors</div>
                   <div className="text-lg font-semibold text-rose-900 tabular-nums mt-0.5">
-                    {previewStats.invalid.toLocaleString()}
+                    {`${autoCreateLocations ? missingLocationNames.length : 0} / ${previewStats.invalid.toLocaleString()}`}
                   </div>
                 </div>
               </div>

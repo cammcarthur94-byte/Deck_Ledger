@@ -29,7 +29,6 @@ import {
 } from '@/src/lib/marketplaces/csvExport';
 import {
   CardImageLightboxModal,
-  CardThumbnailCell,
   MarketplaceChannelBadge,
   resolveInventoryThumbnailUrl,
   type LightboxImageTarget,
@@ -43,6 +42,7 @@ import {
 } from '@/src/components/ui/DataTable';
 import {MarketplaceLogo} from '@/src/components/ui/MarketplaceLogo';
 import {CompactCardThumb} from '@/src/components/ui/CompactInventoryCard';
+import {CardThumbnail} from '@/src/components/ui/CardThumbnail';
 import {FINISH_LABELS, normalizeFinish} from '@/src/lib/scanning/foil-detection';
 import {InlineSavedCheck, useToast} from '@/src/components/ui/ToastProvider';
 import {PersistentFailureBanner} from '@/src/components/ui/PersistentFailureBanner';
@@ -502,14 +502,39 @@ export function SellingViews({
         render: (lst) => {
           const inv = workspace.inventoryItems.find((i) => i.id === lst.inventory_item_id);
           const displayTitle = formatListingTitle(lst, inv);
+          const catalogImageUrl = inv?.catalog_image_url ?? lst.inventory_catalog_image_url ?? null;
+          const listingImageUrl = inv?.image_url ?? lst.inventory_image_url ?? null;
+          const watermarkedImageUrl =
+            inv?.watermarked_image_url ?? lst.inventory_watermarked_image_url ?? null;
+          const scanImageUrl = inv?.scan_image_url ?? lst.inventory_scan_image_url ?? null;
+          const lightboxSrc = catalogImageUrl || listingImageUrl || watermarkedImageUrl || scanImageUrl;
           return (
-            <CardThumbnailCell
-              src={inv ? resolveInventoryThumbnailUrl(inv) : null}
-              title={displayTitle}
-              subtitle={inv ? `${inv.set_name || 'Unknown Set'} · #${inv.card_number || '—'}` : undefined}
-              density={listingDensity}
-              onOpenLightbox={setLightboxTarget}
-            />
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                if (lightboxSrc && /^https:\/\//i.test(lightboxSrc)) {
+                  setLightboxTarget({
+                    src: lightboxSrc,
+                    title: displayTitle,
+                    subtitle: inv ? `${inv.set_name || 'Unknown Set'} · #${inv.card_number || '—'}` : undefined,
+                  });
+                }
+              }}
+              title={`Zoom ${displayTitle}`}
+              aria-label={`View larger image of ${displayTitle}`}
+              className="shrink-0 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+            >
+              <CardThumbnail
+                catalogImageUrl={catalogImageUrl}
+                listingImageUrl={listingImageUrl}
+                watermarkedImageUrl={watermarkedImageUrl}
+                scanImageUrl={scanImageUrl}
+                prefer="catalog"
+                alt={displayTitle}
+                size={listingDensity === 'compact' ? 'sm' : 'md'}
+              />
+            </button>
           );
         },
       },
@@ -928,6 +953,12 @@ export function SellingViews({
         <div className="flex items-start gap-3 p-3.5">
           <CompactCardThumb
             src={inv ? resolveInventoryThumbnailUrl(inv) : null}
+            catalogImageUrl={inv?.catalog_image_url ?? lst.inventory_catalog_image_url ?? null}
+            listingImageUrl={inv?.image_url ?? lst.inventory_image_url ?? null}
+            watermarkedImageUrl={
+              inv?.watermarked_image_url ?? lst.inventory_watermarked_image_url ?? null
+            }
+            scanImageUrl={inv?.scan_image_url ?? lst.inventory_scan_image_url ?? null}
             title={displayTitle}
             category={inv?.category ?? 'Card'}
           />

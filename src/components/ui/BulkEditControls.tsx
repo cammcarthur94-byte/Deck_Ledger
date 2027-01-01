@@ -191,6 +191,7 @@ interface BulkEditBarProps {
   hideWhenEmpty?: boolean;
   onApply: (payload: BulkEditApplyPayload) => Promise<void>;
   onSetPhotoSource?: (source: 'auto' | 'scan' | 'catalog') => void;
+  onCreateLot?: () => void;
 }
 
 export function BulkEditBar({
@@ -206,6 +207,7 @@ export function BulkEditBar({
   hideWhenEmpty = false,
   onApply,
   onSetPhotoSource,
+  onCreateLot,
 }: BulkEditBarProps) {
   const [field, setField] = useState<BulkEditFieldId>('list_price');
   const [pricingMode, setPricingMode] = useState<BulkPricingMode>('flat');
@@ -456,6 +458,16 @@ export function BulkEditBar({
           >
             Apply to All ({filteredCount})
           </button>
+          {onCreateLot && selectedCount >= 2 && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={onCreateLot}
+              className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-45 whitespace-nowrap"
+            >
+              <span>Create Lot ({selectedCount})</span>
+            </button>
+          )}
           {onDeleteSelected && selectedCount > 0 && (
             <button
               type="button"

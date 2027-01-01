@@ -22,6 +22,39 @@ import {
 import {sanitizeRarityValue} from '@/src/lib/scanning/decode-card-identifiers';
 import {FINISH_LABELS, normalizeFinish} from '@/src/lib/scanning/foil-detection';
 import type {InventoryItem, OrderPlatform} from '@/src/types/domain';
+import {getSupabaseClient} from '@/src/lib/supabaseClient';
+import {createFreshStorageSignedUrl, parseStorageSignedUrl} from '@/src/lib/images/storageImageUrl';
+
+const signedImageCache = new Map<string, {url: string; fetchedAt: number}>();
+const SIGNED_IMAGE_CACHE_MS = 30 * 60 * 1000;
+
+function useFreshStorageImageUrl(src: string | null): string | null {
+  const [resolved, setResolved] = useState<string | null>(null);
+
+  useEffect(() => {
+    setResolved(null);
+    if (!src) return;
+    const parsed = parseStorageSignedUrl(src);
+    if (!parsed) return;
+    const cacheKey = `${parsed.bucket}/${parsed.objectPath}`;
+    const cached = signedImageCache.get(cacheKey);
+    if (cached && Date.now() - cached.fetchedAt < SIGNED_IMAGE_CACHE_MS) {
+      setResolved(cached.url);
+      return;
+    }
+    let cancelled = false;
+    void createFreshStorageSignedUrl(getSupabaseClient(), src, 3600).then((fresh) => {
+      if (cancelled || !fresh) return;
+      signedImageCache.set(cacheKey, {url: fresh, fetchedAt: Date.now()});
+      setResolved(fresh);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [src]);
+
+  return resolved ?? src;
+}
 
 export interface LightboxImageTarget {
   src: string;
@@ -251,14 +284,15 @@ export function CardThumbnailCell({
   tabIndex?: number;
 }) {
   const [imgFailed, setImgFailed] = useState(false);
+  const displaySrc = useFreshStorageImageUrl(src);
 
   useEffect(() => {
     setImgFailed(false);
-  }, [src]);
+  }, [displaySrc]);
 
   const sizeClass = density === 'compact' ? 'h-[44px] w-[32px]' : 'h-[56px] w-[40px]';
 
-  if (!src || imgFailed) {
+  if (!displaySrc || imgFailed) {
     const shortGame = category ? shortenGameName(category) : null;
     return (
       <div
@@ -280,7 +314,7 @@ export function CardThumbnailCell({
       type="button"
       onClick={(e) => {
         e.stopPropagation();
-        onOpenLightbox?.({src, title, subtitle});
+        onOpenLightbox?.({src: displaySrc, title, subtitle});
       }}
       title={`Zoom ${title}`}
       aria-label={`View larger image of ${title}`}
@@ -288,7 +322,7 @@ export function CardThumbnailCell({
       className={`${sizeClass} group relative shrink-0 overflow-hidden rounded-lg border border-slate-200 bg-slate-100 hover:border-emerald-400 hover:shadow-sm motion-safe:transition-all motion-safe:duration-150`}
     >
       <img
-        src={src}
+        src={displaySrc}
         alt={title}
         loading="lazy"
         onError={() => setImgFailed(true)}

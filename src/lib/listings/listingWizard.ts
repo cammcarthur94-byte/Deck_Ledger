@@ -469,6 +469,14 @@ export function buildWizardBatchPayload(params: {
             condition: row.item.condition,
           };
 
+      if (row.item.item_type === 'lot') {
+        const lotConfig = (row.item.lot_config ?? {}) as Record<string, unknown>;
+        rendered.title = row.item.title;
+        if (typeof lotConfig.manifestHtml === 'string' && lotConfig.manifestHtml.trim()) {
+          rendered.description = lotConfig.manifestHtml;
+        }
+        rendered.tags = Array.from(new Set([...(rendered.tags ?? []), 'trading card lot']));
+      }
       const titleOverride = titleOverridesByPlatform?.[platform]?.[row.item.id]?.trim();
       if (titleOverride) {
         rendered.title = titleOverride;
@@ -545,6 +553,25 @@ export function buildWizardBatchPayload(params: {
                 orgSettings,
               ) ?? undefined,
             price: resolvedPrice,
+            title: rendered.title,
+            description: rendered.description,
+            tags: rendered.tags,
+            condition: rendered.condition ?? row.item.condition,
+            itemAttributes: {
+              title: row.item.title,
+              cardName: row.item.card_name ?? row.item.title,
+              setName: row.item.set_name,
+              cardNumber: row.item.collector_number ?? row.item.card_number,
+              sku: row.item.sku,
+              game: row.item.category,
+              category: row.item.category,
+              condition: row.item.condition,
+              finish: row.item.finish,
+              rarity: row.item.rarity ?? null,
+              itemType: row.item.item_type ?? 'single',
+              lotCardCount: row.item.lot_card_count ?? null,
+              lotConfig: row.item.lot_config ?? null,
+            },
           },
           batch_id: batchId,
           idempotency_key: idempotencyKey,

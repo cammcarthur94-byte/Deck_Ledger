@@ -24,7 +24,10 @@ import {
 } from '@/src/lib/pricing/calculateListingPrice';
 import type {CredentialConnectPayload} from '@/src/components/marketplaces/MarketplaceConnectModal';
 import {LocationTransferModal} from '@/src/components/growth/LocationTransferModal';
-import {LotBundleBuilderModal} from '@/src/components/growth/LotBundleBuilderModal';
+import {
+  LotBuilderModal,
+  type LotBuilderLotPayload,
+} from '@/src/components/lots/LotBuilderModal';
 import {PhotoWatermarkStudioModal} from '@/src/components/growth/PhotoWatermarkStudioModal';
 import {PublicBinderModal, PublicBinderView} from '@/src/components/growth/PublicBinderModal';
 import {MobileBottomNav} from '@/src/components/MobileBottomNav';
@@ -39,7 +42,10 @@ import {
   parseSlotPositionFromCode,
   resequenceItemsToBatch,
 } from '@/src/lib/locations/chaosInventory';
-import {generateSku} from '@/src/lib/scanning/catalogVerifier';
+import {
+  generateSku,
+  LOCAL_REFERENCE_CATALOG,
+} from '@/src/lib/scanning/catalogVerifier';
 import {ErrorBoundary} from '@/src/components/ui/ErrorBoundary';
 import {useToast} from '@/src/components/ui/ToastProvider';
 import type {NavigationPresetFilter} from '@/src/components/views/AnalyticsView';
@@ -97,10 +103,8 @@ import {
 } from '@/src/lib/catalog/intelligence';
 import {
   applyTieredAgingRules,
-  buildBundleLotPlan,
   computeBulkAgingMarkdown,
   type AgingBulkAction,
-  type BuildBundleLotInput,
 } from '@/src/lib/catalog/inventoryHealth';
 import {
   convertAmount,
@@ -357,6 +361,79 @@ function isLandingPathname(): {isLandingRoute: boolean; isExplicitLanding: boole
     return {isLandingRoute: true, isExplicitLanding: false};
   }
   return {isLandingRoute: false, isExplicitLanding: false};
+}
+
+function extractCatalogImageFromScanItem(scanItem: ScanItem): string | null {
+  const payload = (scanItem.raw_ai_payload ?? {}) as Record<string, unknown>;
+  for (const key of [
+    'official_image_url',
+    'catalog_image_url',
+    'officialImageUrl',
+    'catalogImageUrl',
+  ]) {
+    const value = payload[key];
+    if (typeof value === 'string' && /^https:\/\//i.test(value.trim())) {
+      return value.trim();
+    }
+  }
+  return null;
+}
+
+function normalizeLookupText(value: string | null | undefined): string {
+  return (value ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function normalizeLookupNumber(value: string | null | undefined): string {
+  return (value ?? '').trim().replace(/^#/, '').split('/')[0].replace(/^0+(?=\d)/, '');
+}
+
+async function resolveCatalogImageForNewItem(item: {
+  category: string;
+  title: string;
+  card_name?: string | null;
+  set_name: string;
+  card_number: string;
+  catalog_image_url?: string | null;
+}): Promise<string | null> {
+  const existing = item.catalog_image_url?.trim();
+  if (existing && /^https:\/\//i.test(existing)) return existing;
+  const title = normalizeLookupText(item.card_name || item.title);
+  const setName = normalizeLookupText(item.set_name);
+  const number = normalizeLookupNumber(item.card_number);
+  const localMatch = LOCAL_REFERENCE_CATALOG.find((entry) => {
+    const entryTitle = normalizeLookupText(entry.cardName);
+    const entryNumber = normalizeLookupNumber(entry.collectorNumber);
+    const entrySet = normalizeLookupText(entry.setName);
+    const titleMatch = title && (entryTitle === title || title.includes(entryTitle) || entryTitle.includes(title));
+    const numberMatch = number && entryNumber === number;
+    const setMatch = setName && entrySet === setName;
+    return Boolean(entry.imageUrl) && ((titleMatch && numberMatch) || (setMatch && numberMatch && titleMatch));
+  });
+  if (localMatch?.imageUrl) return localMatch.imageUrl;
+  if (typeof window === 'undefined' || !isSupabaseConfigured()) return null;
+  try {
+    const supabase = getSupabaseClient();
+    if (!supabase) return null;
+    let query = supabase
+      .from('card_catalog_cache')
+      .select('card_name, set_name, collector_number, catalog_image_url')
+      .ilike('card_name', item.card_name || item.title)
+      .limit(10);
+    if (item.category) query = query.eq('game', item.category);
+    const {data, error} = await query;
+    if (error || !Array.isArray(data)) return null;
+    const match = (data as Array<Record<string, unknown>>).find((row) => {
+      const rowNumber = normalizeLookupNumber(String(row.collector_number ?? ''));
+      const rowImage = typeof row.catalog_image_url === 'string' ? row.catalog_image_url.trim() : '';
+      if (!rowImage) return false;
+      if (!number) return true;
+      return rowNumber === number;
+    });
+    const image = match && typeof match.catalog_image_url === 'string' ? match.catalog_image_url.trim() : '';
+    return image && /^https:\/\//i.test(image) ? image : null;
+  } catch {
+    return null;
+  }
 }
 
 export default function App() {
@@ -978,7 +1055,7 @@ export default function App() {
     [pushToast],
   );
 
-  const handleAddInventory = async (payload: {
+  const handleAddInventory = async (rawPayload: {
     item: Omit<InventoryItem, 'id' | 'org_id' | 'created_at' | 'updated_at' | 'location_id' | 'location_slot'>;
     locationId: string | null;
   }) => {
@@ -993,6 +1070,14 @@ export default function App() {
         `Inventory limit reached (${invSummary.used.toLocaleString()} of ${invSummary.limit.toLocaleString()} slots). Upgrade to Scale or add +50k inventory slots.`,
       );
     }
+    const catalogImageUrl = await resolveCatalogImageForNewItem(rawPayload.item);
+    const payload = {
+      ...rawPayload,
+      item: {
+        ...rawPayload.item,
+        catalog_image_url: catalogImageUrl ?? rawPayload.item.catalog_image_url ?? null,
+      },
+    };
     let assignedLocationId = payload.locationId;
     let assignedSlot: string | null = null;
     const now = new Date().toISOString();
@@ -1615,6 +1700,7 @@ export default function App() {
       location_slot: alloc?.slotCode ?? null,
       image_url: scanItem.image_url,
       scan_image_url: scanItem.image_url,
+      catalog_image_url: extractCatalogImageFromScanItem(scanItem),
       listing_image_source: 'auto',
       status: action === 'add_and_list' ? 'listed' : 'in_stock',
       notes: `Committed from Scan & Sift (${assignedBin?.name ?? 'Bin'}).`,
@@ -2178,6 +2264,7 @@ export default function App() {
       location_slot: alloc?.slotCode ?? null,
       image_url: scanItem.image_url,
       scan_image_url: scanItem.image_url,
+      catalog_image_url: extractCatalogImageFromScanItem(scanItem),
       listing_image_source: 'auto',
       status: 'in_stock',
       notes: 'Committed from scan session.',
@@ -3885,47 +3972,208 @@ export default function App() {
     return appliedCount;
   };
 
-  const handleCreateBundleLot = async (input: BuildBundleLotInput) => {
-    if (!workspace) {
-      return;
-    }
+  const handleSaveLots = async (
+    lots: LotBuilderLotPayload[],
+    options: {listNow: boolean},
+  ) => {
+    if (!workspace) return;
     const orgId = workspace.organization.id;
-    const now = new Date().toISOString();
-    const {bundleItem, updatedComponents, totalCardsConsumed} = buildBundleLotPlan(
-      workspace.inventoryItems,
-      input,
-      orgId,
-      now,
-    );
-    await persistWorkspaceDiff(orgId, {
-      inventoryItems: {upserts: [bundleItem, ...updatedComponents]},
-      activityLog: {
-        inserts: [
-          {
+    let createdLotIds: string[] = [];
+
+    if (runtimeMode === 'demo') {
+      const now = new Date().toISOString();
+      const updatedItems = new Map<string, InventoryItem>(
+        workspace.inventoryItems.map((item) => [item.id, item]),
+      );
+      const lotItemRows: NonNullable<TenantWorkspace['inventoryLotItems']> = [];
+      const createdItemIds: string[] = [];
+      for (const payload of lots) {
+        const parentId = payload.clientId;
+        let totalCards = 0;
+        let totalMarket = 0;
+        let totalCost = 0;
+        for (const component of payload.components) {
+          const item = updatedItems.get(component.inventoryItemId);
+          if (!item) throw new Error('A selected component card could not be found.');
+          if (item.quantity < component.quantity) {
+            throw new Error(`Not enough stock for "${item.title}".`);
+          }
+          const unitMarket = Number(item.market_price ?? item.list_price ?? 0) || 0;
+          const unitCost = Number(item.cost_basis ?? 0) || 0;
+          totalCards += component.quantity;
+          totalMarket += unitMarket * component.quantity;
+          totalCost += unitCost * component.quantity;
+          const nextQuantity = item.quantity - component.quantity;
+          updatedItems.set(item.id, {
+            ...item,
+            quantity: nextQuantity,
+            status: nextQuantity === 0 ? 'sold_out' : item.status,
+            updated_at: now,
+          });
+          lotItemRows.push({
             id: crypto.randomUUID(),
             org_id: orgId,
-            actor_user_id: null,
-            actor_label: userEmail || 'Shop Staff',
-            action: 'catalog.bundle_lot_created',
-            entity_type: 'inventory_item',
-            entity_id: bundleItem.id,
-            summary: `Created lot "${bundleItem.title}" (${bundleItem.sku}) from ${totalCardsConsumed} cards.`,
-            metadata: {
-              sku: bundleItem.sku,
-              lotCopies: bundleItem.quantity,
-              totalCardsConsumed,
-            },
+            lot_item_id: parentId,
+            component_item_id: item.id,
+            quantity: component.quantity,
+            unit_market_price_snapshot: Math.round(unitMarket * 100) / 100,
+            unit_cost_snapshot: Math.round(unitCost * 100) / 100,
+            card_name_snapshot: item.card_name || item.title,
+            set_name_snapshot: item.set_name ?? '',
+            condition_snapshot: item.condition ?? 'NM',
             created_at: now,
+          });
+        }
+        const cardCount = totalCards > 0 ? totalCards : payload.uncataloguedCardCount ?? 0;
+        updatedItems.set(parentId, {
+          id: parentId,
+          org_id: orgId,
+          sku: `LOT-${parentId.replace(/-/g, '').slice(0, 8).toUpperCase()}`,
+          category: payload.game || 'Mixed',
+          title: payload.title,
+          card_name: payload.title,
+          set_name: payload.setName || 'Mixed Lot',
+          card_number: 'LOT',
+          collector_number: 'LOT',
+          rarity: null,
+          condition: payload.conditionSummary || 'NM',
+          finish: 'Mixed',
+          language: 'EN',
+          grading_company: null,
+          grade_value: null,
+          quantity: 1,
+          is_bulk: true,
+          cost_basis: Math.round(totalCost * 100) / 100,
+          purchase_cost: Math.round(totalCost * 100) / 100,
+          market_price: Math.round(totalMarket * 100) / 100,
+          market_price_usd: Math.round(totalMarket * 100) / 100,
+          list_price: payload.listPrice,
+          location_id: null,
+          location_slot: null,
+          image_url: payload.imageUrl ?? null,
+          scan_image_url: payload.imageUrl ?? null,
+          listing_image_source: 'auto',
+          status: 'in_stock',
+          notes: payload.notes ?? '',
+          item_type: 'lot',
+          lot_card_count: cardCount,
+          lot_pricing_mode: payload.pricingMode,
+          lot_config: {
+            pricingValue: payload.pricingValue,
+            uncataloguedCardCount:
+              payload.components.length === 0 ? cardCount : undefined,
+            manifestHtml: payload.manifestHtml,
           },
-        ],
-      },
-    });
+          manual_price_override: true,
+          created_at: now,
+          updated_at: now,
+        });
+        createdItemIds.push(parentId);
+      }
+      await persistWorkspaceDiff(orgId, {
+        inventoryItems: {upserts: Array.from(updatedItems.values())},
+        inventoryLotItems: {upserts: lotItemRows},
+      });
+      createdLotIds = createdItemIds;
+    } else {
+      const res = await fetchWithAuth('/api/inventory/lots', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({lots}),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        lotIds?: string[];
+      };
+      if (!res.ok) {
+        throw new Error(data.error || 'Could not create inventory lot.');
+      }
+      createdLotIds = data.lotIds ?? lots.map((lot) => lot.clientId);
+    }
+
     await reloadCurrentOrg();
     pushToast({
       tone: 'success',
-      title: `Created lot "${bundleItem.title}"`,
-      description: `Deducted ${totalCardsConsumed} cards from underlying stock.`,
+      title: `Created ${lots.length} lot${lots.length === 1 ? '' : 's'}`,
+      description: options.listNow
+        ? 'Opening the listing wizard with your new lot(s).'
+        : 'Component card quantities were reserved for the lot.',
     });
+    if (options.listNow && createdLotIds.length > 0) {
+      setWizardInitialItemIds(createdLotIds);
+      navigateToView('listings_new');
+    }
+  };
+
+  const handleBreakUpLot = async (lot: InventoryItem) => {
+    if (!workspace) return;
+    const orgId = workspace.organization.id;
+    const activeListing = workspace.marketplaceListings.find(
+      (listing) =>
+        listing.inventory_item_id === lot.id &&
+        (listing.status === 'active' || listing.status === 'pending'),
+    );
+    if (activeListing) {
+      const message =
+        'This lot has an active or pending marketplace listing. End or archive the listing first, then break up the lot.';
+      pushToast({tone: 'error', title: 'Could not break up lot', description: message});
+      throw new Error(message);
+    }
+    try {
+      if (runtimeMode === 'demo') {
+        const now = new Date().toISOString();
+        const components = (workspace.inventoryLotItems ?? []).filter(
+          (row) => row.lot_item_id === lot.id,
+        );
+        const updated = new Map<string, InventoryItem>();
+        for (const component of components) {
+          if (!component.component_item_id) continue;
+          const parent = workspace.inventoryItems.find(
+            (item) => item.id === component.component_item_id,
+          );
+          if (!parent) continue;
+          const nextQuantity = parent.quantity + component.quantity;
+          updated.set(parent.id, {
+            ...parent,
+            quantity: nextQuantity,
+            status:
+              nextQuantity > 0 && (parent.status === 'sold_out' || !parent.status)
+                ? 'in_stock'
+                : parent.status,
+            updated_at: now,
+          });
+        }
+        await persistWorkspaceDiff(orgId, {
+          inventoryItems: {
+            upserts: Array.from(updated.values()),
+            deleteIds: [lot.id],
+          },
+          inventoryLotItems: {
+            deleteIds: components.map((component) => component.id),
+          },
+        });
+      } else {
+        const res = await fetchWithAuth(`/api/inventory/lots/${lot.id}/break-up`, {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({}),
+        });
+        const data = (await res.json().catch(() => ({}))) as {error?: string};
+        if (!res.ok) {
+          throw new Error(data.error || 'Could not break up inventory lot.');
+        }
+      }
+      await reloadCurrentOrg();
+      pushToast({
+        tone: 'success',
+        title: `Broke up "${lot.title}"`,
+        description: 'Component card quantities were restored.',
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Could not break up inventory lot.';
+      pushToast({tone: 'error', title: 'Could not break up lot', description: message});
+      throw err;
+    }
   };
 
   const handleFixPriceGuardOutlier = async (item: InventoryItem, targetPrice: number) => {
@@ -4845,20 +5093,6 @@ export default function App() {
             void handleEnterDemo();
           }}
         />
-        {workspace && (
-        <LotBundleBuilderModal
-          open={bundleBuilderOpen}
-          inventoryItems={workspace.inventoryItems}
-          storageLocations={workspace.storageLocations}
-          currency={getOrgCurrencyContext(workspace.organization).baseCurrency}
-          initialItemIds={bundleBuilderInitialIds}
-          onClose={() => {
-            setBundleBuilderOpen(false);
-            setBundleBuilderInitialIds(undefined);
-          }}
-          onSubmit={handleCreateBundleLot}
-        />
-      )}
 
       <AuthPlanModal
           open={authModalOpen}
@@ -5256,6 +5490,7 @@ export default function App() {
                     setBundleBuilderInitialIds(ids);
                     setBundleBuilderOpen(true);
                   }}
+                  onBreakUpLot={handleBreakUpLot}
                   onUpdateInventoryItem={handleUpdateInventoryItem}
                   onBulkUpdateInventoryItems={handleBulkUpdateInventoryItems}
                   onDeleteInventoryItem={handleDeleteInventoryItem}
@@ -5628,17 +5863,15 @@ export default function App() {
       )}
 
       {workspace && (
-        <LotBundleBuilderModal
+        <LotBuilderModal
           open={bundleBuilderOpen}
-          inventoryItems={workspace.inventoryItems}
-          storageLocations={workspace.storageLocations}
-          currency={getOrgCurrencyContext(workspace.organization).baseCurrency}
-          initialItemIds={bundleBuilderInitialIds}
+          workspace={workspace}
+          initialSelectedIds={bundleBuilderInitialIds}
           onClose={() => {
             setBundleBuilderOpen(false);
             setBundleBuilderInitialIds(undefined);
           }}
-          onSubmit={handleCreateBundleLot}
+          onSave={handleSaveLots}
         />
       )}
 

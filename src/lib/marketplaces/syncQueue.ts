@@ -136,6 +136,9 @@ export async function processSyncQueueItem(
                 rarity?: string | null;
                 gradingCompany?: string | null;
                 gradeValue?: string | null;
+                itemType?: string | null;
+                lotCardCount?: number | null;
+                lotConfig?: Record<string, unknown> | null;
               }
             | undefined) ?? undefined,
       });

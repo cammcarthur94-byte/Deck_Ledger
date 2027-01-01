@@ -308,6 +308,29 @@ export interface StorageLocation {
 }
 
 export type InventoryStatus = 'in_stock' | 'listed' | 'reserved' | 'sold_out' | 'archived';
+export type InventoryItemType = 'single' | 'lot';
+export type LotPricingMode = 'flat' | 'percent_of_market' | 'per_card';
+
+export interface InventoryLotItem {
+  id: string;
+  org_id: string;
+  lot_item_id: string;
+  component_item_id: string | null;
+  quantity: number;
+  unit_market_price_snapshot: number | null;
+  unit_cost_snapshot: number | null;
+  card_name_snapshot: string | null;
+  set_name_snapshot: string | null;
+  condition_snapshot: string | null;
+  created_at: string;
+  location_id?: string | null;
+  location_name?: string | null;
+  location_slot?: string | null;
+  pick_sequence?: number | null;
+  component_sku?: string | null;
+  component_category?: string | null;
+  component_quantity?: number | null;
+}
 
 export interface InventoryItem {
   id: string;
@@ -345,6 +368,10 @@ export interface InventoryItem {
   listing_image_source?: 'auto' | 'scan' | 'catalog';
   status: InventoryStatus;
   notes: string;
+  item_type?: InventoryItemType;
+  lot_card_count?: number | null;
+  lot_pricing_mode?: LotPricingMode | null;
+  lot_config?: Record<string, unknown>;
   tcgplayer_id?: string | null;
   tcgplayer_match_meta?: {
     status?: 'matched' | 'needs_sku_match' | 'ambiguous';
@@ -422,6 +449,11 @@ export interface MarketplaceListing {
   expected_rule_price?: number | null;
   last_error?: string | null;
   last_synced_at: string | null;
+  // Hydrated from the linked inventory_items row for display; never persisted to marketplace_listings.
+  inventory_catalog_image_url?: string | null;
+  inventory_scan_image_url?: string | null;
+  inventory_watermarked_image_url?: string | null;
+  inventory_image_url?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -711,6 +743,8 @@ export interface ScanItem {
     | 'needs_review'
     | 'failed';
   diagnostic_reason?: string | null;
+  visualTieBreakerUsed?: boolean;
+  visualTieBreakerReason?: string | null;
   event_fingerprint?: string | null;
   raw_ai_payload: Record<string, unknown>;
   image_url: string | null;
@@ -934,6 +968,7 @@ export interface TenantWorkspace {
   storageLocations: StorageLocation[];
   chaosStreams?: ChaosStream[];
   inventoryItems: InventoryItem[];
+  inventoryLotItems?: InventoryLotItem[];
   inventoryTotalCount?: number;
   marketplaceConnections: MarketplaceConnectionSafe[];
   marketplaceListings: MarketplaceListing[];
@@ -972,6 +1007,7 @@ export interface WorkspaceDiff {
   platformFeeConfigs?: {upserts?: PlatformFeeConfig[]};
   listingTemplates?: {upserts?: ListingTemplate[]; deleteIds?: string[]};
   inventoryItems?: {upserts?: InventoryItem[]; deleteIds?: string[]};
+  inventoryLotItems?: {upserts?: InventoryLotItem[]; deleteIds?: string[]};
   marketplaceConnections?: {upserts?: MarketplaceConnectionSafe[]; deleteIds?: string[]};
   marketplaceListings?: {upserts?: MarketplaceListing[]; deleteIds?: string[]};
   repricingRules?: {upserts?: RepricingRule[]; deleteIds?: string[]};

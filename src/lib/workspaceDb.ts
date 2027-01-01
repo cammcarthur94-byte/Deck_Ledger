@@ -22,12 +22,14 @@ import {buildDefaultTemplateForPlatform} from '@/src/lib/templates/defaults';
 import type {
   ActivityLogEntry,
   InventoryItem,
+  InventoryLotItem,
   MarketplaceConnectionSafe,
   MarketplacePlatform,
   Order,
   OrderPlatform,
   Organization,
   PlanTier,
+  StorageLocation,
   TenantWorkspace,
   WorkspaceDiff,
 } from '@/src/types/domain';
@@ -35,11 +37,49 @@ import type {
 const DEMO_STORAGE_KEY = 'deckledger_demo_workspace_v1';
 export const WORKSPACE_INITIAL_PAGE_SIZE = 500;
 export const INVENTORY_ITEMS_LIST_COLUMNS =
-  'id,org_id,sku,internal_sku,slot_position,category,title,card_name,set_name,card_number,collector_number,rarity,condition,finish,language,grading_company,grade_value,quantity,is_bulk,cost_basis,purchase_cost,market_price,market_price_usd,source_currency,list_price,location_id,location_slot,image_url,scan_image_url,catalog_image_url,watermarked_image_url,listing_image_source,status,notes,tcgplayer_id,tcgplayer_match_meta,manual_price_override,deleted_at,created_at,updated_at';
+  'id,org_id,sku,internal_sku,slot_position,category,title,card_name,set_name,card_number,collector_number,rarity,condition,finish,language,grading_company,grade_value,quantity,is_bulk,cost_basis,purchase_cost,market_price,market_price_usd,source_currency,list_price,location_id,location_slot,image_url,scan_image_url,catalog_image_url,watermarked_image_url,listing_image_source,status,notes,item_type,lot_card_count,lot_pricing_mode,lot_config,tcgplayer_id,tcgplayer_match_meta,manual_price_override,deleted_at,created_at,updated_at';
+export const INVENTORY_LOT_ITEMS_COLUMNS =
+  'id,org_id,lot_item_id,component_item_id,quantity,unit_market_price_snapshot,unit_cost_snapshot,card_name_snapshot,set_name_snapshot,condition_snapshot,created_at';
 export const ORDERS_LIST_COLUMNS =
   'id,org_id,platform,external_order_id,buyer_name,buyer_email,status,subtotal,shipping_amount,shipping_charged,shipping_cost,shipping_currency,shipping_cost_source,platform_fees,net_payout,fee_amount,total_amount,product_weight_oz,value_of_products,tracking_number,carrier,shipping_address,tracking_exported_at,confirmed_shipped_at,tracking_export_batch_id,fulfillment_note,import_meta,ordered_at,created_at,updated_at';
 export const ORDER_ITEMS_LIST_COLUMNS =
   'id,org_id,order_id,inventory_item_id,sku,title,quantity,unit_price,created_at';
+export function hydrateInventoryLotItems(
+  rows: InventoryLotItem[],
+  inventoryItems: InventoryItem[],
+  storageLocations: StorageLocation[],
+): InventoryLotItem[] {
+  const invMap = new Map(inventoryItems.map((item) => [item.id, item]));
+  const locMap = new Map(storageLocations.map((loc) => [loc.id, loc]));
+  return rows.map((row) => {
+    const component = row.component_item_id ? invMap.get(row.component_item_id) : undefined;
+    const location = component?.location_id ? locMap.get(component.location_id) : undefined;
+    return {
+      ...row,
+      location_id: component?.location_id ?? null,
+      location_name: location?.name ?? null,
+      location_slot: component?.location_slot ?? null,
+      pick_sequence: typeof location?.pick_sequence === 'number' ? location.pick_sequence : null,
+      component_sku: component?.sku ?? null,
+      component_category: component?.category ?? null,
+      component_quantity: component?.quantity ?? null,
+    };
+  });
+}
+
+export function getLotComponentsForItem(
+  workspace: Pick<TenantWorkspace, 'inventoryLotItems' | 'inventoryItems' | 'storageLocations'>,
+  lotItemId: string,
+): InventoryLotItem[] {
+  const rows = (workspace.inventoryLotItems ?? []).filter((row) => row.lot_item_id === lotItemId);
+  return hydrateInventoryLotItems(rows, workspace.inventoryItems, workspace.storageLocations).sort(
+    (a, b) =>
+      (a.pick_sequence ?? 1000) - (b.pick_sequence ?? 1000) ||
+      (a.location_name ?? '').localeCompare(b.location_name ?? '') ||
+      (a.location_slot ?? '').localeCompare(b.location_slot ?? ''),
+  );
+}
+
 export const MARKETPLACE_LISTINGS_LIST_COLUMNS =
   'id,org_id,inventory_item_id,connection_id,platform,external_listing_id,status,currency,listed_price,listed_quantity,estimated_fees,estimated_earnings,template_id,rendered_title,rendered_description,rendered_payload,manual_price_override,last_error,last_synced_at,created_at,updated_at';
 export const REPRICING_PROPOSALS_LIST_COLUMNS =
@@ -315,6 +355,7 @@ export async function loadTenantWorkspace(
     membersRes,
     locationsRes,
     inventoryRes,
+    inventoryLotItemsRes,
     connectionsRes,
     listingsRes,
     ordersRes,
@@ -352,6 +393,11 @@ export async function loadTenantWorkspace(
       .order('created_at', {ascending: false})
       .order('id', {ascending: false})
       .limit(WORKSPACE_INITIAL_PAGE_SIZE),
+    supabase
+      .from('inventory_lot_items')
+      .select(INVENTORY_LOT_ITEMS_COLUMNS)
+      .eq('org_id', orgId)
+      .order('created_at', {ascending: true}),
     supabase.from('marketplace_connections_safe').select('*').eq('org_id', orgId).order('platform', {ascending: true}),
     supabase
       .from('marketplace_listings')
@@ -450,6 +496,11 @@ export async function loadTenantWorkspace(
             : item.finish;
       return {
         ...item,
+        item_type: item.item_type === 'lot' ? ('lot' as const) : ('single' as const),
+        lot_card_count: typeof item.lot_card_count === 'number' ? item.lot_card_count : null,
+        lot_pricing_mode: item.lot_pricing_mode ?? null,
+        lot_config:
+          item.lot_config && typeof item.lot_config === 'object' ? item.lot_config : {},
         finish: safeFinish,
         scan_image_url: sanitizeInventoryImageUrl(item.scan_image_url),
         catalog_image_url: sanitizeInventoryImageUrl(item.catalog_image_url),
@@ -466,16 +517,18 @@ export async function loadTenantWorkspace(
       };
     });
 
+  const mappedStorageLocations = ((locationsRes.data ?? []) as TenantWorkspace['storageLocations']).map((loc) => ({
+    ...loc,
+    box_label:
+      loc.box_label ??
+      parseChaosCode(loc.prefix)?.boxLabel ??
+      (loc.box_number != null ? String(loc.box_number) : null),
+  }));
+
   return {
     organization: orgRes.data as Organization,
     members: (membersRes.data ?? []) as TenantWorkspace['members'],
-    storageLocations: ((locationsRes.data ?? []) as TenantWorkspace['storageLocations']).map((loc) => ({
-      ...loc,
-      box_label:
-        loc.box_label ??
-        parseChaosCode(loc.prefix)?.boxLabel ??
-        (loc.box_number != null ? String(loc.box_number) : null),
-    })),
+    storageLocations: mappedStorageLocations,
     chaosStreams: (
       (!chaosStreamsRes.error ? (chaosStreamsRes.data ?? []) : []) as NonNullable<
         TenantWorkspace['chaosStreams']
@@ -495,6 +548,13 @@ export async function loadTenantWorkspace(
       };
     }),
     inventoryItems: mappedInventoryItems,
+    inventoryLotItems: hydrateInventoryLotItems(
+      (!inventoryLotItemsRes.error
+        ? (inventoryLotItemsRes.data ?? [])
+        : []) as InventoryLotItem[],
+      mappedInventoryItems,
+      mappedStorageLocations,
+    ),
     inventoryTotalCount:
       typeof (inventoryRes as {count?: number | null}).count === 'number'
         ? ((inventoryRes as {count: number}).count)
@@ -506,7 +566,20 @@ export async function loadTenantWorkspace(
           ? c.settings
           : readLocalMarketplaceSettings(orgId, c.platform),
     })),
-    marketplaceListings: (listingsRes.data ?? []) as TenantWorkspace['marketplaceListings'],
+    marketplaceListings: ((listingsRes.data ?? []) as TenantWorkspace['marketplaceListings']).map(
+      (listing) => {
+        const linkedItem = mappedInventoryItems.find(
+          (item) => item.id === listing.inventory_item_id,
+        );
+        return {
+          ...listing,
+          inventory_catalog_image_url: linkedItem?.catalog_image_url ?? null,
+          inventory_scan_image_url: linkedItem?.scan_image_url ?? null,
+          inventory_watermarked_image_url: linkedItem?.watermarked_image_url ?? null,
+          inventory_image_url: linkedItem?.image_url ?? null,
+        };
+      },
+    ),
     orders: (ordersRes.data ?? []) as TenantWorkspace['orders'],
     orderItems: (orderItemsRes.data ?? []) as TenantWorkspace['orderItems'],
     activityLog: (activityRes.data ?? []) as ActivityLogEntry[],
@@ -657,6 +730,13 @@ export async function persistWorkspaceDiff(
     }
     if (diff.inventoryItems) {
       store.inventoryItems = mergeById(store.inventoryItems, diff.inventoryItems.upserts, diff.inventoryItems.deleteIds);
+    }
+    if (diff.inventoryLotItems) {
+      store.inventoryLotItems = mergeById(
+        store.inventoryLotItems ?? [],
+        diff.inventoryLotItems.upserts,
+        diff.inventoryLotItems.deleteIds,
+      );
     }
     if (diff.marketplaceConnections) {
       store.marketplaceConnections = mergeById(
@@ -1016,8 +1096,15 @@ function normalizeInventoryCondition(
     for (const listing of diff.marketplaceListings.upserts) {
       const key = `${orgId}:${listing.inventory_item_id}:${listing.platform}`;
       if (listing.id) clientIdToKey.set(listing.id, key);
-      const {id: _clientId, ...withoutId} = listing;
-      dedupedByKey.set(key, {...withoutId, org_id: orgId});
+      const {
+        id: _clientId,
+        inventory_catalog_image_url: _hydratedCatalog,
+        inventory_scan_image_url: _hydratedScan,
+        inventory_watermarked_image_url: _hydratedWatermarked,
+        inventory_image_url: _hydratedImage,
+        ...withoutHydratedImages
+      } = listing;
+      dedupedByKey.set(key, {...withoutHydratedImages, org_id: orgId});
     }
     const payload = Array.from(dedupedByKey.values());
     const runListingUpsert = async (rows: Array<Record<string, unknown>>) => {
@@ -1251,8 +1338,16 @@ function normalizeInventoryCondition(
     assertOk(res, 'Failed to insert price_change_log');
   }
 
+  if (diff.inventoryLotItems?.upserts?.length) {
+    const res = await supabase
+      .from('inventory_lot_items')
+      .upsert(diff.inventoryLotItems.upserts.map((r) => ({...r, org_id: orgId})), {onConflict: 'id'});
+    assertOk(res, 'Failed to upsert inventory_lot_items');
+  }
+
   // Child-to-parent ordered deletes
   const deleteSteps: Array<[string, string[] | undefined]> = [
+    ['inventory_lot_items', diff.inventoryLotItems?.deleteIds],
     ['pending_price_changes', diff.pendingPriceChanges?.deleteIds],
     ['price_rules', diff.priceRules?.deleteIds],
     ['buylist_items', diff.buylistItems?.deleteIds],

@@ -541,6 +541,7 @@ export class ShopifyAdapter implements MarketplaceAdapter {
     input: AdapterCreateListingInput,
   ): Promise<void> {
     const attrs = this.buildItemAttributeInput(input);
+    const isLot = input.itemAttributes?.itemType === 'lot';
     const mapped = mapDeckLedgerCardToShopifyAttributes(attrs);
     const metafields: Array<{
       ownerId: string;
@@ -567,6 +568,18 @@ export class ShopifyAdapter implements MarketplaceAdapter {
           key,
           type: 'single_line_text_field',
           value,
+        });
+      }
+    }
+    if (isLot) {
+      const lotCardCount = input.itemAttributes?.lotCardCount;
+      if (typeof lotCardCount === 'number' && Number.isFinite(lotCardCount) && lotCardCount > 0) {
+        metafields.push({
+          ownerId: productId,
+          namespace: 'deckledger',
+          key: 'lot_card_count',
+          type: 'single_line_text_field',
+          value: String(Math.floor(lotCardCount)),
         });
       }
     }
@@ -1060,10 +1073,14 @@ export class ShopifyAdapter implements MarketplaceAdapter {
       }
     }
 
+    const isLotListing = input.itemAttributes?.itemType === 'lot';
     const productInput = {
       title: input.title,
       descriptionHtml: input.description,
-      productType: String(input.categoryConfig?.product_type ?? 'Trading Card Single'),
+      productType: String(
+        input.categoryConfig?.product_type ??
+          (isLotListing ? 'Trading Card Lot' : 'Trading Card Single'),
+      ),
       vendor: String(input.categoryConfig?.vendor ?? 'DeckLedger'),
       tags: input.tags ?? [],
       status: 'ACTIVE',
@@ -1987,7 +2004,12 @@ export class EbayAdapter implements MarketplaceAdapter {
 
   async createListing(input: AdapterCreateListingInput): Promise<AdapterCreateListingResult> {
     const qty = Math.max(0, Math.round(input.quantity));
-    const categoryId = this.settings.defaultCategory === 'sports_cards' ? '261328' : '183454';
+    const isLotListing = input.itemAttributes?.itemType === 'lot';
+    const categoryId = isLotListing
+      ? '183455'
+      : this.settings.defaultCategory === 'sports_cards'
+        ? '261328'
+        : '183454';
     const productTitle =
       input.title.length > 80
         ? optimizeListingTitle(
@@ -2042,7 +2064,16 @@ export class EbayAdapter implements MarketplaceAdapter {
             title: productTitle,
             description: input.description,
             ...(imageUrls ? {imageUrls} : {}),
-            aspects: {Game: [game]},
+            aspects: {
+              Game: [game],
+              ...(isLotListing
+                ? {
+                    'Number of Cards': [
+                      String(Math.max(1, Math.floor(Number(input.itemAttributes?.lotCardCount ?? 0) || 1))),
+                    ],
+                  }
+                : {}),
+            },
           },
           condition: 'USED_VERY_GOOD',
           conditionDescriptors: [

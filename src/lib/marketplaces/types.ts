@@ -23,6 +23,9 @@ export interface AdapterItemAttributes {
   rarity?: string | null;
   gradingCompany?: string | null;
   gradeValue?: string | null;
+  itemType?: string | null;
+  lotCardCount?: number | null;
+  lotConfig?: Record<string, unknown> | null;
 }
 
 export interface AdapterCreateListingInput {

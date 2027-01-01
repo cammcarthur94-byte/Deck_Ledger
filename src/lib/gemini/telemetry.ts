@@ -4,7 +4,8 @@ export type ScanTelemetryPass = 'primary' | 'escalation';
 
 export interface ScanTelemetryEvent {
   pass?: ScanTelemetryPass;
-  passRole?: 'pass_1' | 'pass_2_escalation';
+  stage?: 'primary' | 'escalation' | 'visual_tiebreaker';
+  passRole?: 'pass_1' | 'pass_2_escalation' | 'visual_tiebreaker';
   timestamp?: string;
   scanId?: string;
   model: string;
@@ -47,10 +48,14 @@ export function estimateGeminiCostUsd(params: {
 
 export function logScanTelemetry(event: ScanTelemetryEvent): void {
   if (typeof console !== 'undefined' && typeof console.info === 'function') {
-    const pass = event.pass ?? (event.pass2Model ? 'escalation' : 'primary');
+    const pass =
+      event.stage === 'visual_tiebreaker'
+        ? 'visual_tiebreaker'
+        : (event.pass ?? (event.pass2Model ? 'escalation' : 'primary'));
     console.info('[DeckLedger:ScanTelemetry]', {
       timestamp: event.timestamp ?? new Date().toISOString(),
       pass,
+      stage: event.stage ?? pass,
       passRole: event.passRole ?? (pass === 'escalation' ? 'pass_2_escalation' : 'pass_1'),
       scanId: event.scanId,
       model: event.model,

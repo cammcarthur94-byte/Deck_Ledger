@@ -9,6 +9,17 @@ import {
   logScanTelemetry,
 } from '@/src/lib/gemini/telemetry';
 import {
+  acquireGeminiConcurrencySlot,
+  MAX_CONCURRENT_GEMINI_SCANS,
+} from '@/src/lib/gemini/concurrency';
+import {
+  getCandidateReferenceId,
+  runVisualTieBreaker,
+  shouldRunVisualTieBreaker,
+  type VisualTieBreakerInvoker,
+  type VisualTieBreakerOutcome,
+} from '../../../server-api/scans/visualTieBreaker';
+import {
   classifyScanDiagnosticCategory,
   findCandidatePrintingsByName,
   findUniqueCatalogMatchByNameAndNumber,
@@ -487,34 +498,10 @@ export const CARD_SCAN_JSON_SCHEMA = {
   ],
 } as const;
 
-export const MAX_CONCURRENT_GEMINI_SCANS = 2;
-
-let activeCount = 0;
-const waitQueue: Array<() => void> = [];
+export {MAX_CONCURRENT_GEMINI_SCANS};
 
 async function acquireConcurrencySlot(limit: number): Promise<() => void> {
-  if (activeCount < limit) {
-    activeCount += 1;
-    return () => {
-      activeCount = Math.max(0, activeCount - 1);
-      const next = waitQueue.shift();
-      if (next) {
-        next();
-      }
-    };
-  }
-
-  await new Promise<void>((resolve) => {
-    waitQueue.push(resolve);
-  });
-  activeCount += 1;
-  return () => {
-    activeCount = Math.max(0, activeCount - 1);
-    const next = waitQueue.shift();
-    if (next) {
-      next();
-    }
-  };
+  return acquireGeminiConcurrencySlot(limit);
 }
 
 function isRetryableRateLimitError(err: unknown): boolean {
@@ -1770,6 +1757,9 @@ export async function resolveCatalogAndVisualVerification(params: {
   route: string;
   scanItemId?: string;
   visualChoiceInvoker?: MultipleChoicePassInvoker;
+  visualTieBreakerInvoker?: VisualTieBreakerInvoker;
+  visualTieBreakerFetch?: typeof fetch;
+  visualTieBreakerModel?: string;
   catalogTimeoutMs?: number;
   pass2TimeoutMs?: number;
 }): Promise<{
@@ -1953,7 +1943,12 @@ export async function resolveCatalogAndVisualVerification(params: {
     sanitizedLanguage: sanityCheck.sanitizedLanguage,
   });
 
-  if (catalogVerification.matched && catalogVerification.record && sanityCheck.passed) {
+  if (
+    catalogVerification.matched &&
+    catalogVerification.record &&
+    sanityCheck.passed &&
+    current.confidence >= 0.9
+  ) {
     const rec = catalogVerification.record;
     const parsedNum = parseCollectorNumber(rec.collectorNumber || current.collectorNumber);
     const resolvedRarity = sanitizeRarityValue(current.rarity, rec.rarity);
@@ -2076,6 +2071,191 @@ export async function resolveCatalogAndVisualVerification(params: {
       ? {...c, setName: resolved.setName, setCode: resolved.setCode ?? c.setCode}
       : c;
   });
+
+  // Level 1 visual tie-breaker: only runs on ambiguous / multi-printing candidates
+  // after catalog lookup, before auto-resolution or Pass 2.
+  const matchedCatalogCandidate: CandidatePrinting | null =
+    catalogVerification.matched && catalogVerification.record
+      ? {
+          catalogId: catalogVerification.record.catalogId ?? null,
+          cardName: catalogVerification.record.cardName,
+          setCode: catalogVerification.record.setCode,
+          setName: catalogVerification.record.setName,
+          collectorNumber: catalogVerification.record.collectorNumber,
+          rarity: catalogVerification.record.rarity,
+          finish: catalogVerification.record.allowedFinishes?.[0] ?? 'normal',
+          language: catalogVerification.record.language ?? 'EN',
+          year: catalogVerification.record.year,
+          imageUrl: catalogVerification.record.imageUrl ?? null,
+          allowedFinishes: catalogVerification.record.allowedFinishes,
+          validFinishes: catalogVerification.record.validFinishes,
+          marketPrice: catalogVerification.record.marketPrice,
+          source: catalogVerification.source,
+        }
+      : null;
+  const tieBreakerCandidates: CandidatePrinting[] = [];
+  const seenTieBreakerIds = new Set<string>();
+  for (const candidate of [
+    ...(matchedCatalogCandidate ? [matchedCatalogCandidate] : []),
+    ...effectiveCandidates,
+  ]) {
+    const key = getCandidateReferenceId(candidate);
+    if (seenTieBreakerIds.has(key)) continue;
+    seenTieBreakerIds.add(key);
+    tieBreakerCandidates.push(candidate);
+  }
+
+  let tieBreakerOutcome: VisualTieBreakerOutcome | null = null;
+  const tieBreakerStartMs = Date.now();
+  if (
+    params.crops.length > 0 &&
+    shouldRunVisualTieBreaker(current, tieBreakerCandidates)
+  ) {
+    try {
+      tieBreakerOutcome = await runVisualTieBreaker({
+        pass1: current,
+        candidates: tieBreakerCandidates,
+        scanCrops: params.crops,
+        fetchImpl: params.visualTieBreakerFetch,
+        invokeComparison: params.visualTieBreakerInvoker,
+        model: params.visualTieBreakerModel,
+        route: params.route,
+        scanItemId: params.scanItemId,
+      });
+    } catch (tieBreakErr) {
+      console.warn('[DeckLedger:VisualTieBreaker] failed, keeping Pass 1 result', {
+        route: params.route,
+        scanItemId: params.scanItemId ?? null,
+        message: tieBreakErr instanceof Error ? tieBreakErr.message : String(tieBreakErr),
+      });
+      tieBreakerOutcome = null;
+    }
+  }
+  pass2VisualChoiceMs += Date.now() - tieBreakerStartMs;
+
+  if (tieBreakerOutcome?.used && tieBreakerOutcome.selectedCandidate) {
+    const chosen = tieBreakerOutcome.selectedCandidate;
+    const parsedNum = parseCollectorNumber(chosen.collectorNumber || current.collectorNumber);
+    const resolvedSet = resolveReadableSetInfo({
+      game: current.game,
+      setCode: chosen.setCode || current.setCode,
+      setName: chosen.setName || current.setName,
+      collectorNumber: parsedNum.collector_number,
+      year: chosen.year ?? current.year,
+    });
+    const resolvedChosenRarity = sanitizeRarityValue(chosen.rarity, current.rarity);
+    const pass1FinishUnknown = current.finish === 'unknown' || current.needsFinishReview;
+    const rawFinishForLock =
+      pass1FinishUnknown &&
+      tieBreakerOutcome.observedFinish &&
+      tieBreakerOutcome.observedFinish !== 'unknown'
+        ? tieBreakerOutcome.observedFinish
+        : current.finish;
+    const finishLock = resolveFinishLock({
+      game: current.game,
+      rarity: resolvedChosenRarity,
+      cardName: chosen.cardName || current.cardName,
+      rawFinish: rawFinishForLock,
+      imageQuality: current.imageQuality,
+      catalogFinishes:
+        chosen.validFinishes ?? chosen.allowedFinishes ?? params.catalogFinishes,
+    });
+    current = {
+      ...current,
+      cardName: chosen.cardName || current.cardName,
+      setCode: chosen.setCode || resolvedSet.setCode || current.setCode,
+      setName: resolvedSet.setName || chosen.setName || current.setName,
+      collectorNumber: parsedNum.collector_number,
+      cardNumberNumerator: parsedNum.card_number_numerator,
+      cardNumberDenominator: parsedNum.card_number_denominator,
+      rarity: resolvedChosenRarity,
+      year: chosen.year ?? current.year,
+      language: chosen.language ? normalizeLanguage(chosen.language) : current.language,
+      finish: finishLock.finish,
+      allowedFinishes: finishLock.allowedFinishes,
+      ...(chosen.validFinishes?.length ? {validFinishes: chosen.validFinishes} : {}),
+      autoLocked: finishLock.autoLocked,
+      needsFinishReview: finishLock.needsFinishReview,
+      marketPrice: chosen.marketPrice ?? current.marketPrice,
+      catalogVerified: true,
+      verificationMethod: 'visual_choice',
+      officialImageUrl: chosen.imageUrl ?? null,
+      suggestedMatches: [],
+      candidatePrintings: [],
+      visualTieBreakerUsed: true,
+      visualTieBreakerReason: 'visual_tiebreaker_match',
+      diagnosticReason: '',
+      scanMeta: current.scanMeta
+        ? {...current.scanMeta, catalogMatched: true}
+        : undefined,
+    };
+    catalogVerification = {
+      matched: true,
+      source: 'local_catalog',
+      record: {
+        catalogId: chosen.catalogId ?? null,
+        game: current.game,
+        setCode: current.setCode ?? '',
+        setName: current.setName ?? '',
+        collectorNumber: current.collectorNumber ?? '',
+        cardName: current.cardName,
+        rarity: current.rarity ?? 'Unknown',
+        year: current.year,
+        language: current.language,
+        imageUrl: chosen.imageUrl ?? null,
+        marketPrice: chosen.marketPrice,
+        allowedFinishes: finishLock.allowedFinishes,
+      },
+      mismatchReason: null,
+      priceStale: false,
+    };
+    return {
+      result: current,
+      catalogVerification,
+      candidatePrintings: [],
+      timings: {catalogAndSanityMs, pass2VisualChoiceMs},
+    };
+  }
+
+  if (
+    tieBreakerOutcome?.used &&
+    tieBreakerOutcome.reason !== 'visual_tiebreaker_error'
+  ) {
+    const reason =
+      tieBreakerOutcome.reason === 'language_mismatch'
+        ? 'language_mismatch'
+        : 'visual_tiebreaker_no_match';
+    if (tieBreakerOutcome.reason === 'language_mismatch') {
+      catalogVerification = {
+        ...catalogVerification,
+        matched: false,
+        record: null,
+        mismatchReason: 'language_mismatch',
+      };
+    } else {
+      catalogVerification = {
+        ...catalogVerification,
+        matched: false,
+        record: null,
+      };
+    }
+    current = {
+      ...current,
+      catalogVerified: false,
+      verificationMethod: 'needs_review',
+      diagnosticReason: reason,
+      suggestedMatches: effectiveCandidates,
+      candidatePrintings: effectiveCandidates,
+      visualTieBreakerUsed: true,
+      visualTieBreakerReason: reason,
+    };
+    return {
+      result: current,
+      catalogVerification,
+      candidatePrintings: effectiveCandidates,
+      timings: {catalogAndSanityMs, pass2VisualChoiceMs},
+    };
+  }
 
   const autoResolvedCandidate =
     collectorResolved ??

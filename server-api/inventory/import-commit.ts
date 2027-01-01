@@ -20,6 +20,7 @@ interface CommitRequestBody {
   rows?: MappedCsvImportRow[];
   duplicateMode?: DuplicateImportMode;
   quantityMode?: InventoryQuantityMode;
+  locationMode?: 'csv' | 'single';
   defaultLocationId?: string | null;
   importBatchId?: string;
   finalizeLog?: {
@@ -67,6 +68,7 @@ export default async function handler(req: Request, res: Response) {
     body.quantityMode === 'exact' || body.quantityMode === 'full_sync'
       ? body.quantityMode
       : 'add';
+  const locationMode = body.locationMode === 'single' ? 'single' : 'csv';
   const defaultLocationId = body.defaultLocationId ?? null;
 
   // Enforce server-side numeric bounds
@@ -143,8 +145,51 @@ export default async function handler(req: Request, res: Response) {
     }
 
     const organization = orgRes.data as Organization;
-    const locations = (locRes.data ?? []) as StorageLocation[];
+    const locations = [...((locRes.data ?? []) as StorageLocation[])];
     const existingItems = (existingRes.data ?? []) as InventoryItem[];
+
+    // Preserve CSV locations: create missing storage locations before planning rows.
+    if (locationMode !== 'single') {
+      const knownNames = new Set(locations.map((loc) => loc.name.trim().toLowerCase()));
+      const missingNames: string[] = [];
+      for (const row of sanitizedRows) {
+        const name = (row.location_name ?? '').trim();
+        if (!name) continue;
+        const key = name.toLowerCase();
+        if (!knownNames.has(key)) {
+          knownNames.add(key);
+          missingNames.push(name);
+        }
+      }
+      if (missingNames.length > 0) {
+        const nowIso = new Date().toISOString();
+        const createdLocations: StorageLocation[] = missingNames.map((name, index) => {
+          const prefix = name
+            .toUpperCase()
+            .replace(/[^A-Z0-9]/g, '')
+            .slice(0, 4) || `LOC${index + 1}`;
+          return {
+            id: crypto.randomUUID(),
+            org_id: auth.orgId,
+            name,
+            prefix,
+            zone: 'Imported',
+            max_capacity: 500,
+            last_sequence_num: 0,
+            next_prefix: null,
+            is_active: true,
+            created_at: nowIso,
+            updated_at: nowIso,
+          } as StorageLocation;
+        });
+        const {error: createLocErr} = await supabase.from('storage_locations').insert(createdLocations);
+        if (createLocErr) {
+          console.warn(`[import-commit] Could not auto-create CSV locations: ${createLocErr.message}`);
+        } else {
+          locations.push(...createdLocations);
+        }
+      }
+    }
 
     const plan = planInventoryImportBatch({
       orgId: auth.orgId,

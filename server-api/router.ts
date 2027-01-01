@@ -10,6 +10,8 @@ import currencyRatesHandler from './currency/rates';
 import healthHandler from './health';
 import inventoryImportCommitHandler from './inventory/import-commit';
 import inventoryImportMatchHandler from './inventory/import-match';
+import inventoryLotBreakUpHandler from './inventory/lot-break-up';
+import inventoryLotsHandler from './inventory/lots';
 import marketplaceConnectCredentialsHandler from './marketplaces/connect-credentials';
 import marketplaceEbayPoliciesHandler from './marketplaces/ebay/policies';
 import marketplaceListingImageHandler from './marketplaces/listing-image';
@@ -37,6 +39,7 @@ const ROUTE_TABLE: Record<string, (req: Request, res: Response) => Promise<void>
   '/api/health': healthHandler,
   '/api/inventory/import-match': inventoryImportMatchHandler,
   '/api/inventory/import-commit': inventoryImportCommitHandler,
+  '/api/inventory/lots': inventoryLotsHandler,
   '/api/csv/import-sales': csvImportSalesHandler,
   '/api/csv/import-locations': csvImportLocationsHandler,
   '/api/csv/rollback-import': csvRollbackImportHandler,
@@ -87,6 +90,17 @@ export default async function handler(req: Request, res: Response) {
         platform: platformConnectMatch[1],
       } as Request['query'];
       await marketplaceOAuthConnectHandler(req, res);
+      return;
+    }
+    const lotBreakUpMatch = pathname.match(
+      /^\/api\/inventory\/lots\/([0-9a-fA-F-]{36})\/break-up$/,
+    );
+    if (lotBreakUpMatch) {
+      req.query = {
+        ...(req.query ?? {}),
+        lotItemId: lotBreakUpMatch[1],
+      } as Request['query'];
+      await inventoryLotBreakUpHandler(req, res);
       return;
     }
     const imagePrefix = '/api/listing-image/';

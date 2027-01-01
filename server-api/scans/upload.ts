@@ -623,6 +623,8 @@ export default async function handler(req: Request, res: Response) {
       estimated_price: resolvedUsdPrice,
       status: finalStatus,
       diagnostic_reason: diagnosticReason,
+      visualTieBreakerUsed: Boolean(aiResult.visualTieBreakerUsed),
+      visualTieBreakerReason: aiResult.visualTieBreakerReason ?? null,
       raw_ai_payload: {
         finish: aiResult.finish,
         allowedFinishes: aiResult.allowedFinishes,
@@ -656,6 +658,8 @@ export default async function handler(req: Request, res: Response) {
         languageConfidence: aiResult.languageConfidence,
         marketQuote: priceRes.quote ?? null,
         candidatePrintings: crossCheck.candidatePrintings,
+        visualTieBreakerUsed: Boolean(aiResult.visualTieBreakerUsed),
+        visualTieBreakerReason: aiResult.visualTieBreakerReason ?? null,
         diagnosticReason,
       },
       updated_at: new Date().toISOString(),

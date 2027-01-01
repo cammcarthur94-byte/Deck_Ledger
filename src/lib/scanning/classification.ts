@@ -96,6 +96,8 @@ export interface GeminiCardScanResult {
   officialImageUrl?: string | null;
   suggestedMatches?: CandidatePrinting[];
   candidatePrintings?: CandidatePrinting[];
+  visualTieBreakerUsed?: boolean;
+  visualTieBreakerReason?: string | null;
   identifiersRead: ScanIdentifiersRead;
   diagnosticReason: string;
   sportsDetails?: SportsCardDetails;

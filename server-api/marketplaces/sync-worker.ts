@@ -22,6 +22,93 @@ import {
 } from '../../src/lib/images/listingImageResolver';
 import type {MarketplaceSyncQueueItem} from '../../src/types/domain';
 
+const SIGNED_STORAGE_PATH_RE = /^\/storage\/v1\/object\/sign\/([^/]+)\/(.+)$/i;
+
+export interface ParsedSupabaseSignedUrl {
+  bucket: string;
+  objectPath: string;
+}
+
+function getProjectSupabaseHost(): string | null {
+  const raw = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim();
+  if (!raw) return null;
+  try {
+    return new URL(raw).host.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+export function parseSupabaseSignedStorageUrl(
+  rawUrl: string,
+  projectHost: string | null = getProjectSupabaseHost(),
+): ParsedSupabaseSignedUrl | null {
+  const trimmed = rawUrl.trim();
+  if (!/^https?:\/\//i.test(trimmed)) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (projectHost && parsed.host.toLowerCase() !== projectHost) {
+    return null;
+  }
+  const match = parsed.pathname.match(SIGNED_STORAGE_PATH_RE);
+  if (!match?.[1] || !match[2]) return null;
+  let objectPath = match[2];
+  try {
+    objectPath = decodeURIComponent(match[2]);
+  } catch {
+    objectPath = match[2];
+  }
+  if (!objectPath.trim()) return null;
+  return {bucket: match[1], objectPath};
+}
+
+type StorageSigner = {
+  storage: {
+    from: (bucket: string) => {
+      createSignedUrl: (
+        path: string,
+        expiresIn: number,
+      ) => Promise<{
+        data?: {signedUrl?: string | null} | null;
+        error?: {message?: string} | null;
+      }>;
+    };
+  };
+};
+
+export async function reSignSupabaseStorageImageUrl(
+  supabase: StorageSigner,
+  rawUrl: string,
+  expiresInSeconds = 3600,
+  projectHost: string | null = getProjectSupabaseHost(),
+): Promise<string | null> {
+  const parsed = parseSupabaseSignedStorageUrl(rawUrl, projectHost);
+  if (!parsed) return null;
+  try {
+    const {data, error} = await supabase.storage
+      .from(parsed.bucket)
+      .createSignedUrl(parsed.objectPath, expiresInSeconds);
+    if (error || !data?.signedUrl) {
+      console.warn(
+        `[sync-worker] Could not re-sign storage URL (${parsed.bucket}/${parsed.objectPath}): ${error?.message ?? 'no signed URL returned'}`,
+      );
+      return null;
+    }
+    if (/^https?:\/\//i.test(data.signedUrl)) return data.signedUrl;
+    const origin = new URL(rawUrl.trim()).origin;
+    return `${origin}${data.signedUrl.startsWith('/') ? '' : '/'}${data.signedUrl}`;
+  } catch (err) {
+    console.warn(
+      `[sync-worker] Could not re-sign storage URL (${parsed.bucket}/${parsed.objectPath}): ${err instanceof Error ? err.message : String(err)}`,
+    );
+    return null;
+  }
+}
+
 export default async function handler(req: Request, res: Response) {
   if (req.method !== 'POST') {
     res.status(405).json({error: 'Method not allowed'});
@@ -74,6 +161,33 @@ export default async function handler(req: Request, res: Response) {
   const nowIso = now.toISOString();
   const workerId = `worker-${crypto.randomUUID().slice(0, 8)}`;
 
+  // Release stale processing jobs back to queued so a crashed worker cannot block them forever.
+  const staleClaimBefore = new Date(now.getTime() - 5 * 60 * 1000).toISOString();
+  try {
+    let staleQuery = supabase
+      .from('marketplace_sync_queue')
+      .update({
+        status: 'queued',
+        claimed_by: null,
+        claimed_at: null,
+        next_attempt_at: nowIso,
+        updated_at: nowIso,
+      })
+      .eq('status', 'processing')
+      .lt('claimed_at', staleClaimBefore);
+    if (orgId) {
+      staleQuery = staleQuery.eq('org_id', orgId);
+    }
+    const {error: staleErr} = await staleQuery;
+    if (staleErr) {
+      console.warn(`[sync-worker] Stale job recovery failed: ${staleErr.message}`);
+    }
+  } catch (err) {
+    console.warn(
+      `[sync-worker] Stale job recovery failed: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+
   // If user requested explicit manual retry of a dead_letter or retrying job, reset it first
   if (retryJobId && orgId) {
     await supabase
@@ -98,6 +212,9 @@ export default async function handler(req: Request, res: Response) {
   if (!claimRes.error && Array.isArray(claimRes.data)) {
     jobs = claimRes.data as MarketplaceSyncQueueItem[];
   } else {
+    if (claimRes.error) {
+      console.warn(`[sync-worker] Claim RPC failed, using fallback query: ${claimRes.error.message}`);
+    }
     // Fallback if migration has not been applied yet
     let query = supabase
       .from('marketplace_sync_queue')
@@ -117,6 +234,24 @@ export default async function handler(req: Request, res: Response) {
       return;
     }
     jobs = (jobsData ?? []) as MarketplaceSyncQueueItem[];
+    if (jobs.length > 0) {
+      // Mark fallback-claimed rows as processing so another worker does not pick them up.
+      const {error: claimErr} = await supabase
+        .from('marketplace_sync_queue')
+        .update({
+          status: 'processing',
+          claimed_by: workerId,
+          claimed_at: nowIso,
+          updated_at: nowIso,
+        })
+        .in(
+          'id',
+          jobs.map((j) => j.id),
+        );
+      if (claimErr) {
+        console.warn(`[sync-worker] Could not mark fallback jobs as processing: ${claimErr.message}`);
+      }
+    }
   }
 
   if (jobs.length === 0) {
@@ -184,21 +319,30 @@ export default async function handler(req: Request, res: Response) {
       itemRes = await itemQuery;
     }
 
-    const resolved = resolveListingImageUrl(
-      (itemRes.data ?? null) as ListingImageCandidateItem | null,
-      orgSettingsByOrg.get(orgId),
-    );
+    const item = (itemRes.data ?? null) as ListingImageCandidateItem | null;
+    const resolved = resolveListingImageUrl(item, orgSettingsByOrg.get(orgId));
     // A Wizard Step 3 photo-source override is explicit merchant intent and takes
     // precedence over re-resolving the persisted listing_image_source.
     const candidate = pickPublishImageCandidate(resolved, fallbackUrl, preferFallback);
     if (!candidate) return undefined;
-    const signMarker = '/storage/v1/object/sign/card-photos/';
+
+    // Signed Supabase Storage URLs expire after 1 hour. Mint a fresh URL right before
+    // publish so Shopify/eBay can fetch the image.
+    if (parseSupabaseSignedStorageUrl(candidate)) {
+      const fresh = await reSignSupabaseStorageImageUrl(supabase, candidate, 3600);
+      if (fresh) return fresh;
+      const catalogRaw =
+        typeof item?.catalog_image_url === 'string' ? item.catalog_image_url.trim() : '';
+      if (/^https:\/\//i.test(catalogRaw) && !/^data:/i.test(catalogRaw) && catalogRaw !== candidate) {
+        console.warn('[sync-worker] Falling back to catalog_image_url after re-sign failure.');
+        return catalogRaw;
+      }
+      console.warn('[sync-worker] Dropping expired storage image URL with no catalog fallback.');
+      return undefined;
+    }
+
     const publicMarker = '/storage/v1/object/public/card-photos/';
-    const signIndex = candidate.indexOf(signMarker);
-    const publicIndex = candidate.indexOf(publicMarker);
-    const marker = signIndex >= 0 ? signMarker : publicMarker;
-    const markerIndex = signIndex >= 0 ? signIndex : publicIndex;
-    if (markerIndex >= 0) {
+    if (candidate.indexOf(publicMarker) >= 0) {
       const rawBase = (process.env.APP_URL || process.env.VITE_APP_URL || 'https://deckledger.vercel.app').trim();
       const base = rawBase.endsWith('/') ? rawBase.slice(0, -1) : rawBase;
       return `${base}/api/listing-image/${encodeURIComponent(inventoryItemId)}`;
@@ -214,7 +358,7 @@ export default async function handler(req: Request, res: Response) {
       const res = await supabase
         .from('inventory_items')
         .select(
-          'title, card_name, set_name, card_number, collector_number, category, condition, finish, rarity, grading_company, grade_value, sku',
+          'title, card_name, set_name, card_number, collector_number, category, condition, finish, rarity, grading_company, grade_value, sku, item_type, lot_card_count, lot_config',
         )
         .eq('id', inventoryItemId)
         .maybeSingle();
@@ -233,6 +377,15 @@ export default async function handler(req: Request, res: Response) {
         rarity: row.rarity ?? null,
         gradingCompany: row.grading_company ?? null,
         gradeValue: row.grade_value ?? null,
+        itemType: row.item_type === 'lot' ? 'lot' : 'single',
+        lotCardCount:
+          typeof row.lot_card_count === 'number' && Number.isFinite(row.lot_card_count)
+            ? row.lot_card_count
+            : null,
+        lotConfig:
+          row.lot_config && typeof row.lot_config === 'object'
+            ? (row.lot_config as Record<string, unknown>)
+            : null,
       };
     } catch {
       return undefined;

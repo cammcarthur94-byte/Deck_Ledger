@@ -1,5 +1,5 @@
-import {ChevronRight, ImageIcon} from 'lucide-react';
-import {useEffect, useState} from 'react';
+import {ChevronRight} from 'lucide-react';
+import {CardThumbnail} from '@/src/components/ui/CardThumbnail';
 import {shortenGameName} from '@/src/components/ui/CardTableCells';
 import {
   formatMoney,
@@ -22,6 +22,10 @@ export interface CompactInventoryCardProps {
   location?: StorageLocation | null;
   currencyCtx: OrgCurrencyContext;
   thumbnailSrc: string | null;
+  catalogImageUrl?: string | null;
+  scanImageUrl?: string | null;
+  watermarkedImageUrl?: string | null;
+  listingImageUrl?: string | null;
   setCode: string | null;
   cardNumber?: string | null;
   rarity?: string | null;
@@ -31,38 +35,34 @@ export interface CompactInventoryCardProps {
   onEdit?: () => void;
 }
 
-export function CompactCardThumb({src, title, category}: {src: string | null; title: string; category: string}) {
-  const [failed, setFailed] = useState(false);
-
-  useEffect(() => {
-    setFailed(false);
-  }, [src]);
-
-  if (!src || failed) {
-    const shortGame = category ? shortenGameName(category) : null;
-    return (
-      <div
-        className="flex h-[68px] w-12 shrink-0 flex-col items-center justify-center gap-0.5 rounded-lg border border-slate-200 bg-slate-100 px-0.5 text-slate-400 select-none"
-        title={shortGame ? `${shortGame} · No card image yet` : 'No card image yet'}
-      >
-        <ImageIcon className="h-4 w-4 shrink-0 text-slate-400" />
-        {shortGame && (
-          <span className="max-w-full truncate text-[9px] font-semibold leading-none tracking-tight text-slate-500">
-            {shortGame}
-          </span>
-        )}
-      </div>
-    );
-  }
-
+export function CompactCardThumb({
+  src,
+  catalogImageUrl,
+  scanImageUrl,
+  watermarkedImageUrl,
+  listingImageUrl,
+  title,
+  category,
+}: {
+  src?: string | null;
+  catalogImageUrl?: string | null;
+  scanImageUrl?: string | null;
+  watermarkedImageUrl?: string | null;
+  listingImageUrl?: string | null;
+  title: string;
+  category: string;
+}) {
   return (
-    <div className="h-[68px] w-12 shrink-0 overflow-hidden rounded-lg border border-slate-200 bg-slate-100">
-      <img
-        src={src}
+    <div className="shrink-0">
+      <CardThumbnail
+        catalogImageUrl={catalogImageUrl}
+        scanImageUrl={scanImageUrl}
+        watermarkedImageUrl={watermarkedImageUrl}
+        listingImageUrl={listingImageUrl ?? src}
+        prefer="catalog"
         alt={title}
-        loading="lazy"
-        onError={() => setFailed(true)}
-        className="h-full w-full object-cover"
+        size="md"
+        placeholderLabel={category ? shortenGameName(category) : null}
       />
     </div>
   );
@@ -73,6 +73,10 @@ export function CompactInventoryCard({
   location,
   currencyCtx,
   thumbnailSrc,
+  catalogImageUrl,
+  scanImageUrl,
+  watermarkedImageUrl,
+  listingImageUrl,
   setCode,
   cardNumber,
   rarity,
@@ -134,7 +138,15 @@ export function CompactInventoryCard({
       }`}
     >
       <div className="relative shrink-0">
-        <CompactCardThumb src={thumbnailSrc} title={title} category={item.category} />
+        <CompactCardThumb
+          src={thumbnailSrc}
+          catalogImageUrl={catalogImageUrl}
+          scanImageUrl={scanImageUrl}
+          watermarkedImageUrl={watermarkedImageUrl}
+          listingImageUrl={listingImageUrl}
+          title={title}
+          category={item.category}
+        />
         {imageSourceLabel && (
           <span className="absolute bottom-0.5 left-0.5 right-0.5 truncate rounded bg-slate-900/80 px-1 py-0.5 text-center text-[8px] font-semibold leading-none text-white">
             {imageSourceLabel}

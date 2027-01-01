@@ -777,7 +777,7 @@ export async function findUniqueCatalogMatchByNameAndNumber(params: {
       let query = params.supabase
         .from('card_catalog_cache')
         .select(
-          'game, set_code, set_name, collector_number, card_name, rarity, release_year, finish, language, market_price_usd, allowed_finishes, valid_finishes, is_sealed, metadata_updated_at, price_updated_at',
+          'game, set_code, set_name, collector_number, card_name, rarity, release_year, finish, language, catalog_image_url, market_price_usd, allowed_finishes, valid_finishes, is_sealed, metadata_updated_at, price_updated_at',
         )
         .eq('is_sealed', false)
         .eq('collector_number', targetNum)
@@ -813,6 +813,7 @@ export async function findUniqueCatalogMatchByNameAndNumber(params: {
             rarity: typeof row.rarity === 'string' ? row.rarity : 'Unknown',
             year: typeof row.release_year === 'number' ? row.release_year : null,
             language: typeof row.language === 'string' ? row.language : 'EN',
+            imageUrl: typeof row.catalog_image_url === 'string' ? row.catalog_image_url : null,
             marketPrice:
               typeof row.market_price_usd === 'number' ? row.market_price_usd : null,
             allowedFinishes,
@@ -1132,7 +1133,7 @@ async function lookupSupabaseCatalogCache(
     let sbQuery = client
       .from('card_catalog_cache')
       .select(
-        'game, set_code, set_name, collector_number, card_name, rarity, release_year, finish, language, market_price_usd, allowed_finishes, valid_finishes, is_sealed, metadata_updated_at, price_updated_at',
+        'game, set_code, set_name, collector_number, card_name, rarity, release_year, finish, language, catalog_image_url, market_price_usd, allowed_finishes, valid_finishes, is_sealed, metadata_updated_at, price_updated_at',
       )
       .eq('is_sealed', false)
       .eq('game', targetGame)
@@ -1159,6 +1160,7 @@ async function lookupSupabaseCatalogCache(
       release_year: number | null;
       finish: string | null;
       language: string | null;
+      catalog_image_url: string | null;
       market_price_usd: number | null;
       allowed_finishes: string[] | null;
       valid_finishes: string[] | null;
@@ -1218,6 +1220,7 @@ async function lookupSupabaseCatalogCache(
         rarity: row.rarity ?? '',
         year: row.release_year,
         language: row.language ?? 'EN',
+        imageUrl: row.catalog_image_url ?? null,
         marketPrice: priceFresh && row.market_price_usd !== null ? Number(row.market_price_usd) : null,
         allowedFinishes:
           combinedFinishes.length > 0
@@ -1667,7 +1670,7 @@ export async function findCandidatePrintingsByName(params: {
     try {
       let query = params.supabase
         .from('card_catalog_cache')
-        .select('game, set_code, set_name, collector_number, card_name, rarity, release_year, finish, allowed_finishes, valid_finishes, is_sealed, market_price_usd, source')
+        .select('game, set_code, set_name, collector_number, card_name, rarity, release_year, finish, allowed_finishes, valid_finishes, is_sealed, market_price_usd, catalog_image_url, source')
         .eq('is_sealed', false)
         .ilike('card_name', `%${targetName}%`)
         .limit(50);
@@ -1688,6 +1691,7 @@ export async function findCandidatePrintingsByName(params: {
           valid_finishes?: string[] | null;
           is_sealed?: boolean | null;
           market_price_usd: number | null;
+          catalog_image_url?: string | null;
           source: string | null;
         }>) {
           if (row.is_sealed === true) continue;
@@ -1709,6 +1713,7 @@ export async function findCandidatePrintingsByName(params: {
             rarity: row.rarity ?? null,
             year: typeof row.release_year === 'number' ? row.release_year : null,
             finish: row.finish ?? 'normal',
+            imageUrl: row.catalog_image_url ?? null,
             allowedFinishes: normalizedAllowed.length > 0 ? normalizedAllowed : undefined,
             validFinishes: rawValid.length > 0 ? rawValid : undefined,
             marketPrice:

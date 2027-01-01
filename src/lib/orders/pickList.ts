@@ -7,6 +7,7 @@ import {
 } from '@/src/lib/locations/chaosInventory';
 import type {
   InventoryItem,
+  InventoryLotItem,
   Order,
   OrderItem,
   OrderPlatform,
@@ -39,6 +40,9 @@ export interface PickListRow {
   unitPrice: number;
   locationName: string;
   locationSlot: string;
+  isLotComponent?: boolean;
+  parentLotId?: string;
+  parentLotTitle?: string;
 }
 
 export function compareLocationSlots(aSlot: string, bSlot: string): number {
@@ -61,6 +65,7 @@ export function buildPickListRows(params: {
   orders: Order[];
   orderItems: OrderItem[];
   inventoryItems: InventoryItem[];
+  inventoryLotItems?: InventoryLotItem[];
   storageLocations: StorageLocation[];
   includeStatuses?: Array<Order['status']>;
   platformFilter?: 'all' | OrderPlatform;
@@ -79,6 +84,12 @@ export function buildPickListRows(params: {
   const orderMap = new Map(matchingOrders.map((o) => [o.id, o]));
   const invMap = new Map(params.inventoryItems.map((i) => [i.id, i]));
   const locMap = new Map(params.storageLocations.map((l) => [l.id, l]));
+  const lotItemsByLot = new Map<string, InventoryLotItem[]>();
+  for (const lotItem of params.inventoryLotItems ?? []) {
+    const list = lotItemsByLot.get(lotItem.lot_item_id) ?? [];
+    list.push(lotItem);
+    lotItemsByLot.set(lotItem.lot_item_id, list);
+  }
 
   const rows: PickListRow[] = [];
 
@@ -88,6 +99,75 @@ export function buildPickListRows(params: {
       continue;
     }
     const inv = line.inventory_item_id ? invMap.get(line.inventory_item_id) : undefined;
+    if (inv?.item_type === 'lot' && line.inventory_item_id) {
+      const lotComponents = lotItemsByLot.get(line.inventory_item_id) ?? [];
+      const totalComponentCards = lotComponents.reduce(
+        (sum, component) => sum + Math.max(0, Number(component.quantity) || 0),
+        0,
+      );
+      if (lotComponents.length > 0) {
+        const orderedComponents = [...lotComponents].sort((a, b) => {
+          const aInv = a.component_item_id ? invMap.get(a.component_item_id) : undefined;
+          const bInv = b.component_item_id ? invMap.get(b.component_item_id) : undefined;
+          const aLoc = aInv?.location_id ? locMap.get(aInv.location_id) : undefined;
+          const bLoc = bInv?.location_id ? locMap.get(bInv.location_id) : undefined;
+          const seqA = typeof aLoc?.pick_sequence === 'number' ? aLoc.pick_sequence : 1000;
+          const seqB = typeof bLoc?.pick_sequence === 'number' ? bLoc.pick_sequence : 1000;
+          if (seqA !== seqB) return seqA - seqB;
+          const nameCmp = (aLoc?.name ?? '').localeCompare(bLoc?.name ?? '');
+          if (nameCmp !== 0) return nameCmp;
+          const slotCmp = compareLocationSlots(
+            aInv?.location_slot || 'Unassigned',
+            bInv?.location_slot || 'Unassigned',
+          );
+          if (slotCmp !== 0) return slotCmp;
+          return (a.card_name_snapshot ?? '').localeCompare(b.card_name_snapshot ?? '');
+        });
+        const lineQty = Math.max(1, Math.floor(Number(line.quantity) || 1));
+        for (const component of orderedComponents) {
+          const compInv = component.component_item_id
+            ? invMap.get(component.component_item_id)
+            : undefined;
+          const compLoc = compInv?.location_id ? locMap.get(compInv.location_id) : undefined;
+          const componentQty = Math.max(1, Math.floor(Number(component.quantity) || 1)) * lineQty;
+          rows.push({
+            rowId: `${line.id}::lot::${component.id}`,
+            orderId: order.id,
+            externalOrderId: order.external_order_id,
+            platform: order.platform,
+            orderStatus: order.status,
+            buyerName: order.buyer_name,
+            orderedAt: order.ordered_at,
+            inventoryItemId: component.component_item_id ?? null,
+            sku: compInv?.sku ?? component.component_sku ?? line.sku,
+            internalSku: compInv?.internal_sku ?? null,
+            slotPosition:
+              typeof compInv?.slot_position === 'number' ? compInv.slot_position : null,
+            pickSequence:
+              typeof compLoc?.pick_sequence === 'number' ? compLoc.pick_sequence : 1000,
+            zone: compLoc?.zone ?? 'pick_face',
+            title: component.card_name_snapshot || compInv?.title || line.title,
+            category: compInv?.category ?? '',
+            setName: component.set_name_snapshot || compInv?.set_name || '',
+            condition: component.condition_snapshot || compInv?.condition || 'NM',
+            finish: compInv?.finish ?? 'normal',
+            language: compInv?.language ?? 'EN',
+            quantity: componentQty,
+            unitPrice:
+              totalComponentCards > 0 && lineQty > 0
+                ? Math.round(((line.unit_price * lineQty) / totalComponentCards) * 100) / 100
+                : 0,
+            locationName: compLoc?.name ?? component.location_name ?? 'Unassigned',
+            locationSlot:
+              compInv?.location_slot || component.location_slot || 'Unassigned',
+            isLotComponent: true,
+            parentLotId: line.inventory_item_id,
+            parentLotTitle: inv.title ?? line.title,
+          });
+        }
+        continue;
+      }
+    }
     const loc = inv?.location_id ? locMap.get(inv.location_id) : undefined;
     rows.push({
       rowId: line.id,

@@ -33,11 +33,13 @@ import {
   MarketplaceChannelBadge,
   MarketPriceCell,
   RarityBadge,
+  shortenGameName,
   resolveInventoryThumbnailUrl,
   type LightboxImageTarget,
 } from '@/src/components/ui/CardTableCells';
 import {CommitNumberInput} from '@/src/components/ui/CommitNumberInput';
 import {CompactInventoryCard} from '@/src/components/ui/CompactInventoryCard';
+import {CardThumbnail} from '@/src/components/ui/CardThumbnail';
 import {Field, Input, Select} from '@/src/components/ui/FormControls';
 import {Modal} from '@/src/components/ui/Modal';
 import {
@@ -111,6 +113,7 @@ import {
   findPriceDriftListings,
   type PriceDriftListingItem,
 } from '@/src/lib/pricing/calculateListingPrice';
+import {getLotComponentsForItem} from '@/src/lib/workspaceDb';
 import {
   buildDeduplicatedLocationsMap,
   getInventoryGroupKey,
@@ -189,6 +192,7 @@ interface InventoryViewsProps {
   onOpenPhotoStudio?: (item: InventoryItem) => void;
   onOpenLocationTransfer?: () => void;
   onOpenBundleBuilder?: (initialItemIds?: string[]) => void;
+  onBreakUpLot?: (lot: InventoryItem) => Promise<void>;
   onOpenBulkListing?: (items: InventoryItem[]) => void;
   onSyncPriceDrift?: (drifted: PriceDriftListingItem[]) => Promise<void>;
   onUpdateInventoryItem: (item: InventoryItem) => Promise<void>;
@@ -319,6 +323,7 @@ export function InventoryViews({
   onOpenPhotoStudio,
   onOpenLocationTransfer,
   onOpenBundleBuilder,
+  onBreakUpLot,
   onOpenBulkListing,
   onSyncPriceDrift,
   onUpdateInventoryItem,
@@ -391,6 +396,8 @@ export function InventoryViews({
     title: string;
   } | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
+  const [breakUpTarget, setBreakUpTarget] = useState<InventoryItem | null>(null);
+  const [breakUpBusy, setBreakUpBusy] = useState(false);
   const [mobileEditItemId, setMobileEditItemId] = useState<string | null>(null);
   const deleteDialogRef = useDialogA11y(Boolean(deleteConfirmTarget), () => {
     if (!deleteBusy) setDeleteConfirmTarget(null);
@@ -1413,16 +1420,44 @@ export function InventoryViews({
             const next = source === 'auto' ? 'scan' : source === 'scan' ? 'catalog' : 'auto';
             void onUpdateInventoryItem({...item, listing_image_source: next});
           };
+          const thumbForLightbox =
+            (item.catalog_image_url && /^https:\/\//i.test(item.catalog_image_url)
+              ? item.catalog_image_url
+              : resolveItemThumbUrl(item)) ?? null;
           return (
             <div className="relative inline-flex flex-col items-center gap-1">
-              <CardThumbnailCell
-                src={resolveItemThumbUrl(item)}
-                title={displayName}
-                subtitle={`${displaySetName || meta.setCode || 'Unknown Set'} · #${displayNum || '—'}`}
-                category={item.category}
-                density={tableDensity}
-                onOpenLightbox={setLightboxTarget}
-              />
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (thumbForLightbox) {
+                    setLightboxTarget({
+                      src: thumbForLightbox,
+                      title: displayName,
+                      subtitle: `${displaySetName || meta.setCode || 'Unknown Set'} · #${displayNum || '—'}`,
+                    });
+                  }
+                }}
+                title={`Zoom ${displayName}`}
+                aria-label={`View larger image of ${displayName}`}
+                className="shrink-0 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+              >
+                <CardThumbnail
+                  catalogImageUrl={item.catalog_image_url}
+                  listingImageUrl={item.image_url}
+                  watermarkedImageUrl={item.watermarked_image_url}
+                  scanImageUrl={
+                    item.scan_image_url ||
+                    scanImageByInventoryId.get(item.id) ||
+                    signedThumbUrls[item.id] ||
+                    null
+                  }
+                  prefer="catalog"
+                  alt={displayName}
+                  size={tableDensity === 'compact' ? 'sm' : 'md'}
+                  placeholderLabel={shortenGameName(item.category)}
+                />
+              </button>
               {hasBoth ? (
                 <button
                   type="button"
@@ -1573,6 +1608,30 @@ export function InventoryViews({
                         {getInventoryCardName(item)}
                       </span>
                     </button>
+                    {item.item_type === 'lot' && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setExpandedGroupIds((prev) => ({
+                            ...prev,
+                            [item.id]: !prev[item.id],
+                          }));
+                        }}
+                        aria-expanded={isExpanded}
+                        aria-label={`${isExpanded ? 'Collapse' : 'Expand'} lot components for ${getInventoryCardName(item)}`}
+                        className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap"
+                      >
+                        {isExpanded ? (
+                          <ChevronDown className="h-2.5 w-2.5" />
+                        ) : (
+                          <ChevronRight className="h-2.5 w-2.5" />
+                        )}
+                        <span>
+                          Lot · {item.lot_card_count ?? 0} card{(item.lot_card_count ?? 0) === 1 ? '' : 's'}
+                        </span>
+                      </button>
+                    )}
                     {lots && lots.length > 1 && (
                       <button
                         type="button"
@@ -2432,6 +2491,15 @@ export function InventoryViews({
                 location={loc}
                 currencyCtx={currencyCtx}
                 thumbnailSrc={resolveItemThumbUrl(item)}
+                catalogImageUrl={item.catalog_image_url}
+                scanImageUrl={
+                  item.scan_image_url ||
+                  scanImageByInventoryId.get(item.id) ||
+                  signedThumbUrls[item.id] ||
+                  null
+                }
+                watermarkedImageUrl={item.watermarked_image_url}
+                listingImageUrl={item.image_url}
                 setCode={displayCode ?? meta.setCode}
                 cardNumber={getInventoryCollectorNumber(item)}
                 rarity={meta.rarity}
@@ -2452,6 +2520,66 @@ export function InventoryViews({
           }}
           expandedRowIds={expandedGroupIds}
           renderExpandedRow={(item) => {
+            if (item.item_type === 'lot') {
+              const components = getLotComponentsForItem(workspace, item.id);
+              return (
+                <div className="space-y-1.5 py-1 pl-8 pr-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-[11px] font-semibold uppercase tracking-wide text-emerald-700">
+                      Lot Contents ({item.lot_card_count ?? components.reduce((sum, c) => sum + c.quantity, 0)} cards)
+                    </div>
+                    {onBreakUpLot && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setBreakUpTarget(item);
+                        }}
+                        className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-red-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-red-700 hover:bg-red-50"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Break Up Lot
+                      </button>
+                    )}
+                  </div>
+                  {components.length === 0 ? (
+                    <div className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-600">
+                      Quick bulk lot · {item.lot_card_count ?? 0} uncatalogued cards. Breaking up this lot removes it from inventory without restoring single-card stock.
+                    </div>
+                  ) : (
+                    <div className="grid gap-1.5">
+                      {components.map((component) => (
+                        <div
+                          key={component.id}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs"
+                        >
+                          <div className="min-w-0 flex items-center gap-2">
+                            <span className="rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 font-semibold tabular-nums text-emerald-800">
+                              {component.quantity}x
+                            </span>
+                            <span className="truncate font-medium text-slate-800">
+                              {component.card_name_snapshot || component.component_sku || 'Card'}
+                            </span>
+                            <span className="truncate text-slate-500">
+                              {[component.set_name_snapshot, component.condition_snapshot].filter(Boolean).join(' · ')}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2 text-[11px] text-slate-600">
+                            <span className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-medium">
+                              {component.location_name || 'Unassigned'}
+                              {component.location_slot ? ` · ${component.location_slot}` : ''}
+                            </span>
+                            {component.unit_market_price_snapshot != null && (
+                              <span className="tabular-nums">{formatMoney(component.unit_market_price_snapshot, currency)} ea</span>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            }
             const lots = lotsByPrimaryId.get(item.id);
             if (!lots || lots.length <= 1) return null;
             return (
@@ -2650,6 +2778,11 @@ export function InventoryViews({
                 onSetPhotoSource={(source) =>
                   void handleBulkSetPhotoSource(source, filteredRows)
                 }
+                onCreateLot={
+                  selectedIdsList.length >= 2 && onOpenBundleBuilder
+                    ? () => onOpenBundleBuilder(selectedIdsList)
+                    : undefined
+                }
               />
             );
           }}
@@ -2709,8 +2842,37 @@ export function InventoryViews({
               </button>
             </div>
           }
+          emptyFooter={
+            onNavigate ? (
+              <button
+                type="button"
+                onClick={() => onNavigate('csv_center', {tab: 'import'})}
+                className="text-xs font-semibold text-emerald-700 hover:underline"
+              >
+                Switching from SortSwift, TCG Automate, or CardUploader? Import your CSV →
+              </button>
+            ) : undefined
+          }
           toolbarRight={
             <>
+              {onOpenBundleBuilder && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onOpenBundleBuilder(
+                      selectedIdsList.length > 0 ? selectedIdsList : undefined,
+                    )
+                  }
+                  className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap"
+                >
+                  <Layers className="h-3.5 w-3.5 text-emerald-600" />
+                  <span>
+                    {selectedIdsList.length >= 2
+                      ? `Create Lot (${selectedIdsList.length})`
+                      : 'Lot Builder'}
+                  </span>
+                </button>
+              )}
               {selectedIdsList.length > 0 && onOpenBulkListing && (
                 <button
                   type="button"
@@ -3263,6 +3425,52 @@ export function InventoryViews({
               </div>
             </div>
           </div>
+        )}
+
+        {breakUpTarget && (
+          <Modal
+            onClose={() => {
+              if (!breakUpBusy) setBreakUpTarget(null);
+            }}
+            title="Break up lot?"
+            subtitle={breakUpTarget.title}
+            maxWidth="max-w-md"
+            footer={
+              <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={breakUpBusy}
+                  onClick={() => setBreakUpTarget(null)}
+                  className="min-h-[44px] rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={breakUpBusy}
+                  onClick={async () => {
+                    if (!breakUpTarget || !onBreakUpLot) return;
+                    setBreakUpBusy(true);
+                    try {
+                      await onBreakUpLot(breakUpTarget);
+                      setBreakUpTarget(null);
+                    } catch {
+                      // App surfaces the error toast; keep the dialog open.
+                    } finally {
+                      setBreakUpBusy(false);
+                    }
+                  }}
+                  className="min-h-[44px] rounded-xl bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+                >
+                  {breakUpBusy ? 'Breaking up...' : 'Break Up Lot'}
+                </button>
+              </div>
+            }
+          >
+            <p className="text-xs leading-relaxed text-slate-600">
+              This returns every card in this lot back to its original single-card quantity and removes the lot item. If the lot is listed, end or archive the listing first.
+            </p>
+          </Modal>
         )}
 
         {/* Marketplace CSV Export Modal */}
