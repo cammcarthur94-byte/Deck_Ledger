@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import {useEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent} from 'react';
 import {createPortal} from 'react-dom';
+import {handleToastAwareTab} from '@/src/components/ui/toastFocus';
 import {useToast} from '@/src/components/ui/ToastProvider';
 import {PersistentFailureBanner} from '@/src/components/ui/PersistentFailureBanner';
 import {usePersistentFailures} from '@/src/lib/alerts/persistentFailures';
@@ -163,23 +164,7 @@ function useDialogA11y(open: boolean, onClose: () => void) {
         closeRef.current();
         return;
       }
-      if (e.key !== 'Tab' || !dialog) return;
-      const list = focusables();
-      if (list.length === 0) {
-        e.preventDefault();
-        dialog.focus({preventScroll: true});
-        return;
-      }
-      const first = list[0];
-      const last = list[list.length - 1];
-      const active = document.activeElement;
-      if (e.shiftKey && (active === first || !dialog.contains(active))) {
-        e.preventDefault();
-        last.focus({preventScroll: true});
-      } else if (!e.shiftKey && (active === last || !dialog.contains(active))) {
-        e.preventDefault();
-        first.focus({preventScroll: true});
-      }
+      handleToastAwareTab(e, dialog, focusables);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => {
@@ -204,7 +189,7 @@ export function CsvHubView({
   onRefreshWorkspace,
 }: CsvHubViewProps) {
   const {pushToast} = useToast();
-  const {failures: persistentFailures, record: recordPersistentFailure, dismiss: dismissPersistentFailure} =
+  const {failures: persistentFailures, dismiss: dismissPersistentFailure} =
     usePersistentFailures();
   const currencyCtx = useMemo(
     () => getOrgCurrencyContext(workspace.organization),
@@ -1437,12 +1422,6 @@ export function CsvHubView({
         tone: 'error',
         action: {label: 'View', onClick: () => setActiveTab('import')},
       });
-      recordPersistentFailure({
-        key: 'csv-import-failed',
-        title: 'CSV import did not finish',
-        summary: formatted.summary,
-        details: formatted.details,
-      });
     } finally {
       setIsImporting(false);
     }
@@ -1792,12 +1771,6 @@ export function CsvHubView({
         details: formatted.details,
         tone: 'error',
         action: {label: 'View', onClick: () => setActiveTab('import')},
-      });
-      recordPersistentFailure({
-        key: `csv-rollback-failed:${entry.id}`,
-        title: 'CSV rollback failed',
-        summary: formatted.summary,
-        details: formatted.details,
       });
     } finally {
       setRollingBackId(null);

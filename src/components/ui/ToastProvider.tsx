@@ -121,12 +121,82 @@ function selectVisible(records: ToastRecord[], cap: number): ToastRecord[] {
   return [...keptErrors, ...keptOthers].sort((a, b) => a.seq - b.seq);
 }
 
+interface ToastModalFrame {
+  top: number;
+  bottomInset: number;
+  maxHeight: number;
+  desktopMaxHeight: number;
+  hasFooter: boolean;
+}
+
+function findToastModalFrame(): ToastModalFrame | null {
+  if (typeof document === 'undefined' || typeof window === 'undefined') return null;
+  const dialogs = Array.from(
+    document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]'),
+  );
+  const dialog = dialogs[dialogs.length - 1];
+  if (!dialog) return null;
+  const dialogRect = dialog.getBoundingClientRect();
+  if (dialogRect.width <= 0 || dialogRect.height <= 0) return null;
+  const explicitHeader = dialog.querySelector<HTMLElement>('[data-modal-header="true"]');
+  const firstChild = dialog.firstElementChild instanceof HTMLElement ? dialog.firstElementChild : null;
+  const firstRect = firstChild?.getBoundingClientRect();
+  const header =
+    explicitHeader ??
+    (firstChild && firstRect && firstRect.height > 0 && firstRect.height < dialogRect.height * 0.45
+      ? firstChild
+      : null);
+  const explicitFooter = dialog.querySelector<HTMLElement>('[data-modal-footer="true"]');
+  const stickyFooter = Array.from(
+    dialog.querySelectorAll<HTMLElement>('[data-modal-footer="true"], [class*="sticky"][class*="bottom-"]'),
+  )
+    .map((el) => ({el, rect: el.getBoundingClientRect()}))
+    .filter(
+      ({rect}) =>
+        rect.width > 0 &&
+        rect.height > 0 &&
+        rect.height < dialogRect.height * 0.45 &&
+        rect.top >= dialogRect.top + dialogRect.height * 0.35 &&
+        rect.bottom <= dialogRect.bottom + 2,
+    )
+    .sort((a, b) => b.rect.bottom - a.rect.bottom)[0]?.el;
+  const lastChild = dialog.lastElementChild instanceof HTMLElement ? dialog.lastElementChild : null;
+  const lastRect = lastChild?.getBoundingClientRect();
+  const footer =
+    explicitFooter ??
+    stickyFooter ??
+    (lastChild &&
+    lastChild !== firstChild &&
+    lastRect &&
+    lastRect.height > 0 &&
+    lastRect.height < dialogRect.height * 0.45 &&
+    lastChild.querySelector('button')
+      ? lastChild
+      : null);
+  const headerRect = header?.getBoundingClientRect();
+  const footerRect = footer?.getBoundingClientRect();
+  const viewportHeight = window.innerHeight;
+  const headerBottom = headerRect && headerRect.height > 0 ? headerRect.bottom : dialogRect.top;
+  const hasFooter = Boolean(footerRect && footerRect.height > 0);
+  const footerTop = hasFooter && footerRect ? footerRect.top : viewportHeight - 8;
+  const top = Math.round(Math.max(8, headerBottom + 8));
+  const bandBottom = Math.round(Math.max(top + 80, Math.min(viewportHeight - 8, footerTop - 8)));
+  return {
+    top,
+    bottomInset: Math.max(8, Math.round(viewportHeight - bandBottom)),
+    maxHeight: Math.max(80, bandBottom - top),
+    desktopMaxHeight: Math.max(80, Math.round(viewportHeight - 24 - top)),
+    hasFooter,
+  };
+}
+
 export function ToastProvider({children}: {children: ReactNode}) {
   const [toasts, setToasts] = useState<ToastRecord[]>([]);
   const [exitingIds, setExitingIds] = useState<Set<string>>(() => new Set());
   const [expanded, setExpanded] = useState(false);
   const [isDesktop, setIsDesktop] = useState<boolean>(() => isDesktopViewport());
   const [mobileTopOffset, setMobileTopOffset] = useState<number | null>(null);
+  const [modalFrame, setModalFrame] = useState<ToastModalFrame | null>(null);
   const [heldIds, setHeldIds] = useState<Set<string>>(() => new Set());
   const [openDetailsIds, setOpenDetailsIds] = useState<Set<string>>(() => new Set());
   const [documentHidden, setDocumentHidden] = useState(false);
@@ -436,6 +506,45 @@ export function ToastProvider({children}: {children: ReactNode}) {
   }, [isDesktop]);
 
   useEffect(() => {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    let timer = 0;
+    const measure = () => {
+      timer = 0;
+      const next = findToastModalFrame();
+      setModalFrame((prev) => {
+        if (!prev && !next) return prev;
+        if (
+          prev &&
+          next &&
+          prev.top === next.top &&
+          prev.bottomInset === next.bottomInset &&
+          prev.maxHeight === next.maxHeight &&
+          prev.desktopMaxHeight === next.desktopMaxHeight &&
+          prev.hasFooter === next.hasFooter
+        ) {
+          return prev;
+        }
+        return next;
+      });
+    };
+    const schedule = () => {
+      if (timer) return;
+      timer = window.setTimeout(measure, 0);
+    };
+    schedule();
+    const observer = new MutationObserver(schedule);
+    observer.observe(document.body, {childList: true, subtree: true});
+    window.addEventListener('resize', schedule);
+    window.addEventListener('scroll', schedule, true);
+    return () => {
+      if (timer) window.clearTimeout(timer);
+      observer.disconnect();
+      window.removeEventListener('resize', schedule);
+      window.removeEventListener('scroll', schedule, true);
+    };
+  }, []);
+
+  useEffect(() => {
     if (typeof window === 'undefined') return;
     const update = () => setIsDesktop(isDesktopViewport());
     window.addEventListener('resize', update);
@@ -555,7 +664,7 @@ export function ToastProvider({children}: {children: ReactNode}) {
         onTouchStart={() => addHold(toast.id, 'touch')}
         onTouchEnd={() => removeHold(toast.id, 'touch')}
         onTouchCancel={() => removeHold(toast.id, 'touch')}
-        className={`pointer-events-auto relative overflow-hidden flex items-start gap-2.5 rounded-2xl border px-4 py-3 shadow-xl backdrop-blur-sm text-slate-900 transition-colors ${
+        className={`pointer-events-auto relative shrink-0 overflow-hidden flex items-start gap-2.5 rounded-2xl border px-4 py-3 shadow-xl backdrop-blur-sm text-slate-900 transition-colors ${
           exiting ? 'animate-toast-out' : 'animate-toast-in'
         } ${toneClasses(toast.tone)}`}
       >
@@ -645,6 +754,21 @@ export function ToastProvider({children}: {children: ReactNode}) {
   const politeToasts = visible.filter((toast) => toast.tone !== 'error');
   const errorToasts = visible.filter((toast) => toast.tone === 'error');
   const visibleCount = visible.filter((toast) => !exitingIds.has(toast.id)).length;
+  const viewportStyle = modalFrame
+    ? isDesktop
+      ? {
+          ...(modalFrame.hasFooter ? {bottom: `${modalFrame.bottomInset}px`} : {}),
+          maxHeight: `${modalFrame.hasFooter ? modalFrame.maxHeight : modalFrame.desktopMaxHeight}px`,
+          overflowY: 'auto' as const,
+        }
+      : {
+          top: `${modalFrame.top}px`,
+          maxHeight: `${modalFrame.maxHeight}px`,
+          overflowY: 'auto' as const,
+        }
+    : !isDesktop && mobileTopOffset !== null
+      ? {top: mobileTopOffset}
+      : undefined;
 
   const value = useMemo(
     () => ({pushToast, showToast, dismissToast, dismissAll}),
@@ -662,14 +786,14 @@ export function ToastProvider({children}: {children: ReactNode}) {
           hoveredRootRef.current = false;
         }}
         data-toast-viewport="true"
-        style={!isDesktop && mobileTopOffset !== null ? {top: mobileTopOffset} : undefined}
+        style={viewportStyle}
         className="fixed top-[calc(4rem+env(safe-area-inset-top,0px))] inset-x-3 md:inset-x-auto md:top-auto md:bottom-6 md:right-6 md:w-[380px] md:max-w-[400px] z-[60] flex flex-col gap-2.5 pointer-events-none"
       >
         <div
           data-toast-root="true"
           aria-live="polite"
           aria-atomic="false"
-          className="flex flex-col gap-2.5"
+          className="flex shrink-0 flex-col gap-2.5"
         >
           {politeToasts.map(renderToast)}
         </div>
@@ -677,12 +801,12 @@ export function ToastProvider({children}: {children: ReactNode}) {
           data-toast-root="true"
           aria-live="assertive"
           aria-atomic="true"
-          className="flex flex-col gap-2.5"
+          className="flex shrink-0 flex-col gap-2.5"
         >
           {errorToasts.map(renderToast)}
         </div>
         {(queuedCount > 0 || visibleCount >= 2) && (
-          <div className="pointer-events-auto flex items-center justify-end gap-2">
+          <div className="pointer-events-auto flex shrink-0 items-center justify-end gap-2">
             {queuedCount > 0 && (
               <button
                 type="button"

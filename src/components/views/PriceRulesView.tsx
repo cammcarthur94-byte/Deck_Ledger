@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import {useEffect, useMemo, useRef, useState, type FormEvent} from 'react';
+import {handleToastAwareTab} from '@/src/components/ui/toastFocus';
 import {createPortal} from 'react-dom';
 import {AutoRepricingRuleForm} from '@/src/components/pricing/AutoRepricingRulesSection';
 import {PriceRulePreviewStrip} from '@/src/components/pricing/PriceRulePreviewStrip';
@@ -168,23 +169,7 @@ function useDialogA11y(open: boolean, onClose: () => void) {
         closeRef.current();
         return;
       }
-      if (e.key !== 'Tab' || !dialog) return;
-      const list = focusables();
-      if (list.length === 0) {
-        e.preventDefault();
-        dialog.focus({preventScroll: true});
-        return;
-      }
-      const first = list[0];
-      const last = list[list.length - 1];
-      const active = document.activeElement;
-      if (e.shiftKey && (active === first || !dialog.contains(active))) {
-        e.preventDefault();
-        last.focus({preventScroll: true});
-      } else if (!e.shiftKey && (active === last || !dialog.contains(active))) {
-        e.preventDefault();
-        first.focus({preventScroll: true});
-      }
+      handleToastAwareTab(e, dialog, focusables);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => {
@@ -2210,7 +2195,10 @@ export function PriceRulesView({
                 className="animate-modal-in flex max-h-[calc(100dvh-2rem)] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
                 onClick={(e) => e.stopPropagation()}
               >
-                <div className="shrink-0 border-b border-slate-200 bg-white px-4 pb-4 pt-[max(1rem,env(safe-area-inset-top))] sm:px-6">
+                <div
+                  data-modal-header="true"
+                  className="shrink-0 border-b border-slate-200 bg-white px-4 pb-4 pt-[max(1rem,env(safe-area-inset-top))] sm:px-6"
+                >
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
                       <h3 id="create-price-rule-title" className="text-base font-semibold text-slate-900">
@@ -2543,7 +2531,10 @@ export function PriceRulesView({
             blocked by floor guardrail
           </div>
 
-          <div className="sticky bottom-0 z-10 -mx-6 -mb-4 mt-3 flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-white px-6 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))]">
+          <div
+            data-modal-footer="true"
+            className="sticky bottom-0 z-10 -mx-6 -mb-4 mt-3 flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-white px-6 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))]"
+          >
             <div className="flex flex-col gap-2">
               <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
                 <input

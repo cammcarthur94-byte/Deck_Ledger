@@ -8,6 +8,7 @@ import {
   X,
 } from 'lucide-react';
 import {useEffect, useMemo, useRef, useState, type FormEvent} from 'react';
+import {handleToastAwareTab} from '@/src/components/ui/toastFocus';
 import {createPortal} from 'react-dom';
 import {Badge} from '@/src/components/ui/Badge';
 import {Button} from '@/src/components/ui/Button';
@@ -76,25 +77,7 @@ function useLegacyDialog(
         onCloseRef.current();
         return;
       }
-      if (event.key !== 'Tab' || !dialog) return;
-      const focusables = getFocusable();
-      if (focusables.length === 0) {
-        event.preventDefault();
-        dialog.focus({preventScroll: true});
-        return;
-      }
-      const first = focusables[0];
-      const last = focusables[focusables.length - 1];
-      const active = document.activeElement;
-      if (event.shiftKey) {
-        if (active === first || !dialog.contains(active)) {
-          event.preventDefault();
-          last.focus({preventScroll: true});
-        }
-      } else if (active === last || !dialog.contains(active)) {
-        event.preventDefault();
-        first.focus({preventScroll: true});
-      }
+      handleToastAwareTab(event, dialog, getFocusable);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => {

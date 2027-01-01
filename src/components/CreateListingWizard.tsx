@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import {useEffect, useMemo, useRef, useState, type CSSProperties} from 'react';
+import {handleToastAwareTab} from '@/src/components/ui/toastFocus';
 import {createPortal} from 'react-dom';
 import {resolveInventoryThumbnailUrl} from '@/src/components/ui/CardTableCells';
 import {formatMoneyOrDash, type OrgCurrencyContext} from '@/src/lib/currency';
@@ -288,25 +289,7 @@ export function CreateListingWizard({
         setRuleModalState(null);
         return;
       }
-      if (event.key !== 'Tab' || !dialog) return;
-      const focusables = getFocusable();
-      if (focusables.length === 0) {
-        event.preventDefault();
-        dialog.focus({preventScroll: true});
-        return;
-      }
-      const first = focusables[0];
-      const last = focusables[focusables.length - 1];
-      const active = document.activeElement;
-      if (event.shiftKey) {
-        if (active === first || !dialog.contains(active)) {
-          event.preventDefault();
-          last.focus({preventScroll: true});
-        }
-      } else if (active === last || !dialog.contains(active)) {
-        event.preventDefault();
-        first.focus({preventScroll: true});
-      }
+      handleToastAwareTab(event, dialog, getFocusable);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => {

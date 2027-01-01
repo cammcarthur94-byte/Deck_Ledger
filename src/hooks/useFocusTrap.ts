@@ -1,4 +1,5 @@
 import {useEffect, type RefObject} from 'react';
+import {handleToastAwareTab} from '@/src/components/ui/toastFocus';
 
 const FOCUSABLE_SELECTOR = [
   'a[href]',
@@ -43,24 +44,7 @@ export function useFocusTrap(
         onClose();
         return;
       }
-      if (e.key !== 'Tab' || !containerRef.current) {
-        return;
-      }
-      const focusables = Array.from(
-        containerRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
-      );
-      if (focusables.length === 0) {
-        return;
-      }
-      const first = focusables[0];
-      const last = focusables[focusables.length - 1];
-      if (e.shiftKey && document.activeElement === first) {
-        e.preventDefault();
-        last.focus();
-      } else if (!e.shiftKey && document.activeElement === last) {
-        e.preventDefault();
-        first.focus();
-      }
+      handleToastAwareTab(e, containerRef.current);
     };
 
     document.addEventListener('keydown', handleKeyDown);

@@ -3065,16 +3065,6 @@ export default function App() {
           err,
           'Could not check your connection status. Please try again.',
         );
-        pushToast({
-          tone: 'error',
-          title: 'Connection check failed',
-          description: formatted.summary,
-          details: formatted.details,
-          action: {
-            label: 'Retry',
-            onClick: () => void handleVerifyConnections(platform),
-          },
-        });
         recordPersistentFailure({
           key: 'connection-check-failed',
           title: 'Connection check failed',
@@ -3269,16 +3259,6 @@ export default function App() {
           err,
           'Could not retry this sync job. Please try again.',
         );
-        pushToast({
-          tone: 'error',
-          title: 'Sync retry failed',
-          description: formatted.summary,
-          details: formatted.details,
-          action: {
-            label: 'Retry',
-            onClick: () => void handleRetrySyncJob(jobId),
-          },
-        });
         recordPersistentFailure({
           key: `sync-retry-failed:${jobId}`,
           title: 'Sync retry failed',
@@ -3325,6 +3305,91 @@ export default function App() {
       }
     }
     dismissPersistentFailure(`sync-retry-failed:${jobId}`);
+    await reloadCurrentOrg();
+  };
+
+  const handleSyncChannelNow = async (platform: MarketplacePlatform) => {
+    if (!workspace) {
+      return;
+    }
+    const orgId = workspace.organization.id;
+    const now = new Date().toISOString();
+    const pendingStatuses = new Set(['queued', 'retrying', 'dead_letter']);
+    const channelJobs = workspace.syncQueue.filter(
+      (job) => job.platform === platform && pendingStatuses.has(job.status),
+    );
+    const retryableJobs = channelJobs.filter(
+      (job) => job.status === 'retrying' || job.status === 'dead_letter',
+    );
+
+    if (runtimeMode === 'demo') {
+      const conn = workspace.marketplaceConnections.find((c) => c.platform === platform) ?? null;
+      const activeListings = workspace.marketplaceListings.filter(
+        (listing) => listing.platform === platform && listing.status === 'active',
+      );
+      await persistWorkspaceDiff(orgId, {
+        marketplaceConnections: conn
+          ? {
+              upserts: [
+                {
+                  ...conn,
+                  last_synced_at: now,
+                  updated_at: now,
+                },
+              ],
+            }
+          : undefined,
+        marketplaceListings:
+          activeListings.length > 0
+            ? {
+                upserts: activeListings.map((listing) => ({
+                  ...listing,
+                  last_error: null,
+                  last_synced_at: now,
+                  updated_at: now,
+                })),
+              }
+            : undefined,
+        syncQueue:
+          channelJobs.length > 0
+            ? {
+                upserts: channelJobs.map((job) => ({
+                  ...job,
+                  status: 'succeeded' as const,
+                  attempts: Math.min(job.max_attempts, job.attempts + 1),
+                  last_error: null,
+                  updated_at: now,
+                })),
+              }
+            : undefined,
+        activityLog: {
+          inserts: [
+            {
+              id: crypto.randomUUID(),
+              org_id: orgId,
+              actor_user_id: null,
+              actor_label: userEmail || 'Sync Worker',
+              action: 'sync_queue.channel_synced',
+              entity_type: 'marketplace_connection',
+              entity_id: conn?.id ?? platform,
+              summary: `Synced ${platform.toUpperCase()} listings now (${activeListings.length}).`,
+              metadata: {platform},
+              created_at: now,
+            },
+          ],
+        },
+      });
+      await reloadCurrentOrg();
+      return;
+    }
+
+    if (retryableJobs.length > 0) {
+      for (const job of retryableJobs) {
+        await handleRetrySyncJob(job.id);
+      }
+      return;
+    }
+    await triggerMarketplaceSyncWorker(orgId);
     await reloadCurrentOrg();
   };
 
@@ -5600,6 +5665,7 @@ export default function App() {
                   onConnectCredentials={handleConnectCredentials}
                   onVerifyConnections={handleVerifyConnections}
                   onRetrySyncJob={handleRetrySyncJob}
+                  onSyncChannelNow={handleSyncChannelNow}
                   onSaveTemplate={handleSaveTemplate}
                   onDeleteTemplate={handleDeleteTemplate}
                   onSetDefaultTemplate={handleSetDefaultTemplate}

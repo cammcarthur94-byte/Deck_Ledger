@@ -1,6 +1,5 @@
 import {
   AlertTriangle,
-  CheckCircle2,
   ChevronDown,
   ChevronRight,
   ChevronUp,
@@ -15,7 +14,7 @@ import {
   Share2,
   ShieldAlert,
 } from 'lucide-react';
-import {useEffect, useMemo, useRef, useState} from 'react';
+import {Fragment, useEffect, useMemo, useRef, useState} from 'react';
 import {type MultiChannelCreatePayload} from '@/src/components/CreateListingModal';
 import {
   MarketplaceConnectModal,
@@ -73,7 +72,6 @@ import {
   getOrgCurrencyContext,
   resolveItemMarketPriceUsd,
   normalizeCurrency,
-  SUPPORTED_CURRENCIES,
   type SupportedCurrency,
 } from '@/src/lib/currency';
 import {calculatePlatformFees, ensureAllPlatformFeeConfigs} from '@/src/lib/formatters';
@@ -156,6 +154,7 @@ interface SellingViewsProps {
     platform?: MarketplacePlatform,
   ) => Promise<MarketplaceConnectionHealth[]>;
   onRetrySyncJob: (jobId: string) => Promise<void>;
+  onSyncChannelNow?: (platform: MarketplacePlatform) => Promise<void>;
   onSaveTemplate: (template: ListingTemplate) => Promise<void>;
   onDeleteTemplate: (templateId: string) => Promise<void>;
   onSetDefaultTemplate: (template: ListingTemplate) => Promise<void>;
@@ -185,6 +184,36 @@ const PLATFORM_TAGS: Partial<Record<MarketplacePlatform, string>> = {
   cardmarket: 'CSV + Approved API',
   woocommerce: 'Live API',
 };
+
+const MARKETPLACE_PLATFORMS: MarketplacePlatform[] = [
+  'ebay',
+  'shopify',
+  'square',
+  'wix',
+  'mana_pool',
+  'woocommerce',
+  'tcgplayer',
+  'cardmarket',
+];
+
+function formatSyncedAgo(value: string | null | undefined): string {
+  if (!value) return 'Not synced yet';
+  const then = new Date(value).getTime();
+  if (!Number.isFinite(then)) return 'Not synced yet';
+  const diffMs = Math.max(0, Date.now() - then);
+  const minutes = Math.floor(diffMs / 60_000);
+  if (minutes < 1) return 'Synced just now';
+  if (minutes < 60) return `Synced ${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `Synced ${hours}h ago`;
+  const days = Math.floor(hours / 24);
+  if (days < 30) return `Synced ${days}d ago`;
+  return `Synced ${new Date(value).toLocaleDateString()}`;
+}
+
+function isGenericApiMessage(message: string | null | undefined): boolean {
+  return Boolean(message && /^verified\b/i.test(message.trim()));
+}
 
 const SYNC_STATUS_LABELS: Record<MarketplaceSyncQueueItem['status'], string> = {
   queued: 'Waiting',
@@ -272,6 +301,7 @@ export function SellingViews({
   onConnectCredentials,
   onVerifyConnections,
   onRetrySyncJob,
+  onSyncChannelNow,
   onSaveTemplate,
   onDeleteTemplate,
   onSetDefaultTemplate,
@@ -280,7 +310,7 @@ export function SellingViews({
   onEvaluatePriceRules,
 }: SellingViewsProps) {
   const {showToast, pushToast} = useToast();
-  const {failures: persistentFailures, record: recordPersistentFailure, dismiss: dismissPersistentFailure} =
+  const {failures: persistentFailures, dismiss: dismissPersistentFailure} =
     usePersistentFailures();
   const [listingsTab, setListingsTab] = useState<'active' | 'templates'>(
     initialListingsTab ?? 'active',
@@ -303,11 +333,8 @@ export function SellingViews({
     Partial<Record<MarketplacePlatform, boolean>>
   >({});
   const [channelStatusFilter, setChannelStatusFilter] = useState<
-    'all' | 'connected' | 'needs_attention'
+    'all' | 'connected' | 'needs_attention' | 'available'
   >('all');
-  const [expandedFeesByPlatform, setExpandedFeesByPlatform] = useState<
-    Partial<Record<MarketplacePlatform, boolean>>
-  >({});
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
   const [savedListingId, setSavedListingId] = useState<string | null>(null);
   const [mobileEditingPriceId, setMobileEditingPriceId] = useState<string | null>(null);
@@ -519,12 +546,6 @@ export function SellingViews({
           description: formatted.summary,
           details: formatted.details,
           action: {label: 'Retry', onClick: () => void retryFailedListing(lst)},
-        });
-        recordPersistentFailure({
-          key: `listing-retry:${lst.id}`,
-          title: `Retry failed for ${formatListingTitle(lst, inv)}`,
-          summary: formatted.summary,
-          details: formatted.details,
         });
       } finally {
         setRetryingListingId(null);
@@ -1503,6 +1524,8 @@ export function SellingViews({
           });
         }}
         onOpenPriceRules={onOpenPriceRules}
+        connections={workspace.marketplaceConnections}
+        onSwitchConnection={(next) => setSettingsConnection(next)}
         onSaveRepricingRule={onSaveRepricingRule}
         onDeleteRepricingRule={onDeleteRepricingRule}
         feeConfig={ensureAllPlatformFeeConfigs(
@@ -1522,6 +1545,78 @@ export function SellingViews({
       />
     );
   }
+
+  const marketplacesBaseCurrency = getOrgCurrencyContext(workspace.organization).baseCurrency;
+  const marketplaceFeeConfigs = ensureAllPlatformFeeConfigs(
+    workspace.organization.id,
+    workspace.platformFeeConfigs,
+    marketplacesBaseCurrency,
+  );
+  const channelMeta = MARKETPLACE_PLATFORMS.map((platform) => {
+    const conn =
+      workspace.marketplaceConnections.find((c) => c.platform === platform) ?? null;
+    const isActive = conn?.status === 'connected';
+    const health = healthByPlatform[platform];
+    const healthIndicatesError = Boolean(
+      health &&
+        (health.badge === 'Missing Key' ||
+          String(health.badge) === 'Auth Error' ||
+          /HTTP \d+|expired|invalid/i.test(health.message ?? '')),
+    );
+    const needsReconnect = Boolean(conn && (conn.status === 'error' || healthIndicatesError));
+    let pillLabel = 'Not Connected';
+    let pillClass = 'border-slate-200 bg-slate-50 text-slate-600';
+    if (conn) {
+      if (needsReconnect) {
+        pillLabel = 'Needs Reconnect';
+        pillClass = 'border-amber-200 bg-amber-50 text-amber-800';
+      } else if (conn.mode === 'live') {
+        pillLabel = 'Connected';
+        pillClass = 'border-emerald-200 bg-emerald-50 text-emerald-700';
+      } else {
+        pillLabel = 'Practice Mode';
+        pillClass = 'border-slate-200 bg-slate-100 text-slate-700';
+      }
+    }
+    const feeCfg = marketplaceFeeConfigs.find((cfg) => cfg.platform === platform);
+    let feeSummary: string | null = null;
+    if (feeCfg) {
+      const channelCurrency = normalizeCurrency(feeCfg.currency, marketplacesBaseCurrency);
+      feeSummary = `${Number(feeCfg.percent_fee.toFixed(2))}% + ${formatMoneyOrDash(feeCfg.fixed_fee, channelCurrency)}`;
+    }
+    const listedCount = workspace.marketplaceListings.filter(
+      (listing) => listing.platform === platform && listing.status === 'active',
+    ).length;
+    return {
+      platform,
+      conn,
+      isActive,
+      health,
+      needsReconnect,
+      pillLabel,
+      pillClass,
+      feeSummary,
+      listedCount,
+    };
+  });
+  const connectedMeta = channelMeta
+    .filter((item) => item.conn)
+    .sort((a, b) => Number(b.needsReconnect) - Number(a.needsReconnect));
+  const availableMeta = channelMeta.filter((item) => !item.conn);
+  const filterCounts = {
+    all: channelMeta.length,
+    connected: connectedMeta.filter((item) => !item.needsReconnect).length,
+    needs_attention: channelMeta.filter((item) => item.needsReconnect).length,
+    available: availableMeta.length,
+  };
+  const visibleChannelMeta =
+    channelStatusFilter === 'all'
+      ? [...connectedMeta, ...availableMeta]
+      : channelStatusFilter === 'connected'
+        ? connectedMeta.filter((item) => !item.needsReconnect)
+        : channelStatusFilter === 'needs_attention'
+          ? channelMeta.filter((item) => item.needsReconnect)
+          : availableMeta;
 
   return (
     <div className="space-y-5">
@@ -1611,9 +1706,10 @@ export function SellingViews({
       >
         {(
           [
-            {id: 'all', label: 'All'},
-            {id: 'connected', label: 'Connected'},
-            {id: 'needs_attention', label: 'Needs Attention'},
+            {id: 'all', label: 'All', count: filterCounts.all},
+            {id: 'connected', label: 'Connected', count: filterCounts.connected},
+            {id: 'needs_attention', label: 'Needs Attention', count: filterCounts.needs_attention},
+            {id: 'available', label: 'Available', count: filterCounts.available},
           ] as const
         ).map((opt) => (
           <button
@@ -1627,77 +1723,33 @@ export function SellingViews({
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            {opt.label}
+            {opt.label} ({opt.count})
           </button>
         ))}
       </div>
 
-      <div ref={menuContainerRef} className="grid grid-cols-1 md:grid-cols-2 gap-4 items-stretch">
-        {(
-          [
-            'ebay',
-            'shopify',
-            'square',
-            'wix',
-            'mana_pool',
-            'woocommerce',
-            'tcgplayer',
-            'cardmarket',
-          ] as MarketplacePlatform[]
-        ).map((platform) => {
-          const conn =
-            workspace.marketplaceConnections.find((c) => c.platform === platform) ?? null;
-          const isActive = conn?.status === 'connected';
-          const health = healthByPlatform[platform];
-          const healthIndicatesError = Boolean(
-            health &&
-              (health.badge === 'Missing Key' ||
-                String(health.badge) === 'Auth Error' ||
-                /HTTP \d+|expired|invalid/i.test(health.message ?? '')),
-          );
-          const needsReconnect = Boolean(
-            conn && (conn.status === 'error' || healthIndicatesError),
-          );
-          const isHealthyActive = Boolean(conn && isActive && !needsReconnect);
-          if (channelStatusFilter === 'connected' && !isHealthyActive) return null;
-          if (channelStatusFilter === 'needs_attention' && !needsReconnect) return null;
-          const isCsvChannel =
-            (platform === 'tcgplayer' || platform === 'cardmarket') &&
-            conn?.mode === 'live' &&
-            (conn.settings as {connectionMode?: string} | undefined)?.connectionMode !== 'api';
-
-          let pillLabel = 'Not Connected';
-          let pillClass = 'border-slate-200 bg-slate-50 text-slate-600';
-          if (conn) {
-            if (needsReconnect) {
-              pillLabel = 'Needs Reconnect';
-              pillClass = 'border-amber-200 bg-amber-50 text-amber-800';
-            } else if (isCsvChannel) {
-              pillLabel = 'CSV Mode';
-              pillClass = 'border-emerald-200 bg-emerald-50 text-emerald-700';
-            } else if (conn.mode === 'live') {
-              pillLabel = 'Connected';
-              pillClass = 'border-emerald-200 bg-emerald-50 text-emerald-700';
-            } else {
-              pillLabel = 'Practice Mode';
-              pillClass = 'border-slate-200 bg-slate-100 text-slate-700';
-            }
-          }
-
-          const rightStatusLabel = !conn
-            ? 'Available'
-            : needsReconnect
-              ? 'Action Needed'
-              : isHealthyActive
-                ? 'Active'
-                : 'Paused';
-          const rightStatusClass = !conn
-            ? 'text-slate-400'
-            : needsReconnect
-              ? 'text-amber-700'
-              : isHealthyActive
-                ? 'text-emerald-700'
-                : 'text-slate-500';
+      <div ref={menuContainerRef} className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 items-stretch">
+        {visibleChannelMeta.length === 0 && (
+          <div className="col-span-full rounded-2xl border border-dashed border-slate-200 bg-white px-4 py-8 text-center text-xs text-slate-500">
+            No channels match this filter.
+          </div>
+        )}
+        {visibleChannelMeta.map((channel) => {
+          const {
+            platform,
+            conn,
+            isActive,
+            health,
+            needsReconnect,
+            pillLabel,
+            pillClass,
+            feeSummary,
+            listedCount,
+          } = channel;
+          const showConnectedHeading =
+            channelStatusFilter === 'all' && connectedMeta[0]?.platform === platform;
+          const showAvailableHeading =
+            channelStatusFilter === 'all' && availableMeta[0]?.platform === platform;
 
           const platformDescriptions: Record<MarketplacePlatform, string> = {
             ebay: 'Sync trading card listings, quantities, and orders with eBay.',
@@ -1711,37 +1763,59 @@ export function SellingViews({
             cardmarket: 'Export Cardmarket-ready European inventory CSVs or connect Approved API 2.0.',
           };
 
-          const rawTechnicalDetail = health?.message ?? null;
+          const rawTechnicalDetail =
+            health?.message ??
+            (needsReconnect
+              ? `${PLATFORM_NAMES[platform]} credentials are expired or invalid. Reconnect this channel to resume syncing.`
+              : null);
           const showPlainEnglishError = Boolean(conn && needsReconnect);
           const detailsExpanded = Boolean(expandedDetailsByPlatform[platform]);
           const capabilityTag = PLATFORM_TAGS[platform];
 
           return (
+            <Fragment key={platform}>
+              {showConnectedHeading && (
+                <div className="col-span-full flex items-center gap-2 pt-2 first:pt-0">
+                  <h2 className="text-sm font-semibold text-slate-900">
+                    Connected &amp; Active Channels
+                  </h2>
+                  <span className="text-xs font-medium tabular-nums text-slate-500">
+                    ({connectedMeta.length})
+                  </span>
+                </div>
+              )}
+              {showAvailableHeading && (
+                <div className="col-span-full flex items-center gap-2 pt-2 first:pt-0">
+                  <h2 className="text-sm font-semibold text-slate-900">Available Integrations</h2>
+                  <span className="text-xs font-medium tabular-nums text-slate-500">
+                    ({availableMeta.length})
+                  </span>
+                </div>
+              )}
             <div
-              key={conn?.id ?? platform}
-              className="flex flex-col h-full rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] hover:border-slate-300/90 motion-safe:transition-colors duration-200"
+              className="relative flex flex-col h-full rounded-2xl border border-slate-200/80 bg-white p-4 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] hover:border-slate-300/90 motion-safe:transition-colors duration-200"
             >
               <div className="flex-1">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-2.5">
                     <MarketplaceLogo platform={platform} size="md" />
-                    <div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h3 className="text-base font-semibold text-slate-900">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <h3 className="text-sm font-semibold text-slate-900">
                           {PLATFORM_NAMES[platform]}
                         </h3>
                         <span
-                          className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold whitespace-nowrap ${pillClass}`}
+                          className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold whitespace-nowrap ${pillClass}`}
                         >
                           {pillLabel}
                         </span>
                         {capabilityTag && (
-                          <span className="inline-flex items-center rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-medium text-slate-500 whitespace-nowrap">
+                          <span className="inline-flex items-center rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium text-slate-500 whitespace-nowrap">
                             {capabilityTag}
                           </span>
                         )}
                       </div>
-                      <p className="text-xs text-slate-500 mt-0.5">
+                      <p className="text-[11px] text-slate-500 mt-0.5 truncate">
                         {conn
                           ? needsReconnect
                             ? `${conn.account_label} · Reconnect Required`
@@ -1750,270 +1824,39 @@ export function SellingViews({
                       </p>
                     </div>
                   </div>
-                  <span
-                    className={`inline-flex items-center gap-1 text-xs font-semibold ${rightStatusClass}`}
-                  >
-                    {isHealthyActive && (
-                      <CheckCircle2 className="h-3.5 w-3.5" />
-                    )}
-                    {rightStatusLabel}
-                  </span>
-                </div>
+                  <div className="relative shrink-0">
+                    <button
+                      type="button"
+                      aria-label={`${PLATFORM_NAMES[platform]} actions`}
+                      aria-expanded={openMenuPlatform === platform}
+                      onClick={() =>
+                        setOpenMenuPlatform((prev) => (prev === platform ? null : platform))
+                      }
+                      className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 motion-safe:transition-colors"
+                    >
+                      <MoreHorizontal className="h-4 w-4" />
+                    </button>
 
-                {!conn && (
-                  <p className="mt-3 text-xs text-slate-500 leading-relaxed">
-                    {platformDescriptions[platform]}
-                  </p>
-                )}
-
-                {showPlainEnglishError && (
-                  <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs text-amber-900">
-                    <div className="flex items-start justify-between gap-2">
-                      <span className="leading-relaxed">
-                        Connection expired or needs attention. Reconnect to resume syncing.
-                      </span>
-                      {rawTechnicalDetail && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setExpandedDetailsByPlatform((prev) => ({
-                              ...prev,
-                              [platform]: !prev[platform],
-                            }))
-                          }
-                          className="inline-flex shrink-0 items-center gap-0.5 text-[11px] font-semibold text-amber-800 hover:underline"
-                        >
-                          <span>View details</span>
-                          {detailsExpanded ? (
-                            <ChevronUp className="h-3 w-3" />
-                          ) : (
-                            <ChevronDown className="h-3 w-3" />
-                          )}
-                        </button>
-                      )}
-                    </div>
-                    {detailsExpanded && rawTechnicalDetail && (
-                      <div className="mt-1.5 pt-1.5 border-t border-amber-200/80 text-[11px] text-amber-800/90 break-words">
-                        {rawTechnicalDetail}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {conn && !needsReconnect && health?.message && conn.mode === 'live' && (
-                  <p className="mt-3 text-xs text-slate-500 leading-relaxed">{health.message}</p>
-                )}
-
-                {platform === 'shopify' && (
-                  <div className="mt-3">
-                    <input
-                      type="text"
-                      value={shopifyDomainInput}
-                      onChange={(e) => setShopifyDomainInput(e.target.value)}
-                      placeholder="your-store.myshopify.com (for live connection)"
-                      className="w-full min-h-[44px] sm:min-h-[38px] rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-700 focus:border-emerald-600 focus:outline-none motion-safe:transition-colors"
-                    />
-                  </div>
-                )}
-
-                {(() => {
-                  const baseCurr = getOrgCurrencyContext(workspace.organization).baseCurrency;
-                  const feeCfg = ensureAllPlatformFeeConfigs(
-                    workspace.organization.id,
-                    workspace.platformFeeConfigs,
-                    baseCurr,
-                  ).find((f) => f.platform === platform);
-                  if (!feeCfg) return null;
-                  const channelCurr = normalizeCurrency(feeCfg.currency, baseCurr);
-                  const percentLabel = `${Number(feeCfg.percent_fee.toFixed(2))}%`;
-                  const fixedLabel = formatMoneyOrDash(feeCfg.fixed_fee, channelCurr);
-                  const isFeesOpen = Boolean(expandedFeesByPlatform[platform]);
-                  return (
-                    <div className="mt-3 rounded-xl border border-slate-200/80 bg-slate-50/60">
-                      <button
-                        type="button"
-                        aria-expanded={isFeesOpen}
-                        onClick={() =>
-                          setExpandedFeesByPlatform((prev) => ({
-                            ...prev,
-                            [platform]: !prev[platform],
-                          }))
-                        }
-                        className="flex min-h-[44px] w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs text-slate-600 hover:bg-white/70 motion-safe:transition-colors sm:min-h-[36px]"
+                    {openMenuPlatform === platform && (
+                      <div
+                        role="menu"
+                        className="absolute right-0 top-full z-30 mt-1 w-48 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg"
                       >
-                        <span className="min-w-0 truncate tabular-nums">
-                          <span className="font-semibold text-slate-700">Fees:</span>{' '}
-                          {percentLabel} + {fixedLabel}
-                        </span>
-                        <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-semibold text-emerald-700">
-                          Edit
-                          {isFeesOpen ? (
-                            <ChevronUp className="h-3 w-3" />
-                          ) : (
-                            <ChevronDown className="h-3 w-3" />
-                          )}
-                        </span>
-                      </button>
-                      {isFeesOpen && (
-                        <div className="border-t border-slate-200/70 px-3 py-2.5">
-                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                            <label className="block text-[11px] text-slate-500">
-                              <span>Currency</span>
-                              <select
-                                value={channelCurr}
-                                onChange={(e) =>
-                                  void onUpdateFeeConfig({
-                                    ...feeCfg,
-                                    currency: e.target.value as SupportedCurrency,
-                                  })
-                                }
-                                aria-label={`${PLATFORM_NAMES[platform]} currency`}
-                                className="mt-0.5 min-h-[44px] w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-semibold text-slate-900 sm:min-h-[32px]"
+                        {conn ? (
+                          <>
+                            {needsReconnect && (
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  setOpenMenuPlatform(null);
+                                  setSettingsConnection(conn);
+                                }}
+                                className="flex w-full min-h-[40px] items-center rounded-lg px-3 py-1.5 text-left text-xs font-medium text-slate-700 hover:bg-slate-50"
                               >
-                                {SUPPORTED_CURRENCIES.map((code) => (
-                                  <option key={code} value={code}>
-                                    {code}
-                                  </option>
-                                ))}
-                              </select>
-                            </label>
-                            <label className="block text-[11px] text-slate-500">
-                              <span>Percent (%)</span>
-                              <input
-                                type="number"
-                                inputMode="decimal"
-                                step="0.01"
-                                min={0}
-                                key={`${platform}-pct-${feeCfg.percent_fee}`}
-                                defaultValue={feeCfg.percent_fee}
-                                onBlur={(e) => {
-                                  const parsed = Math.max(0, Number.parseFloat(e.target.value) || 0);
-                                  if (Math.abs(parsed - feeCfg.percent_fee) >= 0.001) {
-                                    void onUpdateFeeConfig({
-                                      ...feeCfg,
-                                      percent_fee: parsed,
-                                    });
-                                  }
-                                }}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter') {
-                                    e.currentTarget.blur();
-                                  }
-                                }}
-                                aria-label={`${PLATFORM_NAMES[platform]} percent fee`}
-                                className="mt-0.5 min-h-[44px] w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-right tabular-nums text-xs text-slate-900 sm:min-h-[32px]"
-                              />
-                            </label>
-                            <label className="block text-[11px] text-slate-500">
-                              <span>Fixed ({channelCurr})</span>
-                              <input
-                                type="number"
-                                inputMode="decimal"
-                                step="0.01"
-                                min={0}
-                                key={`${platform}-fix-${feeCfg.fixed_fee}`}
-                                defaultValue={feeCfg.fixed_fee}
-                                onBlur={(e) => {
-                                  const parsed = Math.max(0, Number.parseFloat(e.target.value) || 0);
-                                  if (Math.abs(parsed - feeCfg.fixed_fee) >= 0.001) {
-                                    void onUpdateFeeConfig({
-                                      ...feeCfg,
-                                      fixed_fee: parsed,
-                                    });
-                                  }
-                                }}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter') {
-                                    e.currentTarget.blur();
-                                  }
-                                }}
-                                aria-label={`${PLATFORM_NAMES[platform]} fixed fee`}
-                                className="mt-0.5 min-h-[44px] w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-right tabular-nums text-xs text-slate-900 sm:min-h-[32px]"
-                              />
-                            </label>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })()}
-              </div>
-
-              <div className="mt-auto pt-4">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
-                  {conn ? (
-                    <>
-                      <div className="flex flex-1 flex-wrap items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setSettingsConnection(conn)}
-                          className="inline-flex min-h-[44px] sm:min-h-[38px] flex-1 sm:flex-initial items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap motion-safe:transition-colors"
-                        >
-                          <Settings className="h-3.5 w-3.5" />
-                          <span>Settings</span>
-                        </button>
-
-                        {needsReconnect && (
-                          <button
-                            type="button"
-                            disabled={channelActionBusyKey === `connect:${platform}`}
-                            onClick={() => {
-                              if (
-                                platform === 'mana_pool' ||
-                                platform === 'woocommerce' ||
-                                platform === 'tcgplayer' ||
-                                platform === 'cardmarket'
-                              ) {
-                                setConnectModalPlatform(platform);
-                                return;
-                              }
-                              const resolvedShop =
-                                platform === 'shopify'
-                                  ? shopifyDomainInput.trim() || conn.external_store_id || undefined
-                                  : undefined;
-                              if (platform === 'shopify' && !resolvedShop) {
-                                showToast(
-                                  'Enter your your-store.myshopify.com domain first.',
-                                  'info',
-                                );
-                                return;
-                              }
-                              void runChannelAction(
-                                `connect:${platform}`,
-                                () => onConnectOAuth(platform, resolvedShop),
-                                `Could not reconnect ${PLATFORM_NAMES[platform]}`,
-                              );
-                            }}
-                            className="inline-flex min-h-[44px] sm:min-h-[38px] flex-1 sm:flex-initial items-center justify-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap motion-safe:transition-colors"
-                          >
-                            {channelActionBusyKey === `connect:${platform}` && (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                Settings
+                              </button>
                             )}
-                            {channelActionBusyKey === `connect:${platform}`
-                              ? 'Reconnecting...'
-                              : `Reconnect ${PLATFORM_NAMES[platform]}`}
-                          </button>
-                        )}
-                      </div>
-
-                      <div className="relative">
-                        <button
-                          type="button"
-                          aria-label={`${PLATFORM_NAMES[platform]} actions`}
-                          aria-expanded={openMenuPlatform === platform}
-                          onClick={() =>
-                            setOpenMenuPlatform((prev) => (prev === platform ? null : platform))
-                          }
-                          className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-[38px] sm:min-w-[38px] items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 motion-safe:transition-colors"
-                        >
-                          <MoreHorizontal className="h-4 w-4" />
-                        </button>
-
-                        {openMenuPlatform === platform && (
-                          <div
-                            role="menu"
-                            className="absolute right-0 bottom-full mb-1.5 w-48 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg z-20"
-                          >
                             <button
                               type="button"
                               role="menuitem"
@@ -2023,8 +1866,30 @@ export function SellingViews({
                               }}
                               className="flex w-full min-h-[40px] items-center rounded-lg px-3 py-1.5 text-left text-xs font-medium text-slate-700 hover:bg-slate-50"
                             >
-                              Check Status
+                              Test Connection
                             </button>
+                            {!needsReconnect && onSyncChannelNow && (
+                              <button
+                                type="button"
+                                role="menuitem"
+                                disabled={channelActionBusyKey === `sync:${platform}`}
+                                onClick={() => {
+                                  setOpenMenuPlatform(null);
+                                  void runChannelAction(
+                                    `sync:${platform}`,
+                                    () => onSyncChannelNow(platform),
+                                    `Could not sync ${PLATFORM_NAMES[platform]}`,
+                                    `Sync requested for ${PLATFORM_NAMES[platform]}.`,
+                                  );
+                                }}
+                                className="flex w-full min-h-[40px] items-center gap-1.5 rounded-lg px-3 py-1.5 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                              >
+                                {channelActionBusyKey === `sync:${platform}` && (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                )}
+                                Sync Now
+                              </button>
+                            )}
                             {(platform === 'tcgplayer' || platform === 'cardmarket') && (
                               <button
                                 type="button"
@@ -2081,73 +1946,203 @@ export function SellingViews({
                             >
                               Disconnect / Remove
                             </button>
-                          </div>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            disabled={channelActionBusyKey === `add:${platform}`}
+                            onClick={() => {
+                              setOpenMenuPlatform(null);
+                              void runChannelAction(
+                                `add:${platform}`,
+                                () => onAddConnection(platform),
+                                `Could not add ${PLATFORM_NAMES[platform]} in Practice Mode`,
+                                `${PLATFORM_NAMES[platform]} added in Practice Mode.`,
+                              );
+                            }}
+                            className="flex w-full min-h-[40px] items-center gap-1.5 rounded-lg px-3 py-1.5 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            {channelActionBusyKey === `add:${platform}` && (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            )}
+                            Add Practice Mode
+                          </button>
                         )}
                       </div>
-                    </>
-                  ) : (
-                    <>
-                      <button
-                        type="button"
-                        disabled={channelActionBusyKey === `add:${platform}`}
-                        onClick={() => {
-                          void runChannelAction(
-                            `add:${platform}`,
-                            () => onAddConnection(platform),
-                            `Could not add ${PLATFORM_NAMES[platform]} in Practice Mode`,
-                            `${PLATFORM_NAMES[platform]} added in Practice Mode.`,
-                          );
-                        }}
-                        className="inline-flex min-h-[44px] sm:min-h-[38px] flex-1 sm:flex-initial items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap motion-safe:transition-colors"
-                      >
-                        {channelActionBusyKey === `add:${platform}` && (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        )}
-                        {channelActionBusyKey === `add:${platform}`
-                          ? 'Adding...'
-                          : 'Add Practice Mode'}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={channelActionBusyKey === `connect:${platform}`}
-                        onClick={() => {
-                          if (
-                            platform === 'mana_pool' ||
-                            platform === 'woocommerce' ||
-                            platform === 'tcgplayer' ||
-                            platform === 'cardmarket'
-                          ) {
-                            setConnectModalPlatform(platform);
-                            return;
-                          }
-                          if (platform === 'shopify' && !shopifyDomainInput.trim()) {
-                            showToast('Enter your your-store.myshopify.com domain first.', 'info');
-                            return;
-                          }
-                          void runChannelAction(
-                            `connect:${platform}`,
-                            () =>
-                              onConnectOAuth(
-                                platform,
-                                platform === 'shopify' ? shopifyDomainInput.trim() : undefined,
-                              ),
-                            `Could not connect ${PLATFORM_NAMES[platform]}`,
-                          );
-                        }}
-                        className="inline-flex min-h-[44px] sm:min-h-[38px] flex-1 sm:flex-initial items-center justify-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap motion-safe:transition-colors"
-                      >
-                        {channelActionBusyKey === `connect:${platform}` && (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        )}
-                        {channelActionBusyKey === `connect:${platform}`
-                          ? 'Connecting...'
-                          : `Connect ${PLATFORM_NAMES[platform]}`}
-                      </button>
-                    </>
-                  )}
+                    )}
+                  </div>
                 </div>
+
+                {!conn && (
+                  <p className="mt-3 text-xs text-slate-500 leading-relaxed">
+                    {platformDescriptions[platform]}
+                  </p>
+                )}
+
+                {showPlainEnglishError && (
+                  <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs text-amber-900">
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="leading-relaxed">
+                        Connection expired or needs attention. Reconnect to resume syncing.
+                      </span>
+                      {rawTechnicalDetail && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedDetailsByPlatform((prev) => ({
+                              ...prev,
+                              [platform]: !prev[platform],
+                            }))
+                          }
+                          className="inline-flex shrink-0 items-center gap-0.5 text-[11px] font-semibold text-amber-800 hover:underline"
+                        >
+                          <span>View details</span>
+                          {detailsExpanded ? (
+                            <ChevronUp className="h-3 w-3" />
+                          ) : (
+                            <ChevronDown className="h-3 w-3" />
+                          )}
+                        </button>
+                      )}
+                    </div>
+                    {detailsExpanded && rawTechnicalDetail && (
+                      <div className="mt-1.5 pt-1.5 border-t border-amber-200/80 text-[11px] text-amber-800/90 break-words">
+                        {rawTechnicalDetail}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {conn &&
+                  !needsReconnect &&
+                  health?.message &&
+                  conn.mode === 'live' &&
+                  !isGenericApiMessage(health.message) && (
+                    <p className="mt-2 text-[11px] text-slate-500 leading-relaxed">
+                      {health.message}
+                    </p>
+                  )}
+
+                {platform === 'shopify' && !conn && (
+                  <div className="mt-2.5">
+                    <input
+                      type="text"
+                      value={shopifyDomainInput}
+                      onChange={(e) => setShopifyDomainInput(e.target.value)}
+                      placeholder="your-store.myshopify.com (for live connection)"
+                      className="w-full min-h-[44px] sm:min-h-[38px] rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-700 focus:border-emerald-600 focus:outline-none motion-safe:transition-colors"
+                    />
+                  </div>
+                )}
+
+                {conn && !needsReconnect && (
+                  <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-500 tabular-nums">
+                    <span>{listedCount} listed</span>
+                    <span aria-hidden="true" className="text-slate-300">
+                      ·
+                    </span>
+                    <span>{formatSyncedAgo(conn.last_synced_at)}</span>
+                    {feeSummary && (
+                      <>
+                        <span aria-hidden="true" className="text-slate-300">
+                          ·
+                        </span>
+                        <span className="text-slate-400">{feeSummary}</span>
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="mt-auto pt-3">
+                {conn ? (
+                  needsReconnect ? (
+                    <button
+                      type="button"
+                      disabled={channelActionBusyKey === `connect:${platform}`}
+                      onClick={() => {
+                        if (
+                          platform === 'mana_pool' ||
+                          platform === 'woocommerce' ||
+                          platform === 'tcgplayer' ||
+                          platform === 'cardmarket'
+                        ) {
+                          setConnectModalPlatform(platform);
+                          return;
+                        }
+                        const resolvedShop =
+                          platform === 'shopify'
+                            ? shopifyDomainInput.trim() || conn.external_store_id || undefined
+                            : undefined;
+                        if (platform === 'shopify' && !resolvedShop) {
+                          showToast('Enter your your-store.myshopify.com domain first.', 'info');
+                          return;
+                        }
+                        void runChannelAction(
+                          `connect:${platform}`,
+                          () => onConnectOAuth(platform, resolvedShop),
+                          `Could not reconnect ${PLATFORM_NAMES[platform]}`,
+                        );
+                      }}
+                      className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap motion-safe:transition-colors"
+                    >
+                      {channelActionBusyKey === `connect:${platform}` && (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      )}
+                      {channelActionBusyKey === `connect:${platform}`
+                        ? 'Reconnecting...'
+                        : 'Reconnect'}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setSettingsConnection(conn)}
+                      className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap motion-safe:transition-colors"
+                    >
+                      <Settings className="h-3.5 w-3.5" />
+                      <span>Settings</span>
+                    </button>
+                  )
+                ) : (
+                  <button
+                    type="button"
+                    disabled={channelActionBusyKey === `connect:${platform}`}
+                    onClick={() => {
+                      if (
+                        platform === 'mana_pool' ||
+                        platform === 'woocommerce' ||
+                        platform === 'tcgplayer' ||
+                        platform === 'cardmarket'
+                      ) {
+                        setConnectModalPlatform(platform);
+                        return;
+                      }
+                      if (platform === 'shopify' && !shopifyDomainInput.trim()) {
+                        showToast('Enter your your-store.myshopify.com domain first.', 'info');
+                        return;
+                      }
+                      void runChannelAction(
+                        `connect:${platform}`,
+                        () =>
+                          onConnectOAuth(
+                            platform,
+                            platform === 'shopify' ? shopifyDomainInput.trim() : undefined,
+                          ),
+                        `Could not connect ${PLATFORM_NAMES[platform]}`,
+                      );
+                    }}
+                    className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap motion-safe:transition-colors"
+                  >
+                    {channelActionBusyKey === `connect:${platform}` && (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    )}
+                    {channelActionBusyKey === `connect:${platform}` ? 'Connecting...' : 'Connect'}
+                  </button>
+                )}
               </div>
             </div>
+            </Fragment>
           );
         })}
       </div>

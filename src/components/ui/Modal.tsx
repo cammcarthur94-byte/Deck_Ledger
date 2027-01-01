@@ -2,6 +2,11 @@ import {useEffect, useId, useRef} from 'react';
 import type {ReactNode} from 'react';
 import {createPortal} from 'react-dom';
 import {X} from 'lucide-react';
+import {
+  getFocusableElements,
+  handleToastAwareTab,
+  isInsideToast,
+} from '@/src/components/ui/toastFocus';
 
 export interface ModalProps {
   onClose: () => void;
@@ -25,14 +30,6 @@ export interface ModalProps {
 
 const modalStack: string[] = [];
 let originalBodyOverflow: string | null = null;
-
-function focusableElements(root: HTMLElement): HTMLElement[] {
-  return Array.from(
-    root.querySelectorAll<HTMLElement>(
-      'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-    ),
-  ).filter((el) => !el.hasAttribute('hidden') && el.getAttribute('aria-hidden') !== 'true');
-}
 
 export function Modal({
   onClose,
@@ -75,7 +72,7 @@ export function Modal({
 
     const focusFirst = () => {
       if (!dialog) return;
-      const focusables = focusableElements(dialog);
+      const focusables = getFocusableElements(dialog);
       const target = focusables[0] ?? dialog;
       target.focus({preventScroll: true});
     };
@@ -87,9 +84,7 @@ export function Modal({
       if (event.key === 'Escape') {
         const target = event.target;
         const active = document.activeElement;
-        const insideToast = (node: EventTarget | null) =>
-          node instanceof Element && Boolean(node.closest('[data-toast-root="true"]'));
-        if (insideToast(target) || insideToast(active)) {
+        if (isInsideToast(target) || isInsideToast(active)) {
           return;
         }
         event.stopPropagation();
@@ -97,28 +92,7 @@ export function Modal({
         return;
       }
 
-      if (event.key !== 'Tab' || !dialog) return;
-
-      const focusables = focusableElements(dialog);
-      if (focusables.length === 0) {
-        event.preventDefault();
-        dialog.focus({preventScroll: true});
-        return;
-      }
-
-      const first = focusables[0];
-      const last = focusables[focusables.length - 1];
-      const active = document.activeElement;
-
-      if (event.shiftKey) {
-        if (active === first || !dialog.contains(active)) {
-          event.preventDefault();
-          last.focus({preventScroll: true});
-        }
-      } else if (active === last || !dialog.contains(active)) {
-        event.preventDefault();
-        first.focus({preventScroll: true});
-      }
+      handleToastAwareTab(event, dialog);
     };
 
     window.addEventListener('keydown', onKeyDown);
@@ -170,6 +144,7 @@ export function Modal({
         }${className ? ` ${className}` : ''}`}
       >
         <div
+          data-modal-header="true"
           className={`shrink-0 border-b border-slate-200 bg-white px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-4 sm:px-6${
             headerClassName ? ` ${headerClassName}` : ''
           }`}

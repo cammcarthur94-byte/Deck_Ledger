@@ -25,6 +25,7 @@ import {
   Zap,
 } from 'lucide-react';
 import {useEffect, useRef, useState, type ComponentType, type TouchEvent} from 'react';
+import {handleToastAwareTab} from '@/src/components/ui/toastFocus';
 import {FEATURES} from '@/src/config/features';
 import {
   getBillingPlanConfig,
@@ -154,25 +155,7 @@ export function Sidebar({
         onCloseMobileRef.current();
         return;
       }
-      if (event.key !== 'Tab' || !drawerRef.current) return;
-      const focusables = getFocusable();
-      if (focusables.length === 0) {
-        event.preventDefault();
-        drawerRef.current.focus({preventScroll: true});
-        return;
-      }
-      const first = focusables[0];
-      const last = focusables[focusables.length - 1];
-      const active = document.activeElement;
-      if (event.shiftKey) {
-        if (active === first || !drawerRef.current.contains(active)) {
-          event.preventDefault();
-          last.focus({preventScroll: true});
-        }
-      } else if (active === last || !drawerRef.current.contains(active)) {
-        event.preventDefault();
-        first.focus({preventScroll: true});
-      }
+      handleToastAwareTab(event, drawerRef.current, getFocusable);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => {

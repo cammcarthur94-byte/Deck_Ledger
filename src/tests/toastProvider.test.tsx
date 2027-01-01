@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
-import {act} from 'react';
+import {act, useRef} from 'react';
 
 (globalThis as {IS_REACT_ACT_ENVIRONMENT?: boolean}).IS_REACT_ACT_ENVIRONMENT = true;
 import {createRoot, type Root} from 'react-dom/client';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {TopBar} from '@/src/components/TopBar';
 import {Modal} from '@/src/components/ui/Modal';
+import {useFocusTrap} from '@/src/hooks/useFocusTrap';
 import {ToastProvider, useToast} from '@/src/components/ui/ToastProvider';
 
 let root: Root | null = null;
@@ -71,6 +72,43 @@ function getToasts(tone?: string): HTMLElement[] {
     ? `[data-toast-tone="${tone}"]`
     : '[data-toast-tone]';
   return Array.from(document.querySelectorAll<HTMLElement>(selector));
+}
+
+function pressTab(target: Element, shiftKey = false) {
+  const event = new KeyboardEvent('keydown', {
+    key: 'Tab',
+    shiftKey,
+    bubbles: true,
+    cancelable: true,
+  });
+  target.dispatchEvent(event);
+  return event;
+}
+
+function setRect(
+  element: Element,
+  rect: {top: number; bottom: number; width: number; height: number},
+) {
+  element.getBoundingClientRect = () =>
+    ({
+      top: rect.top,
+      bottom: rect.bottom,
+      left: 0,
+      right: rect.width,
+      width: rect.width,
+      height: rect.height,
+      x: 0,
+      y: rect.top,
+      toJSON: () => ({}),
+    }) as DOMRect;
+}
+
+async function measureModalFrame() {
+  await act(async () => {
+    window.dispatchEvent(new Event('resize'));
+    vi.advanceTimersByTime(10);
+    await Promise.resolve();
+  });
 }
 
 describe('ToastProvider unified notifications', () => {
@@ -325,6 +363,159 @@ describe('ToastProvider unified notifications', () => {
     });
     expect(getToasts()).toHaveLength(1);
     expect(document.body.textContent).toContain('HTTP 500');
+  });
+
+  it('puts toast buttons after Modal controls in the Tab order and wraps both ways', () => {
+    const harness = setupToastHarness(
+      <Modal onClose={vi.fn()} title="Edit card">
+        <button type="button">First action</button>
+        <button type="button">Last action</button>
+      </Modal>,
+    );
+    act(() => {
+      vi.advanceTimersByTime(10);
+      harness.api.pushToast({
+        tone: 'error',
+        title: 'Save failed',
+        action: {label: 'Retry', onClick: vi.fn()},
+      });
+    });
+    const buttonByText = (text: string) =>
+      Array.from(document.querySelectorAll('button')).find(
+        (button) => button.textContent?.trim() === text,
+      ) as HTMLButtonElement;
+    const last = buttonByText('Last action');
+    const retry = buttonByText('Retry');
+    const dismiss = document.querySelector(
+      'button[aria-label="Dismiss notification"]',
+    ) as HTMLButtonElement;
+    const close = document.querySelector('button[aria-label="Close modal"]') as HTMLButtonElement;
+    expect(last && retry && dismiss && close).toBeTruthy();
+
+    act(() => {
+      last.focus();
+      pressTab(last);
+    });
+    expect(document.activeElement).toBe(retry);
+    act(() => pressTab(retry));
+    expect(document.activeElement).toBe(dismiss);
+    act(() => pressTab(dismiss));
+    expect(document.activeElement).toBe(close);
+    act(() => pressTab(close, true));
+    expect(document.activeElement).toBe(dismiss);
+  });
+
+  it('makes toast buttons reachable from a custom focus-trapped dialog', () => {
+    function CustomTrappedDialog() {
+      const dialogRef = useRef<HTMLDivElement>(null);
+      useFocusTrap(dialogRef, true);
+      return (
+        <div ref={dialogRef} role="dialog" aria-modal="true" aria-label="Custom dialog">
+          <div data-modal-header="true">Header</div>
+          <button type="button">Inside action</button>
+          <div data-modal-footer="true">
+            <button type="button">Save</button>
+          </div>
+        </div>
+      );
+    }
+    const harness = setupToastHarness(<CustomTrappedDialog />);
+    act(() => {
+      harness.api.pushToast({
+        tone: 'warning',
+        title: 'Could not sync',
+        action: {label: 'Open', onClick: vi.fn()},
+      });
+    });
+    const buttonByText = (text: string) =>
+      Array.from(document.querySelectorAll('button')).find(
+        (button) => button.textContent?.trim() === text,
+      ) as HTMLButtonElement;
+    const inside = buttonByText('Inside action');
+    const save = buttonByText('Save');
+    const open = buttonByText('Open');
+    const dismiss = document.querySelector(
+      'button[aria-label="Dismiss notification"]',
+    ) as HTMLButtonElement;
+    expect(inside && save && open && dismiss).toBeTruthy();
+
+    act(() => {
+      save.focus();
+      pressTab(save);
+    });
+    expect(document.activeElement).toBe(open);
+    act(() => pressTab(open));
+    expect(document.activeElement).toBe(dismiss);
+    act(() => pressTab(dismiss));
+    expect(document.activeElement).toBe(inside);
+    act(() => pressTab(inside, true));
+    expect(document.activeElement).toBe(dismiss);
+  });
+
+  it('keeps desktop toasts between the modal header and save bar', async () => {
+    Object.defineProperty(window, 'innerHeight', {configurable: true, value: 900});
+    setupToastHarness(
+      <Modal onClose={vi.fn()} title="Sticky modal" footer={<button type="button">Save</button>}>
+        <button type="button">Inside action</button>
+      </Modal>,
+    );
+    const dialog = document.querySelector('[role="dialog"]') as HTMLElement;
+    const header = dialog.querySelector('[data-modal-header="true"]') as HTMLElement;
+    const footer = dialog.querySelector('[data-modal-footer="true"]') as HTMLElement;
+    setRect(dialog, {top: 100, bottom: 800, width: 600, height: 700});
+    setRect(header, {top: 100, bottom: 180, width: 600, height: 80});
+    setRect(footer, {top: 720, bottom: 800, width: 600, height: 80});
+    await measureModalFrame();
+    const viewport = document.querySelector('[data-toast-viewport="true"]') as HTMLElement;
+    expect(viewport.style.bottom).toBe('188px');
+    expect(viewport.style.maxHeight).toBe('524px');
+  });
+
+  it('keeps mobile toasts between the modal header and sticky save bar', async () => {
+    setViewport(false);
+    Object.defineProperty(window, 'innerHeight', {configurable: true, value: 700});
+    setupToastHarness(
+      <div role="dialog" aria-modal="true" aria-label="Sticky mobile modal">
+        <div data-modal-header="true">Header</div>
+        <button type="button">Inside action</button>
+        <div className="sticky bottom-0" data-modal-footer="true">
+          <button type="button">Save</button>
+        </div>
+      </div>,
+    );
+    const dialog = document.querySelector('[role="dialog"]') as HTMLElement;
+    const header = dialog.querySelector('[data-modal-header="true"]') as HTMLElement;
+    const footer = dialog.querySelector('[data-modal-footer="true"]') as HTMLElement;
+    setRect(dialog, {top: 40, bottom: 690, width: 375, height: 650});
+    setRect(header, {top: 40, bottom: 120, width: 375, height: 80});
+    setRect(footer, {top: 580, bottom: 690, width: 375, height: 110});
+    await measureModalFrame();
+    const viewport = document.querySelector('[data-toast-viewport="true"]') as HTMLElement;
+    expect(viewport.style.top).toBe('128px');
+    expect(viewport.style.maxHeight).toBe('444px');
+  });
+
+  it('detects a sticky save bar even without a footer marker', async () => {
+    Object.defineProperty(window, 'innerHeight', {configurable: true, value: 900});
+    setupToastHarness(
+      <div role="dialog" aria-modal="true" aria-label="Sticky save dialog">
+        <div data-modal-header="true">Header</div>
+        <button type="button">Inside action</button>
+        <div className="sticky bottom-0 z-10">
+          <button type="button">Save changes</button>
+        </div>
+      </div>,
+    );
+    const dialog = document.querySelector('[role="dialog"]') as HTMLElement;
+    const header = dialog.querySelector('[data-modal-header="true"]') as HTMLElement;
+    const footer = dialog.querySelector('.sticky') as HTMLElement;
+    setRect(dialog, {top: 100, bottom: 800, width: 600, height: 700});
+    setRect(header, {top: 100, bottom: 180, width: 600, height: 80});
+    setRect(footer, {top: 720, bottom: 800, width: 600, height: 80});
+    await measureModalFrame();
+    const viewport = document.querySelector('[data-toast-viewport="true"]') as HTMLElement;
+    expect(viewport.style.bottom).toBe('188px');
+    expect(viewport.style.maxHeight).toBe('524px');
   });
 });
 

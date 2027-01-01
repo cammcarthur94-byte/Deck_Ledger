@@ -17,6 +17,7 @@ import {useEffect, useMemo, useRef, useState, type ReactNode} from 'react';
 import {createPortal} from 'react-dom';
 import {PriceRulePreviewStrip} from '@/src/components/pricing/PriceRulePreviewStrip';
 import {MarketplaceLogo} from '@/src/components/ui/MarketplaceLogo';
+import {getFocusableElements, handleToastAwareTab} from '@/src/components/ui/toastFocus';
 import {
   buildCardmarketInventoryCsv,
   buildTcgplayerInventoryCsv,
@@ -47,10 +48,7 @@ import {
   normalizeCurrency,
   type SupportedCurrency,
 } from '@/src/lib/currency';
-import {
-  formatRepricingStrategyLabel,
-  formatRoundingModeLabel,
-} from '@/src/lib/merchantLabels';
+import {formatRoundingModeLabel} from '@/src/lib/merchantLabels';
 import {
   buildPreviewBrackets,
   buildPriceRulePreview,
@@ -94,6 +92,8 @@ interface MarketplaceSettingsDrawerProps {
   onUpdateFeeConfig?: (cfg: PlatformFeeConfig) => Promise<void>;
   onReconnect?: (platform: MarketplacePlatform) => void;
   onOpenPriceRules?: () => void;
+  connections?: MarketplaceConnectionSafe[];
+  onSwitchConnection?: (connection: MarketplaceConnectionSafe) => void;
   onNotify?: (message: string, tone?: 'success' | 'error' | 'info') => void;
 }
 
@@ -118,6 +118,65 @@ const PLATFORM_TITLES: Record<MarketplacePlatform, string> = {
   tcgplayer: 'TCGplayer Settings',
   cardmarket: 'Cardmarket Settings',
 };
+
+const SETTINGS_TABS = [
+  {id: 'connection', label: 'Connection & Policies'},
+  {id: 'listing', label: 'Listing & Sync'},
+  {id: 'pricing', label: 'Pricing & Fees'},
+  {id: 'templates', label: 'Templates'},
+] as const;
+
+const RULE_ROUNDING_PLAIN_LABELS: Record<RepricingRoundingMode, string> = {
+  charm: 'round to .99 or .49',
+  quarter: 'round to .25 or .50',
+  nearest_dollar: 'round to the nearest dollar',
+  exact: 'no rounding',
+};
+
+function describeRuleFormula(rule: RepricingRule, currency: SupportedCurrency): string {
+  const adjustment = Number.isFinite(Number(rule.adjustment_value))
+    ? Number(rule.adjustment_value)
+    : 0;
+  const money = (value: number) =>
+    formatMoney(value, currency) ?? `${currency} ${value.toFixed(2)}`;
+  let priceExpression = 'market price';
+  switch (rule.strategy) {
+    case 'pct_above':
+    case 'markup_percent':
+      priceExpression = `market price + ${adjustment}%`;
+      break;
+    case 'pct_below':
+    case 'undercut_percent':
+      priceExpression = `market price - ${adjustment}%`;
+      break;
+    case 'flat_above':
+      priceExpression = `market price + ${money(adjustment)}`;
+      break;
+    case 'flat_below':
+      priceExpression = `market price - ${money(adjustment)}`;
+      break;
+    case 'fee_offset':
+      priceExpression = `market price, then adjusted to keep ${adjustment}% after fees`;
+      break;
+    case 'margin_floor':
+      priceExpression = `price that keeps at least ${adjustment}% margin`;
+      break;
+    case 'match_market':
+    default:
+      priceExpression = 'market price';
+      break;
+  }
+  const parts = [`List price = ${priceExpression}`];
+  if (Number(rule.floor_price) > 0) {
+    parts.push(`never below ${money(Number(rule.floor_price))}`);
+  }
+  if (Number(rule.min_margin_percent) > 0) {
+    parts.push(`keep at least ${Number(rule.min_margin_percent)}% margin`);
+  }
+  const rounding = rule.rounding_mode ?? 'exact';
+  parts.push(RULE_ROUNDING_PLAIN_LABELS[rounding] ?? formatRoundingModeLabel(rounding));
+  return parts.join(', ');
+}
 
 const EBAY_SITE_TO_MARKETPLACE_ID: Record<EbayChannelSettings['marketplaceSite'], string> = {
   'ebay.ca': 'EBAY_CA',
@@ -272,14 +331,7 @@ function useLegacyDialog(
       }
       LEGACY_DIALOG_STACK.push(id);
     }
-    const getFocusable = () => {
-      if (!dialog) return [] as HTMLElement[];
-      return Array.from(
-        dialog.querySelectorAll<HTMLElement>(
-          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-        ),
-      ).filter((el) => !el.hasAttribute('hidden') && el.getAttribute('aria-hidden') !== 'true');
-    };
+    const getFocusable = () => getFocusableElements(dialog);
     const timer = window.setTimeout(() => {
       if (!dialog) return;
       const focusables = getFocusable();
@@ -294,25 +346,7 @@ function useLegacyDialog(
         onCloseRef.current();
         return;
       }
-      if (event.key !== 'Tab' || !dialog) return;
-      const focusables = getFocusable();
-      if (focusables.length === 0) {
-        event.preventDefault();
-        dialog.focus({preventScroll: true});
-        return;
-      }
-      const first = focusables[0];
-      const last = focusables[focusables.length - 1];
-      const active = document.activeElement;
-      if (event.shiftKey) {
-        if (active === first || !dialog.contains(active)) {
-          event.preventDefault();
-          last.focus({preventScroll: true});
-        }
-      } else if (active === last || !dialog.contains(active)) {
-        event.preventDefault();
-        first.focus({preventScroll: true});
-      }
+      handleToastAwareTab(event, dialog, getFocusable);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => {
@@ -327,50 +361,6 @@ function useLegacyDialog(
       previousFocus?.focus({preventScroll: true});
     };
   }, [open, dialogRef]);
-}
-
-function MobileCollapsibleSection({
-  title,
-  subtitle,
-  summary,
-  defaultOpen = false,
-  children,
-}: {
-  title: string;
-  subtitle?: string;
-  summary?: string;
-  defaultOpen?: boolean;
-  children: ReactNode;
-}) {
-  const [open, setOpen] = useState(defaultOpen);
-  return (
-    <div className="sm:contents">
-      <div className="sm:hidden rounded-2xl border border-slate-200 bg-white shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] overflow-hidden">
-        <button
-          type="button"
-          aria-expanded={open}
-          onClick={() => setOpen((prev) => !prev)}
-          className="flex min-h-[52px] w-full items-center justify-between gap-3 px-4 py-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-500"
-        >
-          <span className="min-w-0">
-            <span className="block text-sm font-semibold text-slate-900">{title}</span>
-            {(open ? subtitle : summary ?? subtitle) && (
-              <span className="mt-0.5 block truncate text-[11px] text-slate-500">
-                {open ? subtitle : summary ?? subtitle}
-              </span>
-            )}
-          </span>
-          <ChevronDown
-            aria-hidden="true"
-            className={`h-4 w-4 shrink-0 text-slate-400 transition-transform ${
-              open ? 'rotate-180' : ''
-            }`}
-          />
-        </button>
-      </div>
-      <div className={`${open ? 'block' : 'hidden'} sm:block space-y-5`}>{children}</div>
-    </div>
-  );
 }
 
 export function MarketplaceSettingsDrawer({
@@ -392,6 +382,8 @@ export function MarketplaceSettingsDrawer({
   onUpdateFeeConfig,
   onReconnect,
   onOpenPriceRules,
+  connections,
+  onSwitchConnection,
   onNotify,
 }: MarketplaceSettingsDrawerProps) {
   const [ruleNameDraft, setRuleNameDraft] = useState('');
@@ -463,7 +455,11 @@ export function MarketplaceSettingsDrawer({
   ]);
   const [confirmDeleteTemplateId, setConfirmDeleteTemplateId] = useState<string | null>(null);
   const [confirmDeleteRuleId, setConfirmDeleteRuleId] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<'general' | 'templates'>('general');
+  const [activeTab, setActiveTab] = useState<'connection' | 'listing' | 'pricing' | 'templates'>(
+    'connection',
+  );
+  const [addRuleOpen, setAddRuleOpen] = useState(false);
+  const [editingRuleId, setEditingRuleId] = useState<string | null>(null);
   const [draft, setDraft] = useState<MarketplaceChannelSettings | null>(null);
   const [savedDraft, setSavedDraft] = useState<MarketplaceChannelSettings | null>(null);
   const [saving, setSaving] = useState(false);
@@ -494,7 +490,9 @@ export function MarketplaceSettingsDrawer({
       setPoliciesNote(null);
       setEditingTemplate(null);
       setTemplateError(null);
-      setActiveTab('general');
+      setActiveTab('connection');
+      setAddRuleOpen(false);
+      setEditingRuleId(null);
       return;
     }
     const base = getDefaultMarketplaceSettings(connection.platform);
@@ -507,7 +505,16 @@ export function MarketplaceSettingsDrawer({
     setPoliciesNote(null);
     setEditingTemplate(null);
     setTemplateError(null);
-    setActiveTab('general');
+    setActiveTab('connection');
+    setAddRuleOpen(false);
+    setEditingRuleId(null);
+    setRuleNameDraft('');
+    setRuleStrategyDraft('pct_above');
+    setRuleAdjDraft('10');
+    setRuleFloorDraft('0.99');
+    setRuleMinMarginDraft('15');
+    setRuleRoundingDraft('charm');
+    setRuleAutoApplyDraft(false);
   }, [open, orgId, connection]);
 
   const channelTemplates = useMemo(() => {
@@ -830,6 +837,98 @@ export function MarketplaceSettingsDrawer({
     }
   };
 
+  const resetRuleDraft = () => {
+    setEditingRuleId(null);
+    setRuleNameDraft('');
+    setRuleStrategyDraft('pct_above');
+    setRuleAdjDraft('10');
+    setRuleFloorDraft('0.99');
+    setRuleMinMarginDraft('15');
+    setRuleRoundingDraft('charm');
+    setRuleAutoApplyDraft(false);
+  };
+
+  const startEditRule = (rule: RepricingRule) => {
+    setEditingRuleId(rule.id);
+    setRuleNameDraft(rule.name);
+    setRuleStrategyDraft(rule.strategy);
+    setRuleAdjDraft(String(rule.adjustment_value ?? 0));
+    setRuleFloorDraft(String(rule.floor_price ?? 0));
+    setRuleMinMarginDraft(String(rule.min_margin_percent ?? 0));
+    setRuleRoundingDraft(rule.rounding_mode ?? 'exact');
+    setRuleAutoApplyDraft(Boolean(rule.auto_apply));
+    setAddRuleOpen(true);
+  };
+
+  const handleSaveChannelRule = async () => {
+    if (!onSaveRepricingRule) return;
+    if (channelRulePreview.hasZeroOrNegative) {
+      onNotify?.(
+        channelRulePreview.warningMessage ??
+          'Adjust the rule so every sample stays above $0.00.',
+        'error',
+      );
+      return;
+    }
+    const existing = editingRuleId
+      ? repricingRules.find((rule) => rule.id === editingRuleId)
+      : undefined;
+    const now = new Date().toISOString();
+    const label = `${PLATFORM_NAMES[connection.platform]} ${
+      ruleStrategyDraft === 'pct_below'
+        ? 'Market Undercut'
+        : ruleStrategyDraft === 'match_market'
+          ? 'Match Market'
+          : 'Channel Pricing'
+    }`;
+    const ruleName = ruleNameDraft.trim() || existing?.name || label;
+    setSavingRule(true);
+    try {
+      await onSaveRepricingRule({
+        id: existing?.id ?? crypto.randomUUID(),
+        org_id: orgId,
+        name: ruleName,
+        platform: connection.platform,
+        platforms: [connection.platform],
+        category: existing?.category ?? null,
+        set_filter: existing?.set_filter ?? null,
+        condition_filter: existing?.condition_filter ?? null,
+        language_filter: existing?.language_filter ?? 'ALL',
+        min_market_price: existing?.min_market_price ?? null,
+        max_market_price: existing?.max_market_price ?? null,
+        skip_non_english: existing?.skip_non_english ?? true,
+        strategy: ruleStrategyDraft,
+        adjustment_value: Number(ruleAdjDraft) || 0,
+        fee_percent_override: existing?.fee_percent_override ?? null,
+        fixed_fee_override: existing?.fixed_fee_override ?? null,
+        min_margin_percent: Math.max(0, Number(ruleMinMarginDraft) || 0),
+        floor_price: Math.max(0, Number(ruleFloorDraft) || 0),
+        ceiling_price: existing?.ceiling_price ?? null,
+        rounding_mode: ruleRoundingDraft,
+        priority: existing?.priority ?? 50,
+        auto_apply: ruleAutoApplyDraft,
+        is_active: existing?.is_active ?? true,
+        created_at: existing?.created_at ?? now,
+        updated_at: now,
+      });
+      onNotify?.(
+        `${existing ? 'Updated' : 'Saved'} ${PLATFORM_NAMES[connection.platform]} repricing rule "${ruleName}".`,
+        'success',
+      );
+      resetRuleDraft();
+      setAddRuleOpen(false);
+    } catch (err) {
+      onNotify?.(
+        err instanceof Error
+          ? err.message
+          : `Could not save ${PLATFORM_NAMES[connection.platform]} repricing rule.`,
+        'error',
+      );
+    } finally {
+      setSavingRule(false);
+    }
+  };
+
   const isLive = connection.mode === 'live';
   const policiesNeedReconnect = Boolean(
     policiesNote && /reconnect/i.test(policiesNote) && connection.platform === 'ebay',
@@ -853,7 +952,10 @@ export function MarketplaceSettingsDrawer({
         aria-label={`${PLATFORM_TITLES[connection.platform]} settings`}
       >
         {/* Fixed Modal Header */}
-        <div className="shrink-0 border-b border-slate-200 bg-white px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-4 sm:px-6">
+        <div
+          data-modal-header="true"
+          className="shrink-0 border-b border-slate-200 bg-white px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-4 sm:px-6"
+        >
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3.5 min-w-0">
             <button
@@ -887,47 +989,81 @@ export function MarketplaceSettingsDrawer({
             </div>
           </div>
 
-          {/* Segmented Pill Tabs */}
-          <div className="inline-flex rounded-xl border border-slate-200 bg-slate-100/80 p-1">
-            <button
-              type="button"
-              onClick={() => {
-                setActiveTab('general');
-                setEditingTemplate(null);
-              }}
-              className={`min-h-[38px] sm:min-h-[34px] rounded-lg px-3.5 text-xs font-semibold motion-safe:transition-all ${
-                activeTab === 'general'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              General Settings
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('templates')}
-              className={`inline-flex min-h-[38px] sm:min-h-[34px] items-center gap-1.5 rounded-lg px-3.5 text-xs font-semibold motion-safe:transition-all ${
-                activeTab === 'templates'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <span>Selling Templates</span>
-              <span
-                className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${
-                  activeTab === 'templates'
-                    ? 'bg-emerald-50 text-emerald-700'
-                    : 'bg-slate-200/80 text-slate-700'
+          {connections && connections.length > 0 && onSwitchConnection && (
+            <label className="relative inline-flex min-w-0 items-center">
+              <span className="sr-only">Switch channel</span>
+              <select
+                aria-label="Switch channel"
+                value={connection.id}
+                disabled={saving}
+                onChange={(e) => {
+                  const next = connections.find((item) => item.id === e.target.value);
+                  if (next && next.id !== connection.id) {
+                    onSwitchConnection(next);
+                  }
+                }}
+                className={`${CONTROL_CLASS} w-full pr-8 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto sm:max-w-[320px]`}
+              >
+                {connections.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {PLATFORM_NAMES[item.platform]}
+                    {item.account_label && item.account_label.toLowerCase() !== 'not connected'
+                      ? ` — ${item.account_label}`
+                      : ''}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown
+                aria-hidden="true"
+                className="pointer-events-none absolute right-2.5 h-4 w-4 text-slate-400"
+              />
+            </label>
+          )}
+        </div>
+
+        <div
+          role="tablist"
+          aria-label="Marketplace settings sections"
+          className="mt-3 grid grid-cols-2 gap-0.5 rounded-xl border border-slate-200 bg-slate-100/80 p-0.5 sm:flex sm:flex-nowrap sm:gap-1 sm:p-1"
+        >
+          {SETTINGS_TABS.map((tab) => {
+            const selected = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                id={`marketplace-settings-tab-${tab.id}`}
+                aria-selected={selected}
+                onClick={() => {
+                  setActiveTab(tab.id);
+                  if (tab.id !== 'templates') setEditingTemplate(null);
+                }}
+                className={`inline-flex min-h-[38px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-[11px] font-semibold motion-safe:transition-all sm:min-h-[34px] sm:px-3 sm:text-xs ${
+                  selected
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                {channelTemplates.length}
-              </span>
-            </button>
-          </div>
+                <span>{tab.label}</span>
+                {tab.id === 'templates' && (
+                  <span
+                    className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${
+                      selected
+                        ? 'bg-emerald-50 text-emerald-700'
+                        : 'bg-slate-200/80 text-slate-700'
+                    }`}
+                  >
+                    {channelTemplates.length}
+                  </span>
+                )}
+              </button>
+            );
+          })}
         </div>
         </div>
 
-      {activeTab === 'general' ? (
+      {activeTab !== 'templates' ? (
         <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
           <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5">
           {validationError && (
@@ -936,12 +1072,54 @@ export function MarketplaceSettingsDrawer({
             </div>
           )}
 
-          <MobileCollapsibleSection
-            title="Credentials, Fees & Policies"
-            subtitle="API credentials, business policies, listing defaults, and channel fees"
-            summary={`${PLATFORM_NAMES[connection.platform]} account, policies & defaults`}
-            defaultOpen
-          >
+          <div hidden={activeTab !== 'connection'}>
+            <SettingsSectionCard
+              title="Connection"
+              subtitle={`Account, mode, and sync status for ${PLATFORM_NAMES[connection.platform]}.`}
+              pill={isLive ? 'Live Store' : 'Disconnected'}
+              action={
+                onReconnect ? (
+                  <button
+                    type="button"
+                    onClick={() => onReconnect(connection.platform)}
+                    className={COMPACT_SECONDARY_BUTTON_CLASS}
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    <span>Reconnect {PLATFORM_NAMES[connection.platform]}</span>
+                  </button>
+                ) : undefined
+              }
+            >
+              <SettingsFieldGrid>
+                <div className="rounded-xl border border-slate-200/80 bg-slate-50/60 px-3.5 py-2.5">
+                  <p className="text-[11px] font-medium text-slate-500">Account</p>
+                  <p className="mt-0.5 truncate text-xs font-semibold text-slate-900">
+                    {connection.account_label}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-slate-200/80 bg-slate-50/60 px-3.5 py-2.5">
+                  <p className="text-[11px] font-medium text-slate-500">Store ID</p>
+                  <p className="mt-0.5 truncate text-xs font-semibold text-slate-900">
+                    {connection.external_store_id || 'Not connected'}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-slate-200/80 bg-slate-50/60 px-3.5 py-2.5">
+                  <p className="text-[11px] font-medium text-slate-500">Mode</p>
+                  <p className="mt-0.5 text-xs font-semibold text-slate-900">
+                    {isLive ? 'Live connection' : 'Simulated connection'}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-slate-200/80 bg-slate-50/60 px-3.5 py-2.5">
+                  <p className="text-[11px] font-medium text-slate-500">Last synced</p>
+                  <p className="mt-0.5 text-xs font-semibold text-slate-900">
+                    {connection.last_synced_at
+                      ? new Date(connection.last_synced_at).toLocaleString()
+                      : 'Not synced yet'}
+                  </p>
+                </div>
+              </SettingsFieldGrid>
+            </SettingsSectionCard>
+          </div>
           {connection.platform === 'ebay' && (() => {
             const d = draft as EbayChannelSettings;
             const fulfillmentOptions = ebayPolicies?.fulfillmentPolicies ?? [
@@ -958,6 +1136,7 @@ export function MarketplaceSettingsDrawer({
 
             return (
               <div className="space-y-5">
+                <div hidden={activeTab !== 'connection'}>
                 {/* Business Policies Card */}
                 <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
                   <div className="flex flex-wrap items-start justify-between gap-2">
@@ -1069,7 +1248,9 @@ export function MarketplaceSettingsDrawer({
                     </div>
                   </div>
                 </section>
+                </div>
 
+                <div hidden={activeTab !== 'listing'} className="space-y-5">
                 {/* Listing Defaults Card */}
                 <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
                   <div>
@@ -1342,6 +1523,7 @@ export function MarketplaceSettingsDrawer({
                     />
                   </div>
                 </section>
+                </div>
               </div>
             );
           })()}
@@ -1357,6 +1539,7 @@ export function MarketplaceSettingsDrawer({
               'Arts & Entertainment > Hobbies & Creative Arts > Collectibles > Collectible Trading Cards';
             return (
               <div className="space-y-5">
+                <div hidden={activeTab !== 'listing'} className="space-y-5">
                 <SettingsSectionCard
                   title="Store & Location"
                   subtitle="Default inventory location, sales channels, and collection routing."
@@ -1492,7 +1675,9 @@ export function MarketplaceSettingsDrawer({
                     />
                   </div>
                 </SettingsSectionCard>
+                </div>
 
+                <div hidden={activeTab !== 'pricing'}>
                 <SettingsSectionCard
                   title="Pricing & Tax"
                   subtitle="Compare-at pricing, tax, and product tagging rules for new Shopify listings."
@@ -1512,7 +1697,9 @@ export function MarketplaceSettingsDrawer({
                     />
                   </div>
                 </SettingsSectionCard>
+                </div>
 
+                <div hidden={activeTab !== 'connection'}>
                 <SettingsSectionCard
                   title="Shopify Native Category & Filters"
                   subtitle="Map trading card condition, finish, grading, and rarity to Shopify's standard Trading Cards category."
@@ -1572,6 +1759,7 @@ export function MarketplaceSettingsDrawer({
                     </div>
                   )}
                 </SettingsSectionCard>
+                </div>
               </div>
             );
           })()}
@@ -1580,6 +1768,7 @@ export function MarketplaceSettingsDrawer({
             const d = draft as SquareChannelSettings;
             return (
               <div className="space-y-5">
+                <div hidden={activeTab !== 'connection'}>
                 <SettingsSectionCard
                   title="POS Location & Catalog"
                   subtitle="Register location, catalog category, and register visibility for in-person sales."
@@ -1621,7 +1810,9 @@ export function MarketplaceSettingsDrawer({
                     />
                   </div>
                 </SettingsSectionCard>
+                </div>
 
+                <div hidden={activeTab !== 'listing'}>
                 <SettingsSectionCard
                   title="Order & Stock Sync"
                   subtitle="In-person sale, refund, and restock inventory behavior."
@@ -1641,6 +1832,7 @@ export function MarketplaceSettingsDrawer({
                     />
                   </div>
                 </SettingsSectionCard>
+                </div>
               </div>
             );
           })()}
@@ -1649,6 +1841,7 @@ export function MarketplaceSettingsDrawer({
             const d = draft as WixChannelSettings;
             return (
               <div className="space-y-5">
+                <div hidden={activeTab !== 'listing'}>
                 <SettingsSectionCard
                   title="Storefront & Inventory"
                   subtitle="Default store collection, stock tracking, and storefront visibility."
@@ -1689,7 +1882,9 @@ export function MarketplaceSettingsDrawer({
                     onChange={(next) => setDraft({...d, trackInventory: next})}
                   />
                 </SettingsSectionCard>
+                </div>
 
+                <div hidden={activeTab !== 'connection'}>
                 <SettingsSectionCard
                   title="Shipping & Fulfillment"
                   subtitle="Default package weight profile and order fulfillment sync behavior."
@@ -1733,6 +1928,7 @@ export function MarketplaceSettingsDrawer({
                     </label>
                   </SettingsFieldGrid>
                 </SettingsSectionCard>
+                </div>
               </div>
             );
           })()}
@@ -1741,6 +1937,7 @@ export function MarketplaceSettingsDrawer({
             const d = draft as ManaPoolChannelSettings;
             return (
               <div className="space-y-5">
+                <div hidden={activeTab !== 'pricing'}>
                 <SettingsSectionCard
                   title="Inventory & Pricing"
                   subtitle="Pricing source, markup, and inventory sync for Mana Pool."
@@ -1791,7 +1988,9 @@ export function MarketplaceSettingsDrawer({
                     </p>
                   )}
                 </SettingsSectionCard>
+                </div>
 
+                <div hidden={activeTab !== 'listing'}>
                 <SettingsSectionCard
                   title="Order Sync"
                   subtitle="Order deduction and shipping notes for Mana Pool purchases."
@@ -1814,6 +2013,7 @@ export function MarketplaceSettingsDrawer({
                     </label>
                   </SettingsFieldGrid>
                 </SettingsSectionCard>
+                </div>
               </div>
             );
           })()}
@@ -1822,6 +2022,7 @@ export function MarketplaceSettingsDrawer({
             const d = draft as WooCommerceChannelSettings;
             return (
               <div className="space-y-5">
+                <div hidden={activeTab !== 'listing'}>
                 <SettingsSectionCard
                   title="Store & Catalog"
                   subtitle="Default product category, publish status, SKU format, and stock management."
@@ -1878,7 +2079,9 @@ export function MarketplaceSettingsDrawer({
                     onChange={(next) => setDraft({...d, manageStock: next})}
                   />
                 </SettingsSectionCard>
+                </div>
 
+                <div hidden={activeTab !== 'pricing'}>
                 <SettingsSectionCard
                   title="Pricing & Sync"
                   subtitle="Price mapping, tax class, and webhook retry behavior for WooCommerce."
@@ -1938,6 +2141,7 @@ export function MarketplaceSettingsDrawer({
                     </p>
                   )}
                 </SettingsSectionCard>
+                </div>
               </div>
             );
           })()}
@@ -1946,6 +2150,7 @@ export function MarketplaceSettingsDrawer({
             const d = draft as TcgplayerChannelSettings;
             return (
               <div className="space-y-5">
+                <div hidden={activeTab !== 'pricing'}>
                 <SettingsSectionCard
                   title="Export & Pricing"
                   subtitle="CSV format, markup, condition mapping, and inventory export tools."
@@ -2033,7 +2238,9 @@ export function MarketplaceSettingsDrawer({
                     </label>
                   </div>
                 </SettingsSectionCard>
+                </div>
 
+                <div hidden={activeTab !== 'connection'}>
                 <SettingsSectionCard
                   title="Connection & API Mode"
                   subtitle="API availability and CSV import/export fallback for TCGplayer."
@@ -2073,6 +2280,7 @@ export function MarketplaceSettingsDrawer({
                     </div>
                   </details>
                 </SettingsSectionCard>
+                </div>
               </div>
             );
           })()}
@@ -2081,6 +2289,7 @@ export function MarketplaceSettingsDrawer({
             const d = draft as CardmarketChannelSettings;
             return (
               <div className="space-y-5">
+                <div hidden={activeTab !== 'pricing'}>
                 <SettingsSectionCard
                   title="Region & Pricing"
                   subtitle="Currency, card language, condition mapping, and pricing rule."
@@ -2187,7 +2396,9 @@ export function MarketplaceSettingsDrawer({
                     </button>
                   </div>
                 </SettingsSectionCard>
+                </div>
 
+                <div hidden={activeTab !== 'connection'}>
                 <SettingsSectionCard
                   title="API Credentials"
                   subtitle="API connection status, masked token, and daily request limit."
@@ -2216,11 +2427,12 @@ export function MarketplaceSettingsDrawer({
                     </p>
                   )}
                 </SettingsSectionCard>
+                </div>
               </div>
             );
           })()}
-          </MobileCollapsibleSection>
 
+          <div hidden={activeTab !== 'listing'}>
           {/* Listing Limits Card (shared across all channels) */}
           {(() => {
             const limitEnabled = Boolean(draft.listingLimitEnabled);
@@ -2320,14 +2532,23 @@ export function MarketplaceSettingsDrawer({
               </SettingsSectionCard>
             );
           })()}
+          </div>
 
+          <div hidden={activeTab !== 'pricing'}>
           {/* Channel Fee & Currency Settings */}
-          {feeConfig && onUpdateFeeConfig && (
-            <MobileCollapsibleSection
-              title="Channel Fees"
-              subtitle="Currency, fee percentages, and fixed fees"
-              summary={`${feeConfig.percent_fee}% fee · ${feeConfig.fixed_fee} fixed`}
-            >
+          {feeConfig && onUpdateFeeConfig && (() => {
+            const feeCurrency = normalizeCurrency(feeConfig.currency, 'USD');
+            const sampleSalePrice = Math.max(
+              0,
+              Number(previewCard.list_price || previewCard.market_price || 0),
+            );
+            const percentFee = Math.max(0, Number(feeConfig.percent_fee) || 0);
+            const fixedFee = Math.max(0, Number(feeConfig.fixed_fee) || 0);
+            const estimatedFee = sampleSalePrice * (percentFee / 100) + fixedFee;
+            const netPayout = Math.max(0, sampleSalePrice - estimatedFee);
+            const formatPreview = (value: number) =>
+              formatMoney(value, feeCurrency) ?? `${feeCurrency} ${value.toFixed(2)}`;
+            return (
             <SettingsSectionCard
               title="Channel Fee & Currency"
               subtitle={`Used to calculate net payout and minimum profit floors for ${PLATFORM_NAMES[connection.platform]}.`}
@@ -2387,85 +2608,63 @@ export function MarketplaceSettingsDrawer({
                   />
                 </label>
               </div>
+              <div className="rounded-xl border border-slate-200/80 bg-slate-50 px-3.5 py-3 space-y-2">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <h4 className="text-xs font-semibold text-slate-900">Live payout preview</h4>
+                  <span className="text-[11px] text-slate-500">
+                    Sample card: {previewCard.title}
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  <div className="rounded-lg border border-slate-200 bg-white px-3 py-2">
+                    <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                      Sale price
+                    </div>
+                    <div className="mt-0.5 text-sm font-semibold tabular-nums text-slate-900">
+                      {formatPreview(sampleSalePrice)}
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-slate-200 bg-white px-3 py-2">
+                    <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                      Fees ({percentFee}% + {formatPreview(fixedFee)})
+                    </div>
+                    <div className="mt-0.5 text-sm font-semibold tabular-nums text-slate-900">
+                      {formatPreview(estimatedFee)}
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-emerald-200 bg-emerald-50/60 px-3 py-2">
+                    <div className="text-[10px] font-semibold uppercase tracking-wide text-emerald-700">
+                      Net payout
+                    </div>
+                    <div className="mt-0.5 text-sm font-semibold tabular-nums text-emerald-800">
+                      {formatPreview(netPayout)}
+                    </div>
+                  </div>
+                </div>
+              </div>
             </SettingsSectionCard>
-            </MobileCollapsibleSection>
-          )}
+            );
+          })()}
+          </div>
 
           {/* Channel Repricing Rule Card (directly linked to Price Rules for this marketplace) */}
           {(() => {
-            const channelRules = repricingRules.filter(
-              (r) =>
-                r.platform === connection.platform ||
-                (Array.isArray(r.platforms) && r.platforms.includes(connection.platform)),
-            );
-
-            const handleCreateChannelRule = async () => {
-              if (!onSaveRepricingRule) return;
-              if (channelRulePreview.hasZeroOrNegative) {
-                onNotify?.(
-                  channelRulePreview.warningMessage ??
-                    'Adjust the rule so every sample stays above $0.00.',
-                  'error',
-                );
-                return;
-              }
-              const now = new Date().toISOString();
-              const label = `${PLATFORM_NAMES[connection.platform]} ${
-                ruleStrategyDraft === 'pct_below'
-                  ? 'Market Undercut'
-                  : ruleStrategyDraft === 'match_market'
-                    ? 'Match Market'
-                    : 'Channel Pricing'
-              }`;
-              setSavingRule(true);
-              try {
-                await onSaveRepricingRule({
-                  id: crypto.randomUUID(),
-                  org_id: orgId,
-                  name: ruleNameDraft.trim() || label,
-                  platform: connection.platform,
-                  platforms: [connection.platform],
-                  category: null,
-                  condition_filter: null,
-                  language_filter: 'ALL',
-                  min_market_price: null,
-                  max_market_price: null,
-                  skip_non_english: true,
-                  strategy: ruleStrategyDraft,
-                  adjustment_value: Number(ruleAdjDraft) || 0,
-                  min_margin_percent: Math.max(0, Number(ruleMinMarginDraft) || 0),
-                  floor_price: Math.max(0, Number(ruleFloorDraft) || 0),
-                  ceiling_price: null,
-                  rounding_mode: ruleRoundingDraft,
-                  priority: 50,
-                  auto_apply: ruleAutoApplyDraft,
-                  is_active: true,
-                  created_at: now,
-                  updated_at: now,
-                });
-                setRuleNameDraft('');
-                onNotify?.(
-                  `Saved ${PLATFORM_NAMES[connection.platform]} repricing rule.`,
-                  'success',
-                );
-              } catch (err) {
-                onNotify?.(
-                  err instanceof Error
-                    ? err.message
-                    : `Could not save ${PLATFORM_NAMES[connection.platform]} repricing rule.`,
-                  'error',
-                );
-              } finally {
-                setSavingRule(false);
-              }
-            };
+            const channelRules = repricingRules
+              .filter(
+                (r) =>
+                  r.platform === connection.platform ||
+                  (Array.isArray(r.platforms) && r.platforms.includes(connection.platform)),
+              )
+              .sort((a, b) => {
+                const pa = typeof a.priority === 'number' ? a.priority : 100;
+                const pb = typeof b.priority === 'number' ? b.priority : 100;
+                if (pa !== pb) return pa - pb;
+                return a.name.localeCompare(b.name);
+              });
+            const ruleCurrency = normalizeCurrency(feeConfig?.currency, 'USD');
 
             return (
-              <MobileCollapsibleSection
-                title="Repricing Rules"
-                subtitle={`Automatic price adjustments for ${PLATFORM_NAMES[connection.platform]}`}
-                summary={`${channelRules.length} ${channelRules.length === 1 ? 'rule' : 'rules'} · ${PLATFORM_NAMES[connection.platform]}`}
-              >
+              <div hidden={activeTab !== 'pricing'}>
               <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
@@ -2473,8 +2672,8 @@ export function MarketplaceSettingsDrawer({
                       {PLATFORM_NAMES[connection.platform]} Repricing Rules
                     </h3>
                     <p className="text-xs text-slate-500 mt-0.5">
-                      Rules here sync directly with your Price Rules page for{' '}
-                      {PLATFORM_NAMES[connection.platform]}.
+                      Rules are sorted by priority and sync directly with your Price Rules page
+                      for {PLATFORM_NAMES[connection.platform]}.
                     </p>
                   </div>
                   {onOpenPriceRules && (
@@ -2514,34 +2713,37 @@ export function MarketplaceSettingsDrawer({
                               {rule.is_active ? 'Active' : 'Paused'}
                             </span>
                           </div>
-                          <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
-                            {rule.strategy === 'match_market'
-                              ? formatRepricingStrategyLabel(rule.strategy)
-                              : `${formatRepricingStrategyLabel(rule.strategy)} (${rule.adjustment_value})`}
-                            {' · '}Floor{' '}
-                            {formatMoney(
-                              Number(rule.floor_price || 0),
-                              normalizeCurrency(feeConfig?.currency, 'USD'),
-                            ) ?? '—'}
-                            {' · '}Min Margin {rule.min_margin_percent}%
-                            {' · '}Rounding {formatRoundingModeLabel(rule.rounding_mode)}
+                          <p className="mt-0.5 text-[11px] leading-relaxed text-slate-600">
+                            {describeRuleFormula(rule, ruleCurrency)}
+                          </p>
+                          <p className="mt-0.5 text-[10px] font-medium uppercase tracking-wide text-slate-400 tabular-nums">
+                            Priority {typeof rule.priority === 'number' ? rule.priority : 100}
                           </p>
                         </div>
                         <div className="flex items-center gap-2">
                           {onSaveRepricingRule && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void onSaveRepricingRule({
-                                  ...rule,
-                                  is_active: !rule.is_active,
-                                  updated_at: new Date().toISOString(),
-                                })
-                              }
-                              className="inline-flex min-h-[44px] sm:min-h-[32px] items-center rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 transition-colors"
-                            >
-                              {rule.is_active ? 'Pause' : 'Enable'}
-                            </button>
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => startEditRule(rule)}
+                                className="inline-flex min-h-[44px] sm:min-h-[32px] items-center rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 transition-colors"
+                              >
+                                Edit
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void onSaveRepricingRule({
+                                    ...rule,
+                                    is_active: !rule.is_active,
+                                    updated_at: new Date().toISOString(),
+                                  })
+                                }
+                                className="inline-flex min-h-[44px] sm:min-h-[32px] items-center rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 transition-colors"
+                              >
+                                {rule.is_active ? 'Pause' : 'Enable'}
+                              </button>
+                            </>
                           )}
                           {onDeleteRepricingRule &&
                             (confirmDeleteRuleId === rule.id ? (
@@ -2598,9 +2800,36 @@ export function MarketplaceSettingsDrawer({
                 )}
 
                 {onSaveRepricingRule && (
+                  <div className="space-y-3">
+                    <button
+                      type="button"
+                      aria-expanded={addRuleOpen}
+                      onClick={() => {
+                        if (addRuleOpen) {
+                          resetRuleDraft();
+                          setAddRuleOpen(false);
+                        } else {
+                          resetRuleDraft();
+                          setAddRuleOpen(true);
+                        }
+                      }}
+                      className={`${SOFT_BUTTON_CLASS} w-full sm:w-auto`}
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      <span>Add Rule</span>
+                      <ChevronDown
+                        aria-hidden="true"
+                        className={`h-3.5 w-3.5 transition-transform ${
+                          addRuleOpen ? 'rotate-180' : ''
+                        }`}
+                      />
+                    </button>
+                    {addRuleOpen && (
                   <div className="rounded-xl border border-slate-200/80 bg-slate-50/40 p-3.5 space-y-3">
                     <p className="text-xs font-semibold text-slate-800">
-                      Quick Add {PLATFORM_NAMES[connection.platform]} Price Rule
+                      {editingRuleId
+                        ? `Edit ${PLATFORM_NAMES[connection.platform]} Price Rule`
+                        : `New ${PLATFORM_NAMES[connection.platform]} Price Rule`}
                     </p>
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                       <label className="block text-xs font-medium text-slate-700">
@@ -2675,6 +2904,7 @@ export function MarketplaceSettingsDrawer({
                           className={INPUT_CLASS}
                         >
                           <option value="charm">Charm (.99 / .49)</option>
+                          <option value="quarter">Quarter (.25 / .50)</option>
                           <option value="nearest_dollar">Nearest Dollar</option>
                           <option value="exact">Exact</option>
                         </select>
@@ -2693,32 +2923,59 @@ export function MarketplaceSettingsDrawer({
                           onChange={setRuleAutoApplyDraft}
                         />
                       </div>
-                      <button
-                        type="button"
-                        disabled={savingRule || channelRulePreview.hasZeroOrNegative}
-                        title={
-                          channelRulePreview.hasZeroOrNegative
-                            ? 'Fix the $0.00 price example before saving.'
-                            : undefined
-                        }
-                        onClick={() => void handleCreateChannelRule()}
-                        className={`${PRIMARY_BUTTON_CLASS} disabled:cursor-not-allowed disabled:opacity-50`}
-                      >
-                        <Plus className="h-3.5 w-3.5" />
-                        <span>{savingRule ? 'Saving...' : 'Add Channel Rule'}</span>
-                      </button>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            resetRuleDraft();
+                            setAddRuleOpen(false);
+                          }}
+                          className={SECONDARY_BUTTON_CLASS}
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          disabled={savingRule || channelRulePreview.hasZeroOrNegative}
+                          title={
+                            channelRulePreview.hasZeroOrNegative
+                              ? 'Fix the $0.00 price example before saving.'
+                              : undefined
+                          }
+                          onClick={() => void handleSaveChannelRule()}
+                          className={`${PRIMARY_BUTTON_CLASS} disabled:cursor-not-allowed disabled:opacity-50`}
+                        >
+                          {savingRule ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Plus className="h-3.5 w-3.5" />
+                          )}
+                          <span>
+                            {savingRule
+                              ? 'Saving...'
+                              : editingRuleId
+                                ? 'Save Changes'
+                                : 'Add Rule'}
+                          </span>
+                        </button>
+                      </div>
                     </div>
+                  </div>
+                    )}
                   </div>
                 )}
               </section>
-              </MobileCollapsibleSection>
+              </div>
             );
           })()}
 
           </div>
 
           {/* Pinned Opaque Footer */}
-          <div className="shrink-0 border-t border-slate-200 bg-white px-4 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:px-6">
+          <div
+            data-modal-footer="true"
+            className="shrink-0 border-t border-slate-200 bg-white px-4 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:px-6"
+          >
             <div className="flex flex-wrap items-center justify-between gap-3">
               <p className="text-xs text-slate-500" aria-live="polite">
                 Changes apply to new {PLATFORM_NAMES[connection.platform]} listings and sync jobs.
@@ -3091,7 +3348,10 @@ export function MarketplaceSettingsDrawer({
           )}
         </div>
 
-        <div className="shrink-0 border-t border-slate-200 bg-white px-4 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:px-6">
+        <div
+          data-modal-footer="true"
+          className="shrink-0 border-t border-slate-200 bg-white px-4 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:px-6"
+        >
           <div className="flex items-center justify-end gap-2.5">
             {editingTemplate ? (
               <>

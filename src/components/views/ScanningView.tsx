@@ -40,6 +40,7 @@ import {
   type DragEvent,
 } from 'react';
 import {createPortal} from 'react-dom';
+import {handleToastAwareTab} from '@/src/components/ui/toastFocus';
 import {ScanQuotaBanner} from '@/src/components/billing/ScanQuotaBanner';
 import {DesktopPairingModal} from '@/src/components/scanning/DesktopPairingModal';
 import {ShortcutSheetModal} from '@/src/components/ShortcutSheetModal';
@@ -694,23 +695,7 @@ function useDialogA11y(open: boolean, onClose: () => void) {
         closeRef.current();
         return;
       }
-      if (e.key !== 'Tab' || !dialog) return;
-      const list = focusables();
-      if (list.length === 0) {
-        e.preventDefault();
-        dialog.focus({preventScroll: true});
-        return;
-      }
-      const first = list[0];
-      const last = list[list.length - 1];
-      const active = document.activeElement;
-      if (e.shiftKey && (active === first || !dialog.contains(active))) {
-        e.preventDefault();
-        last.focus({preventScroll: true});
-      } else if (!e.shiftKey && (active === last || !dialog.contains(active))) {
-        e.preventDefault();
-        first.focus({preventScroll: true});
-      }
+      handleToastAwareTab(e, dialog, focusables);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => {

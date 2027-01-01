@@ -1,5 +1,6 @@
 import {Layers, MapPin, X} from 'lucide-react';
 import {useEffect, useMemo, useRef} from 'react';
+import {handleToastAwareTab} from '@/src/components/ui/toastFocus';
 import {createPortal} from 'react-dom';
 import {
   CardThumbnailCell,
@@ -60,23 +61,7 @@ function useDialogA11y(open: boolean, onClose: () => void) {
         closeRef.current();
         return;
       }
-      if (e.key !== 'Tab' || !dialog) return;
-      const list = focusables();
-      if (list.length === 0) {
-        e.preventDefault();
-        dialog.focus({preventScroll: true});
-        return;
-      }
-      const first = list[0];
-      const last = list[list.length - 1];
-      const active = document.activeElement;
-      if (e.shiftKey && (active === first || !dialog.contains(active))) {
-        e.preventDefault();
-        last.focus({preventScroll: true});
-      } else if (!e.shiftKey && (active === last || !dialog.contains(active))) {
-        e.preventDefault();
-        first.focus({preventScroll: true});
-      }
+      handleToastAwareTab(e, dialog, focusables);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => {
