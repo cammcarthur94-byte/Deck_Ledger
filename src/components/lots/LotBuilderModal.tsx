@@ -119,7 +119,13 @@ function itemCost(item: InventoryItem): number {
 }
 
 function itemImage(item: InventoryItem): string {
-  return item.image_url || item.scan_image_url || item.catalog_image_url || '';
+  return (
+    item.catalog_image_url ||
+    item.watermarked_image_url ||
+    item.image_url ||
+    item.scan_image_url ||
+    ''
+  );
 }
 
 function toLotPoolItem(item: InventoryItem): LotPoolItem {

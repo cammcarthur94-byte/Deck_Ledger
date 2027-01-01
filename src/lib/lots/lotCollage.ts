@@ -1,4 +1,4 @@
-import {uploadCardPhotoToStorage} from '@/src/lib/supabaseClient';
+import {fetchWithAuth, uploadCardPhotoToStorage} from '@/src/lib/supabaseClient';
 
 export interface LotCollageImage {
   url: string;
@@ -10,7 +10,7 @@ function toImageEntry(raw: string | LotCollageImage): LotCollageImage {
   return typeof raw === 'string' ? {url: raw} : raw;
 }
 
-function loadImage(url: string): Promise<HTMLImageElement | null> {
+function loadObjectUrlImage(objectUrl: string): Promise<HTMLImageElement | null> {
   if (typeof Image === 'undefined') return Promise.resolve(null);
   return new Promise((resolve) => {
     let settled = false;
@@ -24,7 +24,7 @@ function loadImage(url: string): Promise<HTMLImageElement | null> {
       img.crossOrigin = 'anonymous';
       img.onload = () => finish(img);
       img.onerror = () => finish(null);
-      img.src = url;
+      img.src = objectUrl;
       if (img.complete && img.naturalWidth > 0) {
         finish(img);
       }
@@ -32,6 +32,52 @@ function loadImage(url: string): Promise<HTMLImageElement | null> {
       finish(null);
     }
   });
+}
+
+/**
+ * Loads a card image through the authenticated same-origin proxy so canvas
+ * drawing never depends on third-party CORS headers or public CDN access.
+ * Returns null when the proxy rejects a host, auth fails, or the image fails.
+ */
+export async function loadImageViaProxy(
+  url: string,
+): Promise<HTMLImageElement | null> {
+  const trimmed = url.trim();
+  if (!trimmed) return null;
+  let objectUrl = '';
+  try {
+    const response = await fetchWithAuth(
+      `/api/inventory/lots/image-proxy?url=${encodeURIComponent(trimmed)}`,
+    );
+    if (!response.ok) {
+      try {
+        await response.body?.cancel();
+      } catch {
+        // ignore cancel errors
+      }
+      return null;
+    }
+    const blob = await response.blob();
+    if (!blob || blob.size === 0) return null;
+    if (
+      typeof URL === 'undefined' ||
+      typeof URL.createObjectURL !== 'function'
+    ) {
+      return null;
+    }
+    objectUrl = URL.createObjectURL(blob);
+    return await loadObjectUrlImage(objectUrl);
+  } catch {
+    return null;
+  } finally {
+    if (objectUrl) {
+      try {
+        URL.revokeObjectURL(objectUrl);
+      } catch {
+        // ignore revoke errors
+      }
+    }
+  }
 }
 
 function roundedRectPath(
@@ -94,7 +140,7 @@ export async function generateLotCollageBlob(
   const loaded = (
     await Promise.all(
       entries.map(async (entry) => {
-        const image = await loadImage(entry.url.trim());
+        const image = await loadImageViaProxy(entry.url.trim());
         return image ? {image, entry} : null;
       }),
     )

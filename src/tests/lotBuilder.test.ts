@@ -27,11 +27,47 @@ import type {
 } from '@/src/types/domain';
 
 const lotApiState = vi.hoisted(() => ({supabase: null as unknown}));
+const collageProxyState = vi.hoisted(() => ({
+  outcomes: new Map<string, 'ok' | 'error'>(),
+  requested: [] as string[],
+}));
 vi.mock('@/src/lib/marketplaces/serverClient', () => ({
   getServiceSupabase: () => lotApiState.supabase,
   resolveAuthenticatedOrg: async () => ({ok: true, orgId: 'org-1'}),
 }));
 vi.mock('@/src/lib/observability/reportError', () => ({reportError: () => {}}));
+vi.mock('@/src/lib/supabaseClient', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/src/lib/supabaseClient')>();
+  return {
+    ...actual,
+    fetchWithAuth: vi.fn(async (input: RequestInfo | URL) => {
+      const href =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+      collageProxyState.requested.push(href);
+      const match = href.match(/[?&]url=([^&]+)/);
+      const original = match ? decodeURIComponent(match[1]) : '';
+      const outcome = collageProxyState.outcomes.get(original);
+      if (outcome === 'ok') {
+        return {
+          ok: true,
+          status: 200,
+          body: null,
+          blob: async () => new Blob(['proxy-image'], {type: 'image/jpeg'}),
+        } as unknown as Response;
+      }
+      return {
+        ok: false,
+        status: 404,
+        body: null,
+        blob: async () => new Blob([]),
+      } as unknown as Response;
+    }),
+  };
+});
 
 function poolItem(overrides: Partial<LotPoolItem> & {id: string}): LotPoolItem {
   return {
@@ -412,7 +448,15 @@ describe('lot collage', () => {
     vi.unstubAllGlobals();
   });
 
-  function mockCanvasEnvironment(urlOutcomes: Record<string, 'ok' | 'error'>) {
+  function mockCanvasEnvironment(
+    urlOutcomes: Record<string, 'ok' | 'error'>,
+    imageOutcome: 'ok' | 'error' = 'ok',
+  ) {
+    collageProxyState.outcomes.clear();
+    collageProxyState.requested.length = 0;
+    for (const [url, outcome] of Object.entries(urlOutcomes)) {
+      collageProxyState.outcomes.set(url, outcome);
+    }
     class FakeImage {
       crossOrigin = '';
       onload: (() => void) | null = null;
@@ -425,7 +469,7 @@ describe('lot collage', () => {
       set src(value: string) {
         this._src = value;
         queueMicrotask(() => {
-          if (urlOutcomes[value] === 'ok') {
+          if (imageOutcome === 'ok' && value.startsWith('blob:')) {
             this.onload?.();
           } else {
             this.onerror?.();
@@ -437,6 +481,15 @@ describe('lot collage', () => {
       }
     }
     vi.stubGlobal('Image', FakeImage);
+    let objectUrlSeq = 0;
+    const createObjectURL = vi.fn((_blob: Blob) => `blob:mock-${++objectUrlSeq}`);
+    const revokeObjectURL = vi.fn((_url: string) => {});
+    const OriginalURL = globalThis.URL;
+    class MockURL extends OriginalURL {
+      static createObjectURL = createObjectURL;
+      static revokeObjectURL = revokeObjectURL;
+    }
+    vi.stubGlobal('URL', MockURL);
     const fakeCanvas = {
       width: 0,
       height: 0,
@@ -470,6 +523,7 @@ describe('lot collage', () => {
       if (tagName === 'canvas') return fakeCanvas as unknown as HTMLCanvasElement;
       return originalCreateElement(tagName);
     });
+    return {createObjectURL, revokeObjectURL};
   }
 
   it('returns null when CORS-blocked or broken images leave fewer than 2 loads', async () => {
@@ -489,12 +543,12 @@ describe('lot collage', () => {
     expect(result).toBeNull();
   });
 
-  it('returns null for a single image and produces a webp blob for 2+ valid images', async () => {
+  it('returns null for a single image and produces a webp blob for 2+ valid images via proxy', async () => {
     expect(
       await generateLotCollageBlob([{url: 'https://ok.example/1.jpg', marketPrice: 10}]),
     ).toBeNull();
 
-    mockCanvasEnvironment({
+    const mocks = mockCanvasEnvironment({
       'https://ok.example/1.jpg': 'ok',
       'https://ok.example/2.jpg': 'ok',
       'https://cors.example/3.jpg': 'error',
@@ -509,6 +563,39 @@ describe('lot collage', () => {
     );
     expect(result).toBeInstanceOf(Blob);
     expect(result?.type).toBe('image/webp');
+    expect(
+      collageProxyState.requested.some((href) =>
+        href.includes(
+          '/api/inventory/lots/image-proxy?url=' +
+            encodeURIComponent('https://ok.example/1.jpg'),
+        ),
+      ),
+    ).toBe(true);
+    expect(mocks.createObjectURL).toHaveBeenCalledTimes(2);
+    expect(mocks.revokeObjectURL).toHaveBeenCalledTimes(2);
+    expect(mocks.revokeObjectURL.mock.calls.map(([url]) => url).sort()).toEqual(
+      mocks.createObjectURL.mock.results.map((result) => result.value).sort(),
+    );
+  });
+
+  it('revokes object URLs when the proxied image fails to decode', async () => {
+    const mocks = mockCanvasEnvironment(
+      {
+        'https://ok.example/1.jpg': 'ok',
+        'https://ok.example/2.jpg': 'ok',
+      },
+      'error',
+    );
+    const result = await generateLotCollageBlob(
+      [
+        {url: 'https://ok.example/1.jpg', marketPrice: 10},
+        {url: 'https://ok.example/2.jpg', marketPrice: 8},
+      ],
+      '2 Cards',
+    );
+    expect(result).toBeNull();
+    expect(mocks.createObjectURL).toHaveBeenCalledTimes(2);
+    expect(mocks.revokeObjectURL).toHaveBeenCalledTimes(2);
   });
 });
 

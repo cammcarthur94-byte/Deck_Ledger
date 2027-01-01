@@ -11,6 +11,7 @@ import healthHandler from './health';
 import inventoryImportCommitHandler from './inventory/import-commit';
 import inventoryImportMatchHandler from './inventory/import-match';
 import inventoryLotBreakUpHandler from './inventory/lot-break-up';
+import inventoryLotImageProxyHandler from './inventory/lots-image-proxy';
 import inventoryLotsHandler from './inventory/lots';
 import marketplaceConnectCredentialsHandler from './marketplaces/connect-credentials';
 import marketplaceEbayPoliciesHandler from './marketplaces/ebay/policies';
@@ -40,6 +41,7 @@ const ROUTE_TABLE: Record<string, (req: Request, res: Response) => Promise<void>
   '/api/inventory/import-match': inventoryImportMatchHandler,
   '/api/inventory/import-commit': inventoryImportCommitHandler,
   '/api/inventory/lots': inventoryLotsHandler,
+  '/api/inventory/lots/image-proxy': inventoryLotImageProxyHandler,
   '/api/csv/import-sales': csvImportSalesHandler,
   '/api/csv/import-locations': csvImportLocationsHandler,
   '/api/csv/rollback-import': csvRollbackImportHandler,
