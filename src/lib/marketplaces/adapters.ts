@@ -1370,7 +1370,21 @@ export class EbayAdapter implements MarketplaceAdapter {
             description: input.description,
             ...(imageUrls ? {imageUrls} : {}),
           },
-          condition: 'USED_EXCELLENT',
+          condition: 'USED_VERY_GOOD',
+          conditionDescriptors: [
+            {
+              name: '40001',
+              values: [
+                categoryId === '261328'
+                  ? ({NM: '400010', LP: '400011', MP: '400012', HP: '400013'} as Record<string, string>)[
+                      input.condition.toUpperCase()
+                    ] ?? '400010'
+                  : ({NM: '400010', LP: '400015', MP: '400016', HP: '400017'} as Record<string, string>)[
+                      input.condition.toUpperCase()
+                    ] ?? '400010',
+              ],
+            },
+          ],
           availability: {
             shipToLocationAvailability: {
               quantity: qty,
