@@ -143,7 +143,7 @@ function computeDaysUnsold(item: InventoryItem, now: Date): number {
   return Math.max(0, Math.floor((now.getTime() - anchorMs) / MS_PER_DAY));
 }
 
-function evaluateRuleTrigger(params: {
+export function evaluateRuleTrigger(params: {
   rule: PriceRule;
   item: InventoryItem;
   currentMarket: number | null;
@@ -248,6 +248,47 @@ function evaluateRuleTrigger(params: {
   }
 
   return null;
+}
+
+export interface PriceRuleGuardrailResult {
+  proposedPrice: number;
+  floorApplied: boolean;
+}
+
+/**
+ * Applies the shared automatic price-rule guardrails (floor, cost floor, rounding)
+ * to a raw proposed price. Used by both live evaluation and rule previews.
+ */
+export function applyPriceRuleGuardrails(params: {
+  rule: PriceRule;
+  item: InventoryItem;
+  rawProposed: number;
+}): PriceRuleGuardrailResult {
+  const {rule, item, rawProposed} = params;
+  const guardrails: PriceRuleGuardrails = rule.guardrails ?? {};
+  const floor =
+    typeof guardrails.min_price_floor === 'number' && guardrails.min_price_floor > 0
+      ? guardrails.min_price_floor
+      : 0.01;
+  const effectiveCost =
+    typeof item.purchase_cost === 'number' && item.purchase_cost > 0
+      ? item.purchase_cost
+      : item.cost_basis > 0
+        ? item.cost_basis
+        : 0;
+  const minMarginPct =
+    typeof guardrails.min_margin_over_cost_pct === 'number' &&
+    Number.isFinite(guardrails.min_margin_over_cost_pct)
+      ? guardrails.min_margin_over_cost_pct
+      : null;
+  const costFloor =
+    effectiveCost > 0 && minMarginPct !== null
+      ? effectiveCost * (1 + minMarginPct / 100)
+      : 0;
+
+  const clamped = Math.max(rawProposed, floor, costFloor);
+  const proposedPrice = roundRepriceAmount(clamped, guardrails.rounding_mode ?? 'nickel');
+  return {proposedPrice, floorApplied: clamped > rawProposed};
 }
 
 /**
@@ -369,32 +410,12 @@ export function evaluateRepricingRules(
 
       matchedAnyRule = true;
 
-      // Guardrail 2: Clamp to min_price_floor and cost + min_margin_over_cost_pct
-      let clamped = triggerOut.rawProposed;
-      const floor =
-        typeof guardrails.min_price_floor === 'number' && guardrails.min_price_floor > 0
-          ? guardrails.min_price_floor
-          : 0.01;
-      const effectiveCost =
-        typeof item.purchase_cost === 'number' && item.purchase_cost > 0
-          ? item.purchase_cost
-          : item.cost_basis > 0
-            ? item.cost_basis
-            : 0;
-      const minMarginPct =
-        typeof guardrails.min_margin_over_cost_pct === 'number' &&
-        Number.isFinite(guardrails.min_margin_over_cost_pct)
-          ? guardrails.min_margin_over_cost_pct
-          : null;
-      const costFloor =
-        effectiveCost > 0 && minMarginPct !== null
-          ? effectiveCost * (1 + minMarginPct / 100)
-          : 0;
-
-      clamped = Math.max(clamped, floor, costFloor);
-
-      // Guardrail 3: Clean rounding
-      const proposedPrice = roundRepriceAmount(clamped, guardrails.rounding_mode ?? 'nickel');
+      // Guardrail 2 & 3: Clamp to min_price_floor / cost floor, then apply clean rounding
+      const {proposedPrice} = applyPriceRuleGuardrails({
+        rule,
+        item,
+        rawProposed: triggerOut.rawProposed,
+      });
       const oldPrice = Number((item.list_price ?? 0).toFixed(2));
 
       // Guardrail 4: Ignore noise below min_delta_amount AND min_delta_pct

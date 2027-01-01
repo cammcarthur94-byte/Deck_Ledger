@@ -76,6 +76,8 @@ import {
   useRowFlash,
 } from '@/src/hooks/useHotkeys';
 import {assignNextChaosSlot} from '@/src/lib/locations/chaosInventory';
+import {formatFinishLabel, formatImageQualityLabel} from '@/src/lib/merchantLabels';
+import {CompactCardThumb} from '@/src/components/ui/CompactInventoryCard';
 import {
   getBillingUsageSummary,
   resolveWorkspaceBillingRecord,
@@ -665,6 +667,64 @@ interface ScanningViewProps {
 const CLIENT_SCAN_CONCURRENCY = 4;
 const SCAN_UPLOAD_TIMEOUT_MS = 35_000;
 
+function useDialogA11y(open: boolean, onClose: () => void) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  useEffect(() => {
+    if (!open || typeof document === 'undefined') return;
+    const dialog = dialogRef.current;
+    const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const focusables = () =>
+      Array.from(
+        dialog?.querySelectorAll<HTMLElement>(
+          'button:not([disabled]),[href],input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])',
+        ) ?? [],
+      );
+    const timer = window.setTimeout(() => {
+      (focusables()[0] ?? dialog)?.focus({preventScroll: true});
+    }, 0);
+    const onKeyDown = (e: KeyboardEvent) => {
+      const dialogs = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]'));
+      if (dialogs[dialogs.length - 1] !== dialog) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeRef.current();
+        return;
+      }
+      if (e.key !== 'Tab' || !dialog) return;
+      const list = focusables();
+      if (list.length === 0) {
+        e.preventDefault();
+        dialog.focus({preventScroll: true});
+        return;
+      }
+      const first = list[0];
+      const last = list[list.length - 1];
+      const active = document.activeElement;
+      if (e.shiftKey && (active === first || !dialog.contains(active))) {
+        e.preventDefault();
+        last.focus({preventScroll: true});
+      } else if (!e.shiftKey && (active === last || !dialog.contains(active))) {
+        e.preventDefault();
+        first.focus({preventScroll: true});
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('keydown', onKeyDown);
+      if (!document.querySelector('[role="dialog"][aria-modal="true"]')) {
+        document.body.style.overflow = prevOverflow;
+      }
+      if (trigger?.isConnected) trigger.focus({preventScroll: true});
+    };
+  }, [open]);
+  return dialogRef;
+}
+
 export function ScanningView({
   workspace,
   categories,
@@ -726,6 +786,9 @@ export function ScanningView({
     unaddedItems: ScanQueueItem[];
     readyItems: ScanQueueItem[];
   } | null>(null);
+  const closeDialogRef = useDialogA11y(Boolean(closeModalSession), () => {
+    if (!closingBusy) setCloseModalSession(null);
+  });
   const [closingBusy, setClosingBusy] = useState(false);
 
   // Active Session Workspace state
@@ -757,6 +820,9 @@ export function ScanningView({
   const [busy, setBusy] = useState(false);
   const [committing, setCommitting] = useState(false);
   const [commitModalOpen, setCommitModalOpen] = useState(false);
+  const commitDialogRef = useDialogA11y(commitModalOpen, () => {
+    if (!committing) setCommitModalOpen(false);
+  });
   const [commitLocationId, setCommitLocationId] = useState('');
   const [hintGame, setHintGame] = useState('');
   const [hintSet, setHintSet] = useState('');
@@ -1756,7 +1822,7 @@ export function ScanningView({
         pushToast({
           tone: 'success',
           title: `Scanned ${succeeded} ${succeeded === 1 ? 'card' : 'cards'}`,
-          description: 'Verify card finishes and click Add Selected to Stock when ready.',
+          description: 'Verify card finishes and click Add directly to Inventory when ready. Use Scan & Sift bins if you want to route cards to storage first.',
         });
       }
     } finally {
@@ -2702,6 +2768,122 @@ export function ScanningView({
       ? 'ring-2 ring-emerald-500 ring-inset rounded-xl'
       : '';
 
+  const renderMobileQueueCard = (row: ScanQueueItem) => {
+    const thumbSrc =
+      (
+        row.cropPreviews.find((c) => c.region === 'full') ??
+        row.cropPreviews.find((c) => c.region !== 'composite') ??
+        row.cropPreviews[0]
+      )?.dataUrl ?? null;
+    const pendingPhase = isRowPhasePending(row.rowPhase);
+    const failed = row.rowPhase === 'failed';
+    const needsReview = isRowNeedsReview(row);
+    const rawUsd =
+      typeof row.result.marketPrice === 'number' && row.result.marketPrice > 0
+        ? row.result.marketPrice
+        : null;
+    const displayAmount =
+      rawUsd !== null
+        ? convertAmount(rawUsd, 'USD', currency, currencyCtx.fxRates, currencyCtx.fxBufferPct) ?? rawUsd
+        : null;
+    const phaseLabel =
+      row.rowPhase === 'queued'
+        ? 'Queued'
+        : row.rowPhase === 'verifying'
+          ? 'Verifying…'
+          : row.rowPhase === 'retrying'
+            ? 'Retrying…'
+            : 'Scanning…';
+    const statusLabel = pendingPhase
+      ? phaseLabel
+      : failed
+        ? 'Failed'
+        : needsReview
+          ? 'Needs review'
+          : 'Ready';
+    const statusClass = failed
+      ? 'border-red-200 bg-red-50 text-red-700'
+      : pendingPhase
+        ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+        : needsReview
+          ? 'border-amber-200 bg-amber-50 text-amber-800'
+          : 'border-emerald-200 bg-emerald-50 text-emerald-700';
+    const confPct = Math.round((row.result.confidence ?? 0) * 100);
+    const meta = [
+      normalizeSetDisplayName(row.result.setName, row.result.setCode),
+      row.result.collectorNumber ? `#${row.result.collectorNumber}` : null,
+      formatFinishLabel(row.result.finish),
+      row.result.conditionEstimate || null,
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    const pillClass =
+      'inline-flex items-center rounded-md border px-1.5 py-0.5 text-[11px] font-semibold leading-none whitespace-nowrap';
+    return (
+      <div className="flex items-start gap-3 p-3.5">
+        <CompactCardThumb src={thumbSrc} title={row.result.cardName} category={row.result.game || 'Card'} />
+        <div className="min-w-0 flex-1 space-y-1.5">
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0 truncate text-sm font-semibold leading-snug text-slate-900">
+              {row.result.cardName || 'Untitled card'}
+            </div>
+            <div className="shrink-0 text-sm font-semibold tabular-nums text-slate-900">
+              {pendingPhase ? '—' : displayAmount !== null ? formatMoney(displayAmount, currency) : '—'}
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-1 text-slate-500">
+            {meta && <span className="min-w-0 truncate text-xs tabular-nums">{meta}</span>}
+            <span className={`${pillClass} ${statusClass}`}>{statusLabel}</span>
+            {!pendingPhase && !failed && (
+              <span
+                className={`${pillClass} tabular-nums ${
+                  needsReview
+                    ? 'border-amber-200 bg-amber-50 text-amber-800'
+                    : 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                }`}
+              >
+                {confPct}%
+              </span>
+            )}
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="min-w-0 truncate text-[11px] text-slate-500">
+              {row.rowError || row.qualityWarning || row.result.diagnosticReason || 'Tap card for details'}
+            </span>
+            {failed ? (
+              row.sourceFile ? (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void handleRetryRow(row.id);
+                  }}
+                  className="inline-flex min-h-[44px] shrink-0 items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 text-[11px] font-semibold text-amber-800"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  Retry
+                </button>
+              ) : null
+            ) : !pendingPhase ? (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleConfirmRowAndAdvance(row.id);
+                }}
+                aria-label={`Confirm ${row.result.cardName}`}
+                className="inline-flex min-h-[44px] shrink-0 items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 text-[11px] font-semibold text-emerald-700"
+              >
+                <Check className="h-3.5 w-3.5" />
+                Confirm
+              </button>
+            ) : null}
+          </div>
+        </div>
+      </div>
+    );
+  };
+
   const queueColumns: DataTableColumn<ScanQueueItem>[] = [
     {
       id: 'image',
@@ -3076,7 +3258,7 @@ export function ScanningView({
                   {resolvedSet.setCode &&
                   resolvedSet.isResolved &&
                   resolvedSet.setName.toUpperCase() !== resolvedSet.setCode.toUpperCase() ? (
-                    <span className="ml-1 text-[11px] font-normal text-slate-400">
+                    <span className="ml-1 text-[11px] font-normal text-slate-500">
                       ({resolvedSet.setCode})
                     </span>
                   ) : null}
@@ -3550,7 +3732,7 @@ export function ScanningView({
                     e.stopPropagation();
                     void handleRetryRow(row.id);
                   }}
-                  className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800 hover:bg-amber-100 motion-safe:transition-colors"
+                  className="inline-flex min-h-[44px] sm:min-h-[36px] items-center gap-1 rounded-xl border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800 hover:bg-amber-100 motion-safe:transition-colors"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
                   <span>Retry</span>
@@ -3564,7 +3746,7 @@ export function ScanningView({
                 }}
                 title="Remove card"
                 aria-label={`Remove ${row.result.cardName}`}
-                className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-xl text-slate-400 hover:bg-red-50 hover:text-red-600 motion-safe:transition-colors"
+                className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-[36px] sm:min-w-[36px] items-center justify-center rounded-xl text-slate-400 hover:bg-red-50 hover:text-red-600 motion-safe:transition-colors"
               >
                 <Trash2 className="h-4 w-4" />
               </button>
@@ -3592,7 +3774,7 @@ export function ScanningView({
               }}
               title="Confirm & mark reviewed (C)"
               aria-label={`Confirm ${row.result.cardName}`}
-              className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 motion-safe:transition-colors"
+              className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-[36px] sm:min-w-[36px] items-center justify-center rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 motion-safe:transition-colors"
             >
               <Check className="h-4 w-4" />
             </button>
@@ -3604,7 +3786,7 @@ export function ScanningView({
               }}
               title="Remove card"
               aria-label={`Remove ${row.result.cardName}`}
-              className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-xl text-slate-400 hover:bg-red-50 hover:text-red-600 motion-safe:transition-colors"
+              className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-[36px] sm:min-w-[36px] items-center justify-center rounded-xl text-slate-400 hover:bg-red-50 hover:text-red-600 motion-safe:transition-colors"
             >
               <Trash2 className="h-4 w-4" />
             </button>
@@ -3616,17 +3798,19 @@ export function ScanningView({
 
   const closeSessionModal = closeModalSession ? (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 backdrop-blur-[1px] p-4"
+      ref={closeDialogRef}
+      tabIndex={-1}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 backdrop-blur-[1px] p-4 outline-none"
       role="dialog"
       aria-modal="true"
       aria-labelledby="close-session-title"
       onClick={() => !closingBusy && setCloseModalSession(null)}
     >
       <div
-        className="animate-modal-in w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl space-y-4"
+        className="animate-modal-in flex max-h-[100dvh] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-start justify-between gap-3">
+        <div className="flex shrink-0 items-start justify-between gap-3 border-b border-slate-200 bg-white px-6 py-4">
           <div className="flex items-center gap-2.5">
             <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-50 text-amber-700">
               <AlertTriangle className="h-4 w-4" />
@@ -3647,12 +3831,13 @@ export function ScanningView({
             disabled={closingBusy}
             onClick={() => setCloseModalSession(null)}
             aria-label="Close modal"
-            className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700 sm:min-h-[36px] sm:min-w-[36px]"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 py-4 space-y-4">
         <div className="rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-3 text-xs text-slate-600 leading-relaxed">
           Ending the session moves it to <strong>Scan History</strong> and expires any active mobile QR link. Unadded cards are kept safely in history if you ever want to reopen this stack.
         </div>
@@ -3682,7 +3867,9 @@ export function ScanningView({
           </div>
         )}
 
-        <div className="flex flex-col gap-2 pt-1">
+        </div>
+
+        <div className="flex shrink-0 flex-col gap-2 border-t border-slate-200 bg-white px-6 pt-3 pb-[max(1.5rem,env(safe-area-inset-bottom))]">
           <button
             type="button"
             disabled={closingBusy || closeModalSession.readyItems.length === 0}
@@ -3744,7 +3931,7 @@ export function ScanningView({
             <button
               type="button"
               onClick={() => setShowSorterPanel(false)}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              className="inline-flex min-h-[44px] sm:min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
             >
               <ArrowLeft className="h-4 w-4" />
               <span>Back to Scan Sessions</span>
@@ -3959,8 +4146,8 @@ export function ScanningView({
               onClick={() => openSession(sess.id, isMobile ? 'mobile' : 'computer')}
               className={
                 isPrimaryTop
-                  ? 'inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 whitespace-nowrap motion-safe:transition-colors'
-                  : 'inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:border-emerald-400 hover:bg-emerald-50/40 hover:text-emerald-700 whitespace-nowrap motion-safe:transition-colors'
+                  ? 'inline-flex min-h-[44px] sm:min-h-[40px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 whitespace-nowrap motion-safe:transition-colors'
+                  : 'inline-flex min-h-[44px] sm:min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:border-emerald-400 hover:bg-emerald-50/40 hover:text-emerald-700 whitespace-nowrap motion-safe:transition-colors'
               }
             >
               <span>Resume Session</span>
@@ -3968,7 +4155,7 @@ export function ScanningView({
             <button
               type="button"
               onClick={() => requestCloseSession(sess)}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap motion-safe:transition-colors"
+              className="inline-flex min-h-[44px] sm:min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap motion-safe:transition-colors"
             >
               <span>End</span>
             </button>
@@ -4370,7 +4557,7 @@ export function ScanningView({
             <button
               type="button"
               onClick={exitToHub}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+              className="inline-flex min-h-[44px] sm:min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
             >
               <ArrowLeft className="h-3.5 w-3.5" />
               <span>All Sessions</span>
@@ -4437,6 +4624,7 @@ export function ScanningView({
               type="button"
               disabled={committing || commitTargetCount === 0}
               onClick={openCommitModal}
+              title="Add directly to Inventory — skips Scan & Sift bins"
               className={`inline-flex min-h-[44px] sm:min-h-[40px] items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold whitespace-nowrap motion-safe:transition-colors ${
                 commitTargetCount > 0 && !committing
                   ? 'bg-emerald-600 text-white hover:bg-emerald-700 shadow-xs'
@@ -4448,8 +4636,8 @@ export function ScanningView({
                 {committing
                   ? 'Adding...'
                   : selectedCount > 0
-                    ? `Add Selected to Stock (${selectedCount})`
-                    : `Add Ready to Stock (${readyToCommitCount})`}
+                    ? `Add directly to Inventory (${selectedCount})`
+                    : `Add Ready directly to Inventory (${readyToCommitCount})`}
               </span>
             </button>
           </div>
@@ -4560,7 +4748,7 @@ export function ScanningView({
                   <button
                     type="button"
                     onClick={() => setBatchSetupOpen(false)}
-                    className="text-xs font-semibold text-slate-400 hover:text-slate-700"
+                    className="text-xs font-semibold text-slate-500 hover:text-slate-700"
                   >
                     Done
                   </button>
@@ -4801,9 +4989,9 @@ export function ScanningView({
                 type="button"
                 disabled={readyToCommitCount === 0}
                 onClick={openCommitModal}
-                className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap motion-safe:transition-colors ${
+                className={`inline-flex min-h-[44px] sm:min-h-[36px] items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap motion-safe:transition-colors ${
                   readyToCommitCount > 0
-                    ? 'bg-emerald-600 text-white hover:bg-emerald-700 shadow-xs'
+                    ? 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                     : 'border border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed'
                 }`}
               >
@@ -4846,6 +5034,7 @@ export function ScanningView({
           storageKey="deckledger_scanning_table_v6"
           onDensityChange={setTableDensity}
           getRowId={(row) => row.id}
+          renderMobileCard={(row) => renderMobileQueueCard(row)}
           activeRowId={activeRowId}
           flashedRowId={flashedRowId}
           onRowClick={(row) => {
@@ -4866,9 +5055,9 @@ export function ScanningView({
                 type="button"
                 disabled={readyToCommitCount === 0}
                 onClick={openCommitModal}
-                className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap motion-safe:transition-colors ${
+                className={`inline-flex min-h-[44px] sm:min-h-[36px] items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap motion-safe:transition-colors ${
                   readyToCommitCount > 0
-                    ? 'bg-emerald-600 text-white hover:bg-emerald-700 shadow-xs'
+                    ? 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                     : 'border border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed'
                 }`}
               >
@@ -4889,7 +5078,7 @@ export function ScanningView({
           onClearExternalFilters={() => setQuickFilter('all')}
           sidebarQuickFilters={
             <div className="space-y-1.5">
-              <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
                 Queue Status
               </div>
               <div className="flex flex-wrap gap-1.5">
@@ -4907,7 +5096,7 @@ export function ScanningView({
                     key={chip.id}
                     type="button"
                     onClick={() => setQuickFilter(chip.id)}
-                    className={`inline-flex min-h-[30px] items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold whitespace-nowrap motion-safe:transition-colors ${
+                    className={`inline-flex min-h-[44px] sm:min-h-[36px] items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold whitespace-nowrap motion-safe:transition-colors ${
                       quickFilter === chip.id
                         ? 'border-emerald-600 bg-emerald-600 text-white'
                         : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900'
@@ -4957,7 +5146,7 @@ export function ScanningView({
                 <div className="flex flex-wrap items-center justify-between gap-2 text-slate-600">
                   <div className="tabular-nums">
                     Match confidence: {Math.round(row.result.confidence * 100)}% · Photo clarity:{' '}
-                    {row.result.imageQuality}
+                    {formatImageQualityLabel(row.result.imageQuality)}
                     {meta && (
                       <>
                         {' '}
@@ -5027,25 +5216,28 @@ export function ScanningView({
       {/* Add to Stock Confirmation Modal */}
       {commitModalOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-[2px]"
+          ref={commitDialogRef}
+          tabIndex={-1}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-[2px] outline-none"
           role="dialog"
           aria-modal="true"
           aria-labelledby="commit-stock-title"
           onClick={() => !committing && setCommitModalOpen(false)}
         >
           <div
-            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl space-y-4"
+            className="flex max-h-[100dvh] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-start justify-between gap-3">
+            <div className="flex shrink-0 items-start justify-between gap-3 border-b border-slate-200 bg-white px-6 py-4">
               <div>
                 <h3 id="commit-stock-title" className="text-base font-bold text-slate-900">
-                  Add {commitTargetCount} {commitTargetCount === 1 ? 'Card' : 'Cards'} to Stock
+                  Add {commitTargetCount} {commitTargetCount === 1 ? 'Card' : 'Cards'} directly to Inventory
                 </h3>
                 <p className="text-xs text-slate-600 mt-0.5">
+                  This skips Scan & Sift bins and places cards straight into inventory.
                   {selectedCount > 0
-                    ? 'Committing your checked cards to inventory.'
-                    : 'No rows checked — targeting all Ready to Confirm cards.'}
+                    ? ' Committing your checked cards.'
+                    : ' No rows checked — targeting all Ready to Confirm cards.'}
                 </p>
               </div>
               <button
@@ -5053,12 +5245,13 @@ export function ScanningView({
                 disabled={committing}
                 onClick={() => setCommitModalOpen(false)}
                 aria-label="Close modal"
-                className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700 sm:min-h-[36px] sm:min-w-[36px]"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 py-4 space-y-4">
             <div className="space-y-2">
               <div className="flex items-center justify-between">
                 <label className="text-xs font-semibold text-slate-700">
@@ -5154,7 +5347,7 @@ export function ScanningView({
                         setCreatingLocationBusy(false);
                       }
                     }}
-                    className="min-h-[36px] rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                    className="min-h-[44px] sm:min-h-[36px] rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
                   >
                     {creatingLocationBusy ? 'Saving...' : 'Save Box'}
                   </button>
@@ -5162,7 +5355,9 @@ export function ScanningView({
               </div>
             )}
 
-            <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2">
+            </div>
+
+            <div className="flex shrink-0 flex-col-reverse gap-2 border-t border-slate-200 bg-white px-6 pt-3 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:flex-row sm:justify-end">
               <button
                 type="button"
                 disabled={committing}
@@ -5178,8 +5373,8 @@ export function ScanningView({
                 className="min-h-[44px] rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
               >
                 {committing
-                  ? 'Adding to Stock...'
-                  : `Confirm & Add (${commitTargetCount})`}
+                  ? 'Adding to Inventory...'
+                  : `Confirm & Add directly (${commitTargetCount})`}
               </button>
             </div>
           </div>

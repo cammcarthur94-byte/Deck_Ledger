@@ -142,6 +142,8 @@ describe('Shopify OAuth scopes and 403 diagnostics', () => {
       'read_locations',
       'read_publications',
       'write_publications',
+      'read_metaobjects',
+      'write_metaobjects',
     ]);
     expect(scopes).not.toContain('read_orders');
   });

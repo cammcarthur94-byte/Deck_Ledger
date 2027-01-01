@@ -6,6 +6,11 @@ import {
 } from '@/src/lib/currency';
 import {calculatePlatformFees} from '@/src/lib/formatters';
 import {
+  resolveListingImageUrl,
+  type ListingImageOrgSettings,
+  type ListingImageSource,
+} from '@/src/lib/images/listingImageResolver';
+import {
   buildListingIdempotencyKey,
   calculateListingPrice,
 } from '@/src/lib/pricing/calculateListingPrice';
@@ -381,6 +386,9 @@ export function buildWizardBatchPayload(params: {
   feeConfigs: PlatformFeeConfig[];
   currencyCtx: OrgCurrencyContext;
   saveUnpricedAsDraft: boolean;
+  orgSettings?: ListingImageOrgSettings | null;
+  titleOverridesByPlatform?: Partial<Record<MarketplacePlatform, Record<string, string>>>;
+  imageSourceOverridesByItem?: Record<string, ListingImageSource>;
 }): {
   batch: ListingBatch;
   listings: MarketplaceListing[];
@@ -398,6 +406,9 @@ export function buildWizardBatchPayload(params: {
     feeConfigs,
     currencyCtx,
     saveUnpricedAsDraft,
+    orgSettings,
+    titleOverridesByPlatform,
+    imageSourceOverridesByItem,
   } = params;
 
   const now = new Date().toISOString();
@@ -458,6 +469,11 @@ export function buildWizardBatchPayload(params: {
             condition: row.item.condition,
           };
 
+      const titleOverride = titleOverridesByPlatform?.[platform]?.[row.item.id]?.trim();
+      if (titleOverride) {
+        rendered.title = titleOverride;
+      }
+
       const listing: MarketplaceListing = {
         id: listingId,
         org_id: orgId,
@@ -512,7 +528,17 @@ export function buildWizardBatchPayload(params: {
             batch_id: batchId,
             listingId,
             inventoryItemId: row.item.id,
-            imageUrl: row.item.image_url ?? undefined,
+            imageUrl:
+              resolveListingImageUrl(
+                {
+                  ...row.item,
+                  listing_image_source:
+                    imageSourceOverridesByItem?.[row.item.id] ??
+                    row.item.listing_image_source,
+                  list_price: resolvedPrice,
+                },
+                orgSettings,
+              ) ?? undefined,
             price: resolvedPrice,
           },
           batch_id: batchId,

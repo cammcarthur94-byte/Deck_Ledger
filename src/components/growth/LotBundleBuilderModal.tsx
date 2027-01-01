@@ -1,6 +1,7 @@
 import {Layers, Minus, PackagePlus, Plus, Search, Trash2, X} from 'lucide-react';
-import {useEffect, useMemo, useState, type FormEvent} from 'react';
+import {useEffect, useMemo, useRef, useState, type FormEvent} from 'react';
 import {createPortal} from 'react-dom';
+import {useFocusTrap} from '@/src/hooks/useFocusTrap';
 import {useToast} from '@/src/components/ui/ToastProvider';
 import {
   generateBundleSku,
@@ -46,6 +47,17 @@ export function LotBundleBuilderModal({
   const [priceManuallyEdited, setPriceManuallyEdited] = useState(false);
   const [selectedQtyMap, setSelectedQtyMap] = useState<Record<string, number>>({});
   const [submitting, setSubmitting] = useState(false);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(dialogRef, open, onClose);
+
+  useEffect(() => {
+    if (!open || typeof document === 'undefined') return;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = previousOverflow;
+    };
+  }, [open]);
 
   const availableItems = useMemo(
     () =>
@@ -221,15 +233,16 @@ export function LotBundleBuilderModal({
       role="dialog"
       aria-modal="true"
       aria-label="Lot and Bundle Builder"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-3 sm:p-6 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-3 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur-xs sm:p-6"
       onClick={onClose}
     >
       <div
-        className="flex max-h-[92vh] w-full max-w-4xl flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl overflow-hidden"
+        ref={dialogRef}
+        className="flex max-h-[calc(100dvh-1.5rem)] w-full max-w-4xl flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl overflow-hidden sm:max-h-[calc(100dvh-3rem)]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-5 py-4">
+        <div className="flex shrink-0 items-center justify-between border-b border-slate-200 bg-slate-50 px-5 py-4">
           <div className="flex items-center gap-2.5">
             <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-600 text-white">
               <Layers className="h-4 w-4" />
@@ -483,7 +496,7 @@ export function LotBundleBuilderModal({
           </div>
 
           {/* Footer */}
-          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-4">
+          <div className="sticky bottom-0 z-10 -mx-5 -mb-5 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-white px-5 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
             <p className="text-xs text-slate-500 tabular-nums">
               Will create <strong>{lotCopies}</strong> lot SKU and deduct{' '}
               <strong>{totals.cardsPerLot * lotCopies}</strong> underlying cards from stock.

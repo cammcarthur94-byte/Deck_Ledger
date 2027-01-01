@@ -206,8 +206,14 @@ export function DashboardView({
   const [getLiveDismissed, setGetLiveDismissed] = useState<boolean>(() =>
     readGetLiveDismissed(orgId),
   );
+  const [checklistExpanded, setChecklistExpanded] = useState(false);
   const [brokenImageIds, setBrokenImageIds] = useState<Set<string>>(() => new Set());
   const [retryingBatchId, setRetryingBatchId] = useState<string | null>(null);
+  const [recentSort, setRecentSort] = useState<{
+    key: 'title' | 'set' | 'game' | 'condition' | 'slot' | 'qty' | 'price';
+    dir: 'asc' | 'desc';
+  }>({key: 'title', dir: 'asc'});
+  const [recentPage, setRecentPage] = useState(1);
   const [syncingDrift, setSyncingDrift] = useState(false);
   const [autoPricing, setAutoPricing] = useState(false);
 
@@ -217,6 +223,53 @@ export function DashboardView({
   }, [orgId]);
 
   const kpis = useMemo(() => computeDashboardKpis(workspace), [workspace]);
+  const recentInventoryItems = useMemo(() => {
+    const getValue = (
+      item: InventoryItem,
+      key: 'title' | 'set' | 'game' | 'condition' | 'slot' | 'qty' | 'price',
+    ): string | number => {
+      switch (key) {
+        case 'title':
+          return item.title ?? '';
+        case 'set':
+          return [item.set_name, item.card_number].filter(Boolean).join(' · ');
+        case 'game':
+          return item.category ?? '';
+        case 'condition':
+          return item.condition ?? '';
+        case 'slot':
+          return item.location_slot || 'Unassigned';
+        case 'qty':
+          return item.quantity;
+        case 'price':
+          return item.list_price;
+      }
+    };
+    return workspace.inventoryItems.slice(0, 6).sort((a, b) => {
+      const av = getValue(a, recentSort.key);
+      const bv = getValue(b, recentSort.key);
+      const result =
+        typeof av === 'number' && typeof bv === 'number'
+          ? av - bv
+          : String(av).localeCompare(String(bv));
+      return recentSort.dir === 'asc' ? result : -result;
+    });
+  }, [workspace.inventoryItems, recentSort]);
+  const recentPageSize = 6;
+  const recentTotalPages = Math.max(1, Math.ceil(recentInventoryItems.length / recentPageSize));
+  const safeRecentPage = Math.min(recentPage, recentTotalPages);
+  const pagedRecentInventory = recentInventoryItems.slice(
+    (safeRecentPage - 1) * recentPageSize,
+    safeRecentPage * recentPageSize,
+  );
+  const toggleRecentSort = (key: typeof recentSort.key) => {
+    setRecentSort((prev) =>
+      prev.key === key
+        ? {key, dir: prev.dir === 'asc' ? 'desc' : 'asc'}
+        : {key, dir: 'asc'},
+    );
+    setRecentPage(1);
+  };
   const checklistSteps = useMemo(
     () => computeGettingStartedSteps(workspace, checklistState.manualChecks),
     [workspace, checklistState.manualChecks],
@@ -224,6 +277,8 @@ export function DashboardView({
   const completedStepsCount = checklistSteps.filter((s) => s.completed).length;
   const allStepsComplete = completedStepsCount === checklistSteps.length;
   const showChecklist = !checklistState.dismissed && !allStepsComplete;
+  const checklistAutoCollapsed = showChecklist && completedStepsCount > 0 && !checklistExpanded;
+  const showFullChecklist = showChecklist && !checklistAutoCollapsed;
 
   const trend = useMemo(
     () => computeTrendSeries(workspace, timeframe),
@@ -327,7 +382,7 @@ export function DashboardView({
             <button
               type="button"
               onClick={() => onNavigate('buylist')}
-              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/40 hover:text-emerald-800 motion-safe:transition-colors"
+              className="inline-flex min-h-[44px] sm:min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/40 hover:text-emerald-800 motion-safe:transition-colors"
             >
               <HandCoins className="h-3.5 w-3.5 text-emerald-600" />
               <span>Start Buylist</span>
@@ -336,7 +391,7 @@ export function DashboardView({
           <button
             type="button"
             onClick={() => onNavigate('inventory', {openImportCsv: true})}
-            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-700 hover:border-indigo-300 hover:bg-indigo-50/40 hover:text-indigo-800 motion-safe:transition-colors"
+            className="inline-flex min-h-[44px] sm:min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-700 hover:border-indigo-300 hover:bg-indigo-50/40 hover:text-indigo-800 motion-safe:transition-colors"
           >
             <Upload className="h-3.5 w-3.5 text-indigo-600" />
             <span>Import CSV</span>
@@ -345,7 +400,7 @@ export function DashboardView({
             <button
               type="button"
               onClick={() => onNavigate('marketplaces')}
-              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-700 hover:border-amber-300 hover:bg-amber-50/40 hover:text-amber-800 motion-safe:transition-colors"
+              className="inline-flex min-h-[44px] sm:min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-700 hover:border-amber-300 hover:bg-amber-50/40 hover:text-amber-800 motion-safe:transition-colors"
             >
               <Store className="h-3.5 w-3.5 text-amber-600" />
               <span>Connect Store</span>
@@ -353,111 +408,6 @@ export function DashboardView({
           )}
         </nav>
       </div>
-
-      {/* Smart Getting-Started Checklist (hidden automatically once complete or dismissed) */}
-      {showChecklist && (
-        <section
-          aria-label="Shop setup checklist"
-          className="rounded-2xl border border-emerald-200/80 bg-gradient-to-br from-white via-emerald-50/25 to-slate-50 p-5 shadow-xs"
-        >
-          <div className="flex flex-nowrap items-start justify-between gap-3">
-            <div className="min-w-0 flex-1">
-              <div className="inline-flex items-center gap-2 text-xs font-semibold text-emerald-700">
-                <Sparkles className="h-3.5 w-3.5" />
-                <span>Getting Started</span>
-                <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-emerald-800">
-                  {completedStepsCount} of {checklistSteps.length} complete
-                </span>
-              </div>
-              <h2 className="mt-1 text-base font-semibold text-slate-900">
-                Finish setting up {workspace.organization.name}
-              </h2>
-              <p className="mt-0.5 text-xs text-slate-600">
-                Complete these four quick steps to start scanning, pricing, and selling across channels.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={handleDismissChecklist}
-              aria-label="Dismiss getting started checklist"
-              className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-[34px] sm:min-w-[34px] items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700 motion-safe:transition-colors motion-safe:duration-150"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-
-          <div className="mt-3.5 h-2 w-full rounded-full bg-slate-200/80 overflow-hidden">
-            <div
-              className="h-full rounded-full bg-emerald-600 motion-safe:transition-all motion-safe:duration-300"
-              style={{
-                width: `${Math.round((completedStepsCount / checklistSteps.length) * 100)}%`,
-              }}
-            />
-          </div>
-
-          <div className="mt-4 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
-            {checklistSteps.map((step) => (
-              <div
-                key={step.id}
-                className={`flex flex-col justify-between gap-3 rounded-xl border p-3.5 motion-safe:transition-colors motion-safe:duration-150 ${
-                  step.completed
-                    ? 'border-emerald-200 bg-emerald-50/50'
-                    : 'border-slate-200 bg-white'
-                }`}
-              >
-                <div className="flex items-start gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => handleToggleChecklistStep(step)}
-                    disabled={step.autoCompleted}
-                    aria-label={
-                      step.completed
-                        ? `${step.title} completed`
-                        : `Mark ${step.title} as done`
-                    }
-                    className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md border motion-safe:transition-colors motion-safe:duration-150 ${
-                      step.completed
-                        ? 'border-emerald-600 bg-emerald-600 text-white'
-                        : 'border-slate-300 bg-white hover:border-emerald-500'
-                    }`}
-                  >
-                    {step.completed && <Check className="h-3.5 w-3.5" />}
-                  </button>
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span
-                        className={`text-sm font-semibold ${
-                          step.completed ? 'text-emerald-950 line-through decoration-emerald-600/50' : 'text-slate-900'
-                        }`}
-                      >
-                        {step.title}
-                      </span>
-                      {step.progressText && !step.completed && (
-                        <span className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-slate-600">
-                          {step.progressText}
-                        </span>
-                      )}
-                    </div>
-                    <p className="mt-1 text-xs text-slate-600 leading-relaxed">
-                      {step.description}
-                    </p>
-                  </div>
-                </div>
-                <div className="flex justify-end">
-                  <button
-                    type="button"
-                    onClick={() => onNavigate(step.targetView)}
-                    className="inline-flex min-h-[36px] items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold text-emerald-700 hover:bg-emerald-100/70 motion-safe:transition-colors motion-safe:duration-150 whitespace-nowrap"
-                  >
-                    <span>{step.completed ? 'View' : step.actionLabel}</span>
-                    <ArrowRight className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
 
       {/* 2. Top 4 KPI Cards */}
       <section aria-label="Key shop metrics" className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
@@ -572,149 +522,6 @@ export function DashboardView({
         </button>
       </section>
 
-      {/* Channel Sync & Active Batch Health Strip */}
-      <section
-        aria-label="Channel health and active batches"
-        className="rounded-2xl border border-slate-200 bg-white px-4 py-2.5 space-y-2"
-      >
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto pb-1 sm:flex-wrap sm:overflow-visible sm:pb-0">
-            <span className="mr-1 shrink-0 whitespace-nowrap text-xs font-semibold text-slate-600">Channel Health</span>
-            {channelHealth.length === 0 ? (
-              <button
-                type="button"
-                onClick={() => onNavigate('marketplaces')}
-                className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-medium text-slate-600 hover:border-emerald-300 hover:text-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 sm:min-h-[34px]"
-              >
-                <span className="h-2 w-2 rounded-full bg-slate-400" aria-hidden="true" />
-                <span>No channels configured · Connect</span>
-              </button>
-            ) : (
-              channelHealth.map((ch) => {
-                const dotColor =
-                  ch.status === 'live'
-                    ? 'bg-emerald-500'
-                    : ch.status === 'attention'
-                      ? 'bg-amber-500'
-                      : 'bg-slate-400';
-                const pillBorder =
-                  ch.status === 'attention'
-                    ? 'border-amber-200 bg-amber-50/70 text-amber-900 hover:border-amber-300'
-                    : ch.status === 'live'
-                      ? 'border-slate-200 bg-white text-slate-800 hover:border-emerald-300'
-                      : 'border-slate-200 bg-slate-100/80 text-slate-500 hover:border-slate-300';
-
-                return (
-                  <button
-                    key={ch.connectionId}
-                    type="button"
-                    onClick={() =>
-                      onNavigate(ch.status === 'attention' ? 'action_center' : 'marketplaces')
-                    }
-                    title={
-                      ch.status === 'attention'
-                        ? `${ch.label}: Sync issue (${ch.issueCount > 0 ? `${ch.issueCount} queued/failed sync jobs` : 'needs attention'})`
-                        : ch.status === 'live'
-                          ? `${ch.label}: Connected & live`
-                          : `${ch.label}: Configured only — not yet authenticated or live`
-                    }
-                    className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 motion-safe:transition-colors sm:min-h-[34px] ${pillBorder}`}
-                  >
-                    <MarketplaceLogo platform={ch.platform} size="xs" />
-                    <span>{ch.label}</span>
-                    <span className={`h-2 w-2 rounded-full shrink-0 ${dotColor}`} aria-hidden="true" />
-                    {ch.issueCount > 0 && (
-                      <span className="rounded-full bg-amber-200/80 px-1.5 py-0.2 text-[10px] font-semibold tabular-nums text-amber-900">
-                        {ch.issueCount}
-                      </span>
-                    )}
-                  </button>
-                );
-              })
-            )}
-          </div>
-
-          <button
-            type="button"
-            onClick={() => onNavigate('marketplaces')}
-            className="inline-flex min-h-[44px] shrink-0 items-center gap-1 whitespace-nowrap text-xs font-semibold text-emerald-700 hover:text-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 sm:min-h-[34px]"
-          >
-            <span>Manage Channels</span>
-            <ArrowRight className="h-3.5 w-3.5" />
-          </button>
-        </div>
-
-        {activeBatches.map((batch) => {
-          const total = Math.max(1, batch.total_jobs);
-          const pct = Math.min(100, Math.round((batch.published_jobs / total) * 100));
-          const hasFailed = batch.failed_jobs > 0 || batch.status === 'partial_failure';
-          const isRetrying = retryingBatchId === batch.id;
-
-          return (
-            <div
-              key={batch.id}
-              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2"
-            >
-              <div className="min-w-0 flex-1 space-y-1.5">
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <span className="font-semibold text-slate-800 truncate">
-                    {batch.label || 'Listing Batch'}
-                  </span>
-                  <span className="tabular-nums text-slate-600">
-                    {batch.published_jobs} / {batch.total_jobs} published · {batch.failed_jobs} failed
-                  </span>
-                </div>
-                <div className="h-1.5 w-full rounded-full bg-slate-200 overflow-hidden">
-                  <div
-                    className={`h-full rounded-full motion-safe:transition-all motion-safe:duration-300 ${
-                      hasFailed ? 'bg-amber-500' : 'bg-emerald-600'
-                    }`}
-                    style={{width: `${pct}%`}}
-                  />
-                </div>
-              </div>
-
-              {hasFailed && onRetryBatchFailedJobs && (
-                <button
-                  type="button"
-                  disabled={isRetrying}
-                  onClick={() => {
-                    setRetryingBatchId(batch.id);
-                    void onRetryBatchFailedJobs(batch).finally(() => setRetryingBatchId(null));
-                  }}
-                  className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 whitespace-nowrap"
-                >
-                  <RotateCcw className={`h-3.5 w-3.5 ${isRetrying ? 'animate-spin' : ''}`} />
-                  <span>{isRetrying ? 'Retrying...' : 'Retry Failed'}</span>
-                </button>
-              )}
-            </div>
-          );
-        })}
-      </section>
-
-      {fullLocations.length > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-amber-200 bg-amber-50/70 px-5 py-3.5">
-          <div className="flex items-center gap-3 text-sm text-amber-900">
-            <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" />
-            <span>
-              {fullLocations.map((l) => l.name).join(', ')} reached capacity. New cards will roll over automatically to{' '}
-              <span className="font-semibold tabular-nums">
-                {fullLocations[0].next_prefix || 'B'}-001
-              </span>.
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={() => onNavigate('locations')}
-            className="inline-flex min-h-[36px] items-center gap-1 text-xs font-semibold text-amber-900 hover:underline whitespace-nowrap"
-          >
-            <span>Manage Storage Boxes</span>
-            <ArrowRight className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      )}
-
       {/* 3. Today's Action Queue (promoted above charts) */}
       <section
         aria-label="Today's Action Queue"
@@ -732,7 +539,7 @@ export function DashboardView({
           <button
             type="button"
             onClick={() => onNavigate('action_center')}
-            className="inline-flex min-h-[36px] items-center gap-1 text-xs font-semibold text-emerald-700 hover:text-emerald-800 whitespace-nowrap"
+            className="inline-flex min-h-[44px] sm:min-h-[36px] items-center gap-1 text-xs font-semibold text-emerald-700 hover:text-emerald-800 whitespace-nowrap"
           >
             <span>Open Action Center</span>
             <ArrowRight className="h-3.5 w-3.5" />
@@ -828,6 +635,287 @@ export function DashboardView({
           </div>
         )}
       </section>
+
+      {/* Smart Getting-Started Checklist (auto-collapses after the first completed step) */}
+      {checklistAutoCollapsed && (
+        <section
+          aria-label="Shop setup checklist collapsed"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-200/80 bg-emerald-50/40 px-4 py-2.5"
+        >
+          <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
+            <Sparkles className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+            <span className="font-semibold text-emerald-900">Getting Started</span>
+            <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-emerald-800">
+              {completedStepsCount} of {checklistSteps.length} complete
+            </span>
+            <span className="text-slate-600">Keep going to get your shop live.</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setChecklistExpanded(true)}
+              className="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-emerald-200 bg-white px-3 text-xs font-semibold text-emerald-800 hover:bg-emerald-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 sm:min-h-[34px]"
+            >
+              Show checklist
+            </button>
+            <button
+              type="button"
+              onClick={handleDismissChecklist}
+              aria-label="Dismiss getting started checklist"
+              className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-slate-500 hover:bg-emerald-100/60 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 sm:min-h-[34px] sm:min-w-[34px]"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </section>
+      )}
+
+      {showFullChecklist && (
+        <section
+          aria-label="Shop setup checklist"
+          className="rounded-2xl border border-emerald-200/80 bg-gradient-to-br from-white via-emerald-50/25 to-slate-50 p-5 shadow-xs"
+        >
+          <div className="flex flex-nowrap items-start justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <div className="inline-flex items-center gap-2 text-xs font-semibold text-emerald-700">
+                <Sparkles className="h-3.5 w-3.5" />
+                <span>Getting Started</span>
+                <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-emerald-800">
+                  {completedStepsCount} of {checklistSteps.length} complete
+                </span>
+              </div>
+              <h2 className="mt-1 text-base font-semibold text-slate-900">
+                Finish setting up {workspace.organization.name}
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-600">
+                Complete these four quick steps to start scanning, pricing, and selling across channels.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleDismissChecklist}
+              aria-label="Dismiss getting started checklist"
+              className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-[34px] sm:min-w-[34px] items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700 motion-safe:transition-colors motion-safe:duration-150"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          <div className="mt-3.5 h-2 w-full rounded-full bg-slate-200/80 overflow-hidden">
+            <div
+              className="h-full rounded-full bg-emerald-600 motion-safe:transition-all motion-safe:duration-300"
+              style={{
+                width: `${Math.round((completedStepsCount / checklistSteps.length) * 100)}%`,
+              }}
+            />
+          </div>
+
+          <div className="mt-4 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
+            {checklistSteps.map((step) => (
+              <div
+                key={step.id}
+                className={`flex flex-col justify-between gap-3 rounded-xl border p-3.5 motion-safe:transition-colors motion-safe:duration-150 ${
+                  step.completed
+                    ? 'border-emerald-200 bg-emerald-50/50'
+                    : 'border-slate-200 bg-white'
+                }`}
+              >
+                <div className="flex items-start gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => handleToggleChecklistStep(step)}
+                    disabled={step.autoCompleted}
+                    aria-label={
+                      step.completed
+                        ? `${step.title} completed`
+                        : `Mark ${step.title} as done`
+                    }
+                    className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md border motion-safe:transition-colors motion-safe:duration-150 ${
+                      step.completed
+                        ? 'border-emerald-600 bg-emerald-600 text-white'
+                        : 'border-slate-300 bg-white hover:border-emerald-500'
+                    }`}
+                  >
+                    {step.completed && <Check className="h-3.5 w-3.5" />}
+                  </button>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span
+                        className={`text-sm font-semibold ${
+                          step.completed ? 'text-emerald-950 line-through decoration-emerald-600/50' : 'text-slate-900'
+                        }`}
+                      >
+                        {step.title}
+                      </span>
+                      {step.progressText && !step.completed && (
+                        <span className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-slate-600">
+                          {step.progressText}
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-1 text-xs text-slate-600 leading-relaxed">
+                      {step.description}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => onNavigate(step.targetView)}
+                    className="inline-flex min-h-[36px] items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold text-emerald-700 hover:bg-emerald-100/70 motion-safe:transition-colors motion-safe:duration-150 whitespace-nowrap"
+                  >
+                    <span>{step.completed ? 'View' : step.actionLabel}</span>
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Channel Sync & Active Batch Health Strip */}
+      <section
+        aria-label="Channel health and active batches"
+        className="rounded-2xl border border-slate-200 bg-white px-4 py-2.5 space-y-2"
+      >
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2 pb-0">
+            <span className="mr-1 shrink-0 whitespace-nowrap text-xs font-semibold text-slate-600">Channel Health</span>
+            {channelHealth.length === 0 ? (
+              <button
+                type="button"
+                onClick={() => onNavigate('marketplaces')}
+                className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-medium text-slate-600 hover:border-emerald-300 hover:text-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 sm:min-h-[34px]"
+              >
+                <span className="h-2 w-2 rounded-full bg-slate-400" aria-hidden="true" />
+                <span>No channels configured · Connect</span>
+              </button>
+            ) : (
+              channelHealth.map((ch) => {
+                const dotColor =
+                  ch.status === 'live'
+                    ? 'bg-emerald-500'
+                    : ch.status === 'attention'
+                      ? 'bg-amber-500'
+                      : 'bg-slate-400';
+                const pillBorder =
+                  ch.status === 'attention'
+                    ? 'border-amber-200 bg-amber-50/70 text-amber-900 hover:border-amber-300'
+                    : ch.status === 'live'
+                      ? 'border-slate-200 bg-white text-slate-800 hover:border-emerald-300'
+                      : 'border-slate-200 bg-slate-100/80 text-slate-500 hover:border-slate-300';
+
+                return (
+                  <button
+                    key={ch.connectionId}
+                    type="button"
+                    onClick={() =>
+                      onNavigate(ch.status === 'attention' ? 'action_center' : 'marketplaces')
+                    }
+                    title={
+                      ch.status === 'attention'
+                        ? `${ch.label}: ${ch.issueCount > 0 ? `${ch.issueCount} ${ch.issueCount === 1 ? 'update needs' : 'updates need'} attention` : 'Needs attention'}`
+                        : ch.status === 'live'
+                          ? `${ch.label}: Connected & live`
+                          : `${ch.label}: Configured only — not yet authenticated or live`
+                    }
+                    className={`inline-flex min-h-[44px] max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 motion-safe:transition-colors sm:min-h-[34px] ${pillBorder}`}
+                  >
+                    <MarketplaceLogo platform={ch.platform} size="xs" />
+                    <span>{ch.label}</span>
+                    <span className={`h-2 w-2 rounded-full shrink-0 ${dotColor}`} aria-hidden="true" />
+                    {ch.issueCount > 0 && (
+                      <span className="rounded-full bg-amber-200/80 px-1.5 py-0.2 text-[10px] font-semibold tabular-nums text-amber-900">
+                        {ch.issueCount}
+                      </span>
+                    )}
+                  </button>
+                );
+              })
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('marketplaces')}
+            className="inline-flex min-h-[44px] shrink-0 items-center gap-1 self-start whitespace-nowrap text-xs font-semibold text-emerald-700 hover:text-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 sm:self-auto sm:min-h-[34px]"
+          >
+            <span>Manage Channels</span>
+            <ArrowRight className="h-3.5 w-3.5" />
+          </button>
+        </div>
+
+        {activeBatches.map((batch) => {
+          const total = Math.max(1, batch.total_jobs);
+          const pct = Math.min(100, Math.round((batch.published_jobs / total) * 100));
+          const hasFailed = batch.failed_jobs > 0 || batch.status === 'partial_failure';
+          const isRetrying = retryingBatchId === batch.id;
+
+          return (
+            <div
+              key={batch.id}
+              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2"
+            >
+              <div className="min-w-0 flex-1 space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-semibold text-slate-800 truncate">
+                    {batch.label || 'Listing Batch'}
+                  </span>
+                  <span className="tabular-nums text-slate-600">
+                    {batch.published_jobs} / {batch.total_jobs} published · {batch.failed_jobs} failed
+                  </span>
+                </div>
+                <div className="h-1.5 w-full rounded-full bg-slate-200 overflow-hidden">
+                  <div
+                    className={`h-full rounded-full motion-safe:transition-all motion-safe:duration-300 ${
+                      hasFailed ? 'bg-amber-500' : 'bg-emerald-600'
+                    }`}
+                    style={{width: `${pct}%`}}
+                  />
+                </div>
+              </div>
+
+              {hasFailed && onRetryBatchFailedJobs && (
+                <button
+                  type="button"
+                  disabled={isRetrying}
+                  onClick={() => {
+                    setRetryingBatchId(batch.id);
+                    void onRetryBatchFailedJobs(batch).finally(() => setRetryingBatchId(null));
+                  }}
+                  className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 whitespace-nowrap"
+                >
+                  <RotateCcw className={`h-3.5 w-3.5 ${isRetrying ? 'animate-spin' : ''}`} />
+                  <span>{isRetrying ? 'Retrying...' : 'Retry Failed'}</span>
+                </button>
+              )}
+            </div>
+          );
+        })}
+      </section>
+
+      {fullLocations.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-amber-200 bg-amber-50/70 px-5 py-3.5">
+          <div className="flex items-center gap-3 text-sm text-amber-900">
+            <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" />
+            <span>
+              {fullLocations.map((l) => l.name).join(', ')} reached capacity. New cards will roll over automatically to{' '}
+              <span className="font-semibold tabular-nums">
+                {fullLocations[0].next_prefix || 'B'}-001
+              </span>.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('locations')}
+            className="inline-flex min-h-[36px] items-center gap-1 text-xs font-semibold text-amber-900 hover:underline whitespace-nowrap"
+          >
+            <span>Manage Storage Boxes</span>
+            <ArrowRight className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Dismissible Get Live Checklist (shown when liveListingsCount === 0) */}
       {showGetLiveChecklist && (
@@ -1137,7 +1225,7 @@ export function DashboardView({
                   role="tab"
                   aria-selected={stockMode === 'value'}
                   onClick={() => setStockMode('value')}
-                  className={`relative z-10 min-h-[30px] px-2.5 py-0.5 text-xs font-semibold whitespace-nowrap motion-safe:transition-colors ${
+                  className={`relative z-10 min-h-[44px] sm:min-h-[30px] px-2.5 py-0.5 text-xs font-semibold whitespace-nowrap motion-safe:transition-colors ${
                     stockMode === 'value' ? 'text-slate-900' : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
@@ -1148,7 +1236,7 @@ export function DashboardView({
                   role="tab"
                   aria-selected={stockMode === 'units'}
                   onClick={() => setStockMode('units')}
-                  className={`relative z-10 min-h-[30px] px-2.5 py-0.5 text-xs font-semibold whitespace-nowrap motion-safe:transition-colors ${
+                  className={`relative z-10 min-h-[44px] sm:min-h-[30px] px-2.5 py-0.5 text-xs font-semibold whitespace-nowrap motion-safe:transition-colors ${
                     stockMode === 'units' ? 'text-slate-900' : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
@@ -1158,7 +1246,7 @@ export function DashboardView({
               <button
                 type="button"
                 onClick={() => onNavigate('analytics')}
-                className="inline-flex min-h-[30px] items-center gap-1 text-xs font-semibold text-emerald-700 hover:text-emerald-800 whitespace-nowrap"
+                className="inline-flex min-h-[44px] sm:min-h-[30px] items-center gap-1 text-xs font-semibold text-emerald-700 hover:text-emerald-800 whitespace-nowrap"
               >
                 <span>Analytics</span>
                 <ArrowRight className="h-3.5 w-3.5" />
@@ -1181,7 +1269,7 @@ export function DashboardView({
               <button
                 type="button"
                 onClick={() => onNavigate('inventory')}
-                className="inline-flex min-h-[36px] items-center gap-1 text-xs font-semibold text-emerald-700 hover:text-emerald-800 whitespace-nowrap"
+                className="inline-flex min-h-[44px] sm:min-h-[36px] items-center gap-1 text-xs font-semibold text-emerald-700 hover:text-emerald-800 whitespace-nowrap"
               >
                 <span>View All Inventory</span>
                 <ArrowRight className="h-3.5 w-3.5" />
@@ -1219,25 +1307,125 @@ export function DashboardView({
                 </div>
               </div>
             ) : (
-              <div className="overflow-x-auto">
+              <>
+                <div className="divide-y divide-slate-200 md:hidden">
+                  {pagedRecentInventory.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => onNavigate('inventory')}
+                      className="flex w-full items-start gap-3 p-3.5 text-left hover:bg-emerald-50/30 motion-safe:transition-colors"
+                    >
+                      <div className="flex h-[68px] w-12 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-slate-200 bg-slate-100">
+                        {isValidStorageImageUrl(item.image_url) &&
+                        !brokenImageIds.has(item.id) ? (
+                          <img
+                            src={item.image_url!}
+                            alt={item.title}
+                            className="h-full w-full object-cover"
+                            loading="lazy"
+                            onError={() =>
+                              setBrokenImageIds((prev) => {
+                                const next = new Set(prev);
+                                next.add(item.id);
+                                return next;
+                              })
+                            }
+                          />
+                        ) : (
+                          <Layers className="h-4 w-4 text-slate-400" />
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1 space-y-1.5">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0 truncate text-sm font-semibold text-slate-900">
+                            {item.title}
+                          </div>
+                          <div className="shrink-0 text-right text-sm font-semibold tabular-nums text-slate-900">
+                            {item.list_price > 0 ? (
+                              formatMoney(item.list_price, currency)
+                            ) : (
+                              <span className="inline-flex rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+                                Unpriced
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1 text-[11px] text-slate-500">
+                          {[item.set_name, item.card_number].filter(Boolean).length > 0 && (
+                            <span className="truncate tabular-nums">
+                              {[item.set_name, item.card_number].filter(Boolean).join(' · ')}
+                            </span>
+                          )}
+                          <span className="rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-semibold text-slate-700">
+                            {item.category}
+                          </span>
+                          <span className="rounded-md border border-slate-200 bg-white px-1.5 py-0.5 font-semibold text-slate-700">
+                            {item.condition}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
+                          <span className="truncate tabular-nums">
+                            {item.location_slot || 'Unassigned'} · ×{item.quantity}
+                          </span>
+                          <span className="inline-flex items-center gap-1 font-semibold text-emerald-700">
+                            Open <ArrowRight className="h-3.5 w-3.5" />
+                          </span>
+                        </div>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+                <div className="hidden overflow-x-auto md:block">
                 <table className="w-full text-left text-sm">
-                  <thead className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
+                  <thead className="sticky top-0 z-10 border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
                     <tr>
-                      <th className="px-5 py-2.5 whitespace-nowrap">Card</th>
-                      <th className="px-4 py-2.5 whitespace-nowrap">Set / #</th>
-                      <th className="px-4 py-2.5 whitespace-nowrap">Game</th>
-                      <th className="px-4 py-2.5 whitespace-nowrap">Condition</th>
-                      <th className="px-4 py-2.5 whitespace-nowrap">Shelf Slot</th>
-                      <th className="px-4 py-2.5 text-right whitespace-nowrap">Qty</th>
-                      <th className="px-5 py-2.5 text-right whitespace-nowrap">List Price</th>
+                      {([
+                        ['Card', 'title', 'left'],
+                        ['Set / #', 'set', 'left'],
+                        ['Game', 'game', 'left'],
+                        ['Condition', 'condition', 'left'],
+                        ['Shelf Slot', 'slot', 'left'],
+                        ['Qty', 'qty', 'right'],
+                        ['List Price', 'price', 'right'],
+                      ] as const).map(([label, key, align]) => (
+                        <th
+                          key={key}
+                          className={`px-4 py-2.5 whitespace-nowrap ${
+                            align === 'right' ? 'text-right' : 'text-left'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => toggleRecentSort(key)}
+                            className="inline-flex items-center gap-1 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+                          >
+                            {label}
+                            {recentSort.key === key ? (
+                              <span aria-hidden="true">
+                                {recentSort.dir === 'asc' ? '↑' : '↓'}
+                              </span>
+                            ) : null}
+                          </button>
+                        </th>
+                      ))}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {workspace.inventoryItems.slice(0, 6).map((item) => (
+                    {pagedRecentInventory.map((item) => (
                       <tr
                         key={item.id}
+                        tabIndex={0}
+                        role="link"
+                        aria-label={`Open ${item.title} in inventory`}
                         onClick={() => onNavigate('inventory')}
-                        className="cursor-pointer odd:bg-white even:bg-slate-50/40 hover:bg-emerald-50/35 motion-safe:transition-colors motion-safe:duration-150"
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            onNavigate('inventory');
+                          }
+                        }}
+                        className="cursor-pointer odd:bg-white even:bg-slate-50/40 hover:bg-emerald-50/35 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-500 motion-safe:transition-colors motion-safe:duration-150"
                       >
                         <td className="px-5 py-2.5">
                           <div className="flex items-center gap-3 min-w-0">
@@ -1310,7 +1498,34 @@ export function DashboardView({
                     ))}
                   </tbody>
                 </table>
-              </div>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 px-5 py-2.5 text-xs text-slate-600">
+                  <span className="tabular-nums">
+                    Showing <strong>{pagedRecentInventory.length}</strong> of <strong>{recentInventoryItems.length}</strong>
+                  </span>
+                  {recentTotalPages > 1 && (
+                    <div className="inline-flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={safeRecentPage <= 1}
+                        onClick={() => setRecentPage((p) => Math.max(1, p - 1))}
+                        className="min-h-[44px] sm:min-h-[34px] rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold disabled:opacity-40"
+                      >
+                        Prev
+                      </button>
+                      <span className="tabular-nums">{safeRecentPage} / {recentTotalPages}</span>
+                      <button
+                        type="button"
+                        disabled={safeRecentPage >= recentTotalPages}
+                        onClick={() => setRecentPage((p) => Math.min(recentTotalPages, p + 1))}
+                        className="min-h-[44px] sm:min-h-[34px] rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold disabled:opacity-40"
+                      >
+                        Next
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </>
             )}
         </div>
 

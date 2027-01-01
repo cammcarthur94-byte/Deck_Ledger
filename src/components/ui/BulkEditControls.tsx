@@ -190,6 +190,7 @@ interface BulkEditBarProps {
   busy?: boolean;
   hideWhenEmpty?: boolean;
   onApply: (payload: BulkEditApplyPayload) => Promise<void>;
+  onSetPhotoSource?: (source: 'auto' | 'scan' | 'catalog') => void;
 }
 
 export function BulkEditBar({
@@ -204,6 +205,7 @@ export function BulkEditBar({
   busy = false,
   hideWhenEmpty = false,
   onApply,
+  onSetPhotoSource,
 }: BulkEditBarProps) {
   const [field, setField] = useState<BulkEditFieldId>('list_price');
   const [pricingMode, setPricingMode] = useState<BulkPricingMode>('flat');
@@ -299,6 +301,35 @@ export function BulkEditBar({
                 Clear
               </button>
             )}
+          </div>
+        )}
+        {onSetPhotoSource && selectedCount > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            <span className="font-semibold text-emerald-900">Set Photo Source:</span>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onSetPhotoSource('scan')}
+              className="min-h-[36px] rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-emerald-300 hover:bg-emerald-50 disabled:opacity-45"
+            >
+              Use My Photo
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onSetPhotoSource('catalog')}
+              className="min-h-[36px] rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-emerald-300 hover:bg-emerald-50 disabled:opacity-45"
+            >
+              Use Catalog Image
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onSetPhotoSource('auto')}
+              className="min-h-[36px] rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-emerald-300 hover:bg-emerald-50 disabled:opacity-45"
+            >
+              Auto ($20+ Rule)
+            </button>
           </div>
         )}
         <div className="flex flex-wrap items-center gap-2.5">

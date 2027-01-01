@@ -158,6 +158,8 @@ export interface RepricingEvaluationOutput {
   convertedMarketPrice: number | null;
   skippedReason: string | null;
   reasonText: string;
+  guardrail?: 'floor' | 'ceiling' | null;
+  rawProposedPrice?: number;
 }
 
 export function evaluateRepricingRuleForItem(params: {
@@ -277,10 +279,16 @@ export function evaluateRepricingRuleForItem(params: {
       : 0;
 
   const effectiveFloor = Math.max(0.01, rule.floor_price || 0, marginFloor);
+  const floorApplied = rounded < effectiveFloor;
   let clamped = Math.max(effectiveFloor, rounded);
+  let ceilingApplied = false;
 
   if (rule.ceiling_price !== null && rule.ceiling_price !== undefined && rule.ceiling_price > 0) {
-    clamped = Math.min(clamped, Math.max(effectiveFloor, rule.ceiling_price));
+    const ceilingBound = Math.max(effectiveFloor, rule.ceiling_price);
+    if (clamped > ceilingBound) {
+      clamped = ceilingBound;
+      ceilingApplied = true;
+    }
   }
 
   clamped = Math.round(clamped * 100) / 100;
@@ -294,6 +302,8 @@ export function evaluateRepricingRuleForItem(params: {
     convertedMarketPrice: convertedMarket,
     skippedReason: null,
     reasonText: `${rule.name}: ${marketLabel} market -> ${clampedLabel} (${rule.rounding_mode ?? 'charm'})`,
+    guardrail: floorApplied ? 'floor' : ceilingApplied ? 'ceiling' : null,
+    rawProposedPrice: raw,
   };
 }
 

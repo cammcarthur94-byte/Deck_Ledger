@@ -196,7 +196,7 @@ export function PortalSelect({
             commitOption(options[highlightedIdx]);
           }
         }}
-        className={`group/select inline-flex items-center justify-between gap-1.5 rounded-xl px-2 py-1 text-left text-xs font-medium text-slate-800 focus:border-emerald-600 focus:bg-white focus:outline-none disabled:opacity-60 whitespace-nowrap motion-safe:transition-colors ${
+        className={`group/select inline-flex min-h-[44px] sm:min-h-[36px] items-center justify-between gap-1.5 rounded-xl px-2 py-1 text-left text-xs font-medium text-slate-800 focus:border-emerald-600 focus:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:opacity-60 whitespace-nowrap motion-safe:transition-colors ${
           borderless
             ? 'border border-transparent bg-transparent hover:border-slate-200 hover:bg-slate-100/70'
             : 'border border-slate-200 bg-white px-2.5 py-1.5 hover:border-slate-300'
@@ -259,7 +259,7 @@ export function PortalSelect({
                     e.stopPropagation();
                     commitOption(opt);
                   }}
-                  className={`flex w-full min-h-[36px] items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-xs motion-safe:transition-colors ${
+                  className={`flex w-full min-h-[44px] sm:min-h-[36px] items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 motion-safe:transition-colors ${
                     opt.description ? 'whitespace-normal' : 'whitespace-nowrap'
                   } ${
                     opt.disabled

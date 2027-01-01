@@ -1,19 +1,19 @@
-import {
-  AlertTriangle,
-  CheckCircle2,
-  Download,
-  Loader2,
-  RefreshCw,
-  Sparkles,
-  X,
-} from 'lucide-react';
+import {AlertTriangle, CheckCircle2, Download, RefreshCw, Sparkles} from 'lucide-react';
 import {useMemo, useState} from 'react';
-import {createPortal} from 'react-dom';
+import {
+  formatConditionLabel,
+  formatPricingSourceLabel,
+} from '@/src/lib/merchantLabels';
+import {Button} from '@/src/components/ui/Button';
+import {Checkbox} from '@/src/components/ui/BooleanControls';
+import {Input} from '@/src/components/ui/FormControls';
+import {Modal} from '@/src/components/ui/Modal';
 import {
   formatMoneyOrDash,
   type OrgCurrencyContext,
 } from '@/src/lib/currency';
 import {calculatePlatformFees} from '@/src/lib/formatters';
+import {resolveListingImageUrl, type ListingImageOrgSettings} from '@/src/lib/images/listingImageResolver';
 import {
   buildListingIdempotencyKey,
   calculateListingPrice,
@@ -50,6 +50,7 @@ interface BulkListingDrawerProps {
   rules: RepricingRule[];
   feeConfigs: PlatformFeeConfig[];
   currencyCtx: OrgCurrencyContext;
+  orgSettings?: ListingImageOrgSettings | null;
   existingSyncQueue: MarketplaceSyncQueueItem[];
   onClose: () => void;
   onUpdateItemInline: (item: InventoryItem) => Promise<void>;
@@ -94,6 +95,7 @@ export function BulkListingDrawer({
   rules,
   feeConfigs,
   currencyCtx,
+  orgSettings,
   existingSyncQueue,
   onClose,
   onUpdateItemInline,
@@ -269,7 +271,11 @@ export function BulkListingDrawer({
               payload: {
                 listingId,
                 inventoryItemId: item.id,
-                imageUrl: item.image_url ?? undefined,
+                imageUrl:
+                  resolveListingImageUrl(
+                    {...item, list_price: resolvedPrice},
+                    orgSettings,
+                  ) ?? undefined,
                 price: resolvedPrice,
               },
               status: 'queued',
@@ -330,40 +336,50 @@ export function BulkListingDrawer({
   };
 
   const content = (
-    <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/40 backdrop-blur-[2px] sm:p-4 overscroll-contain-strict"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Create Bulk Listings"
-      onClick={(e) => {
-        if (e.target === e.currentTarget && !submitting) onClose();
+    <Modal
+      onClose={() => {
+        if (!submitting) onClose();
       }}
-    >
-      <div className="max-w-4xl w-full max-h-[92dvh] sm:max-h-[88vh] flex flex-col rounded-t-2xl sm:rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden">
-        {/* Sticky Header */}
-        <div className="shrink-0 flex items-center justify-between gap-3 border-b border-slate-200 bg-white px-5 py-4">
-          <div>
-            <h2 className="text-base font-semibold text-slate-900">
-              {activeBatchId ? 'Bulk Listing Batch Progress' : 'Create Bulk Listings (Preflight)'}
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-              {activeBatchId
-                ? `${publishedCount} / ${batchJobs.length} published · ${queuedCount} queued · ${failedJobs.length} failed`
-                : `${items.length} card(s) selected · ${preflight.ready.length} ready · ${preflight.needsFix.length} needs fix`}
-            </p>
+      ariaLabel="Create Bulk Listings"
+      title={activeBatchId ? 'Bulk Listing Batch Progress' : 'Create Bulk Listings (Pre-Publish Check)'}
+      subtitle={
+        <span className="tabular-nums">
+          {activeBatchId
+            ? `${publishedCount} / ${batchJobs.length} published · ${queuedCount} queued · ${failedJobs.length} failed`
+            : `${items.length} card(s) selected · ${preflight.ready.length} ready · ${preflight.needsFix.length} needs fix`}
+        </span>
+      }
+      closeButtonLabel="Close bulk listing drawer"
+      maxWidth="max-w-4xl"
+      mobileSheet
+      bodyClassName="space-y-5 px-5 py-4"
+      footer={
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <span className="text-xs text-slate-500 tabular-nums">
+            {activeBatchId
+              ? 'Publishing runs in the background.'
+              : `${preflight.ready.length} ready · ${selectedPlatforms.length} channel(s)`}
+          </span>
+          <div className="flex items-center gap-2">
+            <Button variant="secondary" onClick={onClose}>
+              {activeBatchId ? 'Done' : 'Cancel'}
+            </Button>
+            {!activeBatchId && (
+              <Button
+                onClick={() => void handlePublishReady()}
+                disabled={
+                  submitting || preflight.ready.length === 0 || selectedPlatforms.length === 0
+                }
+                loading={submitting}
+                icon={<Sparkles className="h-3.5 w-3.5" />}
+              >
+                Publish Ready ({preflight.ready.length})
+              </Button>
+            )}
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close bulk listing drawer"
-            className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-[38px] sm:min-w-[38px] items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
-          >
-            <X className="h-5 w-5" />
-          </button>
         </div>
-
-        {/* Scrollable Body */}
-        <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-5">
+      }
+    >
           {activeBatchId ? (
             <div className="space-y-4">
               <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-4 flex flex-wrap items-center justify-between gap-3">
@@ -371,7 +387,7 @@ export function BulkListingDrawer({
                   <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0" />
                   <div>
                     <div className="text-sm font-semibold text-slate-900">
-                      Batch Enqueued ({batchJobs.length} sync jobs)
+                      Queued for Publishing ({batchJobs.length} listings)
                     </div>
                     <div className="text-xs text-slate-600 tabular-nums">
                       {publishedCount} / {batchJobs.length} published · {queuedCount} queued ·{' '}
@@ -380,23 +396,22 @@ export function BulkListingDrawer({
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
-                  <button
-                    type="button"
+                  <Button
+                    variant="secondary"
+                    size="compact"
                     onClick={handleDownloadCsvOnlyChannels}
-                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                    icon={<Download className="h-3.5 w-3.5 text-emerald-600" />}
                   >
-                    <Download className="h-3.5 w-3.5 text-emerald-600" />
-                    <span>Download Batch CSV</span>
-                  </button>
+                    Download Batch CSV
+                  </Button>
                   {failedJobs.length > 0 && (
-                    <button
-                      type="button"
+                    <Button
+                      size="compact"
                       onClick={() => void onRetryFailedJobs(failedJobs)}
-                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3 text-xs font-semibold text-white hover:bg-emerald-700"
+                      icon={<RefreshCw className="h-3.5 w-3.5" />}
                     >
-                      <RefreshCw className="h-3.5 w-3.5" />
-                      <span>Retry Failed ({failedJobs.length})</span>
-                    </button>
+                      Retry Failed ({failedJobs.length})
+                    </Button>
                   )}
                 </div>
               </div>
@@ -404,11 +419,20 @@ export function BulkListingDrawer({
               {failedJobs.length > 0 && (
                 <div className="rounded-xl border border-red-200 bg-red-50/50 divide-y divide-red-100">
                   {failedJobs.map((job) => (
-                    <div key={job.id} className="px-4 py-2.5 text-xs flex items-center justify-between gap-2">
-                      <span className="font-semibold text-slate-900">
-                        {PLATFORM_LABELS[job.platform]} · {job.listing_id?.slice(0, 8)}
-                      </span>
-                      <span className="text-red-700">{job.last_error || 'Sync failed'}</span>
+                    <div key={job.id} className="px-4 py-3 text-xs space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-slate-900">
+                          {PLATFORM_LABELS[job.platform]} · {job.listing_id?.slice(0, 8)}
+                        </span>
+                        <details className="min-w-0 text-right">
+                          <summary className="cursor-pointer text-[11px] font-semibold text-red-700">
+                            Details
+                          </summary>
+                          <p className="mt-1 line-clamp-2 max-w-md whitespace-normal text-[11px] leading-snug text-red-700">
+                            {job.last_error || 'Publishing failed'}
+                          </p>
+                        </details>
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -421,41 +445,40 @@ export function BulkListingDrawer({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-1.5">
                     {PRESETS.map((p) => (
-                      <button
+                      <Button
                         key={p.id}
-                        type="button"
+                        variant={presetId === p.id ? 'primary' : 'secondary'}
+                        size="compact"
+                        className="min-h-[44px] px-2.5 sm:min-h-[34px]"
                         onClick={() => setPresetId(p.id)}
-                        className={`min-h-[34px] rounded-lg border px-2.5 text-xs font-semibold transition-colors ${
-                          presetId === p.id
-                            ? 'border-emerald-600 bg-emerald-600 text-white'
-                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                        }`}
                       >
                         {p.label}
-                      </button>
+                      </Button>
                     ))}
                   </div>
                   <div className="flex items-center gap-1.5">
-                    <input
+                    <Input
                       type="number"
                       step="0.01"
                       min="0.01"
+                      numeric
                       value={bulkPriceInput}
                       onChange={(e) => setBulkPriceInput(e.target.value)}
                       placeholder={`Apply price (${currencyCtx.baseCurrency})`}
                       aria-label="Apply price to all bulk listings"
-                      className="w-36 min-h-[34px] rounded-lg border border-slate-200 bg-white px-2.5 text-right font-mono-tabular text-xs focus:border-emerald-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+                      className="w-36 text-right"
                     />
-                    <button
-                      type="button"
+                    <Button
+                      variant="soft"
+                      size="compact"
+                      className="min-h-[44px] px-2.5 sm:min-h-[34px]"
                       onClick={() => {
                         const val = Number.parseFloat(bulkPriceInput);
                         if (Number.isFinite(val) && val > 0) setBulkPriceOverride(val);
                       }}
-                      className="min-h-[34px] rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
                     >
                       Apply to all
-                    </button>
+                    </Button>
                   </div>
                 </div>
 
@@ -468,18 +491,13 @@ export function BulkListingDrawer({
                     return (
                       <label
                         key={p}
-                        className={`inline-flex min-h-[32px] items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium cursor-pointer ${
+                        className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium cursor-pointer sm:min-h-[34px] ${
                           checked
                             ? 'border-emerald-300 bg-emerald-50 text-emerald-900'
                             : 'border-slate-200 bg-white text-slate-600'
                         }`}
                       >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => togglePlatform(p)}
-                          className="h-3.5 w-3.5 accent-emerald-600"
-                        />
+                        <Checkbox checked={checked} onChange={() => togglePlatform(p)} />
                         <span>{PLATFORM_LABELS[p]}</span>
                         <span className="text-[10px] opacity-75">
                           {isConn ? 'Live' : 'CSV'}
@@ -515,10 +533,11 @@ export function BulkListingDrawer({
                           </div>
                         </div>
                         <div className="flex items-center gap-2">
-                          <input
+                          <Input
                             type="number"
                             step="0.01"
                             min="0.01"
+                            numeric
                             defaultValue={item.list_price > 0 ? item.list_price : ''}
                             placeholder="Set price"
                             aria-label={`Fix price for ${item.title}`}
@@ -532,7 +551,7 @@ export function BulkListingDrawer({
                                 });
                               }
                             }}
-                            className="w-24 min-h-[34px] rounded-lg border border-amber-300 bg-white px-2 text-right font-mono-tabular text-xs focus:border-emerald-500 focus:outline-none"
+                            className="w-24 text-right"
                           />
                         </div>
                       </div>
@@ -574,14 +593,14 @@ export function BulkListingDrawer({
                               {item.title}
                             </div>
                             <div className="text-[11px] text-slate-500 tabular-nums">
-                              {item.internal_sku || item.sku} · {item.condition} · Qty{' '}
+                              {item.internal_sku || item.sku} · {formatConditionLabel(item.condition)} · Qty{' '}
                               {item.quantity}
                             </div>
                           </div>
                           <div className="flex items-center gap-2 shrink-0">
                             {previewCalc && (
                               <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">
-                                {previewCalc.pricingSource.replace(/_/g, ' ')}
+                                {formatPricingSourceLabel(previewCalc.pricingSource)}
                               </span>
                             )}
                             <span className="font-mono-tabular font-semibold text-slate-900">
@@ -596,45 +615,8 @@ export function BulkListingDrawer({
               </div>
             </>
           )}
-        </div>
-
-        {/* Sticky Footer */}
-        <div className="shrink-0 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-white px-5 py-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))]">
-          <span className="text-xs text-slate-500 tabular-nums">
-            {activeBatchId
-              ? 'Sync jobs run asynchronously in background.'
-              : `${preflight.ready.length} ready · ${selectedPlatforms.length} channel(s)`}
-          </span>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="min-h-[44px] sm:min-h-[38px] rounded-xl border border-slate-200 bg-white px-4 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-            >
-              {activeBatchId ? 'Done' : 'Cancel'}
-            </button>
-            {!activeBatchId && (
-              <button
-                type="button"
-                disabled={
-                  submitting || preflight.ready.length === 0 || selectedPlatforms.length === 0
-                }
-                onClick={() => void handlePublishReady()}
-                className="min-h-[44px] sm:min-h-[38px] inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
-              >
-                {submitting ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Sparkles className="h-3.5 w-3.5" />
-                )}
-                <span>Publish Ready ({preflight.ready.length})</span>
-              </button>
-            )}
-          </div>
-        </div>
-      </div>
-    </div>
+    </Modal>
   );
 
-  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
+  return content;
 }

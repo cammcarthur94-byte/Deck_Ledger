@@ -1,0 +1,96 @@
+// @vitest-environment jsdom
+import {act} from 'react';
+import {createRoot} from 'react-dom/client';
+import {describe, expect, it, vi} from 'vitest';
+import {ToastProvider} from '@/src/components/ui/ToastProvider';
+import {CsvHubView} from '@/src/components/views/CsvHubView';
+import type {TenantWorkspace} from '@/src/types/domain';
+
+function makeWorkspace(): TenantWorkspace {
+  const now = '2026-12-28T12:00:00.000Z';
+  return {
+    organization: {
+      id: 'org-1',
+      name: 'DeckLedger Shop',
+      slug: 'deckledger-shop',
+      base_currency: 'CAD',
+      created_at: now,
+      updated_at: now,
+    },
+    members: [],
+    storageLocations: [],
+    inventoryItems: [],
+    marketplaceConnections: [],
+    marketplaceListings: [],
+    listingTemplates: [],
+    orders: [],
+    orderItems: [],
+    buylistSessions: [],
+    buylistItems: [],
+    scanItems: [],
+    syncQueue: [],
+    repricingRules: [],
+    repricingProposals: [],
+    platformFeeConfigs: [],
+    payouts: [],
+    activityLogs: [],
+    activityLog: [
+      {
+        id: 'log-1',
+        org_id: 'org-1',
+        actor_label: 'Owner',
+        action: 'inventory.csv_imported',
+        entity_type: 'inventory_item',
+        entity_id: 'batch-1',
+        summary: 'Imported stock.csv',
+        metadata: {
+          dataset: 'inventory',
+          filename: 'stock.csv',
+          added: 1,
+          merged: 0,
+          skipped: 0,
+          status: 'Completed',
+          import_batch_id: 'batch-1',
+          rollback: {created_ids: ['inv-1'], previous_snapshots: []},
+        },
+        created_at: now,
+      },
+    ],
+  } as unknown as TenantWorkspace;
+}
+
+describe('CsvHubView mobile activity rows', () => {
+  it('shows a tappable Rollback action in the mobile Recent CSV Activity row', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    await act(async () => {
+      root.render(
+        <ToastProvider>
+          <CsvHubView
+            workspace={makeWorkspace()}
+            categories={['Pokémon']}
+            mode="demo"
+            onRefreshWorkspace={vi.fn(async () => {})}
+          />
+        </ToastProvider>,
+      );
+    });
+
+    const rollbackButtons = Array.from(container.querySelectorAll('button')).filter(
+      (button) => button.textContent?.trim() === 'Rollback',
+    );
+    expect(rollbackButtons.length).toBeGreaterThan(0);
+    const mobileRollback = rollbackButtons.find((button) =>
+      button.className.includes('min-h-[44px]'),
+    );
+    expect(mobileRollback).toBeTruthy();
+    expect(container.textContent).toContain('stock.csv');
+
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
+  });
+});

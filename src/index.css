@@ -242,11 +242,9 @@
 @keyframes dl-fade-slide-in {
   from {
     opacity: 0;
-    transform: translateY(6px);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
   }
 }
 
@@ -258,6 +256,26 @@
   to {
     opacity: 1;
     transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes dl-toast-out {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.98);
+  }
+}
+
+@keyframes dl-toast-progress {
+  from {
+    width: 100%;
+  }
+  to {
+    width: 0%;
   }
 }
 
@@ -306,11 +324,22 @@
 }
 
 .animate-page-enter {
-  animation: dl-fade-slide-in 190ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  /* Use backwards fill so the finished route wrapper does not keep a transform.
+     A retained transform becomes the containing block for fixed overlays and
+     breaks viewport centering while the page is scrolled. */
+  animation: dl-fade-slide-in 190ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
 }
 
 .animate-toast-in {
   animation: dl-toast-in 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-toast-out {
+  animation: dl-toast-out 140ms ease-in both;
+}
+
+.animate-toast-progress {
+  animation: dl-toast-progress linear forwards;
 }
 
 .animate-row-enter {

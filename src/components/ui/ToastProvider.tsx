@@ -1,9 +1,11 @@
-import {AlertTriangle, Check, CheckCircle2, Info, X} from 'lucide-react';
+import {AlertTriangle, Check, CheckCircle2, Info, OctagonAlert, X} from 'lucide-react';
 import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -22,11 +24,32 @@ export interface ToastItem {
   tone: ToastTone;
   action?: ToastAction;
   groupKey?: string;
+  details?: string;
+  persistent?: boolean;
+}
+
+interface ToastRecord extends ToastItem {
+  count: number;
+  seq: number;
+  timerKey: number;
+  durationMs: number;
+}
+
+interface ToastInput extends Omit<ToastItem, 'id'> {
+  durationMs?: number;
+}
+
+interface TimerEntry {
+  timeoutId: number;
+  remaining: number;
+  startedAt: number;
+  paused: boolean;
+  timerKey: number;
 }
 
 interface ToastContextValue {
   pushToast: (
-    toastOrTitle: Omit<ToastItem, 'id'> | string,
+    toastOrTitle: ToastInput | string,
     tone?: ToastTone,
     description?: string,
     action?: ToastAction,
@@ -36,140 +59,620 @@ interface ToastContextValue {
     tone?: ToastTone,
     description?: string,
     action?: ToastAction,
+    details?: string,
   ) => void;
   dismissToast: (id: string) => void;
+  dismissAll: () => void;
 }
 
 const ToastContext = createContext<ToastContextValue>({
   pushToast: () => {},
   showToast: () => {},
   dismissToast: () => {},
+  dismissAll: () => {},
 });
 
-export function ToastProvider({children}: {children: ReactNode}) {
-  const [toasts, setToasts] = useState<ToastItem[]>([]);
+const DEDUPE_WINDOW_MS = 5000;
+const EXIT_MS = 140;
 
-  const dismissToast = useCallback((id: string) => {
-    setToasts((prev) => prev.filter((t) => t.id !== id));
+function makeId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `toast-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+function defaultDuration(tone: ToastTone, hasAction: boolean, persistent?: boolean): number {
+  if (persistent) return 0;
+  if (tone === 'error') return 10000;
+  if (hasAction) return 8000;
+  if (tone === 'success') return 3000;
+  if (tone === 'warning') return 6000;
+  return 3500;
+}
+
+function normalizeTitle(title: string): string {
+  return title.trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function dedupeKeyFor(toast: Omit<ToastItem, 'id'>): string {
+  if (toast.groupKey) return `group|${toast.groupKey}`;
+  return `${toast.tone}|${normalizeTitle(toast.title)}|${toast.action?.label ?? ''}|`;
+}
+
+function isDesktopViewport(): boolean {
+  if (typeof window === 'undefined') return true;
+  if (typeof window.matchMedia === 'function') {
+    return window.matchMedia('(min-width: 768px)').matches;
+  }
+  return window.innerWidth >= 768;
+}
+
+function getVisibleCap(isDesktop: boolean): number {
+  return isDesktop ? 3 : 2;
+}
+
+function selectVisible(records: ToastRecord[], cap: number): ToastRecord[] {
+  if (records.length <= cap) return [...records].sort((a, b) => a.seq - b.seq);
+  const errors = records.filter((record) => record.tone === 'error');
+  const others = records.filter((record) => record.tone !== 'error');
+  const keptErrors = errors.length >= cap ? errors.slice(-cap) : errors;
+  const keptOthers = others.slice(-(cap - keptErrors.length));
+  return [...keptErrors, ...keptOthers].sort((a, b) => a.seq - b.seq);
+}
+
+export function ToastProvider({children}: {children: ReactNode}) {
+  const [toasts, setToasts] = useState<ToastRecord[]>([]);
+  const [exitingIds, setExitingIds] = useState<Set<string>>(() => new Set());
+  const [expanded, setExpanded] = useState(false);
+  const [isDesktop, setIsDesktop] = useState<boolean>(() => isDesktopViewport());
+  const [heldIds, setHeldIds] = useState<Set<string>>(() => new Set());
+  const [openDetailsIds, setOpenDetailsIds] = useState<Set<string>>(() => new Set());
+  const [documentHidden, setDocumentHidden] = useState(false);
+
+  const timersRef = useRef<Map<string, TimerEntry>>(new Map());
+  const exitTimersRef = useRef<Map<string, number>>(new Map());
+  const exitingIdsRef = useRef<Set<string>>(new Set());
+  exitingIdsRef.current = exitingIds;
+  const holdsRef = useRef<Map<string, Set<string>>>(new Map());
+  const lastFiredRef = useRef<Map<string, number>>(new Map());
+  const seqRef = useRef(0);
+  const hoveredRootRef = useRef(false);
+
+  const updateHeldState = useCallback((id: string, held: boolean) => {
+    setHeldIds((prev) => {
+      const next = new Set(prev);
+      if (held) next.add(id);
+      else next.delete(id);
+      return next;
+    });
   }, []);
+
+  const clearTimer = useCallback((id: string) => {
+    const entry = timersRef.current.get(id);
+    if (!entry) return;
+    if (entry.timeoutId) window.clearTimeout(entry.timeoutId);
+    timersRef.current.delete(id);
+  }, []);
+
+  const beginDismiss = useCallback((id: string) => {
+    clearTimer(id);
+    holdsRef.current.delete(id);
+    setExitingIds((prev) => {
+      if (prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
+    const existingExit = exitTimersRef.current.get(id);
+    if (existingExit) window.clearTimeout(existingExit);
+    const exitId = window.setTimeout(() => {
+      exitTimersRef.current.delete(id);
+      setToasts((prev) => prev.filter((toast) => toast.id !== id));
+      setExitingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
+      setOpenDetailsIds((prev) => {
+        if (!prev.has(id)) return prev;
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
+    }, EXIT_MS);
+    exitTimersRef.current.set(id, exitId);
+  }, [clearTimer]);
+
+  const armTimer = useCallback(
+    (id: string, entry: TimerEntry) => {
+      if (entry.timeoutId) window.clearTimeout(entry.timeoutId);
+      entry.paused = false;
+      entry.startedAt = Date.now();
+      entry.timeoutId = window.setTimeout(() => beginDismiss(id), Math.max(1, entry.remaining));
+    },
+    [beginDismiss],
+  );
+
+  const pauseTimer = useCallback((id: string) => {
+    const entry = timersRef.current.get(id);
+    if (!entry || entry.paused) return;
+    if (entry.timeoutId) window.clearTimeout(entry.timeoutId);
+    entry.remaining = Math.max(0, entry.remaining - (Date.now() - entry.startedAt));
+    entry.timeoutId = 0;
+    entry.paused = true;
+  }, []);
+
+  const resumeTimer = useCallback(
+    (id: string) => {
+      const entry = timersRef.current.get(id);
+      if (!entry || !entry.paused) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if ((holdsRef.current.get(id)?.size ?? 0) > 0) return;
+      if (entry.remaining <= 0) {
+        beginDismiss(id);
+        return;
+      }
+      armTimer(id, entry);
+    },
+    [armTimer, beginDismiss],
+  );
+
+  const startTimer = useCallback(
+    (id: string, durationMs: number, timerKey: number) => {
+      clearTimer(id);
+      if (durationMs <= 0) return;
+      const entry: TimerEntry = {
+        timeoutId: 0,
+        remaining: durationMs,
+        startedAt: Date.now(),
+        paused: true,
+        timerKey,
+      };
+      timersRef.current.set(id, entry);
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if ((holdsRef.current.get(id)?.size ?? 0) > 0) return;
+      armTimer(id, entry);
+    },
+    [armTimer, clearTimer],
+  );
+
+  const addHold = useCallback(
+    (id: string, reason: string) => {
+      const holds = holdsRef.current.get(id) ?? new Set<string>();
+      holds.add(reason);
+      holdsRef.current.set(id, holds);
+      pauseTimer(id);
+      updateHeldState(id, true);
+    },
+    [pauseTimer, updateHeldState],
+  );
+
+  const removeHold = useCallback(
+    (id: string, reason: string) => {
+      const holds = holdsRef.current.get(id);
+      if (!holds) return;
+      holds.delete(reason);
+      if (holds.size === 0) {
+        holdsRef.current.delete(id);
+        updateHeldState(id, false);
+        resumeTimer(id);
+      }
+    },
+    [resumeTimer, updateHeldState],
+  );
+
+  const dismissToast = useCallback(
+    (id: string) => {
+      beginDismiss(id);
+    },
+    [beginDismiss],
+  );
+
+  const dismissAll = useCallback(() => {
+    const ids = toasts.map((toast) => toast.id);
+    for (const id of ids) {
+      clearTimer(id);
+      holdsRef.current.delete(id);
+      beginDismiss(id);
+    }
+  }, [beginDismiss, clearTimer, toasts]);
 
   const pushToast = useCallback(
     (
-      toastOrTitle: Omit<ToastItem, 'id'> | string,
+      toastOrTitle: ToastInput | string,
       tone: ToastTone = 'info',
       description?: string,
       action?: ToastAction,
     ) => {
-      const toast: Omit<ToastItem, 'id'> =
+      const input: ToastInput =
         typeof toastOrTitle === 'string'
           ? {title: toastOrTitle, tone, description, action}
           : toastOrTitle;
-      const id = crypto.randomUUID();
+      const dedupeKey = dedupeKeyFor(input);
+      const now = Date.now();
+      const lastFired = lastFiredRef.current.get(dedupeKey);
+      lastFiredRef.current.set(dedupeKey, now);
+      const isRepeat = lastFired !== undefined && now - lastFired <= DEDUPE_WINDOW_MS;
+      const baseDuration = defaultDuration(
+        input.tone,
+        Boolean(input.action),
+        input.persistent,
+      );
+      const durationMs = input.durationMs ?? baseDuration;
+      const id = makeId();
+      const seq = ++seqRef.current;
+
       setToasts((prev) => {
-        if (toast.groupKey) {
-          const idx = prev.findIndex((t) => t.groupKey === toast.groupKey);
-          if (idx >= 0) {
-            const copy = [...prev];
-            copy[idx] = {...toast, id};
-            return copy;
-          }
+        const existing = prev.find((toast) => {
+          if (exitingIdsRef.current.has(toast.id)) return false;
+          const key = toast.groupKey
+            ? `group|${toast.groupKey}`
+            : `${toast.tone}|${normalizeTitle(toast.title)}|${toast.action?.label ?? ''}|`;
+          if (key !== dedupeKey) return false;
+          if (toast.groupKey && input.groupKey) return true;
+          return isRepeat;
+        });
+        if (existing) {
+          return prev.map((toast) =>
+            toast.id === existing.id
+              ? {
+                  ...toast,
+                  ...input,
+                  details: input.details ?? toast.details,
+                  id: existing.id,
+                  seq: toast.seq,
+                  count: toast.count + 1,
+                  timerKey: toast.timerKey + 1,
+                  durationMs,
+                }
+              : toast,
+          );
         }
-        return [...prev.slice(-3), {...toast, id}];
+        return [
+          ...prev,
+          {
+            ...input,
+            id,
+            count: 1,
+            seq,
+            timerKey: 1,
+            durationMs,
+          },
+        ];
       });
-      if (toast.tone !== 'error') {
-        const dwellMs = toast.action ? 5500 : 3400;
-        window.setTimeout(() => {
-          setToasts((prev) => prev.filter((t) => t.id !== id));
-        }, dwellMs);
-      }
     },
     [],
   );
 
   const showToast = useCallback(
-    (title: string, tone: ToastTone = 'info', description?: string, action?: ToastAction) => {
-      pushToast({title, tone, description, action});
+    (
+      title: string,
+      tone: ToastTone = 'info',
+      description?: string,
+      action?: ToastAction,
+      details?: string,
+    ) => {
+      pushToast({title, tone, description, action, details});
     },
     [pushToast],
   );
 
+  const baseCap = getVisibleCap(isDesktop);
+  const baseVisible = useMemo(() => selectVisible(toasts, baseCap), [baseCap, toasts]);
+  const queuedCount = Math.max(0, toasts.length - baseVisible.length);
+  const visible = useMemo(
+    () =>
+      expanded
+        ? [...toasts].sort((a, b) => a.seq - b.seq)
+        : baseVisible,
+    [baseVisible, expanded, toasts],
+  );
+  const visibleSignature = visible
+    .map((toast) => `${toast.id}:${toast.timerKey}:${toast.durationMs}`)
+    .join('|');
+
+  useEffect(() => {
+    const visibleIds = new Set(
+      visible.filter((toast) => !exitingIds.has(toast.id)).map((toast) => toast.id),
+    );
+    for (const toast of toasts) {
+      if (visibleIds.has(toast.id) && !exitingIds.has(toast.id) && toast.durationMs > 0) {
+        const entry = timersRef.current.get(toast.id);
+        if (!entry || entry.timerKey !== toast.timerKey) {
+          startTimer(toast.id, toast.durationMs, toast.timerKey);
+        } else {
+          resumeTimer(toast.id);
+        }
+      } else {
+        pauseTimer(toast.id);
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visibleSignature, exitingIds]);
+
+  useEffect(() => {
+    const timerMap = timersRef.current;
+    return () => {
+      for (const entry of timerMap.values()) {
+        if (entry.timeoutId) window.clearTimeout(entry.timeoutId);
+      }
+      timerMap.clear();
+      for (const exitId of exitTimersRef.current.values()) {
+        window.clearTimeout(exitId);
+      }
+      exitTimersRef.current.clear();
+      holdsRef.current.clear();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const update = () => setIsDesktop(isDesktopViewport());
+    window.addEventListener('resize', update);
+    let media: MediaQueryList | null = null;
+    const onChange = () => update();
+    if (typeof window.matchMedia === 'function') {
+      media = window.matchMedia('(min-width: 768px)');
+      media.addEventListener?.('change', onChange);
+    }
+    return () => {
+      window.removeEventListener('resize', update);
+      media?.removeEventListener?.('change', onChange);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const onVisibility = () => {
+      setDocumentHidden(Boolean(document.hidden));
+      if (document.hidden) {
+        for (const id of timersRef.current.keys()) pauseTimer(id);
+      } else {
+        for (const [id, entry] of timersRef.current.entries()) {
+          if (entry.paused && (holdsRef.current.get(id)?.size ?? 0) === 0) {
+            resumeTimer(id);
+          }
+        }
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    onVisibility();
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [pauseTimer, resumeTimer]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const isInsideToastRoot = (node: EventTarget | null): boolean =>
+      node instanceof Element && Boolean(node.closest('[data-toast-root="true"]'));
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      const active = document.activeElement;
+      const targetInside = isInsideToastRoot(event.target);
+      const activeInside = isInsideToastRoot(active);
+      if (!targetInside && !activeInside && !hoveredRootRef.current) return;
+      const newest = [...visible].sort((a, b) => b.seq - a.seq)[0];
+      if (!newest) return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+      beginDismiss(newest.id);
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [beginDismiss, visible]);
+
+  const toneClasses = (tone: ToastTone) =>
+    tone === 'success'
+      ? 'border-emerald-300 bg-white/95 ring-1 ring-emerald-500/15'
+      : tone === 'warning'
+        ? 'border-amber-300 bg-white/95'
+        : tone === 'error'
+          ? 'border-red-300 bg-white/95'
+          : 'border-sky-200 bg-white/95';
+
+  const toneIcon = (tone: ToastTone) => {
+    if (tone === 'success') {
+      return <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" aria-hidden="true" />;
+    }
+    if (tone === 'warning') {
+      return <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" aria-hidden="true" />;
+    }
+    if (tone === 'error') {
+      return <OctagonAlert className="mt-0.5 h-4 w-4 shrink-0 text-red-600" aria-hidden="true" />;
+    }
+    return <Info className="mt-0.5 h-4 w-4 shrink-0 text-sky-600" aria-hidden="true" />;
+  };
+
+  const renderToast = (toast: ToastRecord) => {
+    const exiting = exitingIds.has(toast.id);
+    const held = heldIds.has(toast.id);
+    const detailsOpen = openDetailsIds.has(toast.id);
+    const durationMs = toast.durationMs;
+    const actionControl = toast.action ? (
+      <button
+        type="button"
+        onClick={() => {
+          toast.action?.onClick();
+          dismissToast(toast.id);
+        }}
+        className={`inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md border px-2.5 py-1 text-xs font-semibold whitespace-nowrap transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-1 lg:min-h-[36px] lg:min-w-[36px] ${
+          toast.tone === 'success'
+            ? 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+            : 'border-slate-200 bg-slate-50 text-slate-800 hover:bg-slate-100'
+        }`}
+      >
+        {toast.action.label}
+      </button>
+    ) : null;
+
+    return (
+      <div
+        key={toast.id}
+        role={toast.tone === 'error' ? 'alert' : 'status'}
+        data-toast-tone={toast.tone}
+        onMouseEnter={() => addHold(toast.id, 'hover')}
+        onMouseLeave={() => removeHold(toast.id, 'hover')}
+        onFocusCapture={() => addHold(toast.id, 'focus')}
+        onBlurCapture={(event) => {
+          if (
+            !event.currentTarget.contains(event.relatedTarget as Node | null) &&
+            !event.currentTarget.contains(document.activeElement)
+          ) {
+            removeHold(toast.id, 'focus');
+          }
+        }}
+        onTouchStart={() => addHold(toast.id, 'touch')}
+        onTouchEnd={() => removeHold(toast.id, 'touch')}
+        onTouchCancel={() => removeHold(toast.id, 'touch')}
+        className={`pointer-events-auto relative overflow-hidden flex items-start gap-2.5 rounded-2xl border px-4 py-3 shadow-xl backdrop-blur-sm text-slate-900 transition-colors ${
+          exiting ? 'animate-toast-out' : 'animate-toast-in'
+        } ${toneClasses(toast.tone)}`}
+      >
+        {toneIcon(toast.tone)}
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <div className="text-sm font-semibold text-slate-900 leading-snug break-words">
+              {toast.title}
+            </div>
+            {toast.count > 1 && (
+              <span className="rounded-full border border-slate-200 bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-slate-700 tabular-nums">
+                ×{toast.count}
+              </span>
+            )}
+          </div>
+          {toast.description && (
+            <p className="mt-0.5 text-xs text-slate-600 leading-relaxed break-words">
+              {toast.description}
+            </p>
+          )}
+          {toast.details && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  const nextOpen = !detailsOpen;
+                  setOpenDetailsIds((prev) => {
+                    const next = new Set(prev);
+                    if (nextOpen) next.add(toast.id);
+                    else next.delete(toast.id);
+                    return next;
+                  });
+                  if (nextOpen) addHold(toast.id, 'details');
+                  else removeHold(toast.id, 'details');
+                }}
+                aria-expanded={detailsOpen}
+                className="mt-1 inline-flex min-h-[44px] items-center text-[11px] font-semibold text-slate-700 underline underline-offset-2 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-1 lg:min-h-[30px]"
+              >
+                {detailsOpen ? 'Hide details' : 'Details'}
+              </button>
+              {detailsOpen && (
+                <pre className="mt-1 max-h-28 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-[11px] leading-snug text-slate-700">
+                  {toast.details}
+                </pre>
+              )}
+            </>
+          )}
+        </div>
+        <div className="flex shrink-0 items-center gap-1">
+          {actionControl}
+          <button
+            type="button"
+            onClick={() => dismissToast(toast.id)}
+            className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-1 motion-safe:transition-colors lg:min-h-[36px] lg:min-w-[36px]"
+            aria-label="Dismiss notification"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+        {durationMs > 0 && !toast.persistent && (
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 bottom-0 h-1 bg-slate-100"
+          >
+            <span
+              key={`${toast.id}-${toast.timerKey}`}
+              className="animate-toast-progress block h-full bg-current opacity-50"
+              style={{
+                color:
+                  toast.tone === 'success'
+                    ? '#059669'
+                    : toast.tone === 'warning'
+                      ? '#d97706'
+                      : toast.tone === 'error'
+                        ? '#dc2626'
+                        : '#0284c7',
+                animationDuration: `${durationMs}ms`,
+                animationPlayState: held || documentHidden || exiting ? 'paused' : 'running',
+              }}
+            />
+          </span>
+        )}
+      </div>
+    );
+  };
+
+  const politeToasts = visible.filter((toast) => toast.tone !== 'error');
+  const errorToasts = visible.filter((toast) => toast.tone === 'error');
+  const visibleCount = visible.filter((toast) => !exitingIds.has(toast.id)).length;
+
   const value = useMemo(
-    () => ({pushToast, showToast, dismissToast}),
-    [pushToast, showToast, dismissToast],
+    () => ({pushToast, showToast, dismissToast, dismissAll}),
+    [dismissAll, dismissToast, pushToast, showToast],
   );
 
   return (
     <ToastContext.Provider value={value}>
       {children}
       <div
-        aria-live="polite"
-        aria-atomic="false"
-        className="fixed top-[calc(3.75rem+env(safe-area-inset-top,0px))] sm:top-[4.25rem] left-1/2 -translate-x-1/2 z-50 flex flex-col gap-2.5 max-w-md w-[calc(100vw-1.5rem)] pointer-events-none"
+        onMouseEnter={() => {
+          hoveredRootRef.current = true;
+        }}
+        onMouseLeave={() => {
+          hoveredRootRef.current = false;
+        }}
+        className="fixed top-[calc(4rem+env(safe-area-inset-top,0px))] inset-x-3 md:inset-x-auto md:top-[calc(4.5rem+env(safe-area-inset-top,0px))] md:right-6 md:w-[380px] md:max-w-[400px] z-[60] flex flex-col gap-2.5 pointer-events-none"
       >
-        {toasts.map((toast) => {
-          const toneClasses =
-            toast.tone === 'success'
-              ? 'border-emerald-300 bg-white/95 ring-1 ring-emerald-500/15 backdrop-blur-sm text-slate-900'
-              : toast.tone === 'warning'
-                ? 'border-amber-200 bg-white/95 backdrop-blur-sm text-slate-900'
-                : toast.tone === 'error'
-                  ? 'border-rose-200 bg-white/95 backdrop-blur-sm text-slate-900'
-                  : 'border-slate-200 bg-white/95 backdrop-blur-sm text-slate-900';
-          const icon =
-            toast.tone === 'success' ? (
-              <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />
-            ) : toast.tone === 'warning' ? (
-              <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
-            ) : toast.tone === 'error' ? (
-              <AlertTriangle className="h-4 w-4 text-rose-600 shrink-0 mt-0.5" />
-            ) : (
-              <Info className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />
-            );
-
-          return (
-            <div
-              key={toast.id}
-              role={toast.tone === 'error' ? 'alert' : 'status'}
-              className={`pointer-events-auto animate-toast-in flex items-start gap-3 rounded-2xl border px-4 py-3 shadow-xl ${toneClasses}`}
-            >
-              {icon}
-              <div className="min-w-0 flex-1">
-                <div className="text-sm font-semibold text-slate-900 leading-snug">
-                  {toast.title}
-                </div>
-                {toast.description && (
-                  <p className="mt-0.5 text-xs text-slate-600 leading-relaxed">
-                    {toast.description}
-                  </p>
-                )}
-              </div>
-              {toast.action && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    toast.action?.onClick();
-                    dismissToast(toast.id);
-                  }}
-                  className={`rounded-md border px-2.5 py-1 text-xs font-semibold whitespace-nowrap transition-colors shrink-0 ${
-                    toast.tone === 'success'
-                      ? 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
-                      : 'border-slate-200 bg-slate-50 text-slate-800 hover:bg-slate-100'
-                  }`}
-                >
-                  {toast.action.label}
-                </button>
-              )}
+        <div
+          data-toast-root="true"
+          aria-live="polite"
+          aria-atomic="false"
+          className="flex flex-col gap-2.5"
+        >
+          {politeToasts.map(renderToast)}
+        </div>
+        <div
+          data-toast-root="true"
+          aria-live="assertive"
+          aria-atomic="true"
+          className="flex flex-col gap-2.5"
+        >
+          {errorToasts.map(renderToast)}
+        </div>
+        {(queuedCount > 0 || visibleCount >= 2) && (
+          <div className="pointer-events-auto flex items-center justify-end gap-2">
+            {queuedCount > 0 && (
               <button
                 type="button"
-                onClick={() => dismissToast(toast.id)}
-                className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-[36px] sm:min-w-[36px] shrink-0 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700 motion-safe:transition-colors"
-                aria-label="Dismiss notification"
+                onClick={() => setExpanded((prev) => !prev)}
+                aria-expanded={expanded}
+                className="inline-flex min-h-[44px] items-center justify-center rounded-full border border-slate-200 bg-white/95 px-3 text-[11px] font-semibold text-slate-700 shadow-md backdrop-blur-sm hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 lg:min-h-[32px]"
               >
-                <X className="h-4 w-4" />
+                {expanded ? 'Show fewer' : `+${queuedCount} more`}
               </button>
-            </div>
-          );
-        })}
+            )}
+            {visibleCount >= 2 && (
+              <button
+                type="button"
+                onClick={dismissAll}
+                className="inline-flex min-h-[44px] items-center justify-center rounded-full border border-slate-200 bg-white/95 px-3 text-[11px] font-semibold text-slate-700 shadow-md backdrop-blur-sm hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 lg:min-h-[32px]"
+              >
+                Dismiss all
+              </button>
+            )}
+          </div>
+        )}
       </div>
     </ToastContext.Provider>
   );

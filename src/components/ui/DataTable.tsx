@@ -20,6 +20,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type ReactNode,
   type RefObject,
 } from 'react';
@@ -236,7 +237,7 @@ export function DataTable<T>({
   toolbarRight,
   renderExpandedRow,
   expandedRowIds,
-  stickyMaxHeightClass = 'max-h-[68vh]',
+  stickyMaxHeightClass,
   title,
   subtitle,
   showControlsBar = true,
@@ -369,6 +370,8 @@ export function DataTable<T>({
   const [lastSelectedRowId, setLastSelectedRowId] = useState<string | null>(null);
   const lastShiftKeyRef = useRef(false);
   const columnMenuRef = useRef<HTMLDivElement>(null);
+  const bulkBarRef = useRef<HTMLDivElement>(null);
+  const [bulkBarHeight, setBulkBarHeight] = useState(0);
 
   useEffect(() => {
     setLastSelectedRowId(null);
@@ -557,6 +560,34 @@ export function DataTable<T>({
     return sortedRows.slice(start, start + pageSize);
   }, [sortedRows, safePage, pageSize]);
 
+  const selectedRowCount = selection
+    ? Object.values(selection.selectedIds).filter(Boolean).length
+    : 0;
+  const pagedRowIds = pagedRows.map((row, idx) => resolveRowId(row, idx));
+  const allPagedSelected =
+    pagedRowIds.length > 0 && pagedRowIds.every((id) => Boolean(selection?.selectedIds[id]));
+  const inlineBulkBar = renderBulkBar?.({filteredRows: sortedRows, totalFilteredCount: totalCount});
+  const hasBulkBarCandidate = Boolean(mobileBulkBar) || Boolean(inlineBulkBar);
+  const hasReservedBulkBar = bulkBarHeight > 0;
+
+  useEffect(() => {
+    if (!hasBulkBarCandidate) {
+      setBulkBarHeight(0);
+      return;
+    }
+    const node = bulkBarRef.current;
+    if (!node) return;
+    const measure = () => {
+      const next = Math.ceil(node.getBoundingClientRect().height);
+      setBulkBarHeight(next > 0 ? next : 0);
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [hasBulkBarCandidate]);
+
   useEffect(() => {
     if (!onVisibleRowIdsChange) {
       return;
@@ -615,34 +646,57 @@ export function DataTable<T>({
   const hideableColumns = columns.filter((c) => c.hideable !== false);
 
   const renderDefaultMobileCard = (row: T) => {
-    const primaryCol =
-      visibleColumns.find((c) => c.id !== 'select' && c.id !== 'actions') ?? visibleColumns[0];
+    const imageCol = visibleColumns.find(
+      (c) => c.id === 'image' || c.id === 'thumbnail' || c.id === 'photo',
+    );
     const selectCol = visibleColumns.find((c) => c.id === 'select');
     const actionsCol = visibleColumns.find((c) => c.id === 'actions');
+    const primaryCol =
+      visibleColumns.find(
+        (c) =>
+          c !== imageCol &&
+          c !== selectCol &&
+          c !== actionsCol &&
+          c.id !== 'image' &&
+          c.id !== 'thumbnail' &&
+          c.id !== 'photo',
+      ) ?? visibleColumns[0];
     const detailCols = visibleColumns.filter(
-      (c) => c !== primaryCol && c !== selectCol && c !== actionsCol,
+      (c) => c !== imageCol && c !== primaryCol && c !== selectCol && c !== actionsCol,
     );
 
     return (
-      <div className="space-y-3">
-        <div className="flex items-start justify-between gap-3">
-          <div className="flex items-start gap-2.5 min-w-0 flex-1 overflow-hidden">
-            {selectCol && <div className="pt-0.5 shrink-0">{selectCol.render(row)}</div>}
-            <div className="min-w-0 flex-1 overflow-hidden">{primaryCol?.render(row)}</div>
-          </div>
-          {actionsCol && <div className="shrink-0">{actionsCol.render(row)}</div>}
-        </div>
-
-        {detailCols.length > 0 && (
-          <div className="grid grid-cols-2 gap-x-3 gap-y-2.5 border-t border-slate-100 pt-2.5">
-            {detailCols.map((col) => (
-              <div key={col.id} className="min-w-0 overflow-hidden">
-                <div className="text-[11px] font-medium text-slate-400">{col.header}</div>
-                <div className="mt-0.5 text-sm text-slate-800 [&_*]:!text-left">{col.render(row)}</div>
+      <div className="flex items-start gap-3 p-3.5">
+        {imageCol && <div className="shrink-0">{imageCol.render(row)}</div>}
+        <div className="min-w-0 flex-1 space-y-1.5">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex min-w-0 flex-1 items-start gap-2">
+              {selectCol && <div className="shrink-0 pt-0.5">{selectCol.render(row)}</div>}
+              <div className="min-w-0 flex-1 text-sm font-semibold text-slate-900 [&_*]:!text-left">
+                {primaryCol?.render(row)}
               </div>
-            ))}
+            </div>
+            {actionsCol && <div className="shrink-0">{actionsCol.render(row)}</div>}
           </div>
-        )}
+
+          {detailCols.length > 0 && (
+            <div className="space-y-1.5">
+              {detailCols.map((col) => (
+                <div
+                  key={col.id}
+                  className="flex items-start justify-between gap-3 text-xs"
+                >
+                  <span className="shrink-0 pt-0.5 text-[11px] font-medium text-slate-500">
+                    {col.header}
+                  </span>
+                  <div className="min-w-0 max-w-[68%] text-right text-xs text-slate-700 [&_*]:!text-right">
+                    {col.render(row)}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
     );
   };
@@ -783,7 +837,18 @@ export function DataTable<T>({
     : null;
 
   const tableCardContent = (
-    <div className="rounded-2xl border border-slate-200/80 bg-white shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] overflow-hidden">
+    <div
+      style={
+        hasReservedBulkBar
+          ? ({['--bulk-bar-h' as string]: `${bulkBarHeight}px`} as CSSProperties)
+          : undefined
+      }
+      className={`rounded-2xl border border-slate-200/80 bg-white shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] overflow-hidden [&_button:focus-visible]:outline-none [&_button:focus-visible]:ring-2 [&_button:focus-visible]:ring-emerald-500 [&_button:focus-visible]:ring-offset-1 [&_select:focus-visible]:outline-none [&_select:focus-visible]:ring-2 [&_select:focus-visible]:ring-emerald-500 [&_select:focus-visible]:ring-offset-1 [&_input:focus-visible]:outline-none [&_input:focus-visible]:ring-2 [&_input:focus-visible]:ring-emerald-500 [&_input:focus-visible]:ring-offset-1 ${
+        hasReservedBulkBar
+          ? 'pb-[calc(var(--bulk-bar-h)+var(--mobile-nav-h)+1rem)] md:pb-[calc(var(--bulk-bar-h)+1.5rem)]'
+          : ''
+      }`}
+    >
       {!compactSidebarHeader && (title || subtitle || toolbarLeft || toolbarRight) && (
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 sm:px-5 py-4">
           <div className="min-w-0">
@@ -808,7 +873,7 @@ export function DataTable<T>({
             <button
               type="button"
               onClick={() => toggleSidebar()}
-              className="hidden lg:inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/40 whitespace-nowrap motion-safe:transition-colors"
+              className="hidden 2xl:inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/40 whitespace-nowrap motion-safe:transition-colors"
             >
               <SlidersHorizontal className="h-3.5 w-3.5 text-slate-500" />
               <span>
@@ -822,7 +887,7 @@ export function DataTable<T>({
             <button
               type="button"
               onClick={() => setMobileFilterDrawerOpen(true)}
-              className="lg:hidden inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+              className="2xl:hidden inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
             >
               <SlidersHorizontal className="h-3.5 w-3.5 text-slate-500" />
               <span>
@@ -834,7 +899,7 @@ export function DataTable<T>({
             <span className="text-xs font-medium text-slate-600 tabular-nums">
               Showing {totalCount} of {rows.length} {itemLabel}
               {activeSortColumn && (
-                <span className="text-slate-400">
+                <span className="text-slate-500">
                   {' '}
                   · Sorted by {activeSortColumn.header} (
                   {sortState?.direction === 'asc' ? '↑' : '↓'})
@@ -1096,6 +1161,33 @@ export function DataTable<T>({
             )}
 
             <div className="ml-auto flex flex-wrap items-center gap-2 shrink-0">
+              {selection && (
+                <div className="md:hidden flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = {...selection.selectedIds};
+                      for (const id of pagedRowIds) {
+                        if (allPagedSelected) delete next[id];
+                        else next[id] = true;
+                      }
+                      selection.onChangeSelectedIds(next);
+                    }}
+                    className="inline-flex min-h-[44px] items-center rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                  >
+                    {allPagedSelected ? 'Clear page' : 'Select all page'}
+                  </button>
+                  {selectedRowCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => selection.onChangeSelectedIds({})}
+                      className="inline-flex min-h-[44px] items-center rounded-lg px-2 text-[11px] font-semibold text-emerald-700 hover:underline whitespace-nowrap"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+              )}
               {/* Mobile Cards / Table switcher (< 768px) */}
               <div
                 className="relative grid grid-cols-2 md:hidden rounded-xl border border-slate-200 bg-slate-100 p-0.5"
@@ -1305,8 +1397,6 @@ export function DataTable<T>({
         </div>
       )}
 
-      {renderBulkBar?.({filteredRows: sortedRows, totalFilteredCount: totalCount})}
-
       {pagedRows.length === 0 ? (
         <div className="px-6 py-12 text-center space-y-2">
           <div className="text-sm font-semibold text-slate-900">
@@ -1359,7 +1449,7 @@ export function DataTable<T>({
                   }}
                   data-active-row={isActive ? 'true' : undefined}
                   onClick={() => onRowClick?.(row)}
-                  className={`p-4 transition-colors duration-150 ${
+                  className={`p-0 transition-colors duration-150 ${
                     isActive
                       ? 'ring-2 ring-inset ring-emerald-500/40 bg-emerald-50/40'
                       : 'bg-white'
@@ -1367,9 +1457,46 @@ export function DataTable<T>({
                     onRowClick ? 'cursor-pointer' : ''
                   }`}
                 >
-                  {renderMobileCard
-                    ? renderMobileCard(row, {isActive, isFlashed})
-                    : renderDefaultMobileCard(row)}
+                  <div className={selection ? 'flex items-start' : undefined}>
+                    {selection && (
+                      <label
+                        className="flex min-h-[44px] min-w-[44px] shrink-0 cursor-pointer items-start justify-center pt-3.5"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={Boolean(selection.selectedIds[rowId])}
+                          aria-label={`Select row ${rowId}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            lastShiftKeyRef.current = e.shiftKey;
+                          }}
+                          onChange={(e) => {
+                            const shiftKey =
+                              lastShiftKeyRef.current ||
+                              Boolean((e.nativeEvent as MouseEvent | undefined)?.shiftKey);
+                            lastShiftKeyRef.current = false;
+                            const {nextSelectedIds, nextAnchorId} = computeRangeSelection({
+                              orderedVisibleIds,
+                              currentSelectedIds: selection.selectedIds,
+                              anchorId: lastSelectedRowId,
+                              clickedId: rowId,
+                              targetChecked: e.target.checked,
+                              shiftKey,
+                            });
+                            selection.onChangeSelectedIds(nextSelectedIds);
+                            setLastSelectedRowId(nextAnchorId);
+                          }}
+                          className="mt-0.5 h-5 w-5 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
+                        />
+                      </label>
+                    )}
+                    <div className="min-w-0 flex-1">
+                      {renderMobileCard
+                        ? renderMobileCard(row, {isActive, isFlashed})
+                        : renderDefaultMobileCard(row)}
+                    </div>
+                  </div>
 
                   {isExpanded && renderExpandedRow && (
                     <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50/80 p-3">
@@ -1385,7 +1512,9 @@ export function DataTable<T>({
           <div
             className={`${
               mobileMode === 'table' ? 'block' : 'hidden md:block'
-            } overflow-x-auto overflow-y-auto overscroll-contain-strict ${stickyMaxHeightClass}`}
+            } overflow-x-auto overscroll-contain-strict ${
+              stickyMaxHeightClass ? `overflow-y-auto ${stickyMaxHeightClass}` : ''
+            }`}
           >
             <table className="w-full text-left text-sm border-collapse">
               <thead className="sticky top-0 z-20 border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
@@ -1621,37 +1750,42 @@ export function DataTable<T>({
               </select>
             </label>
 
-            <div className="inline-flex items-center gap-1.5">
-              <button
-                type="button"
-                disabled={safePage <= 1}
-                onClick={() => setPage((p) => Math.max(1, p - 1))}
-                className="inline-flex min-h-[44px] md:min-h-[34px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap motion-safe:transition-colors"
-              >
-                <ChevronLeft className="h-4 w-4 md:h-3.5 md:w-3.5" />
-                <span>Prev</span>
-              </button>
-              <span className="px-2 tabular-nums text-xs text-slate-700 whitespace-nowrap">
-                {safePage} / {totalPages}
-              </span>
-              <button
-                type="button"
-                disabled={safePage >= totalPages}
-                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                className="inline-flex min-h-[44px] md:min-h-[34px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap motion-safe:transition-colors"
-              >
-                <span>Next</span>
-                <ChevronRight className="h-4 w-4 md:h-3.5 md:w-3.5" />
-              </button>
-            </div>
+            {totalPages > 1 && (
+              <div className="inline-flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={safePage <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  className="inline-flex min-h-[44px] md:min-h-[34px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap motion-safe:transition-colors"
+                >
+                  <ChevronLeft className="h-4 w-4 md:h-3.5 md:w-3.5" />
+                  <span>Prev</span>
+                </button>
+                <span className="px-2 tabular-nums text-xs text-slate-700 whitespace-nowrap">
+                  {safePage} / {totalPages}
+                </span>
+                <button
+                  type="button"
+                  disabled={safePage >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  className="inline-flex min-h-[44px] md:min-h-[34px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap motion-safe:transition-colors"
+                >
+                  <span>Next</span>
+                  <ChevronRight className="h-4 w-4 md:h-3.5 md:w-3.5" />
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}
 
-      {/* Floating thumb-reachable bulk action bar */}
-      {mobileBulkBar && (
-        <div className="fixed left-3 right-3 bottom-[var(--mobile-nav-h)] md:left-auto md:right-6 md:bottom-5 z-30 rounded-xl border border-slate-200 bg-white/95 backdrop-blur-md shadow-lg px-3.5 py-2.5 animate-sheet-up print:hidden">
-          {mobileBulkBar}
+      {/* Single fixed bulk action bar, with reserved page space to avoid overlap */}
+      {hasBulkBarCandidate && (
+        <div
+          ref={bulkBarRef}
+          className="fixed left-3 right-3 bottom-[var(--mobile-nav-h)] md:left-auto md:right-6 md:bottom-4 z-30 rounded-xl border border-slate-200 bg-white/95 backdrop-blur-md shadow-lg overflow-hidden animate-sheet-up print:hidden empty:hidden"
+        >
+          {mobileBulkBar ?? inlineBulkBar}
         </div>
       )}
     </div>
@@ -1666,7 +1800,7 @@ export function DataTable<T>({
       {sidebarOpen && (
         <aside
           aria-label="Table filters"
-          className="hidden lg:block w-56 shrink-0 sticky top-4 rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]"
+          className="hidden 2xl:block w-56 shrink-0 sticky top-[72px] rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]"
         >
           {renderSidebarFilterControls()}
         </aside>
@@ -1676,7 +1810,7 @@ export function DataTable<T>({
 
       {mobileFilterDrawerOpen && (
         <div
-          className="fixed inset-0 z-50 flex lg:hidden bg-slate-900/40 backdrop-blur-[1px]"
+          className="fixed inset-0 z-50 flex 2xl:hidden bg-slate-900/40 backdrop-blur-[1px]"
           role="dialog"
           aria-modal="true"
           aria-label="Table filters drawer"

@@ -9,7 +9,10 @@ import {
 } from 'lucide-react';
 import {useEffect, useMemo, useRef, useState, type FormEvent} from 'react';
 import {createPortal} from 'react-dom';
-import {useFocusTrap} from '@/src/hooks/useFocusTrap';
+import {Badge} from '@/src/components/ui/Badge';
+import {Button} from '@/src/components/ui/Button';
+import {Checkbox} from '@/src/components/ui/BooleanControls';
+import {Field, Input, Select} from '@/src/components/ui/FormControls';
 import {getOrgCurrencyContext, formatMoneyOrDash} from '@/src/lib/currency';
 import {calculatePlatformFees} from '@/src/lib/formatters';
 import type {
@@ -18,6 +21,95 @@ import type {
   OrderPlatform,
   TenantWorkspace,
 } from '@/src/types/domain';
+
+const LEGACY_DIALOG_STACK: string[] = [];
+let LEGACY_DIALOG_OVERFLOW: string | null = null;
+let LEGACY_DIALOG_SEQ = 0;
+
+function useLegacyDialog(
+  open: boolean,
+  dialogRef: {current: HTMLElement | null},
+  onClose: () => void,
+  canClose = true,
+) {
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const canCloseRef = useRef(canClose);
+  canCloseRef.current = canClose;
+  const idRef = useRef('');
+  if (!idRef.current) idRef.current = `legacy-dialog-${++LEGACY_DIALOG_SEQ}`;
+
+  useEffect(() => {
+    if (!open) return;
+    const dialog = dialogRef.current;
+    const previousFocus =
+      typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    const id = idRef.current;
+    if (typeof document !== 'undefined') {
+      if (LEGACY_DIALOG_STACK.length === 0) {
+        LEGACY_DIALOG_OVERFLOW = document.body.style.overflow;
+        document.body.style.overflow = 'hidden';
+      }
+      LEGACY_DIALOG_STACK.push(id);
+    }
+    const getFocusable = () => {
+      if (!dialog) return [] as HTMLElement[];
+      return Array.from(
+        dialog.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter((el) => !el.hasAttribute('hidden') && el.getAttribute('aria-hidden') !== 'true');
+    };
+    const timer = window.setTimeout(() => {
+      if (!dialog) return;
+      const focusables = getFocusable();
+      (focusables[0] ?? dialog).focus({preventScroll: true});
+    }, 0);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (LEGACY_DIALOG_STACK[LEGACY_DIALOG_STACK.length - 1] !== id) return;
+      if (event.key === 'Escape') {
+        if (!canCloseRef.current) return;
+        event.preventDefault();
+        event.stopPropagation();
+        onCloseRef.current();
+        return;
+      }
+      if (event.key !== 'Tab' || !dialog) return;
+      const focusables = getFocusable();
+      if (focusables.length === 0) {
+        event.preventDefault();
+        dialog.focus({preventScroll: true});
+        return;
+      }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement;
+      if (event.shiftKey) {
+        if (active === first || !dialog.contains(active)) {
+          event.preventDefault();
+          last.focus({preventScroll: true});
+        }
+      } else if (active === last || !dialog.contains(active)) {
+        event.preventDefault();
+        first.focus({preventScroll: true});
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('keydown', onKeyDown);
+      const index = LEGACY_DIALOG_STACK.lastIndexOf(id);
+      if (index >= 0) LEGACY_DIALOG_STACK.splice(index, 1);
+      if (LEGACY_DIALOG_STACK.length === 0 && typeof document !== 'undefined') {
+        document.body.style.overflow = LEGACY_DIALOG_OVERFLOW ?? '';
+        LEGACY_DIALOG_OVERFLOW = null;
+      }
+      previousFocus?.focus({preventScroll: true});
+    };
+  }, [open, dialogRef]);
+}
 
 export interface RecordOrderLineInput {
   inventoryItemId: string;
@@ -88,7 +180,6 @@ export function RecordOrderModal({
   onSubmit,
 }: RecordOrderModalProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
-  useFocusTrap(dialogRef, open, onClose);
 
   const currencyCtx = useMemo(
     () => getOrgCurrencyContext(workspace.organization),
@@ -123,6 +214,7 @@ export function RecordOrderModal({
   const [requireTrackingOverride, setRequireTrackingOverride] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  useLegacyDialog(open, dialogRef, onClose, !submitting);
 
   useEffect(() => {
     if (!open) return;
@@ -316,10 +408,11 @@ export function RecordOrderModal({
     >
       <div
         ref={dialogRef}
-        className="flex max-h-[92vh] w-full max-w-3xl flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl border border-slate-200 bg-white shadow-xl"
+        tabIndex={-1}
+        className="flex max-h-[100dvh] w-full max-w-3xl flex-col overflow-hidden rounded-t-2xl sm:max-h-[calc(100dvh-2rem)] sm:rounded-2xl border border-slate-200 bg-white shadow-xl"
       >
         {/* Header */}
-        <div className="flex items-start justify-between gap-4 border-b border-slate-200 px-6 py-4">
+        <div className="flex items-start justify-between gap-4 border-b border-slate-200 px-6 pt-[max(1rem,env(safe-area-inset-top))] pb-4">
           <div>
             <h2
               id="record-order-modal-title"
@@ -331,14 +424,14 @@ export function RecordOrderModal({
               Log a multi-item sale or test order. Inventory counts and connected channel quantities update automatically.
             </p>
           </div>
-          <button
+          <Button
             type="button"
+            variant="ghost"
+            size="icon"
             onClick={onClose}
             aria-label="Close Record Order modal"
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-          >
-            <X className="h-4 w-4" />
-          </button>
+            icon={<X className="h-5 w-5" />}
+          />
         </div>
 
         {/* Scrollable body */}
@@ -367,7 +460,7 @@ export function RecordOrderModal({
             {/* Searchable Card Selector */}
             <div className="relative">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-              <input
+              <Input
                 type="text"
                 value={cardQuery}
                 onFocus={() => setDropdownOpen(true)}
@@ -378,7 +471,7 @@ export function RecordOrderModal({
                 }}
                 placeholder="Search inventory by card name, SKU, set, or shelf slot..."
                 aria-label="Search cards to add to order"
-                className="w-full rounded-xl border border-slate-200 bg-white py-2.5 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
+                className="pl-9 placeholder:text-slate-400"
               />
               {dropdownOpen && (
                 <div className="absolute z-20 mt-1.5 max-h-60 w-full overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-lg divide-y divide-slate-100">
@@ -491,6 +584,7 @@ export function RecordOrderModal({
                           <span className="text-xs text-slate-400">$</span>
                           <input
                             type="number"
+                            inputMode="decimal"
                             min={0}
                             step="0.01"
                             value={line.unitPrice}
@@ -498,11 +592,11 @@ export function RecordOrderModal({
                               handleUpdateLinePrice(line.rowKey, e.target.value)
                             }
                             aria-label={`Unit price for ${inv?.title ?? 'card'}`}
-                            className="w-20 rounded-lg border border-slate-200 bg-white px-2 py-1 text-right text-xs font-medium tabular-nums text-slate-900 focus:border-emerald-600 focus:outline-none"
+                            className="w-24 min-w-[88px] rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-right text-base font-medium tabular-nums text-slate-900 focus:border-emerald-600 focus:outline-none sm:text-sm"
                           />
                         </div>
 
-                        <div className="w-20 text-right text-xs font-semibold tabular-nums text-slate-900">
+                        <div className="w-24 text-right text-xs font-semibold tabular-nums text-slate-900">
                           {formatMoneyOrDash(lineTotal, currencyCtx.baseCurrency)}
                         </div>
 
@@ -536,28 +630,22 @@ export function RecordOrderModal({
                   Order &amp; Channel Details
                 </h3>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">
-                      Sales Channel
-                    </label>
-                    <select
+                  <Field label="Sales Channel">
+                    <Select
                       value={platform}
                       onChange={(e) => setPlatform(e.target.value as OrderPlatform)}
                       aria-label="Sales channel"
-                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none"
+                      className="mt-1"
                     >
                       {CHANNEL_OPTIONS.map((opt) => (
                         <option key={opt.value} value={opt.value}>
                           {opt.label}
                         </option>
                       ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">
-                      Fulfillment Status
-                    </label>
-                    <select
+                    </Select>
+                  </Field>
+                  <Field label="Fulfillment Status">
+                    <Select
                       value={status}
                       onChange={(e) =>
                         setStatus(
@@ -565,39 +653,35 @@ export function RecordOrderModal({
                         )
                       }
                       aria-label="Fulfillment status"
-                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none"
+                      className="mt-1"
                     >
                       {STATUS_OPTIONS.map((opt) => (
                         <option key={opt.value} value={opt.value}>
                           {opt.label}
                         </option>
                       ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">
-                      Order # <span className="text-slate-400 font-normal">(optional)</span>
-                    </label>
-                    <input
+                    </Select>
+                  </Field>
+                  <Field label={<>Order # <span className="font-normal text-slate-400">(optional)</span></>}>
+                    <Input
                       type="text"
+                      numeric
                       value={orderNumber}
                       onChange={(e) => setOrderNumber(e.target.value)}
                       placeholder="Auto-generated if blank"
-                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm tabular-nums text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
+                      className="mt-1 placeholder:text-slate-400"
                     />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">
-                      Order Date
-                    </label>
-                    <input
+                  </Field>
+                  <Field label="Order Date">
+                    <Input
                       type="date"
+                      numeric
                       value={orderDate}
                       onChange={(e) => setOrderDate(e.target.value)}
                       aria-label="Order date"
-                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm tabular-nums text-slate-900 focus:border-emerald-600 focus:outline-none"
+                      className="mt-1"
                     />
-                  </div>
+                  </Field>
                 </div>
               </section>
 
@@ -607,93 +691,76 @@ export function RecordOrderModal({
                   Buyer &amp; Shipping
                 </h3>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">
-                      Buyer Name / Handle
-                    </label>
-                    <input
+                  <Field label="Buyer Name / Handle">
+                    <Input
                       type="text"
                       value={buyerName}
                       onChange={(e) => setBuyerName(e.target.value)}
                       placeholder="Walk-In / Online Collector"
-                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
+                      className="mt-1 placeholder:text-slate-400"
                     />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">
-                      Buyer Email <span className="text-slate-400 font-normal">(optional)</span>
-                    </label>
-                    <input
+                  </Field>
+                  <Field label={<>Buyer Email <span className="font-normal text-slate-400">(optional)</span></>}>
+                    <Input
                       type="email"
                       value={buyerEmail}
                       onChange={(e) => setBuyerEmail(e.target.value)}
                       placeholder="collector@example.com"
-                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
+                      className="mt-1 placeholder:text-slate-400"
                     />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">
-                      Tracking # <span className="text-slate-400 font-normal">(optional)</span>
-                    </label>
-                    <input
+                  </Field>
+                  <Field label={<>Tracking # <span className="font-normal text-slate-400">(optional)</span></>}>
+                    <Input
                       type="text"
+                      numeric
                       value={trackingNumber}
                       onChange={(e) => setTrackingNumber(e.target.value)}
                       placeholder="9400..."
-                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm tabular-nums text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
+                      className="mt-1 placeholder:text-slate-400"
                     />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">
-                      Shipping Charged
-                    </label>
-                    <input
+                  </Field>
+                  <Field label="Shipping Charged">
+                    <Input
                       type="number"
                       min={0}
                       step="0.01"
+                      numeric
                       value={shippingCharged}
                       onChange={(e) => setShippingCharged(e.target.value)}
                       aria-label="Shipping charged"
-                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm tabular-nums text-slate-900 focus:border-emerald-600 focus:outline-none"
+                      className="mt-1"
                     />
-                  </div>
+                  </Field>
                 </div>
 
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Order Notes <span className="text-slate-400 font-normal">(optional)</span>
-                  </label>
-                  <input
+                <Field label={<>Order Notes <span className="font-normal text-slate-400">(optional)</span></>}>
+                  <Input
                     type="text"
                     value={notes}
                     onChange={(e) => setNotes(e.target.value)}
                     placeholder="Packaging instructions, counter note, etc."
-                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
+                    className="mt-1 placeholder:text-slate-400"
                   />
-                </div>
+                </Field>
 
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5">
-                  <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={needsTracking}
-                      disabled={subtotal > 49.99}
-                      onChange={(e) => setRequireTrackingOverride(e.target.checked)}
-                      className="h-3.5 w-3.5 rounded border-slate-300 text-emerald-600"
-                    />
-                    <span className="font-medium">Require tracking</span>
-                  </label>
+                  <Checkbox
+                    checked={needsTracking}
+                    disabled={subtotal > 49.99}
+                    onChange={(e) => setRequireTrackingOverride(e.target.checked)}
+                    label={<span className="font-medium">Require tracking</span>}
+                  />
                   <div className="flex flex-wrap items-center gap-1.5">
                     {needsSignature ? (
-                      <span className="inline-flex items-center gap-1 rounded-full border border-red-200 bg-red-50 px-2 py-0.5 text-[11px] font-semibold text-red-700">
+                      <Badge variant="danger" className="px-2">
                         <AlertTriangle className="h-3 w-3" />
                         Signature required (&gt;$250)
-                      </span>
+                      </Badge>
                     ) : needsTracking ? (
-                      <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+                      <Badge variant="warning" className="px-2">
                         <AlertTriangle className="h-3 w-3" />
                         Tracking required (&gt;$49.99)
-                      </span>
+                      </Badge>
                     ) : (
                       <span className="text-[11px] text-slate-500">
                         Auto-flags &gt;$49.99 tracking &amp; &gt;$250 signature
@@ -748,23 +815,19 @@ export function RecordOrderModal({
         </form>
 
         {/* Sticky Footer */}
-        <div className="flex items-center justify-end gap-2.5 border-t border-slate-200 bg-white px-6 py-4">
-          <button
-            type="button"
-            onClick={onClose}
-            className="min-h-[40px] rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-          >
+        <div className="shrink-0 flex items-center justify-end gap-2.5 border-t border-slate-200 bg-white px-6 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
+          <Button type="button" variant="secondary" onClick={onClose}>
             Cancel
-          </button>
-          <button
+          </Button>
+          <Button
             type="submit"
             form="record-order-form"
+            loading={submitting}
             disabled={!canSubmit}
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 motion-safe:transition-colors"
+            icon={<ShoppingBag className="h-3.5 w-3.5" />}
           >
-            <ShoppingBag className="h-3.5 w-3.5" />
             <span>{submitting ? 'Recording...' : 'Record Order'}</span>
-          </button>
+          </Button>
         </div>
       </div>
     </div>

@@ -24,6 +24,7 @@ import {
   type HotkeyBinding,
 } from '@/src/hooks/useHotkeys';
 import {getDisplayMarketPrice, getOrgCurrencyContext} from '@/src/lib/currency';
+import {formatFinishLabel, formatImageQualityLabel} from '@/src/lib/merchantLabels';
 import {
   deriveConditionsFromRule,
   evaluateSiftCandidate,
@@ -764,7 +765,7 @@ export function ScanSiftView({
           <button
             type="button"
             onClick={() => setShowHardwareMapping((v) => !v)}
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+            className="inline-flex min-h-[44px] sm:min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
           >
             {showHardwareMapping ? 'Hide Hardware Mapping' : 'Configure Hardware'}
           </button>
@@ -920,7 +921,7 @@ export function ScanSiftView({
           <div className="p-8 text-center text-sm text-slate-500">
             {binSearch
               ? 'No cards in this bin match your search.'
-              : 'No pending cards in this bin. Commit scanned cards from Scanning or run Live Rule Test below.'}
+              : 'No pending cards in this bin. Send scanned cards to Scan & Sift bins from Scanning, or run Live Rule Test below.'}
           </div>
         ) : (
           <div className="p-5 space-y-4">
@@ -1083,7 +1084,7 @@ export function ScanSiftView({
                               {market.formatted ?? 'Unpriced'}
                             </div>
                             {market.showUsdSubLabel && market.usdFormatted && (
-                              <div className="tabular-nums text-[11px] text-slate-400">
+                              <div className="tabular-nums text-[11px] text-slate-500">
                                 USD {market.usdFormatted}
                               </div>
                             )}
@@ -1169,9 +1170,10 @@ export function ScanSiftView({
                         type="button"
                         disabled={busy}
                         onClick={() => void handleBinAction(activeNavigatorItem, 'add_to_inventory')}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 whitespace-nowrap"
+                        title="Add directly to Inventory from this Scan & Sift bin"
+                        className="inline-flex min-h-[44px] sm:min-h-[36px] items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 whitespace-nowrap"
                       >
-                        <span>Add to Inventory</span>
+                        <span>Add directly to Inventory</span>
                         <kbd className="rounded bg-blue-500/60 px-1.5 py-0.5 tabular-nums text-[11px]">
                           A
                         </kbd>
@@ -1180,7 +1182,7 @@ export function ScanSiftView({
                         type="button"
                         disabled={busy || listChannels.length === 0}
                         onClick={() => void handleBinAction(activeNavigatorItem, 'add_and_list')}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-blue-50 px-3.5 py-2 text-xs font-semibold text-blue-800 hover:bg-blue-100 disabled:opacity-50 whitespace-nowrap"
+                        className="inline-flex min-h-[44px] sm:min-h-[36px] items-center gap-1.5 rounded-lg border border-emerald-200 bg-blue-50 px-3.5 py-2 text-xs font-semibold text-blue-800 hover:bg-blue-100 disabled:opacity-50 whitespace-nowrap"
                       >
                         <span>Add & List ({listChannels.length})</span>
                         <kbd className="rounded border border-emerald-200 bg-white px-1.5 py-0.5 tabular-nums text-[11px] text-emerald-700">
@@ -1191,7 +1193,7 @@ export function ScanSiftView({
                         type="button"
                         disabled={busy}
                         onClick={() => void handleBinAction(activeNavigatorItem, 'mark_bulk')}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+                        className="inline-flex min-h-[44px] sm:min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
                       >
                         <span>Mark as Bulk</span>
                         <kbd className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 tabular-nums text-[11px] text-slate-600">
@@ -1203,7 +1205,7 @@ export function ScanSiftView({
                       type="button"
                       disabled={busy}
                       onClick={() => void handleBinAction(activeNavigatorItem, 'skip')}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900 disabled:opacity-50 whitespace-nowrap"
+                      className="inline-flex min-h-[44px] sm:min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900 disabled:opacity-50 whitespace-nowrap"
                     >
                       <span>Skip</span>
                       <kbd className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 tabular-nums text-[11px] text-slate-600">
@@ -1507,7 +1509,7 @@ export function ScanSiftView({
             <button
               type="submit"
               disabled={savingRule}
-              className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+              className="min-h-[44px] sm:min-h-[36px] rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
             >
               {savingRule ? 'Saving Rule...' : 'Save Sift Rule'}
             </button>
@@ -1537,7 +1539,7 @@ export function ScanSiftView({
                   type="text"
                   value={testTitle}
                   onChange={(e) => setTestTitle(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm focus:border-emerald-600 focus:outline-none"
+                  className="w-full min-h-[44px] sm:min-h-[36px] rounded-lg border border-slate-300 px-3 py-1.5 text-base sm:text-sm focus:border-emerald-600 focus:outline-none"
                 />
               </div>
               <div>
@@ -1545,7 +1547,7 @@ export function ScanSiftView({
                 <select
                   value={testCategory}
                   onChange={(e) => setTestCategory(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm focus:border-emerald-600 focus:outline-none"
+                  className="w-full min-h-[44px] sm:min-h-[36px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-base sm:text-sm focus:border-emerald-600 focus:outline-none"
                 >
                   {categories.map((cat) => (
                     <option key={cat} value={cat}>
@@ -1556,15 +1558,15 @@ export function ScanSiftView({
               </div>
             </div>
 
-            <div className="grid grid-cols-3 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">Rarity</label>
                 <input
                   type="text"
                   value={testRarity}
                   onChange={(e) => setTestRarity(e.target.value)}
-                  placeholder="Blank triggers lock"
-                  className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-emerald-600 focus:outline-none"
+                  placeholder="Leave blank to send to manual review"
+                  className="w-full min-h-[44px] sm:min-h-[36px] rounded-lg border border-slate-300 px-2.5 py-1.5 text-base sm:text-xs focus:border-emerald-600 focus:outline-none"
                 />
               </div>
               <div>
@@ -1572,13 +1574,13 @@ export function ScanSiftView({
                 <select
                   value={testFinish}
                   onChange={(e) => setTestFinish(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs focus:border-emerald-600 focus:outline-none"
+                  className="w-full min-h-[44px] sm:min-h-[36px] rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs focus:border-emerald-600 focus:outline-none"
                 >
-                  <option value="normal">normal</option>
-                  <option value="holo">holo</option>
-                  <option value="reverse_holo">Reverse Holo</option>
-                  <option value="etched">etched</option>
-                  <option value="unknown">unknown (lock)</option>
+                  <option value="normal">{formatFinishLabel('normal')}</option>
+                  <option value="holo">{formatFinishLabel('holo')}</option>
+                  <option value="reverse_holo">{formatFinishLabel('reverse_holo')}</option>
+                  <option value="etched">{formatFinishLabel('etched')}</option>
+                  <option value="unknown">{formatFinishLabel('unknown')}</option>
                 </select>
               </div>
               <div>
@@ -1586,7 +1588,7 @@ export function ScanSiftView({
                 <select
                   value={testCondition}
                   onChange={(e) => setTestCondition(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs focus:border-emerald-600 focus:outline-none"
+                  className="w-full min-h-[44px] sm:min-h-[36px] rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs focus:border-emerald-600 focus:outline-none"
                 >
                   <option value="NM">NM</option>
                   <option value="LP">LP</option>
@@ -1596,7 +1598,7 @@ export function ScanSiftView({
               </div>
             </div>
 
-            <div className="grid grid-cols-3 gap-2.5 items-end">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 items-end">
               <div>
                 <div className="flex items-center justify-between mb-1">
                   <label className="text-xs font-medium text-slate-700">Price ($)</label>
@@ -1615,7 +1617,7 @@ export function ScanSiftView({
                   disabled={!testHasPrice}
                   value={testPrice}
                   onChange={(e) => setTestPrice(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs tabular-nums disabled:bg-slate-100 focus:border-emerald-600 focus:outline-none"
+                  className="w-full min-h-[44px] sm:min-h-[36px] rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs tabular-nums disabled:bg-slate-100 focus:border-emerald-600 focus:outline-none"
                 />
               </div>
               <div>
@@ -1628,7 +1630,7 @@ export function ScanSiftView({
                   max={100}
                   value={testConfidence}
                   onChange={(e) => setTestConfidence(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs tabular-nums focus:border-emerald-600 focus:outline-none"
+                  className="w-full min-h-[44px] sm:min-h-[36px] rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs tabular-nums focus:border-emerald-600 focus:outline-none"
                 />
               </div>
               <div>
@@ -1636,12 +1638,12 @@ export function ScanSiftView({
                 <select
                   value={testQuality}
                   onChange={(e) => setTestQuality(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs focus:border-emerald-600 focus:outline-none"
+                  className="w-full min-h-[44px] sm:min-h-[36px] rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs focus:border-emerald-600 focus:outline-none"
                 >
-                  <option value="clear">clear</option>
-                  <option value="glare">glare (lock)</option>
-                  <option value="poor">poor (lock)</option>
-                  <option value="blur">blur (lock)</option>
+                  <option value="clear">{formatImageQualityLabel('clear')}</option>
+                  <option value="glare">{formatImageQualityLabel('glare')}</option>
+                  <option value="poor">{formatImageQualityLabel('poor')}</option>
+                  <option value="blur">{formatImageQualityLabel('blur')}</option>
                 </select>
               </div>
             </div>

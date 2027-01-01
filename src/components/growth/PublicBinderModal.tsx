@@ -1,6 +1,11 @@
-import {Check, Copy, ExternalLink, QrCode, Search, Send, Share2, X} from 'lucide-react';
-import {useEffect, useMemo, useState, type FormEvent} from 'react';
-import {createPortal} from 'react-dom';
+import {Check, Copy, ExternalLink, QrCode, Search, Send, Share2} from 'lucide-react';
+import {useMemo, useState, type FormEvent} from 'react';
+import {Badge} from '@/src/components/ui/Badge';
+import {Button} from '@/src/components/ui/Button';
+import {Card} from '@/src/components/ui/Card';
+import {Checkbox} from '@/src/components/ui/BooleanControls';
+import {Field, Input, Select, Textarea} from '@/src/components/ui/FormControls';
+import {Modal} from '@/src/components/ui/Modal';
 import {
   buildPublicBinderUrl,
   buildStorefrontEmbedCode,
@@ -152,41 +157,39 @@ export function PublicBinderView({
 
   return (
     <div className="space-y-5">
-      <div className="rounded-xl border border-slate-200 bg-white p-5 flex flex-wrap items-center justify-between gap-4">
+      <Card className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <div className="text-xs font-semibold text-blue-700">Read-Only Trade Binder</div>
-          <h2 className="mt-0.5 text-lg font-bold text-slate-900">{config.shopName}</h2>
+          <Badge variant="success" className="mb-1">Read-Only Trade Binder</Badge>
+          <h2 className="text-lg font-bold text-slate-900">{config.shopName}</h2>
           <p className="text-sm text-slate-600 leading-relaxed">{config.headline}</p>
           {config.contactNote && (
             <p className="mt-1 text-xs text-slate-500">{config.contactNote}</p>
           )}
         </div>
         {onExitPublicView && (
-          <button
-            type="button"
-            onClick={onExitPublicView}
-            className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
-          >
+          <Button variant="secondary" onClick={onExitPublicView}>
             Return to Shop Workspace
-          </button>
+          </Button>
         )}
-      </div>
+      </Card>
 
       <div className="flex flex-wrap items-center gap-3">
         <div className="relative flex-1 min-w-[200px]">
           <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
-          <input
+          <Input
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search available singles by card name, set, or number..."
-            className="w-full rounded-lg border border-slate-200 bg-white pl-9 pr-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+            aria-label="Search available singles"
+            className="pl-9"
           />
         </div>
-        <select
+        <Select
           value={gameFilter}
           onChange={(e) => setGameFilter(e.target.value)}
-          className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800 focus:border-blue-600 focus:outline-none"
+          aria-label="Filter by game"
+          className="sm:w-48"
         >
           <option value="all">All Games</option>
           {games.map((g) => (
@@ -194,17 +197,17 @@ export function PublicBinderView({
               {g}
             </option>
           ))}
-        </select>
+        </Select>
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
         {filtered.map((item) => {
           const selected = holdIds.includes(item.id);
           return (
-            <div
+            <Card
               key={item.id}
-              className={`rounded-xl border p-4 bg-white transition-colors ${
-                selected ? 'border-blue-500 ring-1 ring-blue-500/20' : 'border-slate-200'
+              className={`transition-colors ${
+                selected ? 'border-emerald-500 ring-1 ring-emerald-500/20' : ''
               }`}
             >
               <div className="flex items-start justify-between gap-2">
@@ -224,25 +227,21 @@ export function PublicBinderView({
                 <span>
                   {item.condition} · {item.finish} · Qty {item.quantity}
                 </span>
-                <button
-                  type="button"
+                <Button
+                  variant={selected ? 'primary' : 'secondary'}
+                  size="compact"
                   onClick={() => toggleHold(item.id)}
-                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors ${
-                    selected
-                      ? 'bg-blue-600 text-white hover:bg-blue-700'
-                      : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                  }`}
                 >
                   {selected ? 'Selected for Hold' : 'Request Hold'}
-                </button>
+                </Button>
               </div>
-            </div>
+            </Card>
           );
         })}
         {filtered.length === 0 && (
-          <div className="sm:col-span-2 lg:col-span-3 rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
+          <Card className="sm:col-span-2 lg:col-span-3 p-8 text-center text-sm text-slate-500">
             No matching cards in this binder. Try clearing your search filter.
-          </div>
+          </Card>
         )}
       </div>
 
@@ -252,10 +251,8 @@ export function PublicBinderView({
         </div>
       )}
 
-      <form
-        onSubmit={handleSubmit}
-        className="rounded-xl border border-slate-200 bg-white p-5 space-y-4"
-      >
+      <form onSubmit={handleSubmit}>
+        <Card className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="text-sm font-semibold text-slate-900">Submit a Hold Request</h3>
@@ -268,37 +265,41 @@ export function PublicBinderView({
           </div>
         </div>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-          <input
-            type="text"
-            required
-            value={buyerName}
-            onChange={(e) => setBuyerName(e.target.value)}
-            placeholder="Your name or handle"
-            className="rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
-          />
-          <input
-            type="text"
-            value={buyerContact}
-            onChange={(e) => setBuyerContact(e.target.value)}
-            placeholder="Discord / email / phone (optional)"
-            className="rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
-          />
-          <input
-            type="text"
-            value={note}
-            onChange={(e) => setNote(e.target.value)}
-            placeholder="Pickup night or shipping note"
-            className="rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
-          />
+          <Field label="Your name or handle" required>
+            <Input
+              type="text"
+              required
+              value={buyerName}
+              onChange={(e) => setBuyerName(e.target.value)}
+              placeholder="Your name or handle"
+            />
+          </Field>
+          <Field label="Contact (optional)">
+            <Input
+              type="text"
+              value={buyerContact}
+              onChange={(e) => setBuyerContact(e.target.value)}
+              placeholder="Discord / email / phone"
+            />
+          </Field>
+          <Field label="Pickup or shipping note">
+            <Input
+              type="text"
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              placeholder="Pickup night or shipping note"
+            />
+          </Field>
         </div>
-        <button
+        <Button
           type="submit"
-          disabled={submitting || holdIds.length === 0 || !buyerName.trim()}
-          className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap"
+          loading={submitting}
+          disabled={holdIds.length === 0 || !buyerName.trim()}
+          icon={<Send className="h-3.5 w-3.5" />}
         >
-          <Send className="h-3.5 w-3.5" />
-          <span>{submitting ? 'Sending Hold...' : 'Send Hold Request'}</span>
-        </button>
+          {submitting ? 'Sending Hold...' : 'Send Hold Request'}
+        </Button>
+        </Card>
       </form>
     </div>
   );
@@ -354,18 +355,6 @@ export function PublicBinderModal({
     [shareUrl, config.shopName],
   );
 
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
-
   if (!open) {
     return null;
   }
@@ -380,17 +369,15 @@ export function PublicBinderModal({
     }
   };
 
-  const modalContent = (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 overflow-y-auto"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Share Public Trade Binder"
-    >
-      <div className="animate-modal-in w-full max-w-4xl max-h-[90vh] flex flex-col rounded-xl border border-slate-200 bg-white shadow-xl overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-6 py-4">
+  return (
+    <Modal
+      onClose={onClose}
+      ariaLabel="Share Public Trade Binder"
+      closeButtonLabel="Close binder share modal"
+      headerContent={
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            <Share2 className="h-5 w-5 text-blue-600 shrink-0" />
+            <Share2 className="h-5 w-5 shrink-0 text-emerald-600" />
             <div>
               <h2 className="text-base font-semibold text-slate-900">
                 Public Want-to-Sell Link &amp; Storefront Embed
@@ -400,210 +387,197 @@ export function PublicBinderModal({
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-2">
-            <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5">
-              <button
-                type="button"
-                onClick={() => setTab('configure')}
-                className={`rounded-md px-3 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors ${
-                  tab === 'configure' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
-                }`}
-              >
-                Configure &amp; Share
-              </button>
-              <button
-                type="button"
-                onClick={() => setTab('preview')}
-                className={`rounded-md px-3 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors ${
-                  tab === 'preview' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
-                }`}
-              >
-                Live Buyer Preview ({selectedItems.length})
-              </button>
-            </div>
+          <div className="inline-flex rounded-xl border border-slate-200 bg-slate-100/80 p-1">
             <button
               type="button"
-              onClick={onClose}
-              className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-              aria-label="Close binder share modal"
+              onClick={() => setTab('configure')}
+              className={`min-h-[34px] rounded-lg px-3 text-xs font-semibold whitespace-nowrap transition-colors ${
+                tab === 'configure' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+              }`}
             >
-              <X className="h-5 w-5" />
+              Configure &amp; Share
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('preview')}
+              className={`min-h-[34px] rounded-lg px-3 text-xs font-semibold whitespace-nowrap transition-colors ${
+                tab === 'preview' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Live Buyer Preview ({selectedItems.length})
             </button>
           </div>
         </div>
+      }
+      footer={
+        <div className="flex justify-end">
+          <Button variant="secondary" onClick={onClose}>
+            Close
+          </Button>
+        </div>
+      }
+    >
+      {tab === 'preview' ? (
+        <PublicBinderView
+          config={config}
+          items={selectedItems}
+          onSubmitHoldRequest={onSubmitHoldRequest}
+        />
+      ) : (
+        <div className="grid grid-cols-1 lg:grid-cols-5 gap-6">
+          <div className="lg:col-span-3 space-y-4">
+            <Field label="Binder Headline">
+              <Input
+                type="text"
+                value={headline}
+                onChange={(e) => setHeadline(e.target.value)}
+              />
+            </Field>
+            <Field label="Pickup & Contact Instructions">
+              <Textarea
+                rows={3}
+                value={contactNote}
+                onChange={(e) => setContactNote(e.target.value)}
+              />
+            </Field>
 
-        <div className="flex-1 overflow-y-auto p-6">
-          {tab === 'preview' ? (
-            <PublicBinderView
-              config={config}
-              items={selectedItems}
-              onSubmitHoldRequest={onSubmitHoldRequest}
-            />
-          ) : (
-            <div className="grid grid-cols-1 lg:grid-cols-5 gap-6">
-              <div className="lg:col-span-3 space-y-4">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Binder Headline
-                  </label>
-                  <input
-                    type="text"
-                    value={headline}
-                    onChange={(e) => setHeadline(e.target.value)}
-                    className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Pickup &amp; Contact Instructions
-                  </label>
-                  <textarea
-                    rows={3}
-                    value={contactNote}
-                    onChange={(e) => setContactNote(e.target.value)}
-                    className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <div className="flex items-center justify-between mb-2">
-                    <span className="text-xs font-semibold text-slate-700">
-                      Included Singles ({selectedIds.length} of {availableItems.length})
-                    </span>
-                    <div className="flex items-center gap-2 text-xs">
-                      <button
-                        type="button"
-                        onClick={() => setSelectedIds(availableItems.map((i) => i.id))}
-                        className="font-semibold text-blue-600 hover:underline"
-                      >
-                        Select All
-                      </button>
-                      <span className="text-slate-300">|</span>
-                      <button
-                        type="button"
-                        onClick={() => setSelectedIds([])}
-                        className="font-semibold text-slate-600 hover:underline"
-                      >
-                        Clear
-                      </button>
-                    </div>
-                  </div>
-                  <div className="max-h-64 overflow-y-auto rounded-lg border border-slate-200 divide-y divide-slate-100">
-                    {availableItems.map((item) => {
-                      const checked = selectedIds.includes(item.id);
-                      return (
-                        <label
-                          key={item.id}
-                          className="flex items-center justify-between gap-3 px-3 py-2.5 text-sm hover:bg-slate-50 cursor-pointer"
-                        >
-                          <span className="flex items-center gap-2.5 min-w-0">
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={(e) =>
-                                setSelectedIds((prev) =>
-                                  e.target.checked
-                                    ? [...prev, item.id]
-                                    : prev.filter((id) => id !== item.id),
-                                )
-                              }
-                              className="h-4 w-4 rounded border-slate-300 text-blue-600 shrink-0"
-                            />
-                            <span className="min-w-0">
-                              <span className="font-medium text-slate-900">{item.title}</span>
-                              <span className="ml-2 text-xs text-slate-500">
-                                {item.set_name} #{item.card_number} · {item.condition}
-                              </span>
-                            </span>
-                          </span>
-                          <span className="font-mono-tabular text-xs font-semibold text-slate-900 whitespace-nowrap">
-                            {formatMoney(item.list_price, currencyCtx.baseCurrency)}
-                          </span>
-                        </label>
-                      );
-                    })}
-                  </div>
+            <div>
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-xs font-semibold text-slate-700">
+                  Included Singles ({selectedIds.length} of {availableItems.length})
+                </span>
+                <div className="flex items-center gap-2 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedIds(availableItems.map((i) => i.id))}
+                    className="font-semibold text-emerald-700 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 rounded"
+                  >
+                    Select All
+                  </button>
+                  <span className="text-slate-300">|</span>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedIds([])}
+                    className="font-semibold text-slate-600 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 rounded"
+                  >
+                    Clear
+                  </button>
                 </div>
               </div>
-
-              <div className="lg:col-span-2 space-y-4">
-                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 flex flex-col items-center text-center space-y-3">
-                  <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700">
-                    <QrCode className="h-4 w-4 text-blue-600" />
-                    <span>Event Counter QR Code</span>
-                  </div>
-                  <QrCodeSvg value={shareUrl} size={156} />
-                  <p className="text-xs text-slate-500 leading-relaxed">
-                    Display at your tabletop booth or post in Discord so local players can browse live pricing.
-                  </p>
-                </div>
-
-                <div className="space-y-2">
-                  <label className="block text-xs font-semibold text-slate-700">
-                    Shareable Binder Link
-                  </label>
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="text"
-                      readOnly
-                      value={shareUrl}
-                      className="flex-1 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 font-mono-tabular text-xs text-slate-700"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => void copyText(shareUrl, 'url')}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-700 whitespace-nowrap"
+              <div className="max-h-64 overflow-y-auto rounded-xl border border-slate-200 divide-y divide-slate-100">
+                {availableItems.map((item) => {
+                  const checked = selectedIds.includes(item.id);
+                  return (
+                    <label
+                      key={item.id}
+                      className="flex items-center justify-between gap-3 px-3 py-2.5 text-sm hover:bg-slate-50 cursor-pointer"
                     >
-                      {copiedKey === 'url' ? (
-                        <Check className="h-3.5 w-3.5" />
-                      ) : (
-                        <Copy className="h-3.5 w-3.5" />
-                      )}
-                      <span>{copiedKey === 'url' ? 'Copied' : 'Copy Link'}</span>
-                    </button>
-                  </div>
-                </div>
-
-                <div className="space-y-2">
-                  <label className="block text-xs font-semibold text-slate-700">
-                    Website Storefront Embed Code
-                  </label>
-                  <textarea
-                    readOnly
-                    rows={3}
-                    value={embedCode}
-                    className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 font-mono-tabular text-xs text-slate-700"
-                  />
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => void copyText(embedCode, 'embed')}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
-                    >
-                      {copiedKey === 'embed' ? (
-                        <Check className="h-3.5 w-3.5 text-emerald-600" />
-                      ) : (
-                        <Copy className="h-3.5 w-3.5" />
-                      )}
-                      <span>{copiedKey === 'embed' ? 'Embed Copied' : 'Copy Embed HTML'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setTab('preview')}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100 whitespace-nowrap"
-                    >
-                      <ExternalLink className="h-3.5 w-3.5" />
-                      <span>Test Buyer View</span>
-                    </button>
-                  </div>
-                </div>
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <Checkbox
+                          checked={checked}
+                          onChange={(e) =>
+                            setSelectedIds((prev) =>
+                              e.target.checked
+                                ? [...prev, item.id]
+                                : prev.filter((id) => id !== item.id),
+                            )
+                          }
+                        />
+                        <span className="min-w-0">
+                          <span className="font-medium text-slate-900">{item.title}</span>
+                          <span className="ml-2 text-xs text-slate-500">
+                            {item.set_name} #{item.card_number} · {item.condition}
+                          </span>
+                        </span>
+                      </span>
+                      <span className="font-mono-tabular text-xs font-semibold text-slate-900 whitespace-nowrap">
+                        {formatMoney(item.list_price, currencyCtx.baseCurrency)}
+                      </span>
+                    </label>
+                  );
+                })}
               </div>
             </div>
-          )}
-        </div>
-      </div>
-    </div>
-  );
+          </div>
 
-  return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : modalContent;
+          <div className="lg:col-span-2 space-y-4">
+            <Card className="flex flex-col items-center space-y-3 bg-slate-50/70 text-center">
+              <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700">
+                <QrCode className="h-4 w-4 text-emerald-600" />
+                <span>Event Counter QR Code</span>
+              </div>
+              <QrCodeSvg value={shareUrl} size={156} />
+              <p className="text-xs text-slate-500 leading-relaxed">
+                Display at your tabletop booth or post in Discord so local players can browse live pricing.
+              </p>
+            </Card>
+
+            <div className="space-y-2">
+              <label className="block text-xs font-semibold text-slate-700">
+                Shareable Binder Link
+              </label>
+              <div className="flex items-center gap-2">
+                <Input
+                  type="text"
+                  readOnly
+                  value={shareUrl}
+                  className="flex-1 font-mono-tabular"
+                />
+                <Button
+                  variant="primary"
+                  size="compact"
+                  onClick={() => void copyText(shareUrl, 'url')}
+                  icon={
+                    copiedKey === 'url' ? (
+                      <Check className="h-3.5 w-3.5" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )
+                  }
+                >
+                  {copiedKey === 'url' ? 'Copied' : 'Copy Link'}
+                </Button>
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <label className="block text-xs font-semibold text-slate-700">
+                Website Storefront Embed Code
+              </label>
+              <Textarea
+                readOnly
+                rows={3}
+                value={embedCode}
+                className="font-mono-tabular"
+              />
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  variant="secondary"
+                  size="compact"
+                  onClick={() => void copyText(embedCode, 'embed')}
+                  icon={
+                    copiedKey === 'embed' ? (
+                      <Check className="h-3.5 w-3.5 text-emerald-600" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )
+                  }
+                >
+                  {copiedKey === 'embed' ? 'Embed Copied' : 'Copy Embed HTML'}
+                </Button>
+                <Button
+                  variant="soft"
+                  size="compact"
+                  onClick={() => setTab('preview')}
+                  icon={<ExternalLink className="h-3.5 w-3.5" />}
+                >
+                  Test Buyer View
+                </Button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </Modal>
+  );
 }

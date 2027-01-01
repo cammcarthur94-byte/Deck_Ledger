@@ -23,6 +23,9 @@ import {
 import {useEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent} from 'react';
 import {createPortal} from 'react-dom';
 import {useToast} from '@/src/components/ui/ToastProvider';
+import {PersistentFailureBanner} from '@/src/components/ui/PersistentFailureBanner';
+import {usePersistentFailures} from '@/src/lib/alerts/persistentFailures';
+import {formatMerchantError} from '@/src/lib/errors/merchantError';
 import {
   runCsvExport,
   type CsvExportDatasetId,
@@ -111,6 +114,72 @@ const CSV_ACTIVITY_ACTIONS = new Set([
   'sales.csv_imported',
   'locations.csv_imported',
 ]);
+const CSV_WIZARD_STEPS = [
+  {num: 1, label: 'Select File & Preset'},
+  {num: 2, label: 'Map Columns'},
+  {num: 3, label: 'Validate & Preview'},
+  {num: 4, label: 'Chunked Import & Summary'},
+] as const;
+const CSV_PAGE_SIZE = 10;
+const CSV_ACTIVITY_PAGE_SIZE = 8;
+
+function useDialogA11y(open: boolean, onClose: () => void) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  useEffect(() => {
+    if (!open || typeof document === 'undefined') return;
+    const dialog = dialogRef.current;
+    const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const focusables = () =>
+      Array.from(
+        dialog?.querySelectorAll<HTMLElement>(
+          'button:not([disabled]),[href],input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])',
+        ) ?? [],
+      );
+    const timer = window.setTimeout(() => {
+      (focusables()[0] ?? dialog)?.focus({preventScroll: true});
+    }, 0);
+    const onKeyDown = (e: KeyboardEvent) => {
+      const dialogs = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]'));
+      if (dialogs[dialogs.length - 1] !== dialog) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeRef.current();
+        return;
+      }
+      if (e.key !== 'Tab' || !dialog) return;
+      const list = focusables();
+      if (list.length === 0) {
+        e.preventDefault();
+        dialog.focus({preventScroll: true});
+        return;
+      }
+      const first = list[0];
+      const last = list[list.length - 1];
+      const active = document.activeElement;
+      if (e.shiftKey && (active === first || !dialog.contains(active))) {
+        e.preventDefault();
+        last.focus({preventScroll: true});
+      } else if (!e.shiftKey && (active === last || !dialog.contains(active))) {
+        e.preventDefault();
+        first.focus({preventScroll: true});
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('keydown', onKeyDown);
+      if (!document.querySelector('[role="dialog"][aria-modal="true"]')) {
+        document.body.style.overflow = prevOverflow;
+      }
+      if (trigger?.isConnected) trigger.focus({preventScroll: true});
+    };
+  }, [open]);
+  return dialogRef;
+}
 
 export function CsvHubView({
   workspace,
@@ -122,6 +191,8 @@ export function CsvHubView({
   onRefreshWorkspace,
 }: CsvHubViewProps) {
   const {pushToast} = useToast();
+  const {failures: persistentFailures, record: recordPersistentFailure, dismiss: dismissPersistentFailure} =
+    usePersistentFailures();
   const currencyCtx = useMemo(
     () => getOrgCurrencyContext(workspace.organization),
     [workspace.organization],
@@ -164,6 +235,7 @@ export function CsvHubView({
 
   // ── Template Modal State ──────────────────────────────────────────────────
   const [previewTemplate, setPreviewTemplate] = useState<CsvTemplateDefinition | null>(null);
+  const previewDialogRef = useDialogA11y(Boolean(previewTemplate), () => setPreviewTemplate(null));
 
   // ── Import Wizard State ───────────────────────────────────────────────────
   const [wizardStep, setWizardStep] = useState<1 | 2 | 3 | 4>(1);
@@ -211,6 +283,12 @@ export function CsvHubView({
   );
   const [newProfileName, setNewProfileName] = useState('');
   const [rollingBackId, setRollingBackId] = useState<string | null>(null);
+  const [mappingSort, setMappingSort] = useState<'default' | 'az'>('default');
+  const [mappingPage, setMappingPage] = useState(1);
+  const [previewSort, setPreviewSort] = useState<'default' | 'row' | 'status'>('default');
+  const [previewPage, setPreviewPage] = useState(1);
+  const [activitySort, setActivitySort] = useState<'newest' | 'oldest' | 'action' | 'dataset'>('newest');
+  const [activityPage, setActivityPage] = useState(1);
 
   const [isImporting, setIsImporting] = useState(false);
   const [progressCurrent, setProgressCurrent] = useState(0);
@@ -285,9 +363,11 @@ export function CsvHubView({
         tone: res.warnings.length > 0 ? 'warning' : 'success',
       });
     } catch (err) {
+      const formatted = formatMerchantError(err, 'Could not export this CSV. Please try again.');
       pushToast({
         title: 'Export failed',
-        description: err instanceof Error ? err.message : 'Unable to export CSV.',
+        description: formatted.summary,
+        details: formatted.details,
         tone: 'error',
       });
     } finally {
@@ -1200,6 +1280,7 @@ export function CsvHubView({
         failed,
         canceled: cancelRequestedRef.current,
       });
+      if (!cancelRequestedRef.current) dismissPersistentFailure('csv-import-failed');
       pushToast({
         title: cancelRequestedRef.current ? 'Import canceled' : 'CSV import complete',
         description: `${added} added · ${merged} merged · ${skipped} skipped`,
@@ -1213,10 +1294,22 @@ export function CsvHubView({
         failed: failed + (progressTotal - progressCurrent),
         canceled: cancelRequestedRef.current,
       });
+      const formatted = formatMerchantError(
+        err,
+        'The import stopped before it finished. Check the summary and try again.',
+      );
       pushToast({
         title: 'Import encountered an error',
-        description: err instanceof Error ? err.message : 'Chunked import interrupted.',
+        description: formatted.summary,
+        details: formatted.details,
         tone: 'error',
+        action: {label: 'View', onClick: () => setActiveTab('import')},
+      });
+      recordPersistentFailure({
+        key: 'csv-import-failed',
+        title: 'CSV import did not finish',
+        summary: formatted.summary,
+        details: formatted.details,
       });
     } finally {
       setIsImporting(false);
@@ -1244,6 +1337,218 @@ export function CsvHubView({
       .filter((entry) => CSV_ACTIVITY_ACTIONS.has(entry.action))
       .slice(0, 20);
   }, [workspace.activityLog]);
+
+  const mappingFieldRows = useMemo(() => {
+    if (dataset === 'inventory') {
+      return DECKLEDGER_IMPORT_FIELDS.map((field) => ({
+        key: String(field.key),
+        label: field.label,
+        required: Boolean(field.required),
+        selectedCol: invMapping[field.key] ?? '',
+        onChange: (value: string) =>
+          setInvMapping((prev) => ({
+            ...prev,
+            [field.key]: value || undefined,
+          })),
+      }));
+    }
+    if (dataset === 'sales') {
+      return DECKLEDGER_SALES_IMPORT_FIELDS.map((field) => ({
+        key: String(field.key),
+        label: field.label,
+        required: Boolean(field.required),
+        selectedCol: salesMapping[field.key] ?? '',
+        onChange: (value: string) =>
+          setSalesMapping((prev) => ({
+            ...prev,
+            [field.key]: value || undefined,
+          })),
+      }));
+    }
+    return DECKLEDGER_LOCATION_IMPORT_FIELDS.map((field) => ({
+      key: String(field.key),
+      label: field.label,
+      required: Boolean(field.required),
+      selectedCol: locMapping[field.key] ?? '',
+      onChange: (value: string) =>
+        setLocMapping((prev) => ({
+          ...prev,
+          [field.key]: value || undefined,
+        })),
+    }));
+  }, [dataset, invMapping, salesMapping, locMapping]);
+
+  const sortedMappingRows = useMemo(() => {
+    if (mappingSort === 'az') {
+      return [...mappingFieldRows].sort((a, b) => a.label.localeCompare(b.label));
+    }
+    return mappingFieldRows;
+  }, [mappingFieldRows, mappingSort]);
+  const mappingTotalPages = Math.max(1, Math.ceil(sortedMappingRows.length / CSV_PAGE_SIZE));
+  const safeMappingPage = Math.min(mappingPage, mappingTotalPages);
+  const pagedMappingRows = sortedMappingRows.slice(
+    (safeMappingPage - 1) * CSV_PAGE_SIZE,
+    safeMappingPage * CSV_PAGE_SIZE,
+  );
+
+  const previewDisplayRows = useMemo(() => {
+    if (dataset === 'inventory') {
+      return mappedInvRows.map((r) => {
+        const tone: 'invalid' | 'ready' | 'review' =
+          r.validationStatus === 'invalid'
+            ? 'invalid'
+            : r.matchStatus === 'matched'
+              ? 'ready'
+              : 'review';
+        const detail =
+          r.matchReason ||
+          (r.market_price_usd
+            ? `Catalog price ${formatMoney(
+                convertAmount(
+                  r.market_price_usd,
+                  'USD',
+                  currencyCtx.baseCurrency,
+                  currencyCtx.fxRates,
+                  currencyCtx.fxBufferPct,
+                ),
+                currencyCtx.baseCurrency,
+              )}`
+            : 'Valid');
+        return {
+          key: `inv-${r.rowNumber}`,
+          rowNumber: r.rowNumber,
+          statusLabel:
+            r.validationStatus === 'invalid'
+              ? 'Invalid'
+              : r.matchStatus === 'matched'
+                ? 'Ready'
+                : 'Needs Review',
+          statusTone: tone,
+          title: `${r.title || '—'} · ${r.set_name} (${r.condition}, ${r.finish}) × ${r.quantity}`,
+          detail,
+        };
+      });
+    }
+    if (dataset === 'sales') {
+      return mappedSalesRows.map((r) => ({
+        key: `sales-${r.rowNumber}`,
+        rowNumber: r.rowNumber,
+        statusLabel: r.validationStatus === 'invalid' ? 'Invalid' : 'Ready',
+        statusTone: (r.validationStatus === 'invalid' ? 'invalid' : 'ready') as
+          | 'invalid'
+          | 'ready',
+        title: `${r.external_order_id || '—'} · ${r.item_title || '—'} × ${r.quantity}`,
+        detail:
+          r.validationErrors.length > 0
+            ? r.validationErrors.join('; ')
+            : `${r.platform} · ${r.ordered_at.slice(0, 10)} · ${formatMoney(r.gross_price, r.currency)}`,
+      }));
+    }
+    return mappedLocRows.map((r) => ({
+      key: `loc-${r.rowNumber}`,
+      rowNumber: r.rowNumber,
+      statusLabel: r.validationStatus === 'invalid' ? 'Invalid' : 'Ready',
+      statusTone: (r.validationStatus === 'invalid' ? 'invalid' : 'ready') as
+        | 'invalid'
+        | 'ready',
+      title: `${r.name || '—'} (${r.prefix})`,
+      detail:
+        r.validationErrors.length > 0
+          ? r.validationErrors.join('; ')
+          : `${r.zone} · Capacity ${r.max_capacity}`,
+    }));
+  }, [dataset, mappedInvRows, mappedSalesRows, mappedLocRows, currencyCtx]);
+
+  const sortedPreviewRows = useMemo(() => {
+    const list = [...previewDisplayRows];
+    if (previewSort === 'status') {
+      list.sort((a, b) => a.statusLabel.localeCompare(b.statusLabel));
+    } else if (previewSort === 'row') {
+      list.sort((a, b) => b.rowNumber - a.rowNumber);
+    }
+    return list;
+  }, [previewDisplayRows, previewSort]);
+  const previewTotalPages = Math.max(1, Math.ceil(sortedPreviewRows.length / CSV_PAGE_SIZE));
+  const safePreviewPage = Math.min(previewPage, previewTotalPages);
+  const pagedPreviewRows = sortedPreviewRows.slice(
+    (safePreviewPage - 1) * CSV_PAGE_SIZE,
+    safePreviewPage * CSV_PAGE_SIZE,
+  );
+
+  const activityDisplayRows = useMemo(() => {
+    return csvActivityRows.map((entry) => {
+      const meta = entry.metadata ?? {};
+      const isExport = entry.action === 'csv.exported';
+      const datasetLabel =
+        typeof meta.dataset === 'string'
+          ? meta.dataset
+          : entry.entity_type === 'order'
+            ? 'Sales'
+            : entry.entity_type === 'storage_location'
+              ? 'Locations'
+              : 'Inventory';
+      const filenameLabel = typeof meta.filename === 'string' ? meta.filename : '—';
+      const rowSummary = isExport
+        ? `${Number(meta.rowCount ?? 0).toLocaleString()} exported`
+        : `${Number(meta.added ?? 0).toLocaleString()} added · ${Number(meta.merged ?? 0).toLocaleString()} merged · ${Number(meta.skipped ?? 0).toLocaleString()} skipped`;
+      const statusLabel =
+        typeof meta.status === 'string'
+          ? meta.status
+          : Number(meta.errors ?? 0) > 0
+            ? 'Completed with errors'
+            : 'Completed';
+      const problemRows = Array.isArray(meta.problem_rows) ? meta.problem_rows : [];
+      const rollbackMeta = (meta.rollback ?? {}) as {
+        created_ids?: string[];
+        previous_snapshots?: unknown[];
+      };
+      const canRollback =
+        !isExport &&
+        !meta.rolled_back_at &&
+        Boolean(meta.import_batch_id) &&
+        ((Array.isArray(rollbackMeta.created_ids) && rollbackMeta.created_ids.length > 0) ||
+          (Array.isArray(rollbackMeta.previous_snapshots) &&
+            rollbackMeta.previous_snapshots.length > 0));
+      return {
+        entry,
+        isExport,
+        datasetLabel,
+        filenameLabel,
+        rowSummary,
+        statusLabel,
+        problemRows,
+        canRollback,
+        timestampLabel: new Date(entry.created_at).toLocaleString(),
+      };
+    });
+  }, [csvActivityRows]);
+
+  const sortedActivityRows = useMemo(() => {
+    const list = [...activityDisplayRows];
+    if (activitySort === 'oldest') {
+      list.sort(
+        (a, b) => new Date(a.entry.created_at).getTime() - new Date(b.entry.created_at).getTime(),
+      );
+    } else if (activitySort === 'action') {
+      list.sort((a, b) => a.entry.action.localeCompare(b.entry.action));
+    } else if (activitySort === 'dataset') {
+      list.sort((a, b) => a.datasetLabel.localeCompare(b.datasetLabel));
+    } else {
+      list.sort(
+        (a, b) => new Date(b.entry.created_at).getTime() - new Date(a.entry.created_at).getTime(),
+      );
+    }
+    return list;
+  }, [activityDisplayRows, activitySort]);
+  const activityTotalPages = Math.max(
+    1,
+    Math.ceil(sortedActivityRows.length / CSV_ACTIVITY_PAGE_SIZE),
+  );
+  const safeActivityPage = Math.min(activityPage, activityTotalPages);
+  const pagedActivityRows = sortedActivityRows.slice(
+    (safeActivityPage - 1) * CSV_ACTIVITY_PAGE_SIZE,
+    safeActivityPage * CSV_ACTIVITY_PAGE_SIZE,
+  );
 
   const handleDownloadActivityProblemRows = (entry: ActivityLogEntry) => {
     const meta = entry.metadata ?? {};
@@ -1310,6 +1615,7 @@ export function CsvHubView({
           },
         });
         await onRefreshWorkspace();
+        dismissPersistentFailure(`csv-rollback-failed:${entry.id}`);
         pushToast({
           title: 'Import rolled back',
           description: `Removed ${createdIds.length} created row(s) and restored ${restoredUpserts.length} updated row(s).`,
@@ -1331,6 +1637,7 @@ export function CsvHubView({
           throw new Error(resJson.error || 'Rollback failed');
         }
         await onRefreshWorkspace();
+        dismissPersistentFailure(`csv-rollback-failed:${entry.id}`);
         pushToast({
           title: 'Import rolled back',
           description: `Removed ${resJson.deletedCount ?? 0} created row(s) and restored ${resJson.restoredCount ?? 0} updated row(s).`,
@@ -1338,10 +1645,22 @@ export function CsvHubView({
         });
       }
     } catch (err) {
+      const formatted = formatMerchantError(
+        err,
+        'Could not roll back this import. Please try again.',
+      );
       pushToast({
         title: 'Rollback failed',
-        description: err instanceof Error ? err.message : 'Unable to roll back import.',
+        description: formatted.summary,
+        details: formatted.details,
         tone: 'error',
+        action: {label: 'View', onClick: () => setActiveTab('import')},
+      });
+      recordPersistentFailure({
+        key: `csv-rollback-failed:${entry.id}`,
+        title: 'CSV rollback failed',
+        summary: formatted.summary,
+        details: formatted.details,
       });
     } finally {
       setRollingBackId(null);
@@ -1450,6 +1769,14 @@ export function CsvHubView({
 
   return (
     <div className="space-y-6 pb-10">
+      <PersistentFailureBanner
+        failures={persistentFailures.filter(
+          (failure) =>
+            failure.key === 'csv-import-failed' ||
+            failure.key.startsWith('csv-rollback-failed:'),
+        )}
+        onDismiss={dismissPersistentFailure}
+      />
       {/* Page Header */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
@@ -1493,7 +1820,7 @@ export function CsvHubView({
       {activeTab === 'export' && (
         <div className="space-y-4">
           {/* Compact Settings & Safety Strip */}
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-2.5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
             <label className="inline-flex min-h-[36px] items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
               <input
                 type="checkbox"
@@ -1513,7 +1840,7 @@ export function CsvHubView({
           </div>
 
           {/* Featured Marketplace-Ready Exports Card */}
-          <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
+          <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
             <div className="border-b border-slate-200 bg-slate-50/60 px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2.5">
                 <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600">
@@ -1531,9 +1858,9 @@ export function CsvHubView({
               </span>
             </div>
 
-            <div className="p-5 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-              <div className="flex flex-wrap items-center gap-2.5">
-                <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 h-10 sm:h-9">
+            <div className="p-4 sm:p-5 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+              <div className="grid grid-cols-1 gap-2.5 sm:flex sm:flex-wrap sm:items-center">
+                <div className="flex w-full items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 h-11 sm:h-9 sm:w-auto">
                   <img
                     src={`https://www.google.com/s2/favicons?domain=${MARKETPLACE_DOMAINS[mktTarget]}&sz=32`}
                     alt=""
@@ -1543,7 +1870,7 @@ export function CsvHubView({
                     aria-label="Marketplace export format"
                     value={mktTarget}
                     onChange={(e) => setMktTarget(e.target.value as MarketplaceExportTarget)}
-                    className="bg-transparent text-xs font-medium text-slate-800 focus:outline-none"
+                    className="w-full bg-transparent text-sm sm:text-xs font-medium text-slate-800 focus:outline-none"
                   >
                     <option value="tcgplayer">TCGplayer (Mass Update)</option>
                     <option value="mana_pool">Mana Pool (Native)</option>
@@ -1557,7 +1884,7 @@ export function CsvHubView({
                   aria-label="Marketplace export game filter"
                   value={mktGame}
                   onChange={(e) => setMktGame(e.target.value)}
-                  className="h-10 sm:h-9 rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-700 focus:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+                  className="h-11 w-full sm:h-9 sm:w-auto rounded-xl border border-slate-200 bg-white px-3 text-sm sm:text-xs text-slate-700 focus:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
                 >
                   <option value="all">All Games</option>
                   {categories.map((cat) => (
@@ -1565,7 +1892,7 @@ export function CsvHubView({
                   ))}
                 </select>
 
-                <label className="inline-flex h-10 sm:h-9 cursor-pointer items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700">
+                <label className="inline-flex h-11 w-full sm:h-9 sm:w-auto cursor-pointer items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 text-sm sm:text-xs font-medium text-slate-700">
                   <input
                     type="checkbox"
                     checked={mktOnlyPriced}
@@ -1604,7 +1931,7 @@ export function CsvHubView({
 
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             {/* Inventory Export Card */}
-            <div className="h-full rounded-2xl border border-slate-200 bg-white p-5 flex flex-col gap-4">
+            <div className="h-full rounded-2xl border border-slate-200 bg-white p-5 flex flex-col gap-4 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
               <div className="space-y-3">
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex items-center gap-2.5">
@@ -1733,7 +2060,7 @@ export function CsvHubView({
             </div>
 
             {/* Scans Export Card */}
-            <div className="h-full rounded-2xl border border-slate-200 bg-white p-5 flex flex-col gap-4">
+            <div className="h-full rounded-2xl border border-slate-200 bg-white p-5 flex flex-col gap-4 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
               <div className="space-y-3">
                 <div className="flex items-center gap-2.5">
                   <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-700">
@@ -1845,7 +2172,7 @@ export function CsvHubView({
             </div>
 
             {/* Sales / Orders Export Card */}
-            <div className="h-full rounded-2xl border border-slate-200 bg-white p-5 flex flex-col gap-4">
+            <div className="h-full rounded-2xl border border-slate-200 bg-white p-5 flex flex-col gap-4 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
               <div className="space-y-3">
                 <div className="flex items-center gap-2.5">
                   <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-700">
@@ -1945,7 +2272,7 @@ export function CsvHubView({
             </div>
 
             {/* Locations Export Card */}
-            <div className="h-full rounded-2xl border border-slate-200 bg-white p-5 flex flex-col gap-4">
+            <div className="h-full rounded-2xl border border-slate-200 bg-white p-5 flex flex-col gap-4 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
               <div className="space-y-3">
                 <div className="flex items-center gap-2.5">
                   <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-700">
@@ -2049,7 +2376,7 @@ export function CsvHubView({
                   return (
                     <div
                       key={tpl.id}
-                      className="rounded-2xl border border-slate-200 bg-white p-5 flex flex-col justify-between gap-4"
+                      className="rounded-2xl border border-slate-200 bg-white p-5 flex flex-col justify-between gap-4 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]"
                     >
                       <div className="space-y-2">
                         <div className="flex items-start justify-between gap-2">
@@ -2066,7 +2393,7 @@ export function CsvHubView({
                           <button
                             type="button"
                             onClick={() => setPreviewTemplate(tpl)}
-                            className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-slate-900"
+                            className="inline-flex min-h-[44px] items-center gap-1 text-xs font-medium text-slate-600 hover:text-slate-900 sm:min-h-[36px]"
                           >
                             <Eye className="h-3.5 w-3.5" />
                             <span>View Columns</span>
@@ -2076,7 +2403,7 @@ export function CsvHubView({
                           <button
                             type="button"
                             onClick={() => handleDownloadTemplate(tpl, false)}
-                            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                            className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 sm:min-h-[36px]"
                           >
                             <Download className="h-3.5 w-3.5" />
                             <span>Download Blank</span>
@@ -2084,7 +2411,7 @@ export function CsvHubView({
                           <button
                             type="button"
                             onClick={() => handleDownloadTemplate(tpl, true)}
-                            className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-medium text-white hover:bg-emerald-700"
+                            className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-medium text-white hover:bg-emerald-700 sm:min-h-[36px]"
                           >
                             <Download className="h-3.5 w-3.5" />
                             <span>Download Sample</span>
@@ -2102,37 +2429,48 @@ export function CsvHubView({
 
       {/* ── TAB 3: IMPORT / UPLOAD (GUIDED 4-STEP WIZARD) ───────────────────── */}
       {activeTab === 'import' && (
-        <div className="rounded-2xl border border-slate-200 bg-white p-6 space-y-6">
+        <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 space-y-6 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
           {/* 4-Step Progress Indicator */}
-          <div className="flex flex-wrap items-center gap-2 border-b border-slate-100 pb-4 text-xs">
-            {(
-              [
-                {num: 1, label: 'Select File & Preset'},
-                {num: 2, label: 'Map Columns'},
-                {num: 3, label: 'Validate & Preview'},
-                {num: 4, label: 'Chunked Import & Summary'},
-              ] as const
-            ).map((s, idx) => {
-              const active = wizardStep === s.num;
-              const done = wizardStep > s.num;
-              return (
-                <div key={s.num} className="flex items-center gap-2">
-                  <span
-                    className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 font-medium ${
-                      active
-                        ? 'bg-emerald-600 text-white'
-                        : done
-                          ? 'bg-emerald-50 text-emerald-700'
-                          : 'bg-slate-100 text-slate-500'
-                    }`}
-                  >
-                    <span>{s.num}.</span>
-                    <span>{s.label}</span>
-                  </span>
-                  {idx < 3 && <span className="text-slate-300">→</span>}
-                </div>
-              );
-            })}
+          <div className="border-b border-slate-100 pb-4 text-xs">
+            <div className="sm:hidden space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-slate-900">
+                  Step {wizardStep} of {CSV_WIZARD_STEPS.length}
+                </span>
+                <span className="truncate text-slate-500">
+                  {CSV_WIZARD_STEPS.find((step) => step.num === wizardStep)?.label}
+                </span>
+              </div>
+              <div className="h-1.5 overflow-hidden rounded-full bg-slate-100">
+                <div
+                  className="h-full rounded-full bg-emerald-600 transition-all"
+                  style={{width: `${(wizardStep / CSV_WIZARD_STEPS.length) * 100}%`}}
+                />
+              </div>
+            </div>
+            <div className="hidden sm:flex flex-wrap items-center gap-2">
+              {CSV_WIZARD_STEPS.map((s, idx) => {
+                const active = wizardStep === s.num;
+                const done = wizardStep > s.num;
+                return (
+                  <div key={s.num} className="flex items-center gap-2">
+                    <span
+                      className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 font-medium ${
+                        active
+                          ? 'bg-emerald-600 text-white'
+                          : done
+                            ? 'bg-emerald-50 text-emerald-700'
+                            : 'bg-slate-100 text-slate-500'
+                      }`}
+                    >
+                      <span>{s.num}.</span>
+                      <span>{s.label}</span>
+                    </span>
+                    {idx < CSV_WIZARD_STEPS.length - 1 && <span className="text-slate-300">→</span>}
+                  </div>
+                );
+              })}
+            </div>
           </div>
 
           {/* STEP 1: Select File & Preset */}
@@ -2389,10 +2727,66 @@ export function CsvHubView({
                 </div>
               )}
 
-              {/* Two-Column Mapping Table */}
-              <div className="overflow-x-auto rounded-xl border border-slate-200">
+              {/* Mapping Rows: mobile cards + desktop sortable/paginated table */}
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="text-slate-500 tabular-nums">
+                  Showing {pagedMappingRows.length} of {sortedMappingRows.length} fields
+                </span>
+                <label className="inline-flex items-center gap-2 text-slate-600">
+                  <span>Sort</span>
+                  <select
+                    aria-label="Sort mapping fields"
+                    value={mappingSort}
+                    onChange={(e) => {
+                      setMappingSort(e.target.value as 'default' | 'az');
+                      setMappingPage(1);
+                    }}
+                    className="min-h-[44px] sm:min-h-[34px] rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-700"
+                  >
+                    <option value="default">Template order</option>
+                    <option value="az">Field A–Z</option>
+                  </select>
+                </label>
+              </div>
+
+              <div className="md:hidden divide-y divide-slate-200 overflow-hidden rounded-2xl border border-slate-200 bg-white">
+                {pagedMappingRows.map((row) => {
+                  const samples = row.selectedCol
+                    ? sampleValuesByCol.get(row.selectedCol) ?? []
+                    : [];
+                  return (
+                    <div key={row.key} className="space-y-2 p-3.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0 truncate text-sm font-semibold text-slate-900">
+                          {row.label}
+                          {row.required && <span className="ml-1 text-rose-500">*</span>}
+                        </div>
+                        <span className="shrink-0 text-[11px] font-medium text-slate-400">
+                          {row.selectedCol ? 'Mapped' : 'Unmapped'}
+                        </span>
+                      </div>
+                      <select
+                        aria-label={`CSV column for ${row.label}`}
+                        value={row.selectedCol}
+                        onChange={(e) => row.onChange(e.target.value)}
+                        className="w-full min-h-[44px] rounded-xl border border-slate-200 bg-white px-3 text-base sm:text-xs text-slate-700 focus:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+                      >
+                        <option value="">— Unmapped —</option>
+                        {parsedTable.headers.map((h) => (
+                          <option key={h} value={h}>{h}</option>
+                        ))}
+                      </select>
+                      <div className="truncate text-xs text-slate-500">
+                        {samples.length > 0 ? samples.join(' · ') : 'No sample values'}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="hidden md:block overflow-x-auto rounded-xl border border-slate-200">
                 <table className="w-full text-left text-xs">
-                  <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                  <thead className="sticky top-0 bg-slate-50 text-slate-600 border-b border-slate-200">
                     <tr>
                       <th className="px-4 py-2.5 font-medium">DeckLedger Field</th>
                       <th className="px-4 py-2.5 font-medium">Uploaded CSV Column</th>
@@ -2400,110 +2794,63 @@ export function CsvHubView({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {dataset === 'inventory' &&
-                      DECKLEDGER_IMPORT_FIELDS.map((field) => {
-                        const selectedCol = invMapping[field.key] ?? '';
-                        const samples = selectedCol ? sampleValuesByCol.get(selectedCol) ?? [] : [];
-                        return (
-                          <tr key={field.key}>
-                            <td className="px-4 py-2 font-medium text-slate-800">
-                              {field.label}
-                              {field.required && <span className="ml-1 text-rose-500">*</span>}
-                            </td>
-                            <td className="px-4 py-2">
-                              <select
-                                value={selectedCol}
-                                onChange={(e) =>
-                                  setInvMapping((prev) => ({
-                                    ...prev,
-                                    [field.key]: e.target.value || undefined,
-                                  }))
-                                }
-                                className="w-full max-w-xs rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700"
-                              >
-                                <option value="">— Unmapped —</option>
-                                {parsedTable.headers.map((h) => (
-                                  <option key={h} value={h}>{h}</option>
-                                ))}
-                              </select>
-                            </td>
-                            <td className="px-4 py-2 text-slate-500 truncate max-w-xs">
-                              {samples.length > 0 ? samples.join(' · ') : '—'}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    {dataset === 'sales' &&
-                      DECKLEDGER_SALES_IMPORT_FIELDS.map((field) => {
-                        const selectedCol = salesMapping[field.key] ?? '';
-                        const samples = selectedCol ? sampleValuesByCol.get(selectedCol) ?? [] : [];
-                        return (
-                          <tr key={field.key}>
-                            <td className="px-4 py-2 font-medium text-slate-800">
-                              {field.label}
-                              {field.required && <span className="ml-1 text-rose-500">*</span>}
-                            </td>
-                            <td className="px-4 py-2">
-                              <select
-                                value={selectedCol}
-                                onChange={(e) =>
-                                  setSalesMapping((prev) => ({
-                                    ...prev,
-                                    [field.key]: e.target.value || undefined,
-                                  }))
-                                }
-                                className="w-full max-w-xs rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700"
-                              >
-                                <option value="">— Unmapped —</option>
-                                {parsedTable.headers.map((h) => (
-                                  <option key={h} value={h}>{h}</option>
-                                ))}
-                              </select>
-                            </td>
-                            <td className="px-4 py-2 text-slate-500 truncate max-w-xs">
-                              {samples.length > 0 ? samples.join(' · ') : '—'}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    {dataset === 'locations' &&
-                      DECKLEDGER_LOCATION_IMPORT_FIELDS.map((field) => {
-                        const selectedCol = locMapping[field.key] ?? '';
-                        const samples = selectedCol ? sampleValuesByCol.get(selectedCol) ?? [] : [];
-                        return (
-                          <tr key={field.key}>
-                            <td className="px-4 py-2 font-medium text-slate-800">
-                              {field.label}
-                              {field.required && <span className="ml-1 text-rose-500">*</span>}
-                            </td>
-                            <td className="px-4 py-2">
-                              <select
-                                value={selectedCol}
-                                onChange={(e) =>
-                                  setLocMapping((prev) => ({
-                                    ...prev,
-                                    [field.key]: e.target.value || undefined,
-                                  }))
-                                }
-                                className="w-full max-w-xs rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700"
-                              >
-                                <option value="">— Unmapped —</option>
-                                {parsedTable.headers.map((h) => (
-                                  <option key={h} value={h}>{h}</option>
-                                ))}
-                              </select>
-                            </td>
-                            <td className="px-4 py-2 text-slate-500 truncate max-w-xs">
-                              {samples.length > 0 ? samples.join(' · ') : '—'}
-                            </td>
-                          </tr>
-                        );
-                      })}
+                    {pagedMappingRows.map((row) => {
+                      const samples = row.selectedCol
+                        ? sampleValuesByCol.get(row.selectedCol) ?? []
+                        : [];
+                      return (
+                        <tr key={row.key}>
+                          <td className="px-4 py-2 font-medium text-slate-800">
+                            {row.label}
+                            {row.required && <span className="ml-1 text-rose-500">*</span>}
+                          </td>
+                          <td className="px-4 py-2">
+                            <select
+                              value={row.selectedCol}
+                              onChange={(e) => row.onChange(e.target.value)}
+                              className="w-full max-w-xs min-h-[36px] rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700"
+                            >
+                              <option value="">— Unmapped —</option>
+                              {parsedTable.headers.map((h) => (
+                                <option key={h} value={h}>{h}</option>
+                              ))}
+                            </select>
+                          </td>
+                          <td className="px-4 py-2 text-slate-500 truncate max-w-xs">
+                            {samples.length > 0 ? samples.join(' · ') : '—'}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
 
-              <div className="flex items-center justify-between pt-2">
+              {mappingTotalPages > 1 && (
+                <div className="flex items-center justify-between gap-2 text-xs text-slate-600">
+                  <button
+                    type="button"
+                    disabled={safeMappingPage <= 1}
+                    onClick={() => setMappingPage((p) => Math.max(1, p - 1))}
+                    className="inline-flex min-h-[44px] sm:min-h-[34px] items-center rounded-lg border border-slate-200 bg-white px-3 font-medium disabled:opacity-40"
+                  >
+                    Prev
+                  </button>
+                  <span className="tabular-nums">
+                    Page {safeMappingPage} of {mappingTotalPages}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={safeMappingPage >= mappingTotalPages}
+                    onClick={() => setMappingPage((p) => Math.min(mappingTotalPages, p + 1))}
+                    className="inline-flex min-h-[44px] sm:min-h-[34px] items-center rounded-lg border border-slate-200 bg-white px-3 font-medium disabled:opacity-40"
+                  >
+                    Next
+                  </button>
+                </div>
+              )}
+
+              <div className="flex items-center justify-between gap-2 pt-2">
                 <button
                   type="button"
                   onClick={() => setWizardStep(1)}
@@ -2725,10 +3072,57 @@ export function CsvHubView({
                 )}
               </div>
 
-              {/* Sample Preview Table (first 25 rows) */}
-              <div className="overflow-x-auto rounded-xl border border-slate-200 max-h-80">
+              {/* Preview rows: mobile cards + desktop sortable/paginated table */}
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="text-slate-500 tabular-nums">
+                  Showing {pagedPreviewRows.length} of {sortedPreviewRows.length} preview rows
+                </span>
+                <label className="inline-flex items-center gap-2 text-slate-600">
+                  <span>Sort</span>
+                  <select
+                    aria-label="Sort preview rows"
+                    value={previewSort}
+                    onChange={(e) => {
+                      setPreviewSort(e.target.value as 'default' | 'row' | 'status');
+                      setPreviewPage(1);
+                    }}
+                    className="min-h-[44px] sm:min-h-[34px] rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-700"
+                  >
+                    <option value="default">File order</option>
+                    <option value="row">Row number</option>
+                    <option value="status">Status</option>
+                  </select>
+                </label>
+              </div>
+
+              <div className="md:hidden divide-y divide-slate-200 overflow-hidden rounded-2xl border border-slate-200 bg-white">
+                {pagedPreviewRows.map((row) => (
+                  <div key={row.key} className="space-y-2 p-3.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 truncate text-sm font-semibold text-slate-900">
+                        {row.title}
+                      </div>
+                      <span
+                        className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                          row.statusTone === 'invalid'
+                            ? 'bg-rose-50 text-rose-700'
+                            : row.statusTone === 'ready'
+                              ? 'bg-emerald-50 text-emerald-700'
+                              : 'bg-amber-50 text-amber-700'
+                        }`}
+                      >
+                        {row.statusLabel}
+                      </span>
+                    </div>
+                    <div className="text-xs text-slate-500 line-clamp-2">{row.detail}</div>
+                    <div className="text-[11px] text-slate-400 tabular-nums">Row {row.rowNumber}</div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="hidden md:block overflow-x-auto rounded-xl border border-slate-200 max-h-80">
                 <table className="w-full text-left text-xs">
-                  <thead className="bg-slate-50 text-slate-600 border-b border-slate-200 sticky top-0">
+                  <thead className="bg-slate-50 text-slate-600 border-b border-slate-200 sticky top-0 z-10">
                     <tr>
                       <th className="px-3 py-2 font-medium">Row</th>
                       <th className="px-3 py-2 font-medium">Status</th>
@@ -2737,102 +3131,55 @@ export function CsvHubView({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {dataset === 'inventory' &&
-                      mappedInvRows.slice(0, 25).map((r) => (
-                        <tr key={r.rowNumber}>
-                          <td className="px-3 py-2 tabular-nums text-slate-500">{r.rowNumber}</td>
-                          <td className="px-3 py-2">
-                            <span
-                              className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                                r.validationStatus === 'invalid'
-                                  ? 'bg-rose-50 text-rose-700'
-                                  : r.matchStatus === 'matched'
-                                    ? 'bg-emerald-50 text-emerald-700'
-                                    : 'bg-amber-50 text-amber-700'
-                              }`}
-                            >
-                              {r.validationStatus === 'invalid'
-                                ? 'Invalid'
-                                : r.matchStatus === 'matched'
-                                  ? 'Ready'
-                                  : 'Needs Review'}
-                            </span>
-                          </td>
-                          <td className="px-3 py-2 font-medium text-slate-800">
-                            {r.title || '—'} · {r.set_name} ({r.condition}, {r.finish}) × {r.quantity}
-                          </td>
-                          <td className="px-3 py-2 text-slate-500">
-                            {r.matchReason ||
-                              (r.market_price_usd
-                                ? `Catalog price ${formatMoney(
-                                    convertAmount(
-                                      r.market_price_usd,
-                                      'USD',
-                                      currencyCtx.baseCurrency,
-                                      currencyCtx.fxRates,
-                                      currencyCtx.fxBufferPct,
-                                    ),
-                                    currencyCtx.baseCurrency,
-                                  )}`
-                                : 'Valid')}
-                          </td>
-                        </tr>
-                      ))}
-                    {dataset === 'sales' &&
-                      mappedSalesRows.slice(0, 25).map((r) => (
-                        <tr key={r.rowNumber}>
-                          <td className="px-3 py-2 tabular-nums text-slate-500">{r.rowNumber}</td>
-                          <td className="px-3 py-2">
-                            <span
-                              className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                                r.validationStatus === 'invalid'
-                                  ? 'bg-rose-50 text-rose-700'
-                                  : 'bg-emerald-50 text-emerald-700'
-                              }`}
-                            >
-                              {r.validationStatus === 'invalid' ? 'Invalid' : 'Ready'}
-                            </span>
-                          </td>
-                          <td className="px-3 py-2 font-medium text-slate-800">
-                            {r.external_order_id || '—'} · {r.item_title || '—'} × {r.quantity}
-                          </td>
-                          <td className="px-3 py-2 text-slate-500">
-                            {r.validationErrors.length > 0
-                              ? r.validationErrors.join('; ')
-                              : `${r.platform} · ${r.ordered_at.slice(0, 10)} · ${formatMoney(r.gross_price, r.currency)}`}
-                          </td>
-                        </tr>
-                      ))}
-                    {dataset === 'locations' &&
-                      mappedLocRows.slice(0, 25).map((r) => (
-                        <tr key={r.rowNumber}>
-                          <td className="px-3 py-2 tabular-nums text-slate-500">{r.rowNumber}</td>
-                          <td className="px-3 py-2">
-                            <span
-                              className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                                r.validationStatus === 'invalid'
-                                  ? 'bg-rose-50 text-rose-700'
-                                  : 'bg-emerald-50 text-emerald-700'
-                              }`}
-                            >
-                              {r.validationStatus === 'invalid' ? 'Invalid' : 'Ready'}
-                            </span>
-                          </td>
-                          <td className="px-3 py-2 font-medium text-slate-800">
-                            {r.name || '—'} ({r.prefix})
-                          </td>
-                          <td className="px-3 py-2 text-slate-500">
-                            {r.validationErrors.length > 0
-                              ? r.validationErrors.join('; ')
-                              : `${r.zone} · Capacity ${r.max_capacity}`}
-                          </td>
-                        </tr>
-                      ))}
+                    {pagedPreviewRows.map((row) => (
+                      <tr key={row.key}>
+                        <td className="px-3 py-2 tabular-nums text-slate-500">{row.rowNumber}</td>
+                        <td className="px-3 py-2">
+                          <span
+                            className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                              row.statusTone === 'invalid'
+                                ? 'bg-rose-50 text-rose-700'
+                                : row.statusTone === 'ready'
+                                  ? 'bg-emerald-50 text-emerald-700'
+                                  : 'bg-amber-50 text-amber-700'
+                            }`}
+                          >
+                            {row.statusLabel}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2 font-medium text-slate-800">{row.title}</td>
+                        <td className="px-3 py-2 text-slate-500">{row.detail}</td>
+                      </tr>
+                    ))}
                   </tbody>
                 </table>
               </div>
 
-              <div className="flex items-center justify-between pt-2">
+              {previewTotalPages > 1 && (
+                <div className="flex items-center justify-between gap-2 text-xs text-slate-600">
+                  <button
+                    type="button"
+                    disabled={safePreviewPage <= 1}
+                    onClick={() => setPreviewPage((p) => Math.max(1, p - 1))}
+                    className="inline-flex min-h-[44px] sm:min-h-[34px] items-center rounded-lg border border-slate-200 bg-white px-3 font-medium disabled:opacity-40"
+                  >
+                    Prev
+                  </button>
+                  <span className="tabular-nums">
+                    Page {safePreviewPage} of {previewTotalPages}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={safePreviewPage >= previewTotalPages}
+                    onClick={() => setPreviewPage((p) => Math.min(previewTotalPages, p + 1))}
+                    className="inline-flex min-h-[44px] sm:min-h-[34px] items-center rounded-lg border border-slate-200 bg-white px-3 font-medium disabled:opacity-40"
+                  >
+                    Next
+                  </button>
+                </div>
+              )}
+
+              <div className="flex items-center justify-between gap-2 pt-2">
                 <button
                   type="button"
                   onClick={() => setWizardStep(2)}
@@ -2937,7 +3284,7 @@ export function CsvHubView({
                       <button
                         type="button"
                         onClick={handleDownloadPreviewProblemRows}
-                        className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                        className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 sm:min-h-[36px]"
                       >
                         <Download className="h-3.5 w-3.5" />
                         <span>Download Problem Rows CSV</span>
@@ -2948,7 +3295,7 @@ export function CsvHubView({
                     <button
                       type="button"
                       onClick={handleResetWizard}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-medium text-white hover:bg-emerald-700"
+                      className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-medium text-white hover:bg-emerald-700 sm:min-h-[36px]"
                     >
                       <span>Import Another File</span>
                     </button>
@@ -2961,7 +3308,7 @@ export function CsvHubView({
       )}
 
       {/* ── RECENT CSV ACTIVITY LOG ─────────────────────────────────────────── */}
-      <div className="rounded-2xl border border-slate-200 bg-white overflow-hidden">
+      <div className="rounded-2xl border border-slate-200 bg-white overflow-hidden shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
         <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
           <div>
             <h2 className="text-sm font-semibold text-slate-900">Recent CSV Activity</h2>
@@ -2988,7 +3335,7 @@ export function CsvHubView({
                   setActiveTab('export');
                   window.scrollTo({top: 0, behavior: 'smooth'});
                 }}
-                className="text-emerald-700 hover:underline"
+                className="inline-flex min-h-[44px] items-center text-emerald-700 hover:underline sm:min-h-[36px]"
               >
                 Export Inventory
               </button>
@@ -2999,14 +3346,101 @@ export function CsvHubView({
                   setActiveTab('import');
                   window.scrollTo({top: 0, behavior: 'smooth'});
                 }}
-                className="text-emerald-700 hover:underline"
+                className="inline-flex min-h-[44px] items-center text-emerald-700 hover:underline sm:min-h-[36px]"
               >
                 Upload a CSV
               </button>
             </div>
           </div>
         ) : (
-          <div className="overflow-x-auto">
+          <>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/60 px-4 py-2.5 text-xs">
+              <span className="text-slate-500 tabular-nums">
+                Showing {pagedActivityRows.length} of {sortedActivityRows.length} entries
+              </span>
+              <label className="inline-flex items-center gap-2 text-slate-600">
+                <span>Sort</span>
+                <select
+                  aria-label="Sort CSV activity"
+                  value={activitySort}
+                  onChange={(e) => {
+                    setActivitySort(e.target.value as 'newest' | 'oldest' | 'action' | 'dataset');
+                    setActivityPage(1);
+                  }}
+                  className="min-h-[44px] sm:min-h-[34px] rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-700"
+                >
+                  <option value="newest">Newest first</option>
+                  <option value="oldest">Oldest first</option>
+                  <option value="action">Action</option>
+                  <option value="dataset">Dataset</option>
+                </select>
+              </label>
+            </div>
+
+            <div className="md:hidden divide-y divide-slate-200">
+              {pagedActivityRows.map((item) => {
+                const entry = item.entry;
+                return (
+                  <div key={entry.id} className="space-y-2 p-3.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="truncate text-sm font-semibold text-slate-900">
+                          {item.datasetLabel} · {item.filenameLabel}
+                        </div>
+                        <div className="mt-1 text-[11px] text-slate-500 tabular-nums">
+                          {item.timestampLabel}
+                        </div>
+                      </div>
+                      <span
+                        className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                          item.isExport
+                            ? 'bg-slate-100 text-slate-700'
+                            : 'bg-emerald-50 text-emerald-700'
+                        }`}
+                      >
+                        {item.isExport ? 'Export' : 'Import'}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-600">
+                      <span className="font-medium tabular-nums">{item.rowSummary}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{item.statusLabel}</span>
+                    </div>
+                    {(item.canRollback || item.problemRows.length > 0) && (
+                      <div className="flex flex-wrap items-center justify-end gap-2 pt-0.5">
+                        {item.canRollback && (
+                          <button
+                            type="button"
+                            disabled={rollingBackId === entry.id}
+                            onClick={() => handleRollbackImport(entry)}
+                            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 text-xs font-medium text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                          >
+                            {rollingBackId === entry.id ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <RotateCcw className="h-3.5 w-3.5" />
+                            )}
+                            <span>Rollback</span>
+                          </button>
+                        )}
+                        {item.problemRows.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => handleDownloadActivityProblemRows(entry)}
+                            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                          >
+                            <Download className="h-3.5 w-3.5" />
+                            <span>Problem Rows ({item.problemRows.length})</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="hidden md:block overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
                 <tr>
@@ -3016,11 +3450,11 @@ export function CsvHubView({
                   <th className="px-4 py-2.5 font-medium">Filename</th>
                   <th className="px-4 py-2.5 font-medium">Row Summary</th>
                   <th className="px-4 py-2.5 font-medium">Status</th>
-                  <th className="px-4 py-2.5 font-medium text-right">Actions</th>
+                  <th className="sticky right-0 bg-slate-50 px-4 py-2.5 font-medium text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {csvActivityRows.map((entry) => {
+                {pagedActivityRows.map(({entry}) => {
                   const meta = entry.metadata ?? {};
                   const isExport = entry.action === 'csv.exported';
                   const datasetLabel =
@@ -3077,7 +3511,7 @@ export function CsvHubView({
                       </td>
                       <td className="px-4 py-2.5 text-slate-700 tabular-nums">{rowSummary}</td>
                       <td className="px-4 py-2.5 text-slate-600">{statusLabel}</td>
-                      <td className="px-4 py-2.5 text-right space-x-1.5 whitespace-nowrap">
+                      <td className="sticky right-0 bg-white px-4 py-2.5 text-right space-x-1.5 whitespace-nowrap">
                         {canRollback && (
                           <button
                             type="button"
@@ -3112,15 +3546,50 @@ export function CsvHubView({
                 })}
               </tbody>
             </table>
-          </div>
+            </div>
+
+            {activityTotalPages > 1 && (
+              <div className="flex items-center justify-between gap-2 border-t border-slate-200 px-4 py-3 text-xs text-slate-600">
+                <button
+                  type="button"
+                  disabled={safeActivityPage <= 1}
+                  onClick={() => setActivityPage((p) => Math.max(1, p - 1))}
+                  className="inline-flex min-h-[44px] sm:min-h-[34px] items-center rounded-lg border border-slate-200 bg-white px-3 font-medium disabled:opacity-40"
+                >
+                  Prev
+                </button>
+                <span className="tabular-nums">
+                  Page {safeActivityPage} of {activityTotalPages}
+                </span>
+                <button
+                  type="button"
+                  disabled={safeActivityPage >= activityTotalPages}
+                  onClick={() => setActivityPage((p) => Math.min(activityTotalPages, p + 1))}
+                  className="inline-flex min-h-[44px] sm:min-h-[34px] items-center rounded-lg border border-slate-200 bg-white px-3 font-medium disabled:opacity-40"
+                >
+                  Next
+                </button>
+              </div>
+            )}
+          </>
         )}
       </div>
 
       {/* ── VIEW COLUMNS MODAL ──────────────────────────────────────────────── */}
       {previewTemplate &&
         createPortal(
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
-            <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white shadow-xl overflow-hidden">
+          <div
+            ref={previewDialogRef}
+            tabIndex={-1}
+            role="dialog"
+            aria-modal="true"
+            aria-label={`${previewTemplate.name} columns preview`}
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setPreviewTemplate(null);
+            }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 outline-none"
+          >
+            <div className="flex max-h-[calc(100dvh-2rem)] w-full max-w-lg flex-col rounded-2xl border border-slate-200 bg-white shadow-xl overflow-hidden">
               <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
                 <div>
                   <h3 className="text-sm font-semibold text-slate-900">
@@ -3131,12 +3600,13 @@ export function CsvHubView({
                 <button
                   type="button"
                   onClick={() => setPreviewTemplate(null)}
-                  className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                  aria-label="Close template preview"
+                  className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-600 sm:min-h-[36px] sm:min-w-[36px]"
                 >
                   <X className="h-4 w-4" />
                 </button>
               </div>
-              <div className="max-h-96 overflow-y-auto divide-y divide-slate-100 px-5 py-2">
+              <div className="min-h-0 flex-1 overflow-y-auto divide-y divide-slate-100 px-5 py-2">
                 {previewTemplate.columns.map((col) => (
                   <div key={col.name} className="py-2.5 flex items-start justify-between gap-3 text-xs">
                     <div>
@@ -3155,7 +3625,7 @@ export function CsvHubView({
                   </div>
                 ))}
               </div>
-              <div className="flex items-center justify-end gap-2 border-t border-slate-200 px-5 py-3 bg-slate-50">
+              <div className="flex items-center justify-end gap-2 border-t border-slate-200 px-5 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-slate-50">
                 <button
                   type="button"
                   onClick={() => {

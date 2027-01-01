@@ -76,6 +76,18 @@ const VIEW_ICONS: Record<NavViewId, ComponentType<{className?: string}>> = {
   help_support: HelpCircle,
 };
 
+const FOCUS_RING = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-1';
+const QUICK_TOOL_IDS = new Set<NavViewId>([
+  'price_rules',
+  'marketplaces',
+  'csv_center',
+  'locations',
+]);
+const ALL_NAV_ITEMS = SIDEBAR_SECTIONS.flatMap((section) => section.items);
+const QUICK_TOOL_ITEMS = (['price_rules', 'marketplaces', 'csv_center', 'locations'] as NavViewId[])
+  .map((id) => ALL_NAV_ITEMS.find((item) => item.id === id))
+  .filter((item): item is NonNullable<typeof item> => Boolean(item));
+
 export function Sidebar({
   activeView,
   onSelectView,
@@ -92,6 +104,9 @@ export function Sidebar({
   const scanSummary = orgBilling ? getBillingUsageSummary(orgBilling) : null;
   const planLabel = planTier.charAt(0).toUpperCase() + planTier.slice(1);
   const touchStartXRef = useRef<number | null>(null);
+  const drawerRef = useRef<HTMLElement | null>(null);
+  const onCloseMobileRef = useRef(onCloseMobile);
+  onCloseMobileRef.current = onCloseMobile;
   const [desktopCollapsed, setDesktopCollapsed] = useState<boolean>(() => {
     try {
       return typeof window !== 'undefined' && localStorage.getItem('deckledger_sidebar_collapsed') === '1';
@@ -107,6 +122,70 @@ export function Sidebar({
       // Non-fatal
     }
   }, [desktopCollapsed]);
+
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const previousFocus =
+      typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    const previousBodyOverflow =
+      typeof document !== 'undefined' ? document.body.style.overflow : '';
+    if (typeof document !== 'undefined') {
+      document.body.style.overflow = 'hidden';
+    }
+    const getFocusable = () =>
+      Array.from(
+        drawerRef.current?.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ) ?? [],
+      ).filter(
+        (element) =>
+          !element.hasAttribute('hidden') && element.getAttribute('aria-hidden') !== 'true',
+      );
+    const focusTimer = window.setTimeout(() => {
+      const target = getFocusable()[0] ?? drawerRef.current;
+      target?.focus({preventScroll: true});
+    }, 0);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        onCloseMobileRef.current();
+        return;
+      }
+      if (event.key !== 'Tab' || !drawerRef.current) return;
+      const focusables = getFocusable();
+      if (focusables.length === 0) {
+        event.preventDefault();
+        drawerRef.current.focus({preventScroll: true});
+        return;
+      }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement;
+      if (event.shiftKey) {
+        if (active === first || !drawerRef.current.contains(active)) {
+          event.preventDefault();
+          last.focus({preventScroll: true});
+        }
+      } else if (active === last || !drawerRef.current.contains(active)) {
+        event.preventDefault();
+        first.focus({preventScroll: true});
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.clearTimeout(focusTimer);
+      window.removeEventListener('keydown', onKeyDown);
+      if (typeof document !== 'undefined') {
+        document.body.style.overflow = previousBodyOverflow;
+      }
+      if (previousFocus?.isConnected) {
+        previousFocus.focus({preventScroll: true});
+      }
+    };
+  }, [mobileOpen]);
 
   const toggleDesktopCollapsed = () => setDesktopCollapsed((prev) => !prev);
 
@@ -126,7 +205,7 @@ export function Sidebar({
   const renderFullNav = (mode: 'desktop' | 'drawer' | 'tablet-expanded') => (
     <div
       className={`flex h-full flex-col bg-white border-r border-slate-200 ${
-        mode === 'drawer' ? 'pt-safe pb-safe pl-safe' : ''
+        mode === 'drawer' ? 'pt-safe pb-safe pl-safe pr-[env(safe-area-inset-right)]' : ''
       }`}
     >
       <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-slate-200 min-h-[52px]">
@@ -143,7 +222,7 @@ export function Sidebar({
           <button
             type="button"
             onClick={onCloseMobile}
-            className="inline-flex shrink-0 min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+            className={`inline-flex shrink-0 min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900 ${FOCUS_RING}`}
             aria-label="Close navigation"
           >
             <X className="h-5 w-5" />
@@ -154,7 +233,7 @@ export function Sidebar({
           <button
             type="button"
             onClick={toggleDesktopCollapsed}
-            className="inline-flex shrink-0 min-h-[40px] min-w-[40px] items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900 transition-colors"
+            className={`inline-flex shrink-0 min-h-[40px] min-w-[40px] items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900 transition-colors ${FOCUS_RING}`}
             aria-label="Collapse sidebar navigation"
             title="Collapse sidebar"
           >
@@ -166,7 +245,7 @@ export function Sidebar({
           <button
             type="button"
             onClick={onToggleTabletExpanded}
-            className="inline-flex shrink-0 min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+            className={`inline-flex shrink-0 min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900 ${FOCUS_RING}`}
             aria-label="Collapse sidebar to icon rail"
             title="Collapse sidebar"
           >
@@ -197,6 +276,47 @@ export function Sidebar({
         className="flex-1 overflow-y-auto overflow-x-hidden overscroll-contain-strict px-3 py-2.5 space-y-3"
         aria-label="Workspace navigation"
       >
+        {mode === 'drawer' && QUICK_TOOL_ITEMS.length > 0 && (
+          <div>
+            <div className="px-2.5 mb-1 text-[11px] font-semibold uppercase tracking-wider text-emerald-700">
+              Quick Tools
+            </div>
+            <ul className="space-y-0.5 rounded-xl border border-emerald-100 bg-emerald-50/40 p-1.5">
+              {QUICK_TOOL_ITEMS.map((item) => {
+                const Icon = VIEW_ICONS[item.id];
+                const isActive =
+                  activeView === item.id ||
+                  (item.id === 'listings' && activeView === 'listings_new');
+                return (
+                  <li key={`quick-${item.id}`}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSelectView(item.id);
+                        onCloseMobile();
+                      }}
+                      aria-current={isActive ? 'page' : undefined}
+                      className={`w-full flex items-center justify-between gap-2 px-3 min-h-[44px] py-2 rounded-xl text-sm motion-safe:transition-colors motion-safe:duration-150 whitespace-nowrap ${FOCUS_RING} ${
+                        isActive
+                          ? 'bg-white text-emerald-700 font-semibold shadow-xs'
+                          : 'font-medium text-slate-700 hover:bg-white hover:text-slate-900'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <Icon
+                          className={`h-4 w-4 shrink-0 ${
+                            isActive ? 'text-emerald-600' : 'text-slate-500'
+                          }`}
+                        />
+                        <span>{item.label}</span>
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        )}
         {SIDEBAR_SECTIONS.map((section) => (
           <div key={section.key}>
             <div className="px-2.5 mb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
@@ -207,7 +327,8 @@ export function Sidebar({
                 .filter(
                   (item) =>
                     item.id !== 'action_center' &&
-                    (item.id !== 'buylist' || FEATURES.buylistEnabled),
+                    (item.id !== 'buylist' || FEATURES.buylistEnabled) &&
+                    !(mode === 'drawer' && QUICK_TOOL_IDS.has(item.id)),
                 )
                 .map((item) => {
                 const Icon = VIEW_ICONS[item.id];
@@ -222,7 +343,8 @@ export function Sidebar({
                         onSelectView(item.id);
                         onCloseMobile();
                       }}
-                      className={`w-full flex items-center justify-between gap-2 px-3 rounded-xl text-sm motion-safe:transition-colors motion-safe:duration-150 whitespace-nowrap ${
+                      aria-current={isActive ? 'page' : undefined}
+                      className={`w-full flex items-center justify-between gap-2 px-3 rounded-xl text-sm motion-safe:transition-colors motion-safe:duration-150 whitespace-nowrap ${FOCUS_RING} ${
                         mode === 'drawer' ? 'min-h-[44px] py-2' : 'min-h-[32px] py-1.5'
                       } ${
                         isActive
@@ -266,7 +388,7 @@ export function Sidebar({
             }}
             title={`${scanSummary.scansUsed.toLocaleString()} / ${scanSummary.monthlyCap.toLocaleString()} monthly scans used${scanSummary.bonusBalance > 0 ? ` + ${scanSummary.bonusBalance.toLocaleString()} bonus` : ''}`}
             aria-label={`${scanSummary.totalRemaining.toLocaleString()} scans remaining`}
-            className={`w-full flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs font-semibold tabular-nums whitespace-nowrap motion-safe:transition-colors ${
+            className={`w-full flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs font-semibold tabular-nums whitespace-nowrap motion-safe:transition-colors ${FOCUS_RING} ${
               scanSummary.isPaused || scanSummary.totalRemaining === 0
                 ? 'border-red-200 bg-red-50 text-red-700 hover:bg-red-100'
                 : scanSummary.isAt80Pct
@@ -286,7 +408,7 @@ export function Sidebar({
             onSelectView(SETTINGS_NAV_ITEM.id);
             onCloseMobile();
           }}
-          className={`w-full flex items-center gap-2.5 px-3 rounded-xl text-sm motion-safe:transition-colors motion-safe:duration-150 whitespace-nowrap ${
+          className={`w-full flex items-center gap-2.5 px-3 rounded-xl text-sm motion-safe:transition-colors motion-safe:duration-150 whitespace-nowrap ${FOCUS_RING} ${
             mode === 'drawer' ? 'min-h-[44px] py-2' : 'min-h-[36px] py-1.5'
           } ${
             activeView === SETTINGS_NAV_ITEM.id
@@ -318,7 +440,7 @@ export function Sidebar({
           <button
             type="button"
             onClick={onExpand}
-            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors"
+            className={`inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors ${FOCUS_RING}`}
             aria-label="Expand sidebar navigation"
             title="Expand sidebar"
           >
@@ -356,7 +478,7 @@ export function Sidebar({
                       title={item.label}
                       aria-label={item.label}
                       aria-current={isActive ? 'page' : undefined}
-                      className={`relative inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl motion-safe:transition-colors motion-safe:duration-150 ${
+                      className={`relative inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl motion-safe:transition-colors motion-safe:duration-150 ${FOCUS_RING} ${
                         isActive
                           ? 'bg-emerald-50 text-emerald-700'
                           : 'text-slate-500 hover:bg-slate-100 hover:text-slate-900'
@@ -390,7 +512,7 @@ export function Sidebar({
             }}
             title={`${scanSummary.totalRemaining.toLocaleString()} scans left`}
             aria-label={`${scanSummary.totalRemaining.toLocaleString()} scans remaining`}
-            className={`inline-flex min-h-[38px] min-w-[44px] items-center justify-center rounded-xl border px-1.5 text-[10px] font-bold tabular-nums motion-safe:transition-colors ${
+            className={`inline-flex min-h-[38px] min-w-[44px] items-center justify-center rounded-xl border px-1.5 text-[10px] font-bold tabular-nums motion-safe:transition-colors ${FOCUS_RING} ${
               scanSummary.isPaused || scanSummary.totalRemaining === 0
                 ? 'border-red-200 bg-red-50 text-red-700'
                 : scanSummary.isAt80Pct
@@ -407,7 +529,7 @@ export function Sidebar({
           title={SETTINGS_NAV_ITEM.label}
           aria-label={SETTINGS_NAV_ITEM.label}
           aria-current={activeView === SETTINGS_NAV_ITEM.id ? 'page' : undefined}
-          className={`inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl motion-safe:transition-colors motion-safe:duration-150 ${
+          className={`inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl motion-safe:transition-colors motion-safe:duration-150 ${FOCUS_RING} ${
             activeView === SETTINGS_NAV_ITEM.id
               ? 'bg-emerald-50 text-emerald-700'
               : 'text-slate-500 hover:bg-slate-100 hover:text-slate-900'
@@ -457,9 +579,11 @@ export function Sidebar({
             aria-hidden="true"
           />
           <aside
+            ref={drawerRef}
+            tabIndex={-1}
             onTouchStart={handleDrawerTouchStart}
             onTouchEnd={handleDrawerTouchEnd}
-            className="relative z-50 w-72 max-w-[85vw] h-full shadow-xl"
+            className="relative z-50 w-72 max-w-[85vw] h-[100dvh] pr-[env(safe-area-inset-right)] shadow-xl outline-none"
           >
             {renderFullNav('drawer')}
           </aside>

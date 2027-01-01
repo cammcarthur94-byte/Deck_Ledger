@@ -14,6 +14,11 @@ import {
   processSyncQueueItem,
   runSyncJobsWithBoundedConcurrency,
 } from '../../src/lib/marketplaces/syncQueue';
+import {
+  resolveListingImageUrl,
+  type ListingImageCandidateItem,
+  type ListingImageOrgSettings,
+} from '../../src/lib/images/listingImageResolver';
 import type {MarketplaceSyncQueueItem} from '../../src/types/domain';
 
 export default async function handler(req: Request, res: Response) {
@@ -119,6 +124,18 @@ export default async function handler(req: Request, res: Response) {
   }
 
   const orgIds = Array.from(new Set(jobs.map((j) => j.org_id)));
+  const orgSettingsByOrg = new Map<string, ListingImageOrgSettings>();
+  const {data: orgRows, error: orgErr} = await supabase
+    .from('organizations')
+    .select('id, settings')
+    .in('id', orgIds);
+  if (!orgErr && Array.isArray(orgRows)) {
+    for (const row of orgRows as Array<{id?: string; settings?: ListingImageOrgSettings | null}>) {
+      if (row.id && row.settings && typeof row.settings === 'object') {
+        orgSettingsByOrg.set(row.id, row.settings);
+      }
+    }
+  }
   let {data: connRows, error: connErr} = await supabase
     .from('marketplace_connections')
     .select(
@@ -140,14 +157,36 @@ export default async function handler(req: Request, res: Response) {
 
   const resolvePublishImageUrl = async (
     inventoryItemId: string,
+    orgId: string,
     fallback?: unknown,
   ): Promise<string | undefined> => {
-    const fallbackUrl = typeof fallback === 'string' ? fallback.trim() : '';
-    const {data: item} = inventoryItemId
-      ? await supabase.from('inventory_items').select('image_url').eq('id', inventoryItemId).maybeSingle()
-      : {data: null};
-    const raw = typeof item?.image_url === 'string' ? item.image_url.trim() : '';
-    const candidate = raw || fallbackUrl;
+    const fallbackRaw = typeof fallback === 'string' ? fallback.trim() : '';
+    const fallbackUrl = /^https:\/\//i.test(fallbackRaw) && !/^data:/i.test(fallbackRaw)
+      ? fallbackRaw
+      : '';
+
+    const itemColumns =
+      'listing_image_source, scan_image_url, catalog_image_url, watermarked_image_url, image_url, list_price, market_price';
+    let itemQuery = inventoryItemId
+      ? supabase.from('inventory_items').select(itemColumns).eq('id', inventoryItemId).maybeSingle()
+      : Promise.resolve({data: null, error: null});
+    let itemRes = await itemQuery;
+    if (itemRes.error && /listing_image_source|scan_image_url|catalog_image_url|watermarked_image_url/i.test(itemRes.error.message)) {
+      itemQuery = inventoryItemId
+        ? supabase
+            .from('inventory_items')
+            .select('image_url, list_price, market_price')
+            .eq('id', inventoryItemId)
+            .maybeSingle()
+        : Promise.resolve({data: null, error: null});
+      itemRes = await itemQuery;
+    }
+
+    const resolved = resolveListingImageUrl(
+      (itemRes.data ?? null) as ListingImageCandidateItem | null,
+      orgSettingsByOrg.get(orgId),
+    );
+    const candidate = resolved || fallbackUrl;
     if (!candidate) return undefined;
     const signMarker = '/storage/v1/object/sign/card-photos/';
     const publicMarker = '/storage/v1/object/public/card-photos/';
@@ -161,6 +200,39 @@ export default async function handler(req: Request, res: Response) {
       return `${base}/api/listing-image/${encodeURIComponent(inventoryItemId)}`;
     }
     return candidate;
+  };
+
+  const resolvePublishItemAttributes = async (
+    inventoryItemId: string,
+  ): Promise<Record<string, unknown> | undefined> => {
+    if (!inventoryItemId) return undefined;
+    try {
+      const res = await supabase
+        .from('inventory_items')
+        .select(
+          'title, card_name, set_name, card_number, collector_number, category, condition, finish, rarity, grading_company, grade_value, sku',
+        )
+        .eq('id', inventoryItemId)
+        .maybeSingle();
+      const row = res.data as Record<string, unknown> | null;
+      if (!row) return undefined;
+      return {
+        title: row.title ?? null,
+        cardName: row.card_name ?? row.title ?? null,
+        setName: row.set_name ?? null,
+        cardNumber: row.collector_number ?? row.card_number ?? null,
+        sku: row.sku ?? null,
+        game: row.category ?? null,
+        category: row.category ?? null,
+        condition: row.condition ?? null,
+        finish: row.finish ?? null,
+        rarity: row.rarity ?? null,
+        gradingCompany: row.grading_company ?? null,
+        gradeValue: row.grade_value ?? null,
+      };
+    } catch {
+      return undefined;
+    }
   };
 
   let succeeded = 0;
@@ -212,9 +284,16 @@ export default async function handler(req: Request, res: Response) {
       if (job.operation === 'publish_listing') {
         const imageUrl = await resolvePublishImageUrl(
           String(job.payload.inventoryItemId ?? ''),
+          job.org_id,
           job.payload.imageUrl,
         );
         if (imageUrl) jobForProcess = {...job, payload: {...job.payload, imageUrl}};
+        const itemAttributes = await resolvePublishItemAttributes(
+          String(job.payload.inventoryItemId ?? ''),
+        );
+        if (itemAttributes) {
+          jobForProcess = {...jobForProcess, payload: {...jobForProcess.payload, itemAttributes}};
+        }
       }
       const updated = await processSyncQueueItem(jobForProcess, adapter, new Date());
 

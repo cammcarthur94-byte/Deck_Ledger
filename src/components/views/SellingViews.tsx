@@ -2,6 +2,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   ExternalLink,
   Lock,
@@ -41,7 +42,12 @@ import {
   type TableDensity,
 } from '@/src/components/ui/DataTable';
 import {MarketplaceLogo} from '@/src/components/ui/MarketplaceLogo';
+import {CompactCardThumb} from '@/src/components/ui/CompactInventoryCard';
+import {FINISH_LABELS, normalizeFinish} from '@/src/lib/scanning/foil-detection';
 import {InlineSavedCheck, useToast} from '@/src/components/ui/ToastProvider';
+import {PersistentFailureBanner} from '@/src/components/ui/PersistentFailureBanner';
+import {usePersistentFailures} from '@/src/lib/alerts/persistentFailures';
+import {formatMerchantError} from '@/src/lib/errors/merchantError';
 import {
   evaluateRepricingRuleForItem,
   selectWinningRuleForListing,
@@ -271,7 +277,9 @@ export function SellingViews({
   onDeletePriceRule,
   onEvaluatePriceRules,
 }: SellingViewsProps) {
-  const {showToast} = useToast();
+  const {showToast, pushToast} = useToast();
+  const {failures: persistentFailures, record: recordPersistentFailure, dismiss: dismissPersistentFailure} =
+    usePersistentFailures();
   const [listingsTab, setListingsTab] = useState<'active' | 'templates'>(
     initialListingsTab ?? 'active',
   );
@@ -297,6 +305,9 @@ export function SellingViews({
   >({});
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
   const [savedListingId, setSavedListingId] = useState<string | null>(null);
+  const [mobileEditingPriceId, setMobileEditingPriceId] = useState<string | null>(null);
+  const [expandedListingErrorId, setExpandedListingErrorId] = useState<string | null>(null);
+  const [retryingListingId, setRetryingListingId] = useState<string | null>(null);
   const [listingDensity, setListingDensity] = useState<TableDensity>('comfortable');
   const [lightboxTarget, setLightboxTarget] = useState<LightboxImageTarget | null>(null);
 
@@ -444,6 +455,45 @@ export function SellingViews({
       );
     };
 
+    const retryFailedListing = async (lst: MarketplaceListing) => {
+      const inv = workspace.inventoryItems.find((i) => i.id === lst.inventory_item_id);
+      const job = workspace.syncQueue.find(
+        (q) =>
+          q.listing_id === lst.id &&
+          (q.status === 'dead_letter' || q.status === 'retrying'),
+      );
+      setRetryingListingId(lst.id);
+      try {
+        if (job) {
+          await onRetrySyncJob(job.id);
+        } else {
+          await onUpdateListingPrice(lst, lst.listed_price);
+        }
+        dismissPersistentFailure(`listing-retry:${lst.id}`);
+        showToast(`Retry requested for ${formatListingTitle(lst, inv)}.`, 'success');
+      } catch (err) {
+        const formatted = formatMerchantError(
+          err,
+          'Could not retry this listing. Please try again.',
+        );
+        pushToast({
+          tone: 'error',
+          title: 'Listing retry failed',
+          description: formatted.summary,
+          details: formatted.details,
+          action: {label: 'Retry', onClick: () => void retryFailedListing(lst)},
+        });
+        recordPersistentFailure({
+          key: `listing-retry:${lst.id}`,
+          title: `Retry failed for ${formatListingTitle(lst, inv)}`,
+          summary: formatted.summary,
+          details: formatted.details,
+        });
+      } finally {
+        setRetryingListingId(null);
+      }
+    };
+
     const listingColumns: DataTableColumn<MarketplaceListing>[] = [
       {
         id: 'image',
@@ -494,7 +544,10 @@ export function SellingViews({
             : undefined;
           return (
             <div className="min-w-[220px]">
-              <div className="font-semibold text-slate-900">
+              <div
+                className="line-clamp-2 break-words font-semibold text-slate-900"
+                title={displayTitle}
+              >
                 {displayTitle}
               </div>
               <div className="text-xs text-slate-500 mt-0.5 tabular-nums flex flex-wrap items-center gap-x-2 gap-y-0.5">
@@ -541,7 +594,7 @@ export function SellingViews({
           return (
             <div className="inline-flex items-center gap-1.5 whitespace-nowrap">
               <MarketplaceChannelBadge platform={lst.platform} />
-              <span className="text-xs tabular-nums text-slate-400">({listingCurrency})</span>
+              <span className="text-xs tabular-nums text-slate-500">({listingCurrency})</span>
             </div>
           );
         },
@@ -580,22 +633,58 @@ export function SellingViews({
         header: 'Status',
         accessor: (lst) => lst.status,
         sortable: true,
-        render: (lst) => (
-          <span
-            title={lst.last_error ?? undefined}
-            className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-semibold capitalize whitespace-nowrap ${
-              lst.status === 'active'
-                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                : lst.status === 'failed' || lst.status === 'error'
-                  ? 'bg-red-50 text-red-700 border border-red-200'
-                  : lst.status === 'pending'
-                    ? 'bg-amber-50 text-amber-800 border border-amber-200'
-                    : 'bg-slate-100 text-slate-700 border border-slate-200'
-            }`}
-          >
-            {lst.status.replace('_', ' ')}
-          </span>
-        ),
+        render: (lst) => {
+          const isFailed = lst.status === 'failed' || lst.status === 'error';
+          const isExpanded = expandedListingErrorId === lst.id;
+          return (
+            <div className="flex flex-col items-start gap-1">
+              <span
+                className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-semibold capitalize whitespace-nowrap ${
+                  lst.status === 'active'
+                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                    : isFailed
+                      ? 'bg-red-50 text-red-700 border border-red-200'
+                      : lst.status === 'pending'
+                        ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                        : 'bg-slate-100 text-slate-700 border border-slate-200'
+                }`}
+              >
+                {lst.status.replace('_', ' ')}
+              </span>
+              {isFailed && (
+                <>
+                  <p
+                    className={`max-w-[220px] text-[11px] leading-snug text-red-700 ${
+                      isExpanded ? 'whitespace-pre-wrap break-words' : 'line-clamp-2'
+                    }`}
+                  >
+                    {lst.last_error ?? 'Listing failed. Open details to see more.'}
+                  </p>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExpandedListingErrorId((prev) => (prev === lst.id ? null : lst.id))
+                      }
+                      aria-expanded={isExpanded}
+                      className="inline-flex min-h-[44px] sm:min-h-[36px] items-center rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                    >
+                      {isExpanded ? 'Hide details' : 'Details'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void retryFailedListing(lst)}
+                      disabled={retryingListingId === lst.id}
+                      className="inline-flex min-h-[44px] sm:min-h-[36px] items-center rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50"
+                    >
+                      {retryingListingId === lst.id ? 'Retrying...' : 'Retry'}
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          );
+        },
       },
       {
         id: 'qty',
@@ -645,7 +734,7 @@ export function SellingViews({
                 ruleHint = (
                   <span
                     title={`${rule.name} (${PLATFORM_NAMES[lst.platform]})`}
-                    className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-400 tabular-nums whitespace-nowrap"
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 tabular-nums whitespace-nowrap"
                   >
                     {isPriceLocked && (
                       <Lock className="h-2.5 w-2.5 text-slate-400" aria-label="Price Locked" />
@@ -663,7 +752,7 @@ export function SellingViews({
 
           if (!ruleHint && isPriceLocked) {
             ruleHint = (
-              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-400 whitespace-nowrap">
+              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 whitespace-nowrap">
                 <Lock className="h-2.5 w-2.5 text-slate-400" aria-label="Price Locked" />
                 <span>Price Locked</span>
               </span>
@@ -673,7 +762,7 @@ export function SellingViews({
           return (
             <div className="inline-flex flex-col items-end gap-0.5">
               <div className="inline-flex items-center justify-end gap-1">
-                <span className="text-xs font-medium text-slate-400 tabular-nums select-none">
+                <span className="text-xs font-medium text-slate-500 tabular-nums select-none">
                   {getListingCurrencyPrefix(listingCurrency)}
                 </span>
                 <CommitNumberInput
@@ -769,6 +858,212 @@ export function SellingViews({
       },
     ];
 
+    const renderMobileListingCard = (lst: MarketplaceListing) => {
+      const inv = workspace.inventoryItems.find((i) => i.id === lst.inventory_item_id);
+      const displayTitle = formatListingTitle(lst, inv);
+      const feeCfg = workspace.platformFeeConfigs.find((f) => f.platform === lst.platform);
+      const listingCurrency = normalizeCurrency(
+        lst.currency ?? feeCfg?.currency,
+        currencyCtx.baseCurrency,
+      );
+      const calc = calculatePlatformFees(
+        lst.platform,
+        lst.listed_price,
+        workspace.platformFeeConfigs,
+        {listingCurrency, currencyCtx},
+      );
+      const market = inv ? getDisplayMarketPrice(inv, currencyCtx, listingCurrency) : null;
+      const lang = normalizeLanguage(inv?.language ?? 'EN');
+      const finish = normalizeFinish(inv?.finish);
+      const finishLabel =
+        finish === 'normal'
+          ? 'Non-Foil'
+          : finish === 'unknown'
+            ? null
+            : FINISH_LABELS[finish];
+      const meta = [inv?.set_name, inv?.card_number ? `#${inv.card_number}` : null]
+        .filter(Boolean)
+        .join(' · ');
+      const isFailed = lst.status === 'failed' || lst.status === 'error';
+      const isExpandedError = expandedListingErrorId === lst.id;
+      const isPriceLocked = Boolean(lst.manual_price_override || inv?.manual_price_override);
+      let mobileRuleHint: string | null = null;
+      if (inv && !inv.manual_price_override && workspace.repricingRules.length > 0) {
+        const usdMarket = resolveItemMarketPriceUsd(inv, currencyCtx.fxRates);
+        const rule = selectWinningRuleForListing(
+          workspace.repricingRules,
+          inv,
+          lst.platform,
+          usdMarket,
+        );
+        if (rule) {
+          const evaluated = evaluateRepricingRuleForItem({
+            rule,
+            item: inv,
+            listing: lst,
+            feeConfigs: workspace.platformFeeConfigs,
+            currencyContext: currencyCtx,
+          });
+          if (!evaluated.skippedReason && evaluated.proposedPrice > 0) {
+            const hasDiff = Math.abs(evaluated.proposedPrice - lst.listed_price) >= 0.01;
+            mobileRuleHint = hasDiff
+              ? `Rule: ${formatMoneyOrDash(evaluated.proposedPrice, listingCurrency)}`
+              : `Rule: ${rule.name}`;
+          }
+        }
+      }
+      const pricingHint = mobileRuleHint ?? (isPriceLocked ? 'Price Locked' : null);
+      const statusLabel = lst.status.replace('_', ' ');
+      const statusClass = isFailed
+        ? 'border-red-200 bg-red-50 text-red-700'
+        : lst.status === 'active'
+          ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+          : lst.status === 'pending'
+            ? 'border-amber-200 bg-amber-50 text-amber-800'
+            : 'border-slate-200 bg-slate-50 text-slate-600';
+      const pillClass =
+        'inline-flex items-center rounded-md border px-1.5 py-0.5 text-[11px] font-semibold leading-none whitespace-nowrap';
+
+      return (
+        <div className="flex items-start gap-3 p-3.5">
+          <CompactCardThumb
+            src={inv ? resolveInventoryThumbnailUrl(inv) : null}
+            title={displayTitle}
+            category={inv?.category ?? 'Card'}
+          />
+
+          <div className="min-w-0 flex-1 space-y-1.5">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0 truncate text-sm font-semibold leading-snug text-slate-900">
+                {displayTitle}
+              </div>
+              {mobileEditingPriceId === lst.id ? (
+                <div
+                  className="inline-flex shrink-0 items-center gap-0.5 rounded-md border border-emerald-300 bg-white px-1.5 py-0.5"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <span className="text-[11px] font-medium tabular-nums text-slate-500">
+                    {getListingCurrencyPrefix(listingCurrency)}
+                  </span>
+                  <CommitNumberInput
+                    step="0.01"
+                    min={0}
+                    value={lst.listed_price}
+                    aria-label={`Listed price for ${displayTitle}`}
+                    onCommit={(val) => {
+                      setMobileEditingPriceId(null);
+                      void handleInlinePriceChange(lst, val);
+                    }}
+                    inputMode="decimal"
+                    className="w-24 min-w-[88px] bg-transparent px-0 py-0 text-right text-base sm:text-sm font-semibold tabular-nums text-slate-900 focus:outline-none"
+                  />
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setMobileEditingPriceId(lst.id);
+                  }}
+                  aria-label={`Edit listed price for ${displayTitle}`}
+                  className="-my-2 inline-flex min-h-[44px] shrink-0 items-center gap-1 rounded-md px-1.5 py-2 text-sm font-semibold tabular-nums text-slate-900 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+                >
+                  {formatMoneyOrDash(lst.listed_price, listingCurrency)}
+                  <InlineSavedCheck visible={savedListingId === lst.id} />
+                </button>
+              )}
+            </div>
+
+            <div className="flex min-w-0 flex-wrap items-center gap-1 text-xs text-slate-500">
+              {meta && <span className="truncate tabular-nums">{meta}</span>}
+              <span className={`${pillClass} border-slate-200 bg-slate-50 text-slate-700`}>
+                {PLATFORM_NAMES[lst.platform]}
+              </span>
+              <button
+                type="button"
+                title={isFailed ? lst.last_error ?? 'Listing failed' : undefined}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (isFailed) {
+                    showToast(
+                      lst.last_error ?? 'Listing failed. Open the listing for details.',
+                      'error',
+                    );
+                  }
+                }}
+                className={`${pillClass} ${statusClass} ${isFailed ? 'min-h-[44px] sm:min-h-[32px] relative cursor-pointer px-2 hover:brightness-95' : 'min-h-[44px] sm:min-h-[32px] cursor-default px-2'}`}
+              >
+                <span className="capitalize">{statusLabel}</span>
+              </button>
+              <span className="truncate text-slate-500">
+                {[inv?.condition, finishLabel, getLanguageShortBadge(lang)]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </span>
+            </div>
+
+            {isFailed && (
+              <div className="rounded-lg border border-red-200 bg-red-50/70 px-2.5 py-2 text-[11px] text-red-700">
+                <p className={isExpandedError ? 'whitespace-pre-wrap break-words' : 'line-clamp-2'}>
+                  {lst.last_error ?? 'Listing failed. Open details to see more.'}
+                </p>
+                <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setExpandedListingErrorId((prev) => (prev === lst.id ? null : lst.id));
+                    }}
+                    aria-expanded={isExpandedError}
+                    className="inline-flex min-h-[44px] items-center rounded-lg border border-red-200 bg-white px-3 text-[11px] font-semibold text-red-700"
+                  >
+                    {isExpandedError ? 'Hide details' : 'Details'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void retryFailedListing(lst);
+                    }}
+                    disabled={retryingListingId === lst.id}
+                    className="inline-flex min-h-[44px] items-center rounded-lg border border-emerald-200 bg-emerald-50 px-3 text-[11px] font-semibold text-emerald-800 disabled:opacity-50"
+                  >
+                    {retryingListingId === lst.id ? 'Retrying...' : 'Retry'}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[11px]">
+              {pricingHint && (
+                <span
+                  title={pricingHint}
+                  className="inline-flex items-center gap-1 whitespace-nowrap text-slate-500"
+                >
+                  {isPriceLocked && <Lock className="h-3 w-3 shrink-0 text-slate-400" />}
+                  <span>{pricingHint}</span>
+                </span>
+              )}
+              <span className="inline-flex items-center whitespace-nowrap rounded-full border border-slate-200 bg-white px-1.5 py-0.5 font-semibold tabular-nums text-slate-700">
+                ×{Math.max(0, lst.listed_quantity)}
+              </span>
+              <span className="font-medium tabular-nums text-emerald-700 whitespace-nowrap">
+                Payout {formatMoneyOrDash(calc.estimatedEarnings, listingCurrency)}
+              </span>
+              <span className="tabular-nums text-slate-500 whitespace-nowrap">
+                Fees {formatMoneyOrDash(calc.estimatedFees, listingCurrency)}
+              </span>
+              {market?.formatted && (
+                <span className="tabular-nums text-slate-500 whitespace-nowrap">
+                  Market {market.formatted}
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
+      );
+    };
+
     const listingFilters: DataTableFilterDef<MarketplaceListing>[] = [
       {
         id: 'platform',
@@ -828,7 +1123,7 @@ export function SellingViews({
                 role="tab"
                 aria-selected={listingsTab === 'active'}
                 onClick={() => setListingsTab('active')}
-                className={`relative z-10 min-h-[38px] sm:min-h-[34px] px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap motion-safe:transition-colors ${
+                className={`relative z-10 min-h-[44px] sm:min-h-[36px] px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap motion-safe:transition-colors ${
                   listingsTab === 'active'
                     ? 'text-slate-900'
                     : 'text-slate-600 hover:text-slate-900'
@@ -841,7 +1136,7 @@ export function SellingViews({
                 role="tab"
                 aria-selected={listingsTab === 'templates'}
                 onClick={() => setListingsTab('templates')}
-                className={`relative z-10 min-h-[38px] sm:min-h-[34px] px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap motion-safe:transition-colors ${
+                className={`relative z-10 min-h-[44px] sm:min-h-[36px] px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap motion-safe:transition-colors ${
                   listingsTab === 'templates'
                     ? 'text-slate-900'
                     : 'text-slate-600 hover:text-slate-900'
@@ -905,6 +1200,7 @@ export function SellingViews({
             filterLayout="sidebar"
             defaultSideFiltersCollapsed={true}
             itemLabel="listings"
+            renderMobileCard={(lst) => renderMobileListingCard(lst)}
             searchPlaceholder="Search listings by card name, listing ID, or channel..."
             searchAccessor={(lst) => {
               const inv = workspace.inventoryItems.find((i) => i.id === lst.inventory_item_id);
@@ -1048,7 +1344,7 @@ export function SellingViews({
       render: (j) => {
         const canRetry = j.status === 'dead_letter' || j.status === 'retrying';
         if (!canRetry) {
-          return <span className="text-xs text-slate-400">—</span>;
+          return <span className="text-xs text-slate-500">—</span>;
         }
         return (
           <button
@@ -1115,7 +1411,14 @@ export function SellingViews({
         listings={workspace.marketplaceListings}
         repricingRules={workspace.repricingRules}
         onClose={() => setSettingsConnection(null)}
-        onReconnect={(platform) => void onConnectOAuth(platform)}
+        onReconnect={(platform) =>
+          void onConnectOAuth(
+            platform,
+            platform === 'shopify'
+              ? (settingsConnection.external_store_id ?? undefined)
+              : undefined,
+          )
+        }
         onOpenPriceRules={onOpenPriceRules}
         onSaveRepricingRule={onSaveRepricingRule}
         onDeleteRepricingRule={onDeleteRepricingRule}
@@ -1139,6 +1442,12 @@ export function SellingViews({
 
   return (
     <div className="space-y-5">
+      <PersistentFailureBanner
+        failures={persistentFailures.filter((failure) =>
+          failure.key.startsWith('listing-retry:'),
+        )}
+        onDismiss={dismissPersistentFailure}
+      />
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white px-4 py-3 shadow-[0_1px_8px_-4px_rgba(15,23,42,0.05)]">
         <div>
           <h2 className="text-sm font-semibold text-slate-900">
@@ -1477,6 +1786,7 @@ export function SellingViews({
                               <span>Percent (%)</span>
                               <input
                                 type="number"
+                                inputMode="decimal"
                                 step="0.01"
                                 min={0}
                                 key={`${platform}-pct-${feeCfg.percent_fee}`}
@@ -1503,6 +1813,7 @@ export function SellingViews({
                               <span>Fixed ({channelCurr})</span>
                               <input
                                 type="number"
+                                inputMode="decimal"
                                 step="0.01"
                                 min={0}
                                 key={`${platform}-fix-${feeCfg.fixed_fee}`}

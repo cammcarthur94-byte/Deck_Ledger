@@ -1,5 +1,5 @@
 import {Layers, MapPin, X} from 'lucide-react';
-import {useEffect, useMemo} from 'react';
+import {useEffect, useMemo, useRef} from 'react';
 import {createPortal} from 'react-dom';
 import {
   CardThumbnailCell,
@@ -33,22 +33,70 @@ interface LocationCardsModalProps {
   onClose: () => void;
 }
 
+function useDialogA11y(open: boolean, onClose: () => void) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  useEffect(() => {
+    if (!open || typeof document === 'undefined') return;
+    const dialog = dialogRef.current;
+    const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const focusables = () =>
+      Array.from(
+        dialog?.querySelectorAll<HTMLElement>(
+          'button:not([disabled]),[href],input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])',
+        ) ?? [],
+      );
+    const timer = window.setTimeout(() => {
+      (focusables()[0] ?? dialog)?.focus({preventScroll: true});
+    }, 0);
+    const onKeyDown = (e: KeyboardEvent) => {
+      const dialogs = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]'));
+      if (dialogs[dialogs.length - 1] !== dialog) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeRef.current();
+        return;
+      }
+      if (e.key !== 'Tab' || !dialog) return;
+      const list = focusables();
+      if (list.length === 0) {
+        e.preventDefault();
+        dialog.focus({preventScroll: true});
+        return;
+      }
+      const first = list[0];
+      const last = list[list.length - 1];
+      const active = document.activeElement;
+      if (e.shiftKey && (active === first || !dialog.contains(active))) {
+        e.preventDefault();
+        last.focus({preventScroll: true});
+      } else if (!e.shiftKey && (active === last || !dialog.contains(active))) {
+        e.preventDefault();
+        first.focus({preventScroll: true});
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('keydown', onKeyDown);
+      if (!document.querySelector('[role="dialog"][aria-modal="true"]')) {
+        document.body.style.overflow = prevOverflow;
+      }
+      if (trigger?.isConnected) trigger.focus({preventScroll: true});
+    };
+  }, [open]);
+  return dialogRef;
+}
+
 export function LocationCardsModal({
   location,
   workspace,
   onClose,
 }: LocationCardsModalProps) {
-  useEffect(() => {
-    if (!location) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [location, onClose]);
+  const dialogRef = useDialogA11y(Boolean(location), onClose);
 
   const currencyCtx = useMemo(
     () => getOrgCurrencyContext(workspace.organization),
@@ -207,7 +255,9 @@ export function LocationCardsModal({
 
   const modalContent = (
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-slate-900/25 backdrop-blur-[2px]"
+      ref={dialogRef}
+      tabIndex={-1}
+      className="fixed inset-0 z-50 flex justify-end bg-slate-900/25 backdrop-blur-[2px] outline-none"
       role="dialog"
       aria-modal="true"
       aria-labelledby="location-cards-modal-title"
@@ -217,8 +267,8 @@ export function LocationCardsModal({
         }
       }}
     >
-      <div className="animate-slide-in-right flex h-full w-full max-w-3xl flex-col border-l border-slate-200 bg-white shadow-2xl overflow-hidden overscroll-contain-strict">
-        <div className="sticky top-0 z-20 flex shrink-0 items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3 sm:px-5">
+      <div className="animate-slide-in-right flex h-[100dvh] w-full max-w-3xl flex-col border-l border-slate-200 bg-white shadow-2xl overflow-hidden overscroll-contain-strict">
+        <div className="sticky top-0 z-20 flex shrink-0 items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-3 sm:px-5">
           <div className="flex min-w-0 items-center gap-2.5">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-700">
               <Layers className="h-4 w-4" />
@@ -256,7 +306,7 @@ export function LocationCardsModal({
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto bg-slate-50/50">
+        <div className="flex-1 overflow-y-auto bg-slate-50/50 pb-[max(1rem,env(safe-area-inset-bottom))]">
           <DataTable
             rows={locationItems}
             columns={columns}

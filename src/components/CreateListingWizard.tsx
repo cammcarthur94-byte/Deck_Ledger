@@ -12,11 +12,23 @@ import {
   Tag,
   X,
 } from 'lucide-react';
-import {useEffect, useMemo, useRef, useState} from 'react';
+import {useEffect, useMemo, useRef, useState, type CSSProperties} from 'react';
 import {createPortal} from 'react-dom';
 import {resolveInventoryThumbnailUrl} from '@/src/components/ui/CardTableCells';
 import {formatMoneyOrDash, type OrgCurrencyContext} from '@/src/lib/currency';
+import {
+  formatConditionLabel,
+  formatPlatformLabel,
+  formatRepricingStrategyLabel,
+  formatRoundingModeLabel,
+} from '@/src/lib/merchantLabels';
 import {CARD_PHOTOS_BUCKET, getSupabaseClient} from '@/src/lib/supabaseClient';
+import {
+  resolveListingImageUrl,
+  type ListingImageOrgSettings,
+} from '@/src/lib/images/listingImageResolver';
+import {optimizeListingTitle} from '@/src/lib/marketplaces/titleOptimizer';
+import {inventoryItemToTemplateInput} from '@/src/lib/templates/renderer';
 import {
   buildWizardBatchPayload,
   computePlatformCardPrices,
@@ -71,6 +83,7 @@ interface CreateListingWizardProps {
   repricingRules: RepricingRule[];
   feeConfigs: PlatformFeeConfig[];
   currencyCtx: OrgCurrencyContext;
+  orgSettings?: ListingImageOrgSettings | null;
   initialSelectedItemIds?: string[];
   onBackToListings: () => void;
   onOpenPriceRules: () => void;
@@ -134,6 +147,7 @@ export function CreateListingWizard({
   repricingRules,
   feeConfigs,
   currencyCtx,
+  orgSettings,
   initialSelectedItemIds = [],
   onBackToListings,
   onOpenPriceRules,
@@ -170,6 +184,8 @@ export function CreateListingWizard({
     () => new Set(initialSelectedItemIds),
   );
   const lastClickedIndexRef = useRef<number | null>(null);
+  const footerRef = useRef<HTMLDivElement | null>(null);
+  const [footerHeight, setFooterHeight] = useState(0);
   const [failedThumbIds, setFailedThumbIds] = useState<Set<string>>(
     () => new Set(),
   );
@@ -214,6 +230,12 @@ export function CreateListingWizard({
     return map;
   });
   const [bulkPriceInput, setBulkPriceInput] = useState('');
+  const [titleOverridesByPlatform, setTitleOverridesByPlatform] = useState<
+    Partial<Record<MarketplacePlatform, Record<string, string>>>
+  >({});
+  const [imageSourceOverridesByItem, setImageSourceOverridesByItem] = useState<
+    Record<string, 'auto' | 'scan' | 'catalog'>
+  >({});
   const [filterNeedsPriceOnly, setFilterNeedsPriceOnly] = useState(false);
   const [isPublishing, setIsPublishing] = useState(false);
   const [publishError, setPublishError] = useState<string | null>(null);
@@ -605,6 +627,9 @@ export function CreateListingWizard({
         templates,
         feeConfigs,
         currencyCtx,
+        orgSettings,
+        titleOverridesByPlatform,
+        imageSourceOverridesByItem,
         saveUnpricedAsDraft,
       });
       await onPublish(payload);
@@ -655,6 +680,24 @@ export function CreateListingWizard({
     }
     return map;
   }, [scanItems]);
+
+  const getEffectiveImageSource = (item: InventoryItem): 'auto' | 'scan' | 'catalog' =>
+    imageSourceOverridesByItem[item.id] ??
+    (item.listing_image_source === 'scan' || item.listing_image_source === 'catalog'
+      ? item.listing_image_source
+      : 'auto');
+
+  const hasBothItemImages = (item: InventoryItem) =>
+    Boolean(
+      (item.scan_image_url || scanImageByInventoryId.get(item.id)) &&
+        item.catalog_image_url,
+    );
+
+  const cycleItemImageSource = (item: InventoryItem) => {
+    const cur = getEffectiveImageSource(item);
+    const next = cur === 'auto' ? 'scan' : cur === 'scan' ? 'catalog' : 'auto';
+    setImageSourceOverridesByItem((prev) => ({...prev, [item.id]: next}));
+  };
 
   const extractCardPhotosStoragePath = (raw: string): string | null => {
     const trimmed = raw.trim();
@@ -802,9 +845,33 @@ export function CreateListingWizard({
   };
 
   const totalInventoryDisplay = inventoryTotalCount ?? inventoryItems.length;
+  const effectiveFooterHeight = footerHeight || 88;
+  const wizardRootStyle = {
+    '--wizard-footer-h': `${effectiveFooterHeight}px`,
+  } as CSSProperties;
+
+  useEffect(() => {
+    const el = footerRef.current;
+    if (!el) return;
+    const measure = () => {
+      const next = Math.ceil(el.getBoundingClientRect().height);
+      if (next > 0) setFooterHeight(next);
+    };
+    measure();
+    if (typeof ResizeObserver !== 'undefined') {
+      const observer = new ResizeObserver(measure);
+      observer.observe(el);
+      return () => observer.disconnect();
+    }
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, []);
 
   return (
-    <div className="mx-auto flex w-full max-w-6xl flex-col gap-5 pb-[calc(9rem+var(--safe-bottom))] md:pb-28">
+    <div
+      className="mx-auto flex w-full max-w-6xl flex-col gap-5 pb-[calc(var(--wizard-footer-h)+var(--mobile-nav-h)+1rem)] md:pb-[calc(var(--wizard-footer-h)+1.5rem)]"
+      style={wizardRootStyle}
+    >
       {/* Top Header + Stepper */}
       <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1023,6 +1090,31 @@ export function CreateListingWizard({
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                {selectedItemIds.size > 0 && (
+                  <div className="flex flex-wrap items-center gap-1">
+                    <span className="text-[11px] font-semibold text-slate-500">Photo:</span>
+                    {(['scan', 'catalog', 'auto'] as const).map((source) => (
+                      <button
+                        key={source}
+                        type="button"
+                        onClick={() =>
+                          setImageSourceOverridesByItem((prev) => {
+                            const next = {...prev};
+                            for (const id of selectedItemIds) next[id] = source;
+                            return next;
+                          })
+                        }
+                        className="min-h-[38px] rounded-lg border border-slate-200 bg-white px-2 text-[11px] font-semibold text-slate-700 hover:border-emerald-300 hover:bg-emerald-50"
+                      >
+                        {source === 'scan'
+                          ? 'My Photo'
+                          : source === 'catalog'
+                            ? 'Catalog'
+                            : 'Auto ($20+)'}
+                      </button>
+                    ))}
+                  </div>
+                )}
                 <button
                   type="button"
                   onClick={handleSelectAllMatching}
@@ -1348,7 +1440,146 @@ export function CreateListingWizard({
 
           {/* Inventory Selection Table */}
           <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-            <div className="overflow-x-auto">
+            <div className="divide-y divide-slate-200 md:hidden">
+              {pagedStep2Cards.length === 0 ? (
+                <div className="px-4 py-10 text-center text-sm text-slate-500">
+                  No in-stock cards match your current filters.
+                </div>
+              ) : (
+                pagedStep2Cards.map((item, idx) => {
+                  const isSelected = selectedItemIds.has(item.id);
+                  const loc = item.location_id
+                    ? locationMap.get(item.location_id)
+                    : undefined;
+                  const market = getItemMarketInCurrency(item, currencyCtx);
+                  const listedOn = existingPlatformsByItemId.get(item.id) ?? [];
+                  const thumbUrl = getCardThumbUrl(item);
+                  const slotText = [
+                    loc?.name ?? (item.location_slot ? null : 'Unassigned'),
+                    item.slot_position != null
+                      ? `#${String(item.slot_position).padStart(3, '0')}`
+                      : item.location_slot || null,
+                    item.internal_sku || null,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ');
+                  const pillClass =
+                    'inline-flex items-center rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[11px] font-semibold leading-none text-slate-700';
+                  return (
+                    <div
+                      key={item.id}
+                      onClick={(e) =>
+                        toggleCardSelection(item.id, idx, e.shiftKey)
+                      }
+                      className={`flex cursor-pointer items-start gap-3 p-3.5 transition ${
+                        isSelected ? 'bg-emerald-50/50' : 'bg-white'
+                      }`}
+                    >
+                      <label
+                        className="flex min-h-[44px] min-w-[44px] shrink-0 cursor-pointer items-start justify-center pt-3"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <input
+                          type="checkbox"
+                          aria-label={`Select ${item.title}`}
+                          checked={isSelected}
+                          onChange={(e) =>
+                            toggleCardSelection(
+                              item.id,
+                              idx,
+                              (e.nativeEvent as MouseEvent).shiftKey ?? false,
+                            )
+                          }
+                          className="mt-0.5 h-5 w-5 rounded border-slate-300 text-emerald-600 accent-emerald-600"
+                        />
+                      </label>
+                      {thumbUrl ? (
+                        <img
+                          src={thumbUrl}
+                          alt={item.title}
+                          onError={() =>
+                            setFailedThumbIds((prev) => {
+                              const next = new Set(prev);
+                              next.add(item.id);
+                              return next;
+                            })
+                          }
+                          className="h-[68px] w-12 shrink-0 rounded-lg border border-slate-200 object-cover"
+                        />
+                      ) : (
+                        <div className="flex h-[68px] w-12 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-slate-100 text-slate-400">
+                          <ImageOff className="h-4 w-4" />
+                        </div>
+                      )}
+                      <div className="min-w-0 flex-1 space-y-1.5">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0 truncate text-sm font-semibold leading-snug text-slate-900">
+                            {item.title}
+                          </div>
+                          <div className="shrink-0 text-right text-sm font-semibold tabular-nums text-slate-900">
+                            {market !== null
+                              ? formatMoneyOrDash(market, currencyCtx.baseCurrency)
+                              : '—'}
+                          </div>
+                        </div>
+                        <div className="flex min-w-0 flex-wrap items-center gap-1 text-xs text-slate-500">
+                          <span className="truncate tabular-nums">
+                            {item.set_name}
+                            {item.card_number ? ` · #${item.card_number}` : ''}
+                          </span>
+                          {item.condition && (
+                            <span className={pillClass}>{item.condition}</span>
+                          )}
+                          {item.finish && (
+                            <span className={pillClass}>{item.finish}</span>
+                          )}
+                          {listedOn.map((p) => (
+                            <span
+                              key={p}
+                              className="inline-flex items-center rounded-md border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[11px] font-semibold leading-none text-emerald-800"
+                            >
+                              {PLATFORM_NAMES[p]}
+                            </span>
+                          ))}
+                          {listedOn.length === 0 && (
+                            <span className={pillClass}>Unlisted</span>
+                          )}
+                          {hasBothItemImages(item) && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                cycleItemImageSource(item);
+                              }}
+                              className="min-h-[32px] rounded-full border border-slate-200 bg-white px-2 text-[11px] font-semibold text-slate-700"
+                              aria-label={`Photo source for ${item.title}`}
+                            >
+                              {getEffectiveImageSource(item) === 'scan'
+                                ? 'My Photo'
+                                : getEffectiveImageSource(item) === 'catalog'
+                                  ? 'Catalog'
+                                  : 'Auto'}
+                            </button>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                          <span className="inline-flex items-center rounded-md border border-slate-200 bg-white px-1.5 py-0.5 font-mono tabular-nums text-slate-600">
+                            {slotText || 'Unassigned'}
+                          </span>
+                          <span className="inline-flex items-center rounded-full border border-slate-200 bg-white px-1.5 py-0.5 font-semibold tabular-nums text-slate-700">
+                            ×{item.quantity}
+                          </span>
+                          <span className="ml-auto inline-flex min-h-[44px] items-center text-[11px] font-semibold text-emerald-700">
+                            {isSelected ? 'Selected' : 'Select'}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+            <div className="hidden overflow-x-auto md:block">
               <table className="w-full border-collapse text-left text-sm">
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50/80 text-xs font-semibold text-slate-500">
@@ -1450,6 +1681,23 @@ export function CreateListingWizard({
                                     : ''}{' '}
                                   · {item.condition} · {item.finish}
                                 </div>
+                                {hasBothItemImages(item) && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      cycleItemImageSource(item);
+                                    }}
+                                    className="mt-0.5 rounded-full border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-white"
+                                    aria-label={`Photo source for ${item.title}`}
+                                  >
+                                    {getEffectiveImageSource(item) === 'scan'
+                                      ? 'My Photo'
+                                      : getEffectiveImageSource(item) === 'catalog'
+                                        ? 'Catalog'
+                                        : 'Auto'}
+                                  </button>
+                                )}
                               </div>
                             </div>
                           </td>
@@ -1531,29 +1779,31 @@ export function CreateListingWizard({
                     ))}
                   </select>
                 </label>
-                <div className="inline-flex items-center gap-1">
-                  <button
-                    type="button"
-                    disabled={safeStep2Page <= 1}
-                    onClick={() => setStep2Page((p) => Math.max(1, p - 1))}
-                    className="min-h-[34px] rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
-                  >
-                    Prev
-                  </button>
-                  <span className="px-2 tabular-nums">
-                    {safeStep2Page} / {step2TotalPages}
-                  </span>
-                  <button
-                    type="button"
-                    disabled={safeStep2Page >= step2TotalPages}
-                    onClick={() =>
-                      setStep2Page((p) => Math.min(step2TotalPages, p + 1))
-                    }
-                    className="min-h-[34px] rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
-                  >
-                    Next
-                  </button>
-                </div>
+                {step2TotalPages > 1 && (
+                  <div className="inline-flex items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={safeStep2Page <= 1}
+                      onClick={() => setStep2Page((p) => Math.max(1, p - 1))}
+                      className="min-h-[34px] rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                    >
+                      Prev
+                    </button>
+                    <span className="px-2 tabular-nums">
+                      {safeStep2Page} / {step2TotalPages}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={safeStep2Page >= step2TotalPages}
+                      onClick={() =>
+                        setStep2Page((p) => Math.min(step2TotalPages, p + 1))
+                      }
+                      className="min-h-[34px] rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                    >
+                      Next
+                    </button>
+                  </div>
+                )}
                 {hasMoreInventory && onLoadMoreInventory && (
                   <button
                     type="button"
@@ -1588,7 +1838,7 @@ export function CreateListingWizard({
               <button
                 type="button"
                 onClick={handleApplyRulesToAll}
-                className="min-h-[44px] rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 sm:min-h-[36px]"
+                className="min-h-[44px] rounded-lg border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/60 hover:text-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 sm:min-h-[36px]"
               >
                 Apply Rules to All Platforms
               </button>
@@ -1924,8 +2174,279 @@ export function CreateListingWizard({
               )}
             </div>
 
+            {(() => {
+              const previewRow =
+                pagedStep3Rows.find((r) => step3SelectedIds.has(r.item.id)) ??
+                pagedStep3Rows[0];
+              if (!previewRow) return null;
+              const maxTitleLength =
+                activeTabTemplates.find(
+                  (t) => t.id === templateIdByPlatform[currentTabPlatform],
+                )?.max_title_length ?? 80;
+              const override =
+                titleOverridesByPlatform[currentTabPlatform]?.[previewRow.item.id];
+              const optimized = optimizeListingTitle(
+                inventoryItemToTemplateInput({
+                  ...previewRow.item,
+                  list_price: previewRow.price ?? previewRow.item.list_price,
+                }),
+                {maxLength: maxTitleLength},
+              );
+              const previewTitle = override ?? optimized.title;
+              const titleTone =
+                previewTitle.length > maxTitleLength
+                  ? 'text-rose-600'
+                  : previewTitle.length > 75
+                    ? 'text-amber-600'
+                    : 'text-slate-500';
+              const overriddenCount = Object.keys(
+                titleOverridesByPlatform[currentTabPlatform] ?? {},
+              ).length;
+              return (
+                <div className="mb-4 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-slate-800">
+                          {PLATFORM_NAMES[currentTabPlatform]} title preview
+                        </span>
+                        <span className={`font-mono-tabular font-semibold ${titleTone}`}>
+                          {previewTitle.length} / {maxTitleLength}
+                        </span>
+                        {overriddenCount > 0 && (
+                          <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">
+                            {overriddenCount} optimized
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-0.5 truncate font-medium text-slate-900" title={previewTitle}>
+                        {previewTitle}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const targetIds =
+                          step3SelectedIds.size > 0
+                            ? Array.from(step3SelectedIds)
+                            : [previewRow.item.id];
+                        const next: Record<string, string> = {
+                          ...(titleOverridesByPlatform[currentTabPlatform] ?? {}),
+                        };
+                        for (const id of targetIds) {
+                          const row = activeTabRows.find((r) => r.item.id === id);
+                          if (!row) continue;
+                          next[id] = optimizeListingTitle(
+                            inventoryItemToTemplateInput({
+                              ...row.item,
+                              list_price: row.price ?? row.item.list_price,
+                            }),
+                            {maxLength: maxTitleLength},
+                          ).title;
+                        }
+                        setTitleOverridesByPlatform((prev) => ({
+                          ...prev,
+                          [currentTabPlatform]: next,
+                        }));
+                      }}
+                      className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      Optimize for {maxTitleLength} chars
+                    </button>
+                    <div className="flex w-full flex-wrap items-center gap-1">
+                      <span className="text-[11px] font-semibold text-slate-500">
+                        Set Photo Source:
+                      </span>
+                      {(['scan', 'catalog', 'auto'] as const).map((source) => (
+                        <button
+                          key={source}
+                          type="button"
+                          onClick={() => {
+                            const targetIds =
+                              step3SelectedIds.size > 0
+                                ? Array.from(step3SelectedIds)
+                                : [previewRow.item.id];
+                            setImageSourceOverridesByItem((prev) => {
+                              const next = {...prev};
+                              for (const id of targetIds) next[id] = source;
+                              return next;
+                            });
+                          }}
+                          className="min-h-[34px] rounded-lg border border-slate-200 bg-white px-2 text-[11px] font-semibold text-slate-700 hover:border-emerald-300 hover:bg-emerald-50"
+                        >
+                          {source === 'scan'
+                            ? 'Use My Photo'
+                            : source === 'catalog'
+                              ? 'Use Catalog Image'
+                              : 'Auto ($20+ Rule)'}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* Mobile Pricing Cards */}
+            <div className="divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white md:hidden">
+              {pagedStep3Rows.length === 0 ? (
+                <div className="px-4 py-10 text-center text-sm text-slate-500">
+                  No cards to price in this view.
+                </div>
+              ) : (
+                pagedStep3Rows.map((row, idx) => {
+                  const isRowSelected = step3SelectedIds.has(row.item.id);
+                  const thumbUrl = getCardThumbUrl(row.item);
+                  const ruleLabel =
+                    row.isPriceLocked
+                      ? 'Manual override'
+                      : activeTabMode === 'rule' && activeTabSelectedRule
+                        ? activeTabSelectedRule.name
+                        : 'Manual pricing';
+                  const pillClass =
+                    'inline-flex items-center rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[11px] font-semibold leading-none text-slate-700';
+                  return (
+                    <div
+                      key={row.item.id}
+                      className={`space-y-1.5 p-3.5 transition ${
+                        isRowSelected ? 'bg-emerald-50/40' : 'bg-white'
+                      }`}
+                    >
+                      <div className="flex items-start gap-2">
+                        <label
+                          className="flex min-h-[44px] min-w-[44px] shrink-0 cursor-pointer items-start justify-center pt-3"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <input
+                            type="checkbox"
+                            aria-label={`Select ${row.item.title} for bulk pricing`}
+                            checked={isRowSelected}
+                            onChange={(e) =>
+                              toggleStep3RowSelection(
+                                row.item.id,
+                                idx,
+                                (e.nativeEvent as MouseEvent).shiftKey ?? false,
+                              )
+                            }
+                            className="mt-0.5 h-5 w-5 rounded border-slate-300 text-emerald-600 accent-emerald-600"
+                          />
+                        </label>
+                        {thumbUrl ? (
+                          <img
+                            src={thumbUrl}
+                            alt={row.item.title}
+                            onError={() =>
+                              setFailedThumbIds((prev) => {
+                                const next = new Set(prev);
+                                next.add(row.item.id);
+                                return next;
+                              })
+                            }
+                            className="h-[68px] w-12 shrink-0 rounded-lg border border-slate-200 object-cover"
+                          />
+                        ) : (
+                          <div className="flex h-[68px] w-12 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-slate-100 text-slate-400">
+                            <ImageOff className="h-4 w-4" />
+                          </div>
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-sm font-semibold leading-snug text-slate-900">
+                            {row.item.title}
+                          </div>
+                          <div className="mt-1 flex items-center justify-end">
+                            <div
+                              className={`flex min-h-[44px] w-24 items-center rounded-lg border bg-white focus-within:border-emerald-500 focus-within:ring-2 focus-within:ring-emerald-500/20 ${
+                                row.needsPrice
+                                  ? 'border-amber-300'
+                                  : 'border-slate-200'
+                              }`}
+                            >
+                              <span className="pl-2 text-xs font-medium text-slate-400">
+                                {currSymbol}
+                              </span>
+                              <input
+                                type="number"
+                                inputMode="decimal"
+                                min="0"
+                                step="0.01"
+                                aria-label={`Listing price for ${row.item.title} on ${PLATFORM_NAMES[currentTabPlatform]}`}
+                                value={row.price !== null ? String(row.price) : ''}
+                                onChange={(e) =>
+                                  handleInlinePriceChange(
+                                    currentTabPlatform,
+                                    row.item.id,
+                                    e.target.value,
+                                  )
+                                }
+                                placeholder="0.00"
+                                className="w-full bg-transparent pr-2 pl-1 text-right text-base font-medium tabular-nums text-slate-900 focus:outline-none sm:text-sm"
+                              />
+                            </div>
+                          </div>
+                          {row.needsPrice && (
+                            <div className="mt-0.5 text-right text-[11px] font-medium text-amber-700">
+                              Needs price
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex min-w-0 flex-wrap items-center gap-1 text-xs text-slate-500">
+                        <span className="inline-flex items-center rounded-md border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[11px] font-semibold leading-none text-emerald-800">
+                          {PLATFORM_NAMES[currentTabPlatform]}
+                        </span>
+                        {row.item.condition && (
+                          <span className={pillClass}>{row.item.condition}</span>
+                        )}
+                        {row.item.finish && (
+                          <span className={pillClass}>{row.item.finish}</span>
+                        )}
+                        <span className="truncate text-[11px] text-slate-500">
+                          {ruleLabel}
+                        </span>
+                        {row.isPriceLocked && (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700">
+                            <Lock className="h-3 w-3" />
+                            Manual override
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px]">
+                        <span className="inline-flex items-center rounded-full border border-slate-200 bg-white px-1.5 py-0.5 font-semibold tabular-nums text-slate-700">
+                          ×{row.item.quantity}
+                        </span>
+                        <span className="font-medium tabular-nums text-emerald-700 whitespace-nowrap">
+                          Est. Payout{' '}
+                          {row.estNet !== null
+                            ? formatMoneyOrDash(row.estNet, currencyCtx.baseCurrency)
+                            : '—'}
+                        </span>
+                        <span className="tabular-nums text-slate-500 whitespace-nowrap">
+                          Est. Fees{' '}
+                          {row.estFees !== null
+                            ? formatMoneyOrDash(row.estFees, currencyCtx.baseCurrency)
+                            : '—'}
+                        </span>
+                        <span className="tabular-nums text-slate-500 whitespace-nowrap">
+                          Market{' '}
+                          {row.marketInCurrency !== null
+                            ? formatMoneyOrDash(
+                                row.marketInCurrency,
+                                currencyCtx.baseCurrency,
+                              )
+                            : '—'}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
             {/* Responsive Pricing Table */}
-            <div className="-mx-4 overflow-x-auto sm:-mx-5">
+            <div className="hidden -mx-4 overflow-x-auto sm:-mx-5 md:block">
               <table className="w-full min-w-[900px] border-collapse text-left">
                 <thead>
                   <tr className="border-y border-slate-200 bg-slate-50/80 text-xs font-medium text-slate-500">
@@ -2062,6 +2583,7 @@ export function CreateListingWizard({
                               </span>
                               <input
                                 type="number"
+                                inputMode="decimal"
                                 min="0"
                                 step="0.01"
                                 aria-label={`Listing price for ${row.item.title} on ${PLATFORM_NAMES[currentTabPlatform]}`}
@@ -2135,29 +2657,31 @@ export function CreateListingWizard({
                     ))}
                   </select>
                 </label>
-                <div className="inline-flex items-center gap-1">
-                  <button
-                    type="button"
-                    disabled={safeStep3Page <= 1}
-                    onClick={() => setStep3Page((p) => Math.max(1, p - 1))}
-                    className="min-h-[34px] rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
-                  >
-                    Prev
-                  </button>
-                  <span className="px-2 tabular-nums">
-                    {safeStep3Page} / {step3TotalPages}
-                  </span>
-                  <button
-                    type="button"
-                    disabled={safeStep3Page >= step3TotalPages}
-                    onClick={() =>
-                      setStep3Page((p) => Math.min(step3TotalPages, p + 1))
-                    }
-                    className="min-h-[34px] rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
-                  >
-                    Next
-                  </button>
-                </div>
+                {step3TotalPages > 1 && (
+                  <div className="inline-flex items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={safeStep3Page <= 1}
+                      onClick={() => setStep3Page((p) => Math.max(1, p - 1))}
+                      className="min-h-[34px] rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                    >
+                      Prev
+                    </button>
+                    <span className="px-2 tabular-nums">
+                      {safeStep3Page} / {step3TotalPages}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={safeStep3Page >= step3TotalPages}
+                      onClick={() =>
+                        setStep3Page((p) => Math.min(step3TotalPages, p + 1))
+                      }
+                      className="min-h-[34px] rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                    >
+                      Next
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -2171,9 +2695,12 @@ export function CreateListingWizard({
       )}
 
       {/* Sticky Bottom Action Bar */}
-      <div className="fixed inset-x-0 bottom-[var(--mobile-nav-h)] z-30 border-t border-slate-200 bg-white/95 px-3 py-2.5 shadow-[0_-1px_3px_rgba(0,0,0,0.04)] backdrop-blur-sm sm:px-6 sm:py-3 md:bottom-0">
+      <div
+        ref={footerRef}
+        className="fixed inset-x-0 bottom-[var(--mobile-nav-h)] z-30 border-t border-slate-200 bg-white/95 px-3 py-2.5 shadow-[0_-1px_3px_rgba(0,0,0,0.04)] backdrop-blur-sm sm:px-6 sm:py-3 md:bottom-0"
+      >
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2 sm:gap-3">
-          <div className="flex min-w-0 items-center gap-1.5 whitespace-nowrap text-[11px] text-slate-600 sm:gap-2 sm:text-sm">
+          <div className="flex w-full min-w-0 flex-wrap items-center gap-1.5 text-[11px] text-slate-600 sm:w-auto sm:gap-2 sm:text-sm">
             <span className="font-medium tabular-nums text-slate-900">
               {selectedPlatforms.length} platform
               {selectedPlatforms.length === 1 ? '' : 's'} selected
@@ -2193,7 +2720,7 @@ export function CreateListingWizard({
             )}
           </div>
 
-          <div className="ml-auto flex shrink-0 flex-wrap items-center gap-2">
+          <div className="ml-auto flex w-full flex-wrap items-center justify-end gap-2 sm:w-auto sm:justify-start">
             {step > 1 && (
               <button
                 type="button"
@@ -2299,8 +2826,8 @@ export function CreateListingWizard({
               }
             }}
           >
-            <div className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
-              <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
+            <div className="flex max-h-[100dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl sm:max-h-[90dvh]">
+              <div className="flex shrink-0 items-center justify-between border-b border-slate-200 px-5 py-4">
                 <div>
                   <h3 className="text-base font-semibold text-slate-900">
                     {ruleModalState.mode === 'view'
@@ -2317,13 +2844,13 @@ export function CreateListingWizard({
                   type="button"
                   aria-label="Close pricing rule modal"
                   onClick={() => !isSavingRule && setRuleModalState(null)}
-                  className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                  className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 sm:h-9 sm:w-9"
                 >
                   <X className="h-4 w-4" />
                 </button>
               </div>
 
-              <div className="overflow-y-auto p-5">
+              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-5">
                 {ruleModalState.mode === 'view' ? (
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     {[
@@ -2337,12 +2864,16 @@ export function CreateListingWizard({
                         label: 'Platforms',
                         value:
                           ruleModalState.rule.platforms?.length
-                            ? ruleModalState.rule.platforms.join(', ')
-                            : (ruleModalState.rule.platform ?? 'All'),
+                            ? ruleModalState.rule.platforms
+                                .map((platform) => formatPlatformLabel(platform))
+                                .join(', ')
+                            : ruleModalState.rule.platform
+                              ? formatPlatformLabel(ruleModalState.rule.platform)
+                              : 'All channels',
                       },
                       {
                         label: 'Strategy',
-                        value: ruleModalState.rule.strategy,
+                        value: formatRepricingStrategyLabel(ruleModalState.rule.strategy),
                       },
                       {
                         label: 'Adjustment Value',
@@ -2365,15 +2896,18 @@ export function CreateListingWizard({
                       },
                       {
                         label: 'Rounding Mode',
-                        value: ruleModalState.rule.rounding_mode ?? 'none',
+                        value: formatRoundingModeLabel(ruleModalState.rule.rounding_mode ?? 'none'),
                       },
                       {
                         label: 'Category / Game',
-                        value: ruleModalState.rule.category || 'all',
+                        value:
+                          !ruleModalState.rule.category || ruleModalState.rule.category === 'all'
+                            ? 'All games'
+                            : ruleModalState.rule.category,
                       },
                       {
                         label: 'Condition Filter',
-                        value: ruleModalState.rule.condition_filter || 'all',
+                        value: formatConditionLabel(ruleModalState.rule.condition_filter || 'all'),
                       },
                       {
                         label: 'Set Filter',
@@ -2381,7 +2915,11 @@ export function CreateListingWizard({
                       },
                       {
                         label: 'Language Filter',
-                        value: ruleModalState.rule.language_filter || 'ALL',
+                        value:
+                          !ruleModalState.rule.language_filter ||
+                          ruleModalState.rule.language_filter === 'ALL'
+                            ? 'All languages'
+                            : ruleModalState.rule.language_filter,
                       },
                       {
                         label: 'Market Price Range',
@@ -2588,7 +3126,7 @@ export function CreateListingWizard({
                 )}
               </div>
 
-              <div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-5 py-3.5">
+              <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-5 pt-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))]">
                 {ruleModalState.mode === 'view' ? (
                   <>
                     {onSaveRepricingRule && (

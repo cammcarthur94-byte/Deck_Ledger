@@ -35,7 +35,7 @@ import type {
 const DEMO_STORAGE_KEY = 'deckledger_demo_workspace_v1';
 export const WORKSPACE_INITIAL_PAGE_SIZE = 500;
 export const INVENTORY_ITEMS_LIST_COLUMNS =
-  'id,org_id,sku,internal_sku,slot_position,category,title,card_name,set_name,card_number,collector_number,rarity,condition,finish,language,grading_company,grade_value,quantity,is_bulk,cost_basis,purchase_cost,market_price,market_price_usd,source_currency,list_price,location_id,location_slot,image_url,status,notes,tcgplayer_id,tcgplayer_match_meta,manual_price_override,deleted_at,created_at,updated_at';
+  'id,org_id,sku,internal_sku,slot_position,category,title,card_name,set_name,card_number,collector_number,rarity,condition,finish,language,grading_company,grade_value,quantity,is_bulk,cost_basis,purchase_cost,market_price,market_price_usd,source_currency,list_price,location_id,location_slot,image_url,scan_image_url,catalog_image_url,watermarked_image_url,listing_image_source,status,notes,tcgplayer_id,tcgplayer_match_meta,manual_price_override,deleted_at,created_at,updated_at';
 export const ORDERS_LIST_COLUMNS =
   'id,org_id,platform,external_order_id,buyer_name,buyer_email,status,subtotal,shipping_amount,shipping_charged,shipping_cost,shipping_currency,shipping_cost_source,platform_fees,net_payout,fee_amount,total_amount,product_weight_oz,value_of_products,tracking_number,carrier,shipping_address,tracking_exported_at,confirmed_shipped_at,tracking_export_batch_id,fulfillment_note,import_meta,ordered_at,created_at,updated_at';
 export const ORDER_ITEMS_LIST_COLUMNS =
@@ -451,6 +451,13 @@ export async function loadTenantWorkspace(
       return {
         ...item,
         finish: safeFinish,
+        scan_image_url: sanitizeInventoryImageUrl(item.scan_image_url),
+        catalog_image_url: sanitizeInventoryImageUrl(item.catalog_image_url),
+        watermarked_image_url: sanitizeInventoryImageUrl(item.watermarked_image_url),
+        listing_image_source: (item.listing_image_source === 'scan' ||
+        item.listing_image_source === 'catalog'
+          ? item.listing_image_source
+          : 'auto') as InventoryItem['listing_image_source'],
         ...(item.tcgplayer_id
           ? {tcgplayer_id: item.tcgplayer_id}
           : match?.[1]
@@ -737,6 +744,7 @@ export async function persistWorkspaceDiff(
         fx_buffer_pct: diff.organization.fx_buffer_pct ?? 2.0,
         fx_rates_json: diff.organization.fx_rates_json ?? {USD: 1, CAD: 1.38, EUR: 0.92},
         fx_updated_at: diff.organization.fx_updated_at ?? null,
+        settings: diff.organization.settings ?? {},
       })
       .eq('id', orgId);
     assertOk(res, 'Failed to update organization');
@@ -893,6 +901,14 @@ function normalizeInventoryCondition(
         condition: normalizeInventoryCondition(dbRow.condition),
         finish: normalizeFinish(dbRow.finish),
         image_url: sanitizeInventoryImageUrl(dbRow.image_url),
+        scan_image_url: sanitizeInventoryImageUrl(dbRow.scan_image_url),
+        catalog_image_url: sanitizeInventoryImageUrl(dbRow.catalog_image_url),
+        watermarked_image_url: sanitizeInventoryImageUrl(dbRow.watermarked_image_url),
+        listing_image_source:
+          dbRow.listing_image_source === 'scan' ||
+          dbRow.listing_image_source === 'catalog'
+            ? dbRow.listing_image_source
+            : 'auto',
         notes,
         org_id: orgId,
       };

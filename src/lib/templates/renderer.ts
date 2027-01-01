@@ -1,3 +1,4 @@
+import {optimizeListingTitle} from '@/src/lib/marketplaces/titleOptimizer';
 import {DEFAULT_MAX_TITLE_LENGTH} from '@/src/lib/templates/defaults';
 import type {InventoryItem, ListingTemplate} from '@/src/types/domain';
 
@@ -27,6 +28,9 @@ export interface TemplateCardInput {
   rarity?: string | null;
   finish?: string | null;
   condition?: string | null;
+  grade?: string | null;
+  gradingCompany?: string | null;
+  gradeValue?: string | null;
   language?: string | null;
   year?: number | string | null;
   sku?: string | null;
@@ -58,6 +62,8 @@ export function inventoryItemToTemplateInput(item: InventoryItem): TemplateCardI
     rarity: '',
     finish: item.finish,
     condition: item.condition,
+    gradingCompany: item.grading_company ?? null,
+    gradeValue: item.grade_value ?? null,
     language: 'English',
     year: '',
     sku: item.sku,
@@ -214,7 +220,36 @@ export function renderListingTemplate(
     template.max_title_length > 0
       ? template.max_title_length
       : DEFAULT_MAX_TITLE_LENGTH[template.platform];
-  const {text: title, wasTruncated} = truncateOnWordBoundary(rawTitle, maxLength);
+  let title: string;
+  let wasTruncated: boolean;
+  if (
+    (template.platform === 'ebay' || maxLength <= 80) &&
+    rawTitle.length > maxLength
+  ) {
+    const optimized = optimizeListingTitle(
+      {
+        cardName: card.cardName,
+        cardNumber: card.collectorNumber,
+        setName: card.setName,
+        setCode: card.setCode,
+        finish: card.finish,
+        grade: card.grade,
+        gradingCompany: card.gradingCompany,
+        gradeValue: card.gradeValue,
+        condition,
+        game: card.game,
+        rarity: card.rarity,
+        year: card.year,
+      },
+      {maxLength},
+    );
+    title = optimized.title;
+    wasTruncated = optimized.wasTruncated || rawTitle.length > title.length;
+  } else {
+    const truncated = truncateOnWordBoundary(rawTitle, maxLength);
+    title = truncated.text;
+    wasTruncated = truncated.wasTruncated;
+  }
 
   if (wasTruncated) {
     warnings.push(

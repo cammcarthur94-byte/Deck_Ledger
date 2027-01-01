@@ -145,6 +145,7 @@ export default async function handler(req: Request, res: Response) {
             expires_in?: number;
             refresh_token?: string;
             refresh_token_expires_in?: number;
+            scope?: string;
           };
           if (tokenJson.access_token) {
             const expiresIn =
@@ -166,6 +167,25 @@ export default async function handler(req: Request, res: Response) {
                   : null,
                 token_expires_at: tokenExpiresAt,
                 last_synced_at: new Date().toISOString(),
+                settings: {
+                  grantedScopes: (tokenJson.scope
+                    ? tokenJson.scope.split(',')
+                    : [
+                        'read_products',
+                        'write_products',
+                        'read_inventory',
+                        'write_inventory',
+                        'read_locations',
+                        'read_publications',
+                        'write_publications',
+                        'read_metaobjects',
+                        'write_metaobjects',
+                      ]
+                  )
+                    .map((scope) => scope.trim())
+                    .filter(Boolean),
+                  shopifyTaxonomyEnabled: true,
+                },
               },
               {onConflict: 'org_id,platform'},
             );

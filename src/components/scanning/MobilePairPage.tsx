@@ -57,6 +57,8 @@ import {
   triggerFailureFeedback,
 } from '@/src/lib/scanning/mobileFeedback';
 import type {MobilePairingSessionRecord} from '@/src/lib/scanning/pairing';
+import {Button} from '@/src/components/ui/Button';
+import {ToggleRow} from '@/src/components/ui/BooleanControls';
 import {
   computeBottom20StripSourceRect,
   computeReticleSourceRect,
@@ -2077,108 +2079,65 @@ export function MobilePairPage({
               </button>
             </div>
 
-            <div className="divide-y divide-slate-100">
-              <label className="py-3 flex items-center justify-between gap-3 cursor-pointer">
-                <div>
-                  <div className="text-xs font-semibold text-slate-900">
-                    Pre-Upload Blur &amp; Glare Check
-                  </div>
-                  <div className="text-[11px] text-slate-500">
-                    Warn on extreme blur, glare hotspots, or dark frames before uploading
-                  </div>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={qualityGateEnabled}
-                  onChange={(e) => {
-                    const next = e.target.checked;
-                    setQualityGateEnabled(next);
-                    writeStoredBool(QUALITY_GATE_STORAGE_KEY, next);
-                  }}
-                  className="h-5 w-5 accent-emerald-600"
-                />
-              </label>
-
-              <label className="py-3 flex items-center justify-between gap-3 cursor-pointer">
-                <div>
-                  <div className="text-xs font-semibold text-slate-900">Haptic Pulse</div>
-                  <div className="text-[11px] text-slate-500">
-                    Vibrate on capture and recognition failure (Android / supported devices)
-                  </div>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={hapticsEnabled}
-                  onChange={(e) => {
-                    const next = e.target.checked;
-                    setHapticsEnabled(next);
-                    writeStoredBool(HAPTICS_STORAGE_KEY, next);
-                  }}
-                  className="h-5 w-5 accent-emerald-600"
-                />
-              </label>
-
-              <label className="py-3 flex items-center justify-between gap-3 cursor-pointer">
-                <div className="flex items-center gap-2">
-                  {soundEnabled ? (
-                    <Volume2 className="h-4 w-4 text-emerald-600" />
-                  ) : (
-                    <VolumeX className="h-4 w-4 text-slate-400" />
-                  )}
-                  <div>
-                    <div className="text-xs font-semibold text-slate-900">Audio Chime</div>
-                    <div className="text-[11px] text-slate-500">
-                      Subtle chime on capture and recognition alert
-                    </div>
-                  </div>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={soundEnabled}
-                  onChange={(e) => {
-                    const next = e.target.checked;
-                    setSoundEnabled(next);
-                    writeStoredBool(SOUND_STORAGE_KEY, next);
-                  }}
-                  className="h-5 w-5 accent-emerald-600"
-                />
-              </label>
-
-              <label className="py-3 flex items-center justify-between gap-3 cursor-pointer">
-                <div>
-                  <div className="text-xs font-semibold text-slate-900">
-                    Show Capture Debug Info
-                  </div>
-                  <div className="text-[11px] text-slate-500">
-                    Display captured resolution, byte size, source, and sharpness score
-                  </div>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={showCaptureDebug}
-                  onChange={(e) => {
-                    const next = e.target.checked;
-                    setShowCaptureDebug(next);
-                    writeStoredBool(DEBUG_INFO_STORAGE_KEY, next);
-                  }}
-                  className="h-5 w-5 accent-emerald-600"
-                />
-              </label>
-
-              <div className="pt-3">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSettingsOpen(false);
-                    void startCamera();
-                  }}
-                  className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-4 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-                >
-                  <RefreshCw className="h-3.5 w-3.5" />
-                  <span>Restart Camera</span>
-                </button>
-              </div>
+            <div className="space-y-2.5">
+              <ToggleRow
+                label="Pre-Upload Blur & Glare Check"
+                description="Warn on extreme blur, glare hotspots, or dark frames before uploading"
+                checked={qualityGateEnabled}
+                onChange={(next) => {
+                  setQualityGateEnabled(next);
+                  writeStoredBool(QUALITY_GATE_STORAGE_KEY, next);
+                }}
+              />
+              <ToggleRow
+                label="Haptic Pulse"
+                description="Vibrate on capture and recognition failure (Android / supported devices)"
+                checked={hapticsEnabled}
+                onChange={(next) => {
+                  setHapticsEnabled(next);
+                  writeStoredBool(HAPTICS_STORAGE_KEY, next);
+                }}
+              />
+              <ToggleRow
+                label={
+                  <span className="inline-flex items-center gap-2">
+                    {soundEnabled ? (
+                      <Volume2 className="h-4 w-4 text-emerald-600" />
+                    ) : (
+                      <VolumeX className="h-4 w-4 text-slate-400" />
+                    )}
+                    Audio Chime
+                  </span>
+                }
+                description="Subtle chime on capture and recognition alert"
+                checked={soundEnabled}
+                onChange={(next) => {
+                  setSoundEnabled(next);
+                  writeStoredBool(SOUND_STORAGE_KEY, next);
+                }}
+              />
+              <ToggleRow
+                label="Show Capture Debug Info"
+                description="Display captured resolution, byte size, source, and sharpness score"
+                checked={showCaptureDebug}
+                onChange={(next) => {
+                  setShowCaptureDebug(next);
+                  writeStoredBool(DEBUG_INFO_STORAGE_KEY, next);
+                }}
+              />
             </div>
+
+            <Button
+              variant="secondary"
+              icon={<RefreshCw className="h-3.5 w-3.5" />}
+              onClick={() => {
+                setSettingsOpen(false);
+                void startCamera();
+              }}
+              className="w-full"
+            >
+              Restart Camera
+            </Button>
           </div>
         </div>
       )}

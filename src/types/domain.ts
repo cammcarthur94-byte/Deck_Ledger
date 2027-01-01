@@ -221,10 +221,19 @@ export const SETTINGS_NAV_ITEM: SidebarNavItem = {
   description: 'Shop profile, currency, billing, activity log, and help.',
 };
 
+export interface OrgImageSettings {
+  photoSourceThreshold?: number;
+  watermarkEnabled?: boolean;
+  watermarkText?: string;
+  watermarkPosition?: 'bottom-right' | 'bottom-left' | 'top-right' | 'center-subtle';
+  watermarkOpacity?: number;
+}
+
 export interface Organization {
   id: string;
   name: string;
   slug: string;
+  settings?: OrgImageSettings & Record<string, unknown>;
   plan_tier: PlanTier;
   billing_status: 'active' | 'past_due' | 'canceled' | 'trialing';
   currency: string;
@@ -330,6 +339,10 @@ export interface InventoryItem {
   location_id: string | null;
   location_slot: string | null;
   image_url: string | null;
+  scan_image_url?: string | null;
+  catalog_image_url?: string | null;
+  watermarked_image_url?: string | null;
+  listing_image_source?: 'auto' | 'scan' | 'catalog';
   status: InventoryStatus;
   notes: string;
   tcgplayer_id?: string | null;

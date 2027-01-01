@@ -29,7 +29,10 @@ import {PhotoWatermarkStudioModal} from '@/src/components/growth/PhotoWatermarkS
 import {PublicBinderModal, PublicBinderView} from '@/src/components/growth/PublicBinderModal';
 import {MobileBottomNav} from '@/src/components/MobileBottomNav';
 import {Sidebar} from '@/src/components/Sidebar';
-import {TopBar} from '@/src/components/TopBar';
+import {TopBar, type TopBarUrgentAlert} from '@/src/components/TopBar';
+import {PersistentFailureBanner} from '@/src/components/ui/PersistentFailureBanner';
+import {usePersistentFailures} from '@/src/lib/alerts/persistentFailures';
+import {formatMerchantError} from '@/src/lib/errors/merchantError';
 import {
   assignNextChaosSlot,
   formatInternalCopySku,
@@ -72,6 +75,8 @@ import {
   type BillingPlanId,
 } from '@/src/lib/billing/plans';
 import {checkChannelListingLimit} from '@/src/lib/marketplaces/listingLimits';
+import {resolveListingImageUrl} from '@/src/lib/images/listingImageResolver';
+import {applyAutoWatermarkToScanUrl} from '@/src/lib/images/watermark';
 import {readLocalMarketplaceSettings} from '@/src/lib/marketplaces/settings';
 import {
   ScanSiftView,
@@ -181,6 +186,8 @@ import {
   type Order,
   type OrderPlatform,
   type OrderItem,
+  type Organization,
+  type OrgImageSettings,
   type PlanTier,
   type PlatformFeeConfig,
   type PendingPriceChange,
@@ -354,6 +361,11 @@ function isLandingPathname(): {isLandingRoute: boolean; isExplicitLanding: boole
 
 export default function App() {
   const {pushToast} = useToast();
+  const {
+    failures: persistentFailures,
+    record: recordPersistentFailure,
+    dismiss: dismissPersistentFailure,
+  } = usePersistentFailures();
   const baseRuntimeMode = getRuntimeMode();
   const pairRoute = useMemo(() => getPairRouteState(), []);
   const landingRoute = useMemo(() => isLandingPathname(), []);
@@ -586,12 +598,13 @@ export default function App() {
 
   const {dismissedIds} = useDismissedAlerts(workspace?.organization.id ?? '');
 
-  const actionCount = useMemo(() => {
+  const actionCenterCounts = useMemo(() => {
     if (!workspace) {
-      return 0;
+      return null;
     }
-    return getActionCenterCounts(workspace, dismissedIds).totalCount;
+    return getActionCenterCounts(workspace, dismissedIds);
   }, [workspace, dismissedIds]);
+  const actionCount = actionCenterCounts?.urgentCount ?? 0;
 
   const reloadCurrentOrg = useCallback(async () => {
     if (!workspace) {
@@ -1601,11 +1614,38 @@ export default function App() {
       location_id: alloc?.locationId ?? null,
       location_slot: alloc?.slotCode ?? null,
       image_url: scanItem.image_url,
+      scan_image_url: scanItem.image_url,
+      listing_image_source: 'auto',
       status: action === 'add_and_list' ? 'listed' : 'in_stock',
       notes: `Committed from Scan & Sift (${assignedBin?.name ?? 'Bin'}).`,
       created_at: now,
       updated_at: now,
     };
+
+    if (
+      runtimeMode === 'supabase' &&
+      scanItem.image_url &&
+      workspace.organization.settings?.watermarkEnabled
+    ) {
+      try {
+        const wm = await applyAutoWatermarkToScanUrl({
+          scanUrl: scanItem.image_url,
+          orgId,
+          itemId: newItem.id,
+          settings: {
+            enabled: workspace.organization.settings.watermarkEnabled,
+            text: workspace.organization.settings.watermarkText,
+            position: workspace.organization.settings.watermarkPosition,
+            opacity: workspace.organization.settings.watermarkOpacity,
+          },
+          shopName: workspace.organization.name,
+          source: 'scan',
+        });
+        if (wm?.watermarkedUrl) newItem.watermarked_image_url = wm.watermarkedUrl;
+      } catch {
+        // Watermark generation is best-effort and never blocks intake.
+      }
+    }
 
     const newListings: MarketplaceListing[] = [];
     const syncJobs: MarketplaceSyncQueueItem[] = [];
@@ -1722,7 +1762,11 @@ export default function App() {
           payload: {
             inventoryItemId: newInvId,
             sku: newItem.sku,
-            imageUrl: newItem.image_url ?? undefined,
+            imageUrl:
+              resolveListingImageUrl(
+                {...newItem, list_price: listPrice},
+                workspace.organization.settings,
+              ) ?? undefined,
             title: rendered.title,
             description: rendered.description,
             price: listPrice,
@@ -2133,6 +2177,8 @@ export default function App() {
       location_id: alloc?.locationId ?? null,
       location_slot: alloc?.slotCode ?? null,
       image_url: scanItem.image_url,
+      scan_image_url: scanItem.image_url,
+      listing_image_source: 'auto',
       status: 'in_stock',
       notes: 'Committed from scan session.',
       created_at: now,
@@ -2156,6 +2202,31 @@ export default function App() {
     const binCurrentCount = assignedLoc
       ? (assignedLoc.current_slot_count ?? assignedLoc.last_sequence_num ?? 0) + 1
       : null;
+
+    if (
+      runtimeMode === 'supabase' &&
+      newItem.scan_image_url &&
+      workspace.organization.settings?.watermarkEnabled
+    ) {
+      try {
+        const wm = await applyAutoWatermarkToScanUrl({
+          scanUrl: newItem.scan_image_url,
+          orgId,
+          itemId: newItem.id,
+          settings: {
+            enabled: workspace.organization.settings.watermarkEnabled,
+            text: workspace.organization.settings.watermarkText,
+            position: workspace.organization.settings.watermarkPosition,
+            opacity: workspace.organization.settings.watermarkOpacity,
+          },
+          shopName: workspace.organization.name,
+          source: 'scan',
+        });
+        if (wm?.watermarkedUrl) newItem.watermarked_image_url = wm.watermarkedUrl;
+      } catch {
+        // Watermark generation is best-effort and never blocks intake.
+      }
+    }
 
     await persistWorkspaceDiff(orgId, {
       inventoryItems: {
@@ -2311,7 +2382,9 @@ export default function App() {
         payload: {
           inventoryItemId: inv.id,
           sku: inv.sku,
-          imageUrl: inv.image_url ?? undefined,
+          imageUrl:
+            resolveListingImageUrl(inv, workspace.organization.settings) ??
+            undefined,
           title: ch.renderedTitle,
           description: ch.renderedDescription,
           price: ch.listedPrice,
@@ -2900,7 +2973,26 @@ export default function App() {
       });
     } catch (err) {
       if (err instanceof SessionExpiredError) {
-        pushToast({tone: 'error', title: 'Connection check failed', description: err.message});
+        const formatted = formatMerchantError(
+          err,
+          'Could not check your connection status. Please try again.',
+        );
+        pushToast({
+          tone: 'error',
+          title: 'Connection check failed',
+          description: formatted.summary,
+          details: formatted.details,
+          action: {
+            label: 'Retry',
+            onClick: () => void handleVerifyConnections(platform),
+          },
+        });
+        recordPersistentFailure({
+          key: 'connection-check-failed',
+          title: 'Connection check failed',
+          summary: formatted.summary,
+          details: formatted.details,
+        });
       }
       return [];
     }
@@ -2908,6 +3000,7 @@ export default function App() {
       return [];
     }
     const data = (await res.json()) as {results?: MarketplaceConnectionHealth[]};
+    dismissPersistentFailure('connection-check-failed');
     return data.results ?? [];
   };
 
@@ -3084,7 +3177,26 @@ export default function App() {
       });
     } catch (err) {
       if (err instanceof SessionExpiredError) {
-        pushToast({tone: 'error', title: 'Sync retry failed', description: err.message});
+        const formatted = formatMerchantError(
+          err,
+          'Could not retry this sync job. Please try again.',
+        );
+        pushToast({
+          tone: 'error',
+          title: 'Sync retry failed',
+          description: formatted.summary,
+          details: formatted.details,
+          action: {
+            label: 'Retry',
+            onClick: () => void handleRetrySyncJob(jobId),
+          },
+        });
+        recordPersistentFailure({
+          key: `sync-retry-failed:${jobId}`,
+          title: 'Sync retry failed',
+          summary: formatted.summary,
+          details: formatted.details,
+        });
         return;
       }
     }
@@ -3124,6 +3236,7 @@ export default function App() {
         });
       }
     }
+    dismissPersistentFailure(`sync-retry-failed:${jobId}`);
     await reloadCurrentOrg();
   };
 
@@ -3208,6 +3321,18 @@ export default function App() {
     }
     await persistWorkspaceDiff(workspace.organization.id, {
       organization: {...workspace.organization, name, updated_at: new Date().toISOString()},
+    });
+    await reloadCurrentOrg();
+  };
+
+  const handleUpdateOrgSettings = async (settings: OrgImageSettings) => {
+    if (!workspace) return;
+    await persistWorkspaceDiff(workspace.organization.id, {
+      organization: {
+        ...workspace.organization,
+        settings: {...(workspace.organization.settings ?? {}), ...settings},
+        updated_at: new Date().toISOString(),
+      },
     });
     await reloadCurrentOrg();
   };
@@ -3417,6 +3542,59 @@ export default function App() {
       }
     }
   }, []);
+
+  const urgentAlertPreviews = useMemo<TopBarUrgentAlert[]>(() => {
+    if (!actionCenterCounts) return [];
+    const items: TopBarUrgentAlert[] = [];
+    const openAlerts = () => navigateToView('action_center', {tab: 'alerts'});
+    for (const job of actionCenterCounts.failedSyncJobs) {
+      items.push({
+        id: `sync_job:${job.id}`,
+        label: `${job.platform.toUpperCase()} sync failed`,
+        detail: `${job.operation.replace(/_/g, ' ')} (${String(job.payload?.sku ?? '')})`,
+        onClick: openAlerts,
+      });
+    }
+    for (const conn of actionCenterCounts.errorConnections) {
+      items.push({
+        id: `expired_conn:${conn.id}`,
+        label: `${conn.platform.toUpperCase()} needs reconnection`,
+        detail: conn.account_label || 'Connection expired',
+        onClick: openAlerts,
+      });
+    }
+    if (actionCenterCounts.openOrders.length > 0) {
+      items.push({
+        id: 'open_orders',
+        label: `${actionCenterCounts.openOrders.length} ${actionCenterCounts.openOrders.length === 1 ? 'order needs' : 'orders need'} shipping`,
+        detail: 'Open the Pull Sheet to pack and ship.',
+        onClick: () => navigateToView('orders', {ordersStatus: 'open'}),
+      });
+    }
+    if (actionCenterCounts.pendingBuylists.length > 0) {
+      items.push({
+        id: 'pending_buylists',
+        label: `${actionCenterCounts.pendingBuylists.length} trade-in ${actionCenterCounts.pendingBuylists.length === 1 ? 'quote needs' : 'quotes need'} review`,
+        onClick: openAlerts,
+      });
+    }
+    if (actionCenterCounts.priceOutlierEntries.length > 0) {
+      items.push({
+        id: 'price_guard',
+        label: `${actionCenterCounts.priceOutlierEntries.length} price ${actionCenterCounts.priceOutlierEntries.length === 1 ? 'alert' : 'alerts'}`,
+        detail: 'Review large price differences before listing.',
+        onClick: openAlerts,
+      });
+    }
+    if (actionCenterCounts.manualReviewItems.length > 0) {
+      items.push({
+        id: 'scan_review',
+        label: `${actionCenterCounts.manualReviewItems.length} ${actionCenterCounts.manualReviewItems.length === 1 ? 'scan needs' : 'scans need'} review`,
+        onClick: openAlerts,
+      });
+    }
+    return items;
+  }, [actionCenterCounts, navigateToView]);
 
   // --- Buylist & Trade-In Counter Intake Handlers ---
   const handleCreateBuylistSession = async (
@@ -4023,7 +4201,14 @@ export default function App() {
 
     await persistWorkspaceDiff(orgId, {
       inventoryItems: {
-        upserts: [{...item, image_url: persistedImageUrl, updated_at: now}],
+        upserts: [
+          {
+            ...item,
+            image_url: persistedImageUrl,
+            watermarked_image_url: persistedImageUrl,
+            updated_at: now,
+          },
+        ],
       },
       activityLog: {
         inserts: [
@@ -4470,6 +4655,8 @@ export default function App() {
           location_id: alloc?.locationId ?? null,
           location_slot: alloc?.slotCode ?? null,
           image_url: safeImageUrl,
+          scan_image_url: safeImageUrl,
+          listing_image_source: 'auto',
           status: 'in_stock',
           notes: [
             entry.sorterBinCode ? `Chute ${entry.sorterBinCode}` : null,
@@ -4710,34 +4897,34 @@ export default function App() {
 
       <div className="flex-1 flex flex-col min-w-0">
         {demoSandboxActive && (
-          <div className="bg-emerald-950 text-emerald-50 px-3 sm:px-6 py-2 text-xs flex flex-wrap items-center justify-between gap-2 print:hidden">
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="inline-flex items-center rounded-full bg-emerald-500/20 border border-emerald-400/30 px-2 py-0.5 text-[11px] font-semibold text-emerald-200 shrink-0">
+          <div className="bg-emerald-950 text-emerald-50 px-3 sm:px-6 py-2 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 print:hidden">
+            <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-2 min-w-0">
+              <span className="inline-flex w-fit items-center rounded-full bg-emerald-500/20 border border-emerald-400/30 px-2 py-0.5 text-[11px] font-semibold text-emerald-200 shrink-0">
                 Interactive Demo Sandbox
               </span>
-              <span className="text-emerald-100/90 truncate">
+              <span className="text-emerald-100/90 line-clamp-2 sm:truncate">
                 Exploring Cobalt Crown Cards with sample inventory, card images, orders &amp; price rules. Changes stay in your browser.
               </span>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex w-full sm:w-auto flex-wrap items-center gap-2 shrink-0">
               <button
                 type="button"
                 onClick={handleResetDemo}
-                className="rounded-lg border border-emerald-700 bg-emerald-900/70 px-2.5 py-1 font-medium text-emerald-100 hover:bg-emerald-800 transition-colors"
+                className="inline-flex min-h-[44px] sm:min-h-[32px] items-center justify-center rounded-lg border border-emerald-700 bg-emerald-900/70 px-2.5 py-1 font-medium text-emerald-100 hover:bg-emerald-800 transition-colors"
               >
                 Reset Demo
               </button>
               <button
                 type="button"
                 onClick={() => handleExitDemo(true)}
-                className="rounded-lg bg-emerald-500 px-2.5 py-1 font-semibold text-slate-950 hover:bg-emerald-400 transition-colors"
+                className="inline-flex min-h-[44px] sm:min-h-[32px] items-center justify-center rounded-lg bg-emerald-500 px-2.5 py-1 font-semibold text-slate-950 hover:bg-emerald-400 transition-colors"
               >
                 Start 7-Day Free Trial →
               </button>
               <button
                 type="button"
                 onClick={() => handleExitDemo(false)}
-                className="rounded-lg px-2 py-1 font-medium text-emerald-200 hover:text-white hover:bg-emerald-900 transition-colors"
+                className="inline-flex min-h-[44px] sm:min-h-[32px] items-center justify-center rounded-lg px-2 py-1 font-medium text-emerald-200 hover:text-white hover:bg-emerald-900 transition-colors"
               >
                 Exit Demo
               </button>
@@ -4750,12 +4937,35 @@ export default function App() {
           userEmail={userEmail}
           orgBilling={workspace ? getCurrentBillingRecord() : null}
           actionCount={actionCount}
-          onOpenMobileMenu={() => setMobileMenuOpen(true)}
+          urgentAlerts={urgentAlertPreviews}
           onOpenAddInventory={() => setAddModalOpen(true)}
           onQuickScan={() => navigateToView('scanning')}
           onOpenActionCenter={() => navigateToView('action_center')}
           onOpenAccountModal={() => setAuthModalOpen(true)}
         />
+
+        {persistentFailures.some(
+          (failure) =>
+            failure.key === 'connection-check-failed' ||
+            failure.key.startsWith('sync-retry-failed:'),
+        ) && (
+          <div className="mx-auto w-full max-w-[1440px] px-4 pt-4 sm:px-6">
+            <PersistentFailureBanner
+              failures={persistentFailures.filter(
+                (failure) =>
+                  failure.key === 'connection-check-failed' ||
+                  failure.key.startsWith('sync-retry-failed:'),
+              )}
+              onDismiss={dismissPersistentFailure}
+              onRetry={(key) => {
+                if (key === 'connection-check-failed') void handleVerifyConnections();
+                if (key.startsWith('sync-retry-failed:')) {
+                  void handleRetrySyncJob(key.slice('sync-retry-failed:'.length));
+                }
+              }}
+            />
+          </div>
+        )}
 
         <main className="flex-1 p-4 sm:p-6 pb-[calc(4.5rem+env(safe-area-inset-bottom))] sm:pb-[calc(4.5rem+env(safe-area-inset-bottom))] md:pb-0 max-w-[1440px] w-full mx-auto">
           {loading ? (
@@ -4768,8 +4978,18 @@ export default function App() {
               <div className="h-64 rounded-xl border border-slate-200 bg-white animate-pulse" />
             </div>
           ) : loadError ? (
-            <div className="rounded-xl border border-red-200 bg-red-50 p-6 text-sm text-red-800">
-              {loadError}
+            <div
+              role="alert"
+              className="rounded-xl border border-red-200 bg-red-50 p-6 text-sm text-red-800 space-y-3"
+            >
+              <div className="font-medium">{loadError}</div>
+              <button
+                type="button"
+                onClick={() => void hydrateWorkspace()}
+                className="inline-flex min-h-[44px] sm:min-h-[36px] items-center justify-center rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-1"
+              >
+                Retry
+              </button>
             </div>
           ) : !workspace ? (
             <div className="rounded-xl border border-slate-200 bg-white p-8 text-center">
@@ -4805,6 +5025,7 @@ export default function App() {
                 repricingRules={workspace.repricingRules}
                 feeConfigs={workspace.platformFeeConfigs}
                 currencyCtx={getOrgCurrencyContext(workspace.organization)}
+                orgSettings={workspace.organization.settings}
                 initialSelectedItemIds={wizardInitialItemIds}
                 onBackToListings={() => {
                   setWizardInitialItemIds([]);
@@ -5216,6 +5437,7 @@ export default function App() {
                         });
                       }}
                       onUpdateOrgName={handleUpdateOrgName}
+                      onUpdateOrgSettings={handleUpdateOrgSettings}
                       onUpdateOrgCurrency={handleUpdateOrgCurrency}
                       onChangePlan={handleChangePlan}
                       onAddCustomCategory={(cat) =>
@@ -5257,6 +5479,7 @@ export default function App() {
                   onCreateScanSession={handleCreateScanSession}
                   onCommitScanItem={handleConfirmScanItem}
                   onUpdateOrgName={handleUpdateOrgName}
+                  onUpdateOrgSettings={handleUpdateOrgSettings}
                   onUpdateOrgCurrency={handleUpdateOrgCurrency}
                   onChangePlan={handleChangePlan}
                   onAddCustomCategory={(cat) =>
@@ -5365,6 +5588,7 @@ export default function App() {
           rules={workspace.repricingRules}
           feeConfigs={workspace.platformFeeConfigs}
           currencyCtx={getOrgCurrencyContext(workspace.organization)}
+          orgSettings={workspace.organization.settings}
           existingSyncQueue={workspace.syncQueue}
           onClose={() => setBulkListingItems(null)}
           onUpdateItemInline={handleUpdateInventoryItem}

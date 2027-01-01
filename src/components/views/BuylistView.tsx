@@ -20,6 +20,7 @@ import {
 import {useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent} from 'react';
 import {getSupabaseAuthHeaders} from '@/src/lib/supabaseClient';
 import {ShortcutSheetModal} from '@/src/components/ShortcutSheetModal';
+import {useFocusTrap} from '@/src/hooks/useFocusTrap';
 import {QrCodeSvg} from '@/src/components/growth/PublicBinderModal';
 import {DataTable, type DataTableColumn, type DataTableFilterDef} from '@/src/components/ui/DataTable';
 import {InlineSavedCheck, useToast} from '@/src/components/ui/ToastProvider';
@@ -125,6 +126,18 @@ export function BuylistView({
   const [activeRowId, setActiveRowId] = useState<string | null>(null);
   const [visibleRowIds, setVisibleRowIds] = useState<string[]>([]);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const receiptDialogRef = useRef<HTMLDivElement | null>(null);
+  useFocusTrap(receiptDialogRef, showReceiptModal, () => setShowReceiptModal(false));
+
+  useEffect(() => {
+    if (!showReceiptModal || typeof document === 'undefined') return;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = previousOverflow;
+    };
+  }, [showReceiptModal]);
+
   const {flashedRowId, triggerRowFlash} = useRowFlash(200);
 
   // Storage destination defaults to confirmed preference: Send to a chosen binder or box
@@ -980,6 +993,7 @@ export function BuylistView({
       render: (item) => (
         <input
           type="number"
+          inputMode="numeric"
           min={1}
           disabled={isLocked}
           value={item.quantity}
@@ -993,7 +1007,7 @@ export function BuylistView({
               `Updated quantity to ${qty} for ${item.card_name}.`,
             );
           }}
-          className="w-16 rounded-md border border-slate-200 px-2 py-1 text-right tabular-nums text-xs text-slate-900 focus:border-emerald-600 focus:outline-none disabled:bg-slate-50"
+          className="w-24 min-w-[88px] rounded-md border border-slate-200 px-2 py-1 text-right tabular-nums text-base font-semibold text-slate-900 focus:border-emerald-600 focus:outline-none disabled:bg-slate-50 sm:text-sm"
         />
       ),
     },
@@ -1368,6 +1382,7 @@ export function BuylistView({
                         <td className="px-4 py-3 text-right">
                           <input
                             type="number"
+                            inputMode="decimal"
                             step="0.5"
                             min={0}
                             max={200}
@@ -1381,12 +1396,13 @@ export function BuylistView({
                                 updated_at: new Date().toISOString(),
                               }).then(() => showToast(`Updated ${rule.name} cash rate to ${next}%.`, 'success'));
                             }}
-                            className="w-20 rounded-md border border-slate-200 px-2 py-1 text-right tabular-nums text-xs font-semibold text-slate-900 focus:border-emerald-600 focus:outline-none"
+                            className="w-24 min-w-[88px] rounded-md border border-slate-200 px-2 py-1 text-right tabular-nums text-base font-semibold text-slate-900 focus:border-emerald-600 focus:outline-none sm:text-sm"
                           />
                         </td>
                         <td className="px-4 py-3 text-right">
                           <input
                             type="number"
+                            inputMode="decimal"
                             step="0.5"
                             min={0}
                             max={200}
@@ -1400,7 +1416,7 @@ export function BuylistView({
                                 updated_at: new Date().toISOString(),
                               }).then(() => showToast(`Updated ${rule.name} store credit rate to ${next}%.`, 'success'));
                             }}
-                            className="w-20 rounded-md border border-slate-200 px-2 py-1 text-right tabular-nums text-xs font-semibold text-emerald-700 focus:border-emerald-600 focus:outline-none"
+                            className="w-24 min-w-[88px] rounded-md border border-slate-200 px-2 py-1 text-right tabular-nums text-base font-semibold text-emerald-700 focus:border-emerald-600 focus:outline-none sm:text-sm"
                           />
                         </td>
                         <td className="px-4 py-3 tabular-nums text-xs text-slate-600">
@@ -2246,9 +2262,15 @@ export function BuylistView({
 
       {/* Printable Customer Receipt Modal */}
       {showReceiptModal && activeSession && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 print:static print:bg-white print:p-0">
-          <div className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-xl border border-slate-200 bg-white p-6 space-y-5 animate-modal-in print:max-h-none print:border-0 print:p-0 print:shadow-none">
-            <div className="flex items-start justify-between gap-4 border-b border-slate-200 pb-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] print:static print:bg-white print:p-0">
+          <div
+            ref={receiptDialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Customer receipt"
+            className="w-full max-w-2xl max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-4 shadow-xl space-y-5 animate-modal-in sm:p-6 print:max-h-none print:border-0 print:p-0 print:shadow-none"
+          >
+            <div className="sticky top-0 z-10 -mx-4 flex items-start justify-between gap-4 border-b border-slate-200 bg-white px-4 pb-4 pt-1 sm:-mx-6 sm:px-6 print:static print:mx-0 print:px-0">
               <div>
                 <h3 className="text-lg font-bold text-slate-900">
                   {workspace.organization.name}
@@ -2356,7 +2378,7 @@ export function BuylistView({
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center justify-end gap-2 print:hidden">
+            <div className="sticky bottom-0 z-10 -mx-4 flex flex-wrap items-center justify-end gap-2 border-t border-slate-200 bg-white px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3 sm:-mx-6 sm:px-6 print:static print:mx-0 print:border-0 print:px-0 print:pb-0">
               <button
                 type="button"
                 onClick={handleExportReceiptCsv}

@@ -12,7 +12,7 @@ import {
   Store,
   TrendingUp,
 } from 'lucide-react';
-import {useMemo, useState} from 'react';
+import {useMemo, useState, type ReactNode} from 'react';
 import {
   Area,
   AreaChart,
@@ -256,7 +256,7 @@ function SeriesLegendButton({
     <button
       type="button"
       onClick={onClick}
-      className={`inline-flex min-h-[36px] items-center gap-2 rounded-xl border px-3 py-1 text-xs font-medium whitespace-nowrap motion-safe:transition-all motion-safe:duration-150 ${
+      className={`inline-flex min-h-[44px] sm:min-h-[36px] items-center gap-2 rounded-xl border px-3 py-1 text-xs font-medium whitespace-nowrap motion-safe:transition-all motion-safe:duration-150 ${
         active
           ? 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50'
           : 'border-slate-200/70 bg-slate-50 text-slate-400 line-through'
@@ -302,6 +302,162 @@ function AnalyticsEmptyCard({
           <ArrowRight className="h-3.5 w-3.5" />
         </button>
       )}
+    </div>
+  );
+}
+
+interface AnalyticsColumn<T> {
+  id: string;
+  label: string;
+  align?: 'left' | 'right';
+  sortValue: (row: T) => string | number;
+  renderDesktop: (row: T) => ReactNode;
+}
+
+function AnalyticsResponsiveTable<T>({
+  rows,
+  columns,
+  getRowKey,
+  renderMobileRow,
+  onRowClick,
+  emptyTitle,
+  pageSize = 10,
+}: {
+  rows: T[];
+  columns: AnalyticsColumn<T>[];
+  getRowKey: (row: T) => string;
+  renderMobileRow: (row: T) => ReactNode;
+  onRowClick?: (row: T) => void;
+  emptyTitle: string;
+  pageSize?: number;
+}) {
+  const [sortState, setSortState] = useState<{id: string; dir: 'asc' | 'desc'}>({
+    id: columns[0]?.id ?? '',
+    dir: 'desc',
+  });
+  const [page, setPage] = useState(1);
+  const sortedRows = useMemo(() => {
+    const col = columns.find((c) => c.id === sortState.id);
+    if (!col) return rows;
+    return [...rows].sort((a, b) => {
+      const av = col.sortValue(a);
+      const bv = col.sortValue(b);
+      const result =
+        typeof av === 'number' && typeof bv === 'number'
+          ? av - bv
+          : String(av).localeCompare(String(bv));
+      return sortState.dir === 'asc' ? result : -result;
+    });
+  }, [rows, columns, sortState]);
+  const totalPages = Math.max(1, Math.ceil(sortedRows.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const pagedRows = sortedRows.slice((safePage - 1) * pageSize, safePage * pageSize);
+  const toggleSort = (id: string) => {
+    setSortState((prev) =>
+      prev.id === id ? {id, dir: prev.dir === 'asc' ? 'desc' : 'asc'} : {id, dir: 'asc'},
+    );
+    setPage(1);
+  };
+  if (rows.length === 0) {
+    return <div className="p-8 text-center text-xs text-slate-500">{emptyTitle}</div>;
+  }
+  return (
+    <div className="flex-1">
+      <div className="divide-y divide-slate-200 md:hidden">
+        {pagedRows.map((row) =>
+          onRowClick ? (
+            <button
+              key={getRowKey(row)}
+              type="button"
+              onClick={() => onRowClick(row)}
+              className="flex w-full items-start gap-3 p-3.5 text-left hover:bg-emerald-50/30 motion-safe:transition-colors"
+            >
+              {renderMobileRow(row)}
+            </button>
+          ) : (
+            <div key={getRowKey(row)} className="flex items-start gap-3 p-3.5">
+              {renderMobileRow(row)}
+            </div>
+          ),
+        )}
+      </div>
+      <div className="hidden overflow-x-auto md:block">
+        <table className="w-full text-left text-xs">
+          <thead className="sticky top-0 z-20 border-b border-slate-200 bg-slate-50 text-slate-600">
+            <tr>
+              {columns.map((col, idx) => (
+                <th
+                  key={col.id}
+                  className={`whitespace-nowrap px-3 py-2.5 font-semibold ${
+                    col.align === 'right' ? 'text-right' : 'text-left'
+                  } ${idx === 0 ? 'sticky left-0 z-20 bg-slate-50 px-4' : ''}`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => toggleSort(col.id)}
+                    className="inline-flex items-center gap-1 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+                  >
+                    {col.label}
+                    {sortState.id === col.id ? (
+                      <span aria-hidden="true">{sortState.dir === 'asc' ? '↑' : '↓'}</span>
+                    ) : null}
+                  </button>
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100 tabular-nums">
+            {pagedRows.map((row) => (
+              <tr
+                key={getRowKey(row)}
+                onClick={onRowClick ? () => onRowClick(row) : undefined}
+                className={
+                  onRowClick
+                    ? 'cursor-pointer odd:bg-white even:bg-slate-50/40 hover:bg-emerald-50/40 focus-within:bg-emerald-50/40'
+                    : 'odd:bg-white even:bg-slate-50/40'
+                }
+              >
+                {columns.map((col, idx) => (
+                  <td
+                    key={col.id}
+                    className={`px-3 py-2.5 ${
+                      col.align === 'right' ? 'text-right' : 'text-left'
+                    } ${idx === 0 ? 'sticky left-0 z-10 bg-inherit px-4 font-semibold text-slate-900' : ''}`}
+                  >
+                    {col.renderDesktop(row)}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 px-4 py-2.5 text-xs text-slate-600">
+        <span className="tabular-nums">
+          Showing {pagedRows.length} of {sortedRows.length}
+        </span>
+        {totalPages > 1 && (
+          <div className="inline-flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={safePage <= 1}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+              className="min-h-[44px] sm:min-h-[34px] rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold disabled:opacity-40"
+            >
+              Prev
+            </button>
+            <span className="tabular-nums">{safePage} / {totalPages}</span>
+            <button
+              type="button"
+              disabled={safePage >= totalPages}
+              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              className="min-h-[44px] sm:min-h-[34px] rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold disabled:opacity-40"
+            >
+              Next
+            </button>
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -751,7 +907,7 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <div
-              className="relative grid grid-cols-5 rounded-xl bg-slate-100 p-1 overflow-x-auto"
+              className="relative hidden sm:grid grid-cols-5 rounded-xl bg-slate-100 p-1 overflow-x-auto"
               role="tablist"
               aria-label="Analytics timeframe"
             >
@@ -767,10 +923,33 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
                   role="tab"
                   aria-selected={timeframe === tf.id}
                   onClick={() => setTimeframe(tf.id)}
-                  className={`relative z-10 min-h-[38px] sm:min-h-[34px] px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap motion-safe:transition-colors motion-safe:duration-150 ${
+                  className={`relative z-10 min-h-[44px] sm:min-h-[34px] px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap motion-safe:transition-colors motion-safe:duration-150 ${
                     timeframe === tf.id
                       ? 'text-slate-900'
                       : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {tf.label}
+                </button>
+              ))}
+            </div>
+
+            <div
+              className="flex w-full gap-1.5 overflow-x-auto pb-1 snap-x snap-mandatory sm:hidden"
+              role="tablist"
+              aria-label="Analytics timeframe mobile"
+            >
+              {TIMEFRAME_OPTIONS.map((tf) => (
+                <button
+                  key={tf.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={timeframe === tf.id}
+                  onClick={() => setTimeframe(tf.id)}
+                  className={`min-h-[44px] shrink-0 snap-start rounded-xl border px-3 text-xs font-semibold whitespace-nowrap ${
+                    timeframe === tf.id
+                      ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                      : 'border-slate-200 bg-white text-slate-600'
                   }`}
                 >
                   {tf.label}
@@ -1645,7 +1824,7 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
           ) : (
             <>
               {/* 6-Card Sales & Profit KPI Strip */}
-              <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3.5">
+              <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-3 2xl:grid-cols-6 gap-3.5">
                 {[
                   {
                     label: 'Total Sales',
@@ -2412,65 +2591,49 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
                       Highest net profit cards sold in this period.
                     </p>
                   </div>
-                  {salesAndProfitReport.topSellingCards.length === 0 ? (
-                    <div className="p-8 text-center text-xs text-slate-500">
-                      No sold card line items in this period.
-                    </div>
-                  ) : (
-                    <div className="overflow-x-auto flex-1">
-                      <table className="w-full text-left text-xs">
-                        <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
-                          <tr>
-                            <th className="px-4 py-2.5 font-semibold">Card Name</th>
-                            <th className="px-3 py-2.5 font-semibold">Game</th>
-                            <th className="px-3 py-2.5 font-semibold">Lang / Finish</th>
-                            <th className="px-3 py-2.5 text-right font-semibold">Qty Sold</th>
-                            <th className="px-3 py-2.5 text-right font-semibold">Total Sales</th>
-                            <th className="px-4 py-2.5 text-right font-semibold">Net Profit</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100 tabular-nums">
-                          {salesAndProfitReport.topSellingCards.map((card) => {
-                            const langCode = normalizeLanguage(card.language);
-                            const isNonEn = langCode !== 'EN';
-                            return (
-                              <tr key={card.id}>
-                                <td className="px-4 py-2.5 font-semibold text-slate-900">
-                                  {card.title}
-                                </td>
-                                <td className="px-3 py-2.5 text-slate-600 whitespace-nowrap">
-                                  {abbreviateCategory(card.category)}
-                                </td>
-                                <td className="px-3 py-2.5 whitespace-nowrap">
-                                  <div className="inline-flex items-center gap-1.5">
-                                    <span
-                                      className={`rounded-full border px-2 py-0.5 text-[10px] ${
-                                        isNonEn
-                                          ? 'border-amber-200 bg-amber-50 font-bold text-amber-800'
-                                          : 'border-slate-200 bg-slate-50 font-semibold text-slate-600'
-                                      }`}
-                                    >
-                                      {getLanguageShortBadge(card.language)}
-                                    </span>
-                                    <FinishBadge finish={card.finish} />
-                                  </div>
-                                </td>
-                                <td className="px-3 py-2.5 text-right font-semibold text-slate-700">
-                                  {card.qtySold}
-                                </td>
-                                <td className="px-3 py-2.5 text-right text-slate-700">
-                                  {formatMoney(card.totalSales, currency)}
-                                </td>
-                                <td className="px-4 py-2.5 text-right font-bold text-emerald-700">
-                                  {formatMoney(card.netProfit, currency)}
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
+                  <AnalyticsResponsiveTable
+                    rows={salesAndProfitReport.topSellingCards}
+                    getRowKey={(card) => card.id}
+                    emptyTitle="No sold card line items in this period."
+                    columns={[
+                      {id: 'title', label: 'Card Name', sortValue: (card) => card.title, renderDesktop: (card) => <span className="font-semibold">{card.title}</span>},
+                      {id: 'game', label: 'Game', sortValue: (card) => card.category, renderDesktop: (card) => abbreviateCategory(card.category)},
+                      {id: 'lang', label: 'Lang / Finish', sortValue: (card) => card.finish, renderDesktop: (card) => {
+                        const isNonEn = normalizeLanguage(card.language) !== 'EN';
+                        return (
+                          <div className="inline-flex items-center gap-1.5">
+                            <span className={`rounded-full border px-2 py-0.5 text-[10px] ${isNonEn ? 'border-amber-200 bg-amber-50 font-bold text-amber-800' : 'border-slate-200 bg-slate-50 font-semibold text-slate-600'}`}>
+                              {getLanguageShortBadge(card.language)}
+                            </span>
+                            <FinishBadge finish={card.finish} />
+                          </div>
+                        );
+                      }},
+                      {id: 'qty', label: 'Qty Sold', align: 'right', sortValue: (card) => card.qtySold, renderDesktop: (card) => <span className="font-semibold text-slate-700">{card.qtySold}</span>},
+                      {id: 'sales', label: 'Total Sales', align: 'right', sortValue: (card) => card.totalSales, renderDesktop: (card) => formatMoney(card.totalSales, currency)},
+                      {id: 'profit', label: 'Net Profit', align: 'right', sortValue: (card) => card.netProfit, renderDesktop: (card) => <span className="font-bold text-emerald-700">{formatMoney(card.netProfit, currency)}</span>},
+                    ]}
+                    renderMobileRow={(card) => {
+                      const isNonEn = normalizeLanguage(card.language) !== 'EN';
+                      return (
+                        <div className="min-w-0 flex-1 space-y-1.5">
+                          <div className="flex items-start justify-between gap-2">
+                            <span className="min-w-0 truncate text-sm font-semibold text-slate-900">{card.title}</span>
+                            <span className="shrink-0 text-sm font-semibold tabular-nums text-emerald-700">{formatMoney(card.netProfit, currency)}</span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1 text-[11px] text-slate-500">
+                            <span className="rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-semibold text-slate-700">{abbreviateCategory(card.category)}</span>
+                            <span className={`rounded-md border px-1.5 py-0.5 font-semibold ${isNonEn ? 'border-amber-200 bg-amber-50 text-amber-800' : 'border-slate-200 bg-white text-slate-600'}`}>{getLanguageShortBadge(card.language)}</span>
+                            <FinishBadge finish={card.finish} />
+                          </div>
+                          <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums text-slate-500">
+                            <span>×{card.qtySold} sold</span>
+                            <span>Sales {formatMoney(card.totalSales, currency)}</span>
+                          </div>
+                        </div>
+                      );
+                    }}
+                  />
                 </div>
 
                 {/* Right (5): Sales by Card Value Buckets */}
@@ -2483,56 +2646,34 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
                       Sold cards grouped by unit selling price tier.
                     </p>
                   </div>
-                  <div className="overflow-x-auto flex-1">
-                    <table className="w-full text-left text-xs">
-                      <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
-                        <tr>
-                          <th className="px-4 py-2.5 font-semibold">Value Tier</th>
-                          <th className="px-3 py-2.5 text-right font-semibold">Cards Sold</th>
-                          <th className="px-3 py-2.5 text-right font-semibold">Total Sales</th>
-                          <th className="px-3 py-2.5 text-right font-semibold">Net Profit</th>
-                          <th className="px-4 py-2.5 text-right font-semibold">Share</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100 tabular-nums">
-                        {salesAndProfitReport.salesByValueBuckets.map((bucket) => (
-                          <tr key={bucket.id}>
-                            <td className="px-4 py-2.5 font-semibold text-slate-900 whitespace-nowrap">
-                              {bucket.label}
-                            </td>
-                            <td className="px-3 py-2.5 text-right text-slate-700">
-                              {bucket.cardsSold}
-                            </td>
-                            <td className="px-3 py-2.5 text-right font-semibold text-slate-900">
-                              {formatMoney(bucket.totalSales, currency)}
-                            </td>
-                            <td className="px-3 py-2.5 text-right font-semibold">
-                              <span
-                                className={
-                                  bucket.netProfit >= 0 ? 'text-emerald-700' : 'text-red-600'
-                                }
-                              >
-                                {formatMoney(bucket.netProfit, currency)}
-                              </span>
-                            </td>
-                            <td className="px-4 py-2.5 text-right">
-                              <div className="inline-flex items-center justify-end gap-1.5">
-                                <div className="w-12 h-1.5 rounded-full bg-slate-100 overflow-hidden">
-                                  <div
-                                    className="h-full rounded-full bg-emerald-600"
-                                    style={{width: `${Math.min(100, bucket.sharePct)}%`}}
-                                  />
-                                </div>
-                                <span className="w-8 text-right text-slate-600">
-                                  {bucket.sharePct}%
-                                </span>
-                              </div>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+                  <AnalyticsResponsiveTable
+                    rows={salesAndProfitReport.salesByValueBuckets}
+                    getRowKey={(bucket) => bucket.id}
+                    emptyTitle="No sales in this period."
+                    columns={[
+                      {id: 'label', label: 'Value Tier', sortValue: (b) => b.label, renderDesktop: (b) => <span className="font-semibold">{b.label}</span>},
+                      {id: 'cards', label: 'Cards Sold', align: 'right', sortValue: (b) => b.cardsSold, renderDesktop: (b) => b.cardsSold},
+                      {id: 'sales', label: 'Total Sales', align: 'right', sortValue: (b) => b.totalSales, renderDesktop: (b) => <span className="font-semibold">{formatMoney(b.totalSales, currency)}</span>},
+                      {id: 'profit', label: 'Net Profit', align: 'right', sortValue: (b) => b.netProfit, renderDesktop: (b) => <span className={b.netProfit >= 0 ? 'font-semibold text-emerald-700' : 'font-semibold text-red-600'}>{formatMoney(b.netProfit, currency)}</span>},
+                      {id: 'share', label: 'Share', align: 'right', sortValue: (b) => b.sharePct, renderDesktop: (b) => <div className="inline-flex items-center justify-end gap-1.5"><div className="h-1.5 w-12 overflow-hidden rounded-full bg-slate-100"><div className="h-full rounded-full bg-emerald-600" style={{width: `${Math.min(100, b.sharePct)}%`}} /></div><span className="w-8 text-right">{b.sharePct}%</span></div>},
+                    ]}
+                    renderMobileRow={(bucket) => (
+                      <div className="min-w-0 flex-1 space-y-1.5">
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="min-w-0 truncate text-sm font-semibold text-slate-900">{bucket.label}</span>
+                          <span className="shrink-0 text-sm font-semibold tabular-nums text-slate-900">{formatMoney(bucket.totalSales, currency)}</span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1 text-[11px] text-slate-500">
+                          <span className="rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-semibold text-slate-700">{bucket.cardsSold} sold</span>
+                          <span className="rounded-md border border-slate-200 bg-white px-1.5 py-0.5 font-semibold text-slate-700">{bucket.sharePct}% share</span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums">
+                          <span className={bucket.netProfit >= 0 ? 'font-medium text-emerald-700' : 'font-medium text-red-600'}>{formatMoney(bucket.netProfit, currency)}</span>
+                          <div className="h-1.5 w-20 overflow-hidden rounded-full bg-slate-100"><div className="h-full rounded-full bg-emerald-600" style={{width: `${Math.min(100, bucket.sharePct)}%`}} /></div>
+                        </div>
+                      </div>
+                    )}
+                  />
                 </div>
               </div>
             </>
@@ -2569,75 +2710,52 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
               />
             </div>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
-                  <tr>
-                    <th className="px-5 py-3 whitespace-nowrap">Card Game</th>
-                    <th className="px-4 py-3 text-right whitespace-nowrap">Unique Cards</th>
-                    <th className="px-4 py-3 text-right whitespace-nowrap">Total Copies</th>
-                    <th className="px-4 py-3 text-right whitespace-nowrap">Cost Basis</th>
-                    <th className="px-4 py-3 text-right whitespace-nowrap">Potential Profit</th>
-                    <th className="px-4 py-3 text-right whitespace-nowrap">Share</th>
-                    <th className="px-5 py-3 text-right whitespace-nowrap">Total Retail Value</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {categoryValuationData.map((row) => {
-                    const share =
-                      totalCatalogValue > 0
-                        ? Math.round((row.value / totalCatalogValue) * 100)
-                        : 0;
-                    const potential = roundMoney(row.value - row.cost);
-                    return (
-                      <tr
-                        key={row.category}
-                        onClick={() =>
-                          onNavigate?.('inventory', {inventoryCategory: row.category})
-                        }
-                        className="cursor-pointer odd:bg-white even:bg-slate-50/40 hover:bg-emerald-50/40 motion-safe:transition-colors"
-                      >
-                        <td className="px-5 py-3 font-semibold text-slate-900 whitespace-nowrap">
-                          {row.category}
-                        </td>
-                        <td className="px-4 py-3 text-right tabular-nums text-slate-600">
-                          {row.skus}
-                        </td>
-                        <td className="px-4 py-3 text-right tabular-nums text-slate-600">
-                          {row.units}
-                        </td>
-                        <td className="px-4 py-3 text-right tabular-nums text-slate-600">
-                          <div className="inline-flex items-center justify-end gap-1.5">
-                            {row.cost <= 0 && row.units > 0 && (
-                              <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
-                                Missing Cost
-                              </span>
-                            )}
-                            <span>{formatMoney(row.cost, currency)}</span>
-                          </div>
-                        </td>
-                        <td className="px-4 py-3 text-right tabular-nums font-medium text-emerald-700">
-                          {formatMoney(potential, currency)}
-                        </td>
-                        <td className="px-4 py-3 text-right tabular-nums text-slate-600">
-                          {share}%
-                        </td>
-                        <td className="px-5 py-3 text-right tabular-nums font-semibold text-slate-900">
-                          <div className="inline-flex items-center justify-end gap-1.5">
-                            {row.value <= 0 && row.cost > 0 && (
-                              <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
-                                Check Pricing
-                              </span>
-                            )}
-                            <span>{formatMoney(row.value, currency)}</span>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+            <AnalyticsResponsiveTable
+              rows={categoryValuationData}
+              getRowKey={(row) => row.category}
+              onRowClick={(row) => onNavigate?.('inventory', {inventoryCategory: row.category})}
+              emptyTitle="No inventory tracked yet."
+              columns={[
+                {id: 'category', label: 'Card Game', sortValue: (row) => row.category, renderDesktop: (row) => row.category},
+                {id: 'skus', label: 'Unique Cards', align: 'right', sortValue: (row) => row.skus, renderDesktop: (row) => row.skus},
+                {id: 'units', label: 'Total Copies', align: 'right', sortValue: (row) => row.units, renderDesktop: (row) => row.units},
+                {id: 'cost', label: 'Cost Basis', align: 'right', sortValue: (row) => row.cost, renderDesktop: (row) => (
+                  <div className="inline-flex items-center justify-end gap-1.5">
+                    {row.cost <= 0 && row.units > 0 && <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800">Missing Cost</span>}
+                    <span>{formatMoney(row.cost, currency)}</span>
+                  </div>
+                )},
+                {id: 'potential', label: 'Potential Profit', align: 'right', sortValue: (row) => row.value - row.cost, renderDesktop: (row) => <span className="font-medium text-emerald-700">{formatMoney(roundMoney(row.value - row.cost), currency)}</span>},
+                {id: 'share', label: 'Share', align: 'right', sortValue: (row) => (totalCatalogValue > 0 ? row.value / totalCatalogValue : 0), renderDesktop: (row) => <>{totalCatalogValue > 0 ? Math.round((row.value / totalCatalogValue) * 100) : 0}%</>},
+                {id: 'value', label: 'Total Retail Value', align: 'right', sortValue: (row) => row.value, renderDesktop: (row) => (
+                  <div className="inline-flex items-center justify-end gap-1.5">
+                    {row.value <= 0 && row.cost > 0 && <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800">Check Pricing</span>}
+                    <span className="font-semibold">{formatMoney(row.value, currency)}</span>
+                  </div>
+                )},
+              ]}
+              renderMobileRow={(row) => {
+                const share = totalCatalogValue > 0 ? Math.round((row.value / totalCatalogValue) * 100) : 0;
+                const potential = roundMoney(row.value - row.cost);
+                return (
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="min-w-0 truncate text-sm font-semibold text-slate-900">{row.category}</span>
+                      <span className="shrink-0 text-sm font-semibold tabular-nums text-slate-900">{formatMoney(row.value, currency)}</span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1 text-[11px] text-slate-500">
+                      <span className="rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-semibold text-slate-700">{row.skus} unique</span>
+                      <span className="rounded-md border border-slate-200 bg-white px-1.5 py-0.5 font-semibold text-slate-700">{row.units} copies</span>
+                      <span className="rounded-md border border-slate-200 bg-white px-1.5 py-0.5 font-semibold text-slate-700">{share}% share</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums text-slate-500">
+                      <span>Cost {formatMoney(row.cost, currency)}</span>
+                      <span className="font-medium text-emerald-700">Profit {formatMoney(potential, currency)}</span>
+                    </div>
+                  </div>
+                );
+              }}
+            />
           )}
         </div>
 

@@ -9,13 +9,104 @@ import {
   Printer,
   X,
 } from 'lucide-react';
-import {useEffect, useMemo, useState} from 'react';
+import {useEffect, useMemo, useRef, useState} from 'react';
 import {createPortal} from 'react-dom';
+import {Button} from '@/src/components/ui/Button';
+import {Checkbox} from '@/src/components/ui/BooleanControls';
 import {
   buildPutAwaySummary,
   type PutAwayItemInput,
   type PutAwayLocationGroup,
 } from '@/src/lib/locations/putAwaySummary';
+
+const LEGACY_DIALOG_STACK: string[] = [];
+let LEGACY_DIALOG_OVERFLOW: string | null = null;
+let LEGACY_DIALOG_SEQ = 0;
+
+function useLegacyDialog(
+  open: boolean,
+  dialogRef: {current: HTMLElement | null},
+  onClose: () => void,
+  canClose = true,
+) {
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const canCloseRef = useRef(canClose);
+  canCloseRef.current = canClose;
+  const idRef = useRef('');
+  if (!idRef.current) idRef.current = `legacy-dialog-${++LEGACY_DIALOG_SEQ}`;
+
+  useEffect(() => {
+    if (!open) return;
+    const dialog = dialogRef.current;
+    const previousFocus =
+      typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    const id = idRef.current;
+    if (typeof document !== 'undefined') {
+      if (LEGACY_DIALOG_STACK.length === 0) {
+        LEGACY_DIALOG_OVERFLOW = document.body.style.overflow;
+        document.body.style.overflow = 'hidden';
+      }
+      LEGACY_DIALOG_STACK.push(id);
+    }
+    const getFocusable = () => {
+      if (!dialog) return [] as HTMLElement[];
+      return Array.from(
+        dialog.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter((el) => !el.hasAttribute('hidden') && el.getAttribute('aria-hidden') !== 'true');
+    };
+    const timer = window.setTimeout(() => {
+      if (!dialog) return;
+      const focusables = getFocusable();
+      (focusables[0] ?? dialog).focus({preventScroll: true});
+    }, 0);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (LEGACY_DIALOG_STACK[LEGACY_DIALOG_STACK.length - 1] !== id) return;
+      if (event.key === 'Escape') {
+        if (!canCloseRef.current) return;
+        event.preventDefault();
+        event.stopPropagation();
+        onCloseRef.current();
+        return;
+      }
+      if (event.key !== 'Tab' || !dialog) return;
+      const focusables = getFocusable();
+      if (focusables.length === 0) {
+        event.preventDefault();
+        dialog.focus({preventScroll: true});
+        return;
+      }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement;
+      if (event.shiftKey) {
+        if (active === first || !dialog.contains(active)) {
+          event.preventDefault();
+          last.focus({preventScroll: true});
+        }
+      } else if (active === last || !dialog.contains(active)) {
+        event.preventDefault();
+        first.focus({preventScroll: true});
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('keydown', onKeyDown);
+      const index = LEGACY_DIALOG_STACK.lastIndexOf(id);
+      if (index >= 0) LEGACY_DIALOG_STACK.splice(index, 1);
+      if (LEGACY_DIALOG_STACK.length === 0 && typeof document !== 'undefined') {
+        document.body.style.overflow = LEGACY_DIALOG_OVERFLOW ?? '';
+        LEGACY_DIALOG_OVERFLOW = null;
+      }
+      previousFocus?.focus({preventScroll: true});
+    };
+  }, [open, dialogRef]);
+}
 
 export interface PutAwaySummaryModalProps {
   open: boolean;
@@ -42,6 +133,8 @@ export function PutAwaySummaryModal({
 
   const [filedBins, setFiledBins] = useState<Record<string, boolean>>({});
   const [expandedBins, setExpandedBins] = useState<Record<string, boolean>>({});
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useLegacyDialog(open, dialogRef, onClose);
 
   // Reset per-open state when modal opens or items change
   useEffect(() => {
@@ -49,19 +142,6 @@ export function PutAwaySummaryModal({
     setFiledBins({});
     setExpandedBins({});
   }, [open, items]);
-
-  // Escape key to close
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
 
   // Mark body for clean @media print
   useEffect(() => {
@@ -159,11 +239,13 @@ export function PutAwaySummaryModal({
       onClick={onClose}
     >
       <div
-        className="w-full sm:max-w-3xl rounded-t-2xl sm:rounded-2xl border border-slate-200 bg-white shadow-2xl flex flex-col max-h-[92vh] overflow-hidden"
+        ref={dialogRef}
+        tabIndex={-1}
+        className="w-full sm:max-w-3xl rounded-t-2xl sm:rounded-2xl border border-slate-200 bg-white shadow-2xl flex flex-col max-h-[100dvh] overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header & Rollup Strip */}
-        <div className="border-b border-slate-200 px-5 sm:px-6 pt-5 pb-4 bg-white">
+        <div className="border-b border-slate-200 px-5 sm:px-6 pt-[max(1.25rem,env(safe-area-inset-top))] pb-4 bg-white">
           <div className="flex items-start justify-between gap-3">
             <div className="flex items-start gap-3 min-w-0">
               <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700">
@@ -182,14 +264,15 @@ export function PutAwaySummaryModal({
                 </p>
               </div>
             </div>
-            <button
+            <Button
               type="button"
+              variant="ghost"
+              size="icon"
               onClick={onClose}
-              className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition-colors shrink-0"
               aria-label="Close put-away summary"
-            >
-              <X className="h-5 w-5" />
-            </button>
+              icon={<X className="h-5 w-5" />}
+              className="shrink-0"
+            />
           </div>
 
           {/* Horizontal Summary Pills */}
@@ -245,14 +328,16 @@ export function PutAwaySummaryModal({
             </div>
 
             {totalBins > 0 && (
-              <button
+              <Button
                 type="button"
+                variant="secondary"
+                size="compact"
                 onClick={toggleExpandAll}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors shrink-0"
+                icon={<Layers className="h-3.5 w-3.5 text-slate-500" />}
+                className="shrink-0"
               >
-                <Layers className="h-3.5 w-3.5 text-slate-500" />
                 <span>{allExpanded ? 'Collapse All' : 'Expand All'}</span>
-              </button>
+              </Button>
             )}
           </div>
         </div>
@@ -278,33 +363,25 @@ export function PutAwaySummaryModal({
         </div>
 
         {/* Footer Actions */}
-        <div className="border-t border-slate-200 bg-white px-5 sm:px-6 py-3.5 flex flex-wrap items-center justify-between gap-2.5">
-          <button
+        <div className="shrink-0 border-t border-slate-200 bg-white px-5 sm:px-6 pt-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))] flex flex-wrap items-center justify-between gap-2.5">
+          <Button
             type="button"
+            variant="secondary"
             onClick={handlePrint}
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors"
+            icon={<Printer className="h-3.5 w-3.5 text-slate-500" />}
           >
-            <Printer className="h-3.5 w-3.5 text-slate-500" />
             <span>Print Put-Away Slip</span>
-          </button>
+          </Button>
 
           <div className="flex items-center gap-2 ml-auto">
             {onViewInInventory && (
-              <button
-                type="button"
-                onClick={handleViewBatchInInventory}
-                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 transition-colors"
-              >
+              <Button type="button" variant="soft" onClick={handleViewBatchInInventory}>
                 <span>View Batch in Inventory</span>
-              </button>
+              </Button>
             )}
-            <button
-              type="button"
-              onClick={onClose}
-              className="inline-flex min-h-[40px] items-center justify-center rounded-xl bg-emerald-600 px-5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 transition-colors"
-            >
+            <Button type="button" variant="primary" onClick={onClose}>
               Done
-            </button>
+            </Button>
           </div>
         </div>
       </div>
@@ -506,15 +583,13 @@ function PutAwayBinCard({
         </button>
 
         {/* Mark Bin Filed Checkbox */}
-        <label className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/40 cursor-pointer select-none transition-colors shrink-0">
-          <input
-            type="checkbox"
+        <div className="inline-flex shrink-0 items-center rounded-xl border border-slate-200 bg-white px-3 py-2 transition-colors hover:border-emerald-300 hover:bg-emerald-50/40">
+          <Checkbox
             checked={isFiled}
             onChange={onToggleFiled}
-            className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 accent-emerald-600"
+            label={<span className="font-semibold">{isFiled ? 'Filed' : 'Mark Bin Filed'}</span>}
           />
-          <span>{isFiled ? 'Filed' : 'Mark Bin Filed'}</span>
-        </label>
+        </div>
       </div>
 
       {/* Expandable Card List */}

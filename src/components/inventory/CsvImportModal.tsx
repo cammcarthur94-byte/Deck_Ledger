@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import {useEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent} from 'react';
 import {createPortal} from 'react-dom';
+import {useFocusTrap} from '@/src/hooks/useFocusTrap';
 import {useToast} from '@/src/components/ui/ToastProvider';
 import {convertAmount, formatMoney, getOrgCurrencyContext} from '@/src/lib/currency';
 import {
@@ -98,6 +99,17 @@ export function CsvImportModal({
 
   const cancelRequestedRef = useRef(false);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(dialogRef, open, step !== 'importing' ? onClose : undefined);
+
+  useEffect(() => {
+    if (!open || typeof document === 'undefined') return;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = previousOverflow;
+    };
+  }, [open]);
 
   const parsedTable = useMemo(() => parseRawCsvTable(rawCsvText), [rawCsvText]);
 
@@ -127,18 +139,6 @@ export function CsvImportModal({
       defaultLocationId: workspace.storageLocations[0]?.id ?? '',
     });
   }, [open, categories, currencyCtx.baseCurrency, workspace.storageLocations]);
-
-  // Escape key dismissal (disabled during active import chunk loop)
-  useEffect(() => {
-    if (!open) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && step !== 'importing') {
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [open, step, onClose]);
 
   if (!open) return null;
 
@@ -534,7 +534,7 @@ export function CsvImportModal({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4 overflow-y-auto"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] overflow-y-auto"
       onClick={(e) => {
         if (e.target === e.currentTarget && step !== 'importing') {
           onClose();
@@ -542,10 +542,11 @@ export function CsvImportModal({
       }}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby="csv-importer-title"
-        className="animate-modal-in w-full max-w-4xl rounded-2xl border border-slate-200 bg-white shadow-xl flex flex-col max-h-[90vh]"
+        className="animate-modal-in w-full max-w-4xl rounded-2xl border border-slate-200 bg-white shadow-xl flex flex-col max-h-[calc(100dvh-2rem)]"
       >
         {/* Modal Header */}
         <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4 shrink-0">
@@ -567,7 +568,7 @@ export function CsvImportModal({
               type="button"
               onClick={onClose}
               aria-label="Close CSV importer"
-              className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"
+              className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-1"
             >
               <X className="h-4 w-4" />
             </button>
@@ -1087,7 +1088,7 @@ export function CsvImportModal({
         </div>
 
         {/* Modal Footer */}
-        <div className="flex items-center justify-between border-t border-slate-200 bg-slate-50/70 px-6 py-3.5 shrink-0">
+        <div className="flex items-center justify-between gap-2 border-t border-slate-200 bg-slate-50/70 px-4 pt-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))] shrink-0 sm:px-6">
           {step === 'upload' && (
             <>
               <span className="text-xs text-slate-500">Starter plan &amp; above</span>

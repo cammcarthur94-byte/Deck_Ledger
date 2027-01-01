@@ -45,7 +45,7 @@ export function MobileBottomNav({activeView, onSelectView, onOpenMore}: MobileBo
                 }
               }}
               aria-current={isActive ? 'page' : undefined}
-              className={`relative flex min-h-[44px] min-w-[44px] flex-col items-center justify-center gap-0.5 px-1 transition-colors duration-150 ${
+              className={`relative flex min-h-[44px] min-w-[44px] flex-col items-center justify-center gap-0.5 px-1 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-1 ${
                 isActive ? 'text-emerald-600' : 'text-slate-500 hover:text-slate-900'
               }`}
             >

@@ -18,6 +18,8 @@ import {
 import {useMemo, useRef, useState, type ReactNode} from 'react';
 import {FEATURES} from '@/src/config/features';
 import {useToast} from '@/src/components/ui/ToastProvider';
+import {formatMerchantError} from '@/src/lib/errors/merchantError';
+import {formatMerchantEnum, formatPlatformLabel} from '@/src/lib/merchantLabels';
 import {AnalyticsView, type NavigationPresetFilter} from '@/src/components/views/AnalyticsView';
 import {DashboardView} from '@/src/components/views/DashboardView';
 import {
@@ -107,6 +109,10 @@ export function OverviewViews({
   const [bulkBusy, setBulkBusy] = useState(false);
   const [selectedPendingIds, setSelectedPendingIds] = useState<Set<string>>(() => new Set());
   const [pendingBusy, setPendingBusy] = useState(false);
+  const [pendingPricingSearch, setPendingPricingSearch] = useState('');
+  const [pendingPricingFilter, setPendingPricingFilter] = useState<'all' | 'increase' | 'decrease'>('all');
+  const [pendingPricingPage, setPendingPricingPage] = useState(1);
+  const [expandedSyncErrorId, setExpandedSyncErrorId] = useState<string | null>(null);
   const lastPendingIdxRef = useRef<number | null>(null);
 
   const agingCountsByThreshold = useMemo(
@@ -222,7 +228,7 @@ export function OverviewViews({
             <div
               role="tablist"
               aria-label="Action Center tabs"
-              className="relative flex flex-nowrap items-center gap-1 overflow-x-auto no-scrollbar rounded-full bg-slate-100 p-1 max-w-full"
+              className="relative flex flex-nowrap items-center gap-1 overflow-x-auto no-scrollbar rounded-full bg-slate-100 p-1 pr-9 max-w-full after:pointer-events-none after:absolute after:right-0 after:top-0 after:bottom-0 after:w-8 after:rounded-r-full after:bg-gradient-to-l after:from-slate-100 after:to-transparent"
             >
             {tabs.map((tab, idx) => {
               const active = activeIndex === idx;
@@ -388,7 +394,7 @@ export function OverviewViews({
                   <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" />
                   <div className="text-sm text-amber-900">
                     <span className="font-semibold">
-                      {errorConnections.map((c) => c.platform.toUpperCase()).join(', ')} connection expired.
+                      {errorConnections.map((c) => formatPlatformLabel(c.platform)).join(', ')} connection expired.
                     </span>{' '}
                     Reconnect in Marketplaces to resume syncing.
                   </div>
@@ -397,7 +403,7 @@ export function OverviewViews({
                   <button
                     type="button"
                     onClick={() => onNavigate('marketplaces')}
-                    className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-amber-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-50 whitespace-nowrap"
+                    className="inline-flex min-h-[44px] sm:min-h-[36px] items-center gap-1 rounded-xl border border-amber-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-50 whitespace-nowrap"
                   >
                     <span>Fix Connection</span>
                     <ArrowRight className="h-3.5 w-3.5" />
@@ -407,7 +413,7 @@ export function OverviewViews({
                     aria-label="Dismiss connection alert"
                     title="Dismiss alert"
                     onClick={() => dismissAlert(errorConnsAlertKey)}
-                    className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-[38px] sm:min-w-[38px] items-center justify-center rounded-xl border border-amber-200 bg-white/80 text-amber-700 hover:bg-white hover:text-amber-900"
+                    className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-[36px] sm:min-w-[36px] items-center justify-center rounded-xl border border-amber-200 bg-white/80 text-amber-700 hover:bg-white hover:text-amber-900"
                   >
                     <X className="h-4 w-4" />
                   </button>
@@ -427,7 +433,7 @@ export function OverviewViews({
                   <button
                     type="button"
                     onClick={() => onNavigate('marketplaces')}
-                    className="text-xs font-semibold text-red-700 hover:underline whitespace-nowrap"
+                    className="inline-flex min-h-[44px] sm:min-h-[36px] items-center text-xs font-semibold text-red-700 hover:underline whitespace-nowrap"
                   >
                     Open Sync Queue
                   </button>
@@ -440,15 +446,34 @@ export function OverviewViews({
                     >
                       <div>
                         <div className="text-sm font-medium text-slate-900">
-                          {job.platform.toUpperCase()} · {job.operation.replace(/_/g, ' ')} ({String(job.payload?.sku ?? '')})
+                          {formatPlatformLabel(job.platform)} · {formatMerchantEnum(job.operation, 'Sync update')} ({String(job.payload?.sku ?? '')})
                         </div>
                         <div className="text-xs text-red-700 mt-0.5">
                           {(job.last_error ?? '').includes('429')
-                            ? `${job.platform.toUpperCase()} is busy right now — tap Retry to push this update again.`
+                            ? `${formatPlatformLabel(job.platform)} is busy right now — tap Retry to push this update again.`
                             : (job.last_error ?? '').toLowerCase().includes('backoff')
-                              ? `Couldn't reach ${job.platform.toUpperCase()} automatically — check your connection or retry.`
-                              : job.last_error || `Sync paused for ${job.platform.toUpperCase()}.`}
+                              ? `Couldn't reach ${formatPlatformLabel(job.platform)} automatically — check your connection or retry.`
+                              : `We couldn't finish this ${formatPlatformLabel(job.platform)} update.`}
                         </div>
+                        {job.last_error && (
+                          <div className="mt-1">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedSyncErrorId((prev) => (prev === job.id ? null : job.id))
+                              }
+                              aria-expanded={expandedSyncErrorId === job.id}
+                              className="inline-flex min-h-[44px] sm:min-h-[32px] items-center text-[11px] font-semibold text-red-700 hover:underline"
+                            >
+                              {expandedSyncErrorId === job.id ? 'Hide details' : 'Details'}
+                            </button>
+                            {expandedSyncErrorId === job.id && (
+                              <div className="mt-1 max-w-xl rounded-lg border border-red-100 bg-red-50/70 px-2.5 py-2 text-[11px] leading-snug text-red-800 break-words">
+                                {job.last_error}
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </div>
                       <div className="flex items-center gap-2">
                         {onRetrySyncJob && (
@@ -460,18 +485,27 @@ export function OverviewViews({
                                   pushToast({
                                     tone: 'success',
                                     title: 'Sync retried',
-                                    description: `Re-sent update to ${job.platform.toUpperCase()}.`,
+                                    description: `Re-sent update to ${formatPlatformLabel(job.platform)}.`,
                                   }),
                                 )
-                                .catch((err) =>
+                                .catch((err) => {
+                                  const formatted = formatMerchantError(
+                                    err,
+                                    'Could not retry this sync job. Please try again.',
+                                  );
                                   pushToast({
                                     tone: 'error',
                                     title: 'Sync retry failed',
-                                    description: err instanceof Error ? err.message : 'Please try again.',
-                                  }),
-                                );
+                                    description: formatted.summary,
+                                    details: formatted.details,
+                                    action: {
+                                      label: 'Retry',
+                                      onClick: () => void onRetrySyncJob(job.id),
+                                    },
+                                  });
+                                });
                             }}
-                            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-red-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-red-700 whitespace-nowrap"
+                            className="inline-flex min-h-[44px] sm:min-h-[36px] items-center gap-1.5 rounded-xl bg-amber-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 whitespace-nowrap"
                           >
                             <RotateCcw className="h-3.5 w-3.5" />
                             <span>Retry Sync</span>
@@ -479,10 +513,10 @@ export function OverviewViews({
                         )}
                         <button
                           type="button"
-                          aria-label={`Dismiss sync alert for ${job.platform.toUpperCase()}`}
+                          aria-label={`Dismiss sync alert for ${formatPlatformLabel(job.platform)}`}
                           title="Dismiss alert"
                           onClick={() => dismissAlert(`sync_job:${job.id}`)}
-                          className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-[38px] sm:min-w-[38px] items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-500 hover:bg-slate-50 hover:text-slate-800"
+                          className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-[36px] sm:min-w-[36px] items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-500 hover:bg-slate-50 hover:text-slate-800"
                         >
                           <X className="h-4 w-4" />
                         </button>
@@ -510,7 +544,7 @@ export function OverviewViews({
                 <button
                   type="button"
                   onClick={() => onNavigate('inventory')}
-                  className="text-xs font-semibold text-emerald-700 hover:underline whitespace-nowrap"
+                  className="inline-flex min-h-[44px] sm:min-h-[36px] items-center text-xs font-semibold text-emerald-700 hover:underline whitespace-nowrap"
                 >
                   Review in Inventory
                 </button>
@@ -564,7 +598,7 @@ export function OverviewViews({
                                   }),
                                 );
                             }}
-                            className="rounded-xl bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 whitespace-nowrap"
+                            className="min-h-[44px] sm:min-h-[36px] rounded-xl bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 whitespace-nowrap"
                           >
                             Match {formatMoney(warning.siblingMedian, currency)}
                           </button>
@@ -992,7 +1026,7 @@ export function OverviewViews({
                                   }),
                                 );
                             }}
-                            className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                            className="min-h-[44px] sm:min-h-[36px] rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
                           >
                             -15% ({formatMoney(entry.suggestedStepDown15, currency)})
                           </button>
@@ -1015,7 +1049,7 @@ export function OverviewViews({
                                   }),
                                 );
                             }}
-                            className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                            className="inline-flex min-h-[44px] sm:min-h-[36px] items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
                           >
                             <Layers className="h-3.5 w-3.5" />
                             <span>Bundle Lot</span>
@@ -1040,7 +1074,7 @@ export function OverviewViews({
                                     }),
                                   );
                               }}
-                              className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                              className="min-h-[44px] sm:min-h-[36px] rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
                             >
                               Move to Trade-In
                             </button>
@@ -1059,10 +1093,41 @@ export function OverviewViews({
         )}
 
         {actionCenterTab === 'pricing' && (() => {
-          const pendingAutoChanges = (workspace.pendingPriceChanges ?? []).filter(
+          const pendingAutoChangesAll = (workspace.pendingPriceChanges ?? []).filter(
             (p) => p.status === 'pending',
           );
-          const totalPendingPricing = pendingAutoChanges.length + pendingProposals.length;
+          const pendingSearch = pendingPricingSearch.trim().toLowerCase();
+          const matchesPendingSearch = (parts: Array<string | null | undefined>) =>
+            !pendingSearch || parts.filter(Boolean).join(' ').toLowerCase().includes(pendingSearch);
+          const pendingAutoChanges = pendingAutoChangesAll.filter((change) => {
+            const inv = workspace.inventoryItems.find((i) => i.id === change.inventory_item_id);
+            const rule = (workspace.priceRules ?? []).find((r) => r.id === change.rule_id);
+            if (!matchesPendingSearch([inv?.title, inv?.set_name, inv?.card_number, rule?.name, change.reason])) {
+              return false;
+            }
+            if (pendingPricingFilter === 'increase') return change.proposed_price > change.old_price;
+            if (pendingPricingFilter === 'decrease') return change.proposed_price < change.old_price;
+            return true;
+          });
+          const pendingFilteredProposals = pendingProposals.filter((prop) => {
+            const inv = workspace.inventoryItems.find((i) => i.id === prop.inventory_item_id);
+            if (!matchesPendingSearch([inv?.title, inv?.set_name, inv?.card_number, prop.reason])) {
+              return false;
+            }
+            if (pendingPricingFilter === 'increase') return prop.proposed_price > prop.current_price;
+            if (pendingPricingFilter === 'decrease') return prop.proposed_price < prop.current_price;
+            return true;
+          });
+          const totalPendingPricing = pendingAutoChangesAll.length + pendingProposals.length;
+          const filteredPendingCount = pendingAutoChanges.length + pendingFilteredProposals.length;
+          const pendingPageSize = 10;
+          const pendingTotalPages = Math.max(1, Math.ceil(pendingAutoChanges.length / pendingPageSize));
+          const safePendingPricingPage = Math.min(pendingPricingPage, pendingTotalPages);
+          const pendingPageStart = (safePendingPricingPage - 1) * pendingPageSize;
+          const pagedPendingAutoChanges = pendingAutoChanges.slice(
+            pendingPageStart,
+            pendingPageStart + pendingPageSize,
+          );
           const allSelected =
             pendingAutoChanges.length > 0 &&
             pendingAutoChanges.every((p) => selectedPendingIds.has(p.id));
@@ -1160,7 +1225,7 @@ export function OverviewViews({
                         type="button"
                         disabled={pendingBusy}
                         onClick={() => void handleApproveIds(selectedList)}
-                        className="inline-flex min-h-[36px] items-center gap-1 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                        className="inline-flex min-h-[44px] sm:min-h-[36px] items-center gap-1 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
                       >
                         <Check className="h-3.5 w-3.5" />
                         <span>Approve Selected ({selectedList.length})</span>
@@ -1169,7 +1234,7 @@ export function OverviewViews({
                         type="button"
                         disabled={pendingBusy}
                         onClick={() => void handleRejectIds(selectedList)}
-                        className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                        className="inline-flex min-h-[44px] sm:min-h-[36px] items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
                       >
                         <X className="h-3.5 w-3.5" />
                         <span>Reject Selected ({selectedList.length})</span>
@@ -1179,7 +1244,7 @@ export function OverviewViews({
                   <button
                     type="button"
                     onClick={() => onNavigate('price_rules')}
-                    className="inline-flex min-h-[36px] items-center gap-1 text-xs font-semibold text-emerald-700 hover:underline whitespace-nowrap"
+                    className="inline-flex min-h-[44px] sm:min-h-[36px] items-center gap-1 text-xs font-semibold text-emerald-700 hover:underline whitespace-nowrap"
                   >
                     <span>Open Price Rules</span>
                     <ArrowRight className="h-3.5 w-3.5" />
@@ -1201,8 +1266,46 @@ export function OverviewViews({
                 </div>
               ) : (
                 <div className="space-y-4">
+                  <div className="mx-4 mt-4 flex flex-col gap-2.5 rounded-xl border border-slate-200 bg-slate-50/60 p-3 sm:mx-5 sm:flex-row sm:items-center sm:justify-between">
+                    <input
+                      type="search"
+                      value={pendingPricingSearch}
+                      onChange={(e) => {
+                        setPendingPricingSearch(e.target.value);
+                        setPendingPricingPage(1);
+                      }}
+                      placeholder="Search pending price changes..."
+                      aria-label="Search pending price changes"
+                      className="min-h-[44px] sm:min-h-[36px] w-full rounded-lg border border-slate-200 bg-white px-3 text-base sm:text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none sm:max-w-xs"
+                    />
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        aria-label="Filter pending price changes"
+                        value={pendingPricingFilter}
+                        onChange={(e) => {
+                          setPendingPricingFilter(e.target.value as 'all' | 'increase' | 'decrease');
+                          setPendingPricingPage(1);
+                        }}
+                        className="min-h-[44px] sm:min-h-[36px] rounded-lg border border-slate-200 bg-white px-2.5 text-base sm:text-sm text-slate-800 focus:border-emerald-600 focus:outline-none"
+                      >
+                        <option value="all">All changes</option>
+                        <option value="increase">Price increases</option>
+                        <option value="decrease">Price decreases</option>
+                      </select>
+                      <span className="text-xs text-slate-500 tabular-nums">
+                        Showing {filteredPendingCount} of {totalPendingPricing} pending
+                      </span>
+                    </div>
+                  </div>
+
+                  {filteredPendingCount === 0 && (
+                    <div className="px-6 py-10 text-center text-xs text-slate-500">
+                      No pending price changes match your search or filter.
+                    </div>
+                  )}
+
                   {pendingAutoChanges.length > 0 && (
-                    <div className="overflow-x-auto">
+                    <div className="hidden overflow-x-auto md:block">
                       <table className="w-full text-left text-xs">
                         <thead className="border-b border-slate-200 bg-slate-50 font-semibold text-slate-600">
                           <tr>
@@ -1232,7 +1335,7 @@ export function OverviewViews({
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100">
-                          {pendingAutoChanges.map((change, idx) => {
+                          {pagedPendingAutoChanges.map((change, idx) => {
                             const inv = workspace.inventoryItems.find(
                               (i) => i.id === change.inventory_item_id,
                             );
@@ -1354,24 +1457,188 @@ export function OverviewViews({
                     </div>
                   )}
 
-                  {pendingProposals.length > 0 && (
+                  {pendingAutoChanges.length > 0 && (
+                    <div className="divide-y divide-slate-200 border-b border-slate-200 md:hidden">
+                      {pagedPendingAutoChanges.map((change, idx) => {
+                        const inv = workspace.inventoryItems.find(
+                          (i) => i.id === change.inventory_item_id,
+                        );
+                        const rule = (workspace.priceRules ?? []).find(
+                          (r) => r.id === change.rule_id,
+                        );
+                        const deltaPct =
+                          change.old_price > 0
+                            ? ((change.proposed_price - change.old_price) / change.old_price) * 100
+                            : 0;
+                        const isChecked = selectedPendingIds.has(change.id);
+                        const meta = [inv?.set_name, inv?.card_number, inv?.condition]
+                          .filter(Boolean)
+                          .join(' · ');
+
+                        return (
+                          <div
+                            key={change.id}
+                            className={`flex items-start gap-3 p-3.5 ${
+                              isChecked ? 'bg-emerald-50/40' : 'bg-white'
+                            }`}
+                          >
+                            <label className="inline-flex min-h-[44px] min-w-[44px] shrink-0 cursor-pointer items-start justify-center pt-1">
+                              <input
+                                type="checkbox"
+                                aria-label={`Select ${inv?.title ?? change.inventory_item_id}`}
+                                checked={isChecked}
+                                onClick={(e) => {
+                                  const shift = (e.nativeEvent as MouseEvent).shiftKey;
+                                  const targetChecked = (e.target as HTMLInputElement).checked;
+                                  setSelectedPendingIds((prev) => {
+                                    const next = new Set(prev);
+                                    if (shift && lastPendingIdxRef.current !== null) {
+                                      const start = Math.min(lastPendingIdxRef.current, idx);
+                                      const end = Math.max(lastPendingIdxRef.current, idx);
+                                      for (let i = start; i <= end; i++) {
+                                        const id = pendingAutoChanges[i]?.id;
+                                        if (id) {
+                                          if (targetChecked) next.add(id);
+                                          else next.delete(id);
+                                        }
+                                      }
+                                    } else {
+                                      if (targetChecked) next.add(change.id);
+                                      else next.delete(change.id);
+                                    }
+                                    return next;
+                                  });
+                                  lastPendingIdxRef.current = idx;
+                                }}
+                                onChange={() => {}}
+                                className="h-4 w-4 rounded border-slate-300 accent-emerald-600"
+                              />
+                            </label>
+
+                            <div className="min-w-0 flex-1 space-y-1.5">
+                              <div className="flex items-start justify-between gap-2">
+                                <span className="min-w-0 truncate text-sm font-semibold text-slate-900">
+                                  {inv?.title ?? 'Inventory Card'}
+                                </span>
+                                <span className="flex shrink-0 items-center gap-1.5 tabular-nums">
+                                  <span className="text-sm font-semibold text-slate-900">
+                                    {formatMoney(change.proposed_price, currency)}
+                                  </span>
+                                  <span
+                                    className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
+                                      deltaPct < 0
+                                        ? 'bg-amber-50 text-amber-800'
+                                        : 'bg-emerald-50 text-emerald-700'
+                                    }`}
+                                  >
+                                    {deltaPct >= 0 ? '+' : ''}
+                                    {deltaPct.toFixed(1)}%
+                                  </span>
+                                </span>
+                              </div>
+
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-500">
+                                {meta && <span className="min-w-0 truncate">{meta}</span>}
+                                {rule && (
+                                  <span className="max-w-full truncate rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-semibold text-slate-600">
+                                    {rule.name}
+                                  </span>
+                                )}
+                                <span className="tabular-nums">
+                                  Old {formatMoney(change.old_price, currency)}
+                                </span>
+                                {change.market_price_at_eval ? (
+                                  <span className="tabular-nums">
+                                    Market {formatMoney(change.market_price_at_eval, currency)}
+                                  </span>
+                                ) : null}
+                              </div>
+
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="min-w-0 flex-1 text-[11px] leading-snug text-slate-500 line-clamp-2">
+                                  {change.reason}
+                                </span>
+                                <div className="flex shrink-0 items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    disabled={pendingBusy}
+                                    onClick={() => void handleApproveIds([change.id])}
+                                    className="inline-flex min-h-[44px] items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                                  >
+                                    <Check className="h-3 w-3" />
+                                    <span>Approve</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={pendingBusy}
+                                    onClick={() => void handleRejectIds([change.id])}
+                                    className="inline-flex min-h-[44px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                                  >
+                                    <X className="h-3 w-3" />
+                                    <span>Reject</span>
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {pendingAutoChanges.length > 0 && (
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 px-4 py-3 text-xs text-slate-600 sm:px-5">
+                      <span className="tabular-nums">
+                        Showing {pendingPageStart + 1}–
+                        {Math.min(pendingPageStart + pendingPageSize, pendingAutoChanges.length)} of{' '}
+                        {pendingAutoChanges.length} rule changes
+                      </span>
+                      {pendingTotalPages > 1 && (
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={safePendingPricingPage <= 1}
+                            onClick={() => setPendingPricingPage((p) => Math.max(1, p - 1))}
+                            className="inline-flex min-h-[44px] sm:min-h-[36px] items-center rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                          >
+                            Prev
+                          </button>
+                          <span className="px-2 tabular-nums">
+                            {safePendingPricingPage} / {pendingTotalPages}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={safePendingPricingPage >= pendingTotalPages}
+                            onClick={() =>
+                              setPendingPricingPage((p) => Math.min(pendingTotalPages, p + 1))
+                            }
+                            className="inline-flex min-h-[44px] sm:min-h-[36px] items-center rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                          >
+                            Next
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {pendingFilteredProposals.length > 0 && (
                     <div className="divide-y divide-slate-100 border-t border-slate-100">
-                      {pendingProposals.map((prop) => {
+                      {pendingFilteredProposals.map((prop) => {
                         const inv = workspace.inventoryItems.find(
                           (i) => i.id === prop.inventory_item_id,
                         );
                         return (
                           <div
                             key={prop.id}
-                            className="flex flex-wrap items-center justify-between gap-4 px-5 py-3.5"
+                            className="flex flex-col gap-3 px-3.5 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:px-5"
                           >
-                            <div>
+                            <div className="min-w-0">
                               <div className="text-sm font-medium text-slate-900">
-                                {inv?.title ?? 'Listing'} · {prop.platform.toUpperCase()}
+                                {inv?.title ?? 'Listing'} · {formatPlatformLabel(prop.platform)}
                               </div>
                               <div className="text-xs text-slate-500 mt-0.5">{prop.reason}</div>
                             </div>
-                            <div className="flex items-center gap-4">
+                            <div className="flex w-full flex-wrap items-center justify-between gap-3 sm:w-auto sm:justify-end sm:gap-4">
                               <div className="text-right tabular-nums text-xs">
                                 <div className="text-slate-500 line-through">
                                   {formatMoney(prop.current_price, currency)}
@@ -1403,7 +1670,7 @@ export function OverviewViews({
                                         }),
                                       );
                                   }}
-                                  className="inline-flex min-h-[38px] items-center gap-1 rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 whitespace-nowrap"
+                                  className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1 rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 whitespace-nowrap"
                                 >
                                   <Check className="h-3.5 w-3.5" />
                                   <span>Approve</span>
@@ -1427,7 +1694,7 @@ export function OverviewViews({
                                         }),
                                       );
                                   }}
-                                  className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                                  className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1 rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
                                 >
                                   <X className="h-3.5 w-3.5" />
                                   <span>Dismiss</span>

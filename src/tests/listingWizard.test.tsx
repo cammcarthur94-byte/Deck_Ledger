@@ -284,7 +284,6 @@ describe('Listing Wizard helpers (/listings/new)', () => {
             activeView="listings_new"
             runtimeMode="demo"
             userEmail="owner@shop.test"
-            onOpenMobileMenu={vi.fn()}
             onOpenAddInventory={vi.fn()}
             onOpenAccountModal={vi.fn()}
           />

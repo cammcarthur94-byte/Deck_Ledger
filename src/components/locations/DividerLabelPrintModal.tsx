@@ -273,7 +273,7 @@ export function DividerLabelPrintModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="flex max-h-[92vh] w-full sm:max-w-4xl flex-col rounded-t-2xl sm:rounded-2xl border border-slate-200 bg-white shadow-2xl overflow-hidden overscroll-contain-strict">
+      <div className="flex max-h-[100dvh] w-full sm:max-w-4xl flex-col rounded-t-2xl sm:rounded-2xl border border-slate-200 bg-white shadow-2xl overflow-hidden overscroll-contain-strict">
         {/* Header */}
         <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-6 py-4">
           <div className="flex items-start gap-3">
@@ -483,7 +483,7 @@ export function DividerLabelPrintModal({
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-between gap-3 border-t border-slate-200 bg-white px-6 py-3.5">
+        <div className="flex items-center justify-between gap-3 border-t border-slate-200 bg-white px-6 pt-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))]">
           <span className="text-xs text-slate-500">
             Tip: Enable &ldquo;Background graphics&rdquo; in your browser print dialog for crisp divider borders.
           </span>

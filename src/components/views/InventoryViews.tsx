@@ -38,6 +38,8 @@ import {
 } from '@/src/components/ui/CardTableCells';
 import {CommitNumberInput} from '@/src/components/ui/CommitNumberInput';
 import {CompactInventoryCard} from '@/src/components/ui/CompactInventoryCard';
+import {Field, Input, Select} from '@/src/components/ui/FormControls';
+import {Modal} from '@/src/components/ui/Modal';
 import {
   BULK_FIELD_LABELS,
   BulkConfirmModal,
@@ -98,6 +100,8 @@ import {
   type TableDensity,
 } from '@/src/components/ui/DataTable';
 import {InlineSavedCheck, useToast} from '@/src/components/ui/ToastProvider';
+import {formatMerchantError} from '@/src/lib/errors/merchantError';
+import {formatPlatformLabel} from '@/src/lib/merchantLabels';
 import {
   evaluateRepricingRuleForItem,
   selectWinningRuleForListing,
@@ -237,6 +241,64 @@ const STATUS_LABELS: Record<string, string> = {
 
 const SPLIT_PRICE_COST_KEY = 'deckledger_inventory_split_price_cost_v1';
 
+function useDialogA11y(open: boolean, onClose: () => void) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  useEffect(() => {
+    if (!open || typeof document === 'undefined') return;
+    const dialog = dialogRef.current;
+    const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const focusables = () =>
+      Array.from(
+        dialog?.querySelectorAll<HTMLElement>(
+          'button:not([disabled]),[href],input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])',
+        ) ?? [],
+      );
+    const timer = window.setTimeout(() => {
+      (focusables()[0] ?? dialog)?.focus({preventScroll: true});
+    }, 0);
+    const onKeyDown = (e: KeyboardEvent) => {
+      const dialogs = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]'));
+      if (dialogs[dialogs.length - 1] !== dialog) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeRef.current();
+        return;
+      }
+      if (e.key !== 'Tab' || !dialog) return;
+      const list = focusables();
+      if (list.length === 0) {
+        e.preventDefault();
+        dialog.focus({preventScroll: true});
+        return;
+      }
+      const first = list[0];
+      const last = list[list.length - 1];
+      const active = document.activeElement;
+      if (e.shiftKey && (active === first || !dialog.contains(active))) {
+        e.preventDefault();
+        last.focus({preventScroll: true});
+      } else if (!e.shiftKey && (active === last || !dialog.contains(active))) {
+        e.preventDefault();
+        first.focus({preventScroll: true});
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('keydown', onKeyDown);
+      if (!document.querySelector('[role="dialog"][aria-modal="true"]')) {
+        document.body.style.overflow = prevOverflow;
+      }
+      if (trigger?.isConnected) trigger.focus({preventScroll: true});
+    };
+  }, [open]);
+  return dialogRef;
+}
+
 export function InventoryViews({
   view,
   workspace,
@@ -329,7 +391,123 @@ export function InventoryViews({
     title: string;
   } | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
+  const [mobileEditItemId, setMobileEditItemId] = useState<string | null>(null);
+  const deleteDialogRef = useDialogA11y(Boolean(deleteConfirmTarget), () => {
+    if (!deleteBusy) setDeleteConfirmTarget(null);
+  });
+  const [mobileEditBusy, setMobileEditBusy] = useState(false);
+  const [mobileEditError, setMobileEditError] = useState<string | null>(null);
+  const [mobileDeleteConfirm, setMobileDeleteConfirm] = useState(false);
+  const [mobileEditDraft, setMobileEditDraft] = useState({
+    title: '',
+    set_name: '',
+    card_number: '',
+    quantity: '1',
+    list_price: '0.00',
+    manual_price_override: false,
+    condition: 'NM',
+    finish: 'normal',
+    location_id: '',
+    location_slot: '',
+    listing_image_source: 'auto' as 'auto' | 'scan' | 'catalog',
+  });
   const latestFilteredInvRef = useRef<InventoryItem[]>([]);
+  const mobileEditItem = useMemo(
+    () => workspace.inventoryItems.find((item) => item.id === mobileEditItemId) ?? null,
+    [workspace.inventoryItems, mobileEditItemId],
+  );
+
+  const openMobileEdit = (item: InventoryItem) => {
+    setMobileEditItemId(item.id);
+    setMobileEditError(null);
+    setMobileDeleteConfirm(false);
+    setMobileEditDraft({
+      title: getInventoryCardName(item),
+      set_name: item.set_name ?? '',
+      card_number: getInventoryCollectorNumber(item) ?? '',
+      quantity: String(Math.max(0, item.quantity)),
+      list_price: Number(item.list_price ?? 0).toFixed(2),
+      manual_price_override: Boolean(item.manual_price_override),
+      condition: item.condition || 'NM',
+      finish: normalizeFinish(item.finish || 'normal'),
+      location_id: item.location_id ?? '',
+      location_slot: item.location_slot ?? '',
+      listing_image_source:
+        item.listing_image_source === 'scan' || item.listing_image_source === 'catalog'
+          ? item.listing_image_source
+          : 'auto',
+    });
+  };
+
+  const handleMobileEditSave = async () => {
+    if (!mobileEditItem || mobileEditBusy) return;
+    const nextQuantity = Math.max(0, Math.floor(Number(mobileEditDraft.quantity) || 0));
+    const nextListPrice = Math.max(0, Number(mobileEditDraft.list_price) || 0);
+    setMobileEditBusy(true);
+    setMobileEditError(null);
+    try {
+      await onUpdateInventoryItem({
+        ...mobileEditItem,
+        title: mobileEditDraft.title.trim() || mobileEditItem.title,
+        set_name: mobileEditDraft.set_name.trim() || mobileEditItem.set_name,
+        card_number: mobileEditDraft.card_number.trim() || mobileEditItem.card_number,
+        quantity: nextQuantity,
+        list_price: nextListPrice,
+        manual_price_override:
+          mobileEditDraft.manual_price_override ||
+          nextListPrice !== Number(mobileEditItem.list_price ?? 0),
+        condition: mobileEditDraft.condition,
+        finish: mobileEditDraft.finish,
+        location_id: mobileEditDraft.location_id || null,
+        location_slot: mobileEditDraft.location_slot.trim() || null,
+        listing_image_source: mobileEditDraft.listing_image_source,
+        status:
+          nextQuantity === 0
+            ? 'sold_out'
+            : mobileEditItem.status === 'sold_out'
+              ? 'in_stock'
+              : mobileEditItem.status,
+      });
+      setMobileEditItemId(null);
+      flashSaved(
+        `${mobileEditItem.id}:mobile-edit`,
+        'Inventory updated',
+        `${mobileEditDraft.title.trim() || mobileEditItem.title} saved.`,
+      );
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Could not save inventory item.';
+      setMobileEditError(message);
+      pushToast({tone: 'error', title: 'Could not save inventory item', description: message});
+    } finally {
+      setMobileEditBusy(false);
+    }
+  };
+
+  const handleMobileEditDelete = async () => {
+    if (!mobileEditItem || mobileEditBusy) return;
+    setMobileEditBusy(true);
+    setMobileEditError(null);
+    try {
+      await onDeleteInventoryItem(mobileEditItem.id);
+      setSelectedInvIds((prev) => {
+        const next = {...prev};
+        delete next[mobileEditItem.id];
+        return next;
+      });
+      setMobileEditItemId(null);
+      setMobileDeleteConfirm(false);
+      pushToast({
+        tone: 'info',
+        title: `Deleted ${getInventoryCardName(mobileEditItem)} from inventory`,
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Could not delete inventory item.';
+      setMobileEditError(message);
+      pushToast({tone: 'error', title: 'Could not delete inventory item', description: message});
+    } finally {
+      setMobileEditBusy(false);
+    }
+  };
 
   const toggleSplitPriceCost = (next: boolean) => {
     setSplitPriceCost(next);
@@ -460,6 +638,8 @@ export function InventoryViews({
 
   // TCGplayer Pricing (Import to Staged) CSV modal state
   const [tcgPricingModalOpen, setTcgPricingModalOpen] = useState(false);
+  const exportDialogRef = useDialogA11y(exportModalOpen, () => setExportModalOpen(false));
+  const tcgPricingDialogRef = useDialogA11y(tcgPricingModalOpen, () => setTcgPricingModalOpen(false));
   const [tcgPricingDeltas, setTcgPricingDeltas] = useState<Record<string, number>>({});
 
   // Toolbar dropdown & tip popover state
@@ -738,10 +918,8 @@ export function InventoryViews({
   );
 
   if (view === 'inventory') {
-    const renderRepricingRuleHint = (item: InventoryItem) => {
-      if (item.manual_price_override || workspace.repricingRules.length === 0) {
-        return null;
-      }
+    const resolveItemRuleName = (item: InventoryItem): string | null => {
+      if (item.manual_price_override || workspace.repricingRules.length === 0) return null;
       const linkedListing = workspace.marketplaceListings.find(
         (l) => l.inventory_item_id === item.id && l.status === 'active',
       );
@@ -785,19 +963,27 @@ export function InventoryViews({
         currencyContext: currencyCtx,
       });
       if (evaluated.skippedReason || evaluated.proposedPrice <= 0) return null;
-      const hasDiff = Math.abs(evaluated.proposedPrice - item.list_price) >= 0.01;
+      return rule.name;
+    };
+
+    const renderRepricingRuleHint = (item: InventoryItem) => {
+      const ruleName = resolveItemRuleName(item);
+      if (!ruleName) {
+        return (
+          <span
+            title="Manual Price — automatic price rules will not overwrite this price"
+            className="inline-flex items-center rounded-md border border-slate-200 bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 whitespace-nowrap"
+          >
+            Manual Price
+          </span>
+        );
+      }
       return (
         <span
-          title={`${rule.name} (${targetPlatform.toUpperCase()})`}
-          className={`inline-flex items-center rounded-md px-1.5 py-0.5 text-[10px] font-semibold tabular-nums whitespace-nowrap ${
-            hasDiff
-              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-              : 'bg-slate-100 text-slate-600 border border-slate-200'
-          }`}
+          title={`Active pricing rule: ${ruleName}`}
+          className="inline-flex items-center rounded-md border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 whitespace-nowrap"
         >
-          {hasDiff
-            ? `Rule: ${formatMoney(evaluated.proposedPrice, currency)}`
-            : `Rule: ${rule.name}`}
+          Rule: {ruleName}
         </span>
       );
     };
@@ -1033,10 +1219,48 @@ export function InventoryViews({
           },
         });
       } catch (err) {
+        const formatted = formatMerchantError(err, 'Could not save bulk changes. Please try again.');
         pushToast({
           tone: 'error',
           title: 'Bulk update failed',
-          description: err instanceof Error ? err.message : 'Could not save bulk changes.',
+          description: formatted.summary,
+          details: formatted.details,
+        });
+      } finally {
+        setBulkBusy(false);
+      }
+    };
+
+    const handleBulkSetPhotoSource = async (
+      source: 'auto' | 'scan' | 'catalog',
+      filteredRows: InventoryItem[],
+    ) => {
+      const targetRows = filteredRows.filter((i) => selectedInvIds[i.id]);
+      if (targetRows.length === 0) return;
+      const updated = targetRows.map((item) => ({
+        ...item,
+        listing_image_source: source,
+      }));
+      setBulkBusy(true);
+      try {
+        await persistInventoryBatch(updated);
+        pushToast({
+          tone: 'success',
+          title:
+            source === 'scan'
+              ? 'Photo source set to My Photo'
+              : source === 'catalog'
+                ? 'Photo source set to Catalog'
+                : 'Photo source set to Auto ($20+ rule)',
+          description: `${updated.length} ${updated.length === 1 ? 'card' : 'cards'} updated.`,
+        });
+      } catch (err) {
+        const formatted = formatMerchantError(err, 'Could not update photo source. Please try again.');
+        pushToast({
+          tone: 'error',
+          title: 'Could not update photo source',
+          description: formatted.summary,
+          details: formatted.details,
         });
       } finally {
         setBulkBusy(false);
@@ -1180,15 +1404,40 @@ export function InventoryViews({
           const {displaySetName, meta} = resolveItemSetDisplay(item);
           const displayName = getInventoryCardName(item);
           const displayNum = getInventoryCollectorNumber(item);
+          const source = item.listing_image_source ?? 'auto';
+          const hasScan = Boolean(item.scan_image_url || scanImageByInventoryId.get(item.id));
+          const hasCatalog = Boolean(item.catalog_image_url);
+          const hasBoth = hasScan && hasCatalog;
+          const sourceLabel = source === 'scan' ? 'My Photo' : source === 'catalog' ? 'Catalog' : 'Auto';
+          const cycleSource = () => {
+            const next = source === 'auto' ? 'scan' : source === 'scan' ? 'catalog' : 'auto';
+            void onUpdateInventoryItem({...item, listing_image_source: next});
+          };
           return (
-            <CardThumbnailCell
-              src={resolveItemThumbUrl(item)}
-              title={displayName}
-              subtitle={`${displaySetName || meta.setCode || 'Unknown Set'} · #${displayNum || '—'}`}
-              category={item.category}
-              density={tableDensity}
-              onOpenLightbox={setLightboxTarget}
-            />
+            <div className="relative inline-flex flex-col items-center gap-1">
+              <CardThumbnailCell
+                src={resolveItemThumbUrl(item)}
+                title={displayName}
+                subtitle={`${displaySetName || meta.setCode || 'Unknown Set'} · #${displayNum || '—'}`}
+                category={item.category}
+                density={tableDensity}
+                onOpenLightbox={setLightboxTarget}
+              />
+              {hasBoth ? (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    cycleSource();
+                  }}
+                  title={`Photo source: ${sourceLabel}. Click to change.`}
+                  aria-label={`Photo source for ${displayName}: ${sourceLabel}. Click to change.`}
+                  className={`rounded-full border px-1.5 py-0.5 text-[9px] font-semibold leading-none whitespace-nowrap ${source === 'scan' ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : source === 'catalog' ? 'border-sky-200 bg-sky-50 text-sky-800' : 'border-slate-200 bg-slate-50 text-slate-700'}`}
+                >
+                  {sourceLabel}
+                </button>
+              ) : null}
+            </div>
           );
         },
       },
@@ -1217,7 +1466,7 @@ export function InventoryViews({
           const isExpanded = Boolean(expandedGroupIds[item.id]);
 
           return (
-            <div className="min-w-[180px] max-w-[270px]">
+            <div className="min-w-[180px] max-w-[270px]" title={getInventoryCardName(item)}>
               {isEditingName ? (
                 <div
                   className="space-y-1.5"
@@ -1317,7 +1566,7 @@ export function InventoryViews({
                         setInvDraftCardNum(getInventoryCollectorNumber(item));
                         setEditingInvCell({id: item.id, field: 'name'});
                       }}
-                      title="Click to edit card name & number"
+                      title={`${getInventoryCardName(item)} — click to edit card name & number`}
                       className="text-left group min-w-0 truncate"
                     >
                       <span className="font-semibold text-slate-900 leading-snug group-hover:text-emerald-700 group-hover:underline truncate">
@@ -1449,7 +1698,7 @@ export function InventoryViews({
                   <span className="truncate">
                     {displaySetName}
                     {showCodeSuffix && (
-                      <span className="ml-1 text-[11px] font-normal text-slate-400">
+                      <span className="ml-1 text-[11px] font-normal text-slate-500">
                         ({displayCode})
                       </span>
                     )}
@@ -2009,18 +2258,19 @@ export function InventoryViews({
                       }
                     });
                   }}
-                  className="h-8 w-20 rounded-lg border border-slate-200 bg-white px-2 text-right text-xs tabular-nums font-semibold text-slate-900 focus:border-emerald-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+                  inputMode="decimal"
+                  className="h-8 w-24 min-w-[88px] rounded-lg border border-slate-200 bg-white px-2 text-right text-base sm:text-sm tabular-nums font-semibold text-slate-900 focus:border-emerald-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
                   aria-label={`List price for ${item.title}`}
                 />
               </div>
-              {!splitPriceCost && (
-                <div className="flex items-center justify-end gap-1.5 whitespace-nowrap">
-                  {renderRepricingRuleHint(item)}
+              <div className="flex items-center justify-end gap-1.5 whitespace-nowrap">
+                {renderRepricingRuleHint(item)}
+                {!splitPriceCost && (
                   <span className="text-[11px] tabular-nums text-slate-500 whitespace-nowrap">
                     Cost: {formatMoney(item.cost_basis, currency) ?? '—'}
                   </span>
-                </div>
-              )}
+                )}
+              </div>
               {focusedPriceItemId === item.id && (
                 <InlineBulkApplyFooter
                   selectedCount={selectedIdsList.length}
@@ -2186,6 +2436,17 @@ export function InventoryViews({
                 cardNumber={getInventoryCollectorNumber(item)}
                 rarity={meta.rarity}
                 listed={isListed}
+                imageSourceLabel={
+                  (item.scan_image_url || scanImageByInventoryId.get(item.id)) &&
+                  item.catalog_image_url
+                    ? item.listing_image_source === 'scan'
+                      ? 'My Photo'
+                      : item.listing_image_source === 'catalog'
+                        ? 'Catalog'
+                        : 'Auto'
+                    : null
+                }
+                onEdit={() => openMobileEdit(item)}
               />
             );
           }}
@@ -2243,7 +2504,8 @@ export function InventoryViews({
                                 );
                               }}
                               aria-label={`Lot quantity for ${lot.title} (${slotLabel})`}
-                              className="h-6 w-11 rounded border border-transparent bg-transparent px-1 text-right text-xs font-semibold text-slate-900 hover:border-slate-300 hover:bg-white focus:border-emerald-600 focus:bg-white focus:outline-none"
+                              inputMode="numeric"
+                              className="h-8 w-24 min-w-[88px] rounded border border-slate-200 bg-white px-2 text-right text-base sm:text-sm font-semibold text-slate-900 hover:border-slate-300 focus:border-emerald-600 focus:outline-none"
                             />
                           </label>
                           <label className="inline-flex items-center gap-1">
@@ -2265,7 +2527,8 @@ export function InventoryViews({
                                 );
                               }}
                               aria-label={`Lot cost for ${lot.title} (${slotLabel})`}
-                              className="h-6 w-16 rounded border border-transparent bg-transparent px-1 text-right text-xs font-medium text-slate-700 hover:border-slate-300 hover:bg-white focus:border-emerald-600 focus:bg-white focus:outline-none"
+                              inputMode="decimal"
+                              className="h-8 w-24 min-w-[88px] rounded border border-slate-200 bg-white px-2 text-right text-base sm:text-sm font-medium text-slate-700 hover:border-slate-300 focus:border-emerald-600 focus:outline-none"
                             />
                           </label>
                           <label className="inline-flex items-center gap-1">
@@ -2288,7 +2551,8 @@ export function InventoryViews({
                                 );
                               }}
                               aria-label={`Lot list price for ${lot.title} (${slotLabel})`}
-                              className="h-6 w-16 rounded border border-transparent bg-transparent px-1 text-right text-xs font-semibold text-slate-900 hover:border-slate-300 hover:bg-white focus:border-emerald-600 focus:bg-white focus:outline-none"
+                              inputMode="decimal"
+                              className="h-8 w-24 min-w-[88px] rounded border border-slate-200 bg-white px-2 text-right text-base sm:text-sm font-semibold text-slate-900 hover:border-slate-300 focus:border-emerald-600 focus:outline-none"
                             />
                           </label>
                         </div>
@@ -2322,7 +2586,7 @@ export function InventoryViews({
           externalActiveFilterCount={(quickFilter !== 'all' ? 1 : 0) + (batchFilter ? 1 : 0)}
           sidebarQuickFilters={
             <div className="space-y-1.5">
-              <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
                 Status
               </div>
               <div className="flex flex-wrap gap-1.5">
@@ -2383,6 +2647,9 @@ export function InventoryViews({
                 }}
                 busy={bulkBusy}
                 onApply={(payload) => handleBulkApplyInventory(payload, filteredRows)}
+                onSetPhotoSource={(source) =>
+                  void handleBulkSetPhotoSource(source, filteredRows)
+                }
               />
             );
           }}
@@ -2580,10 +2847,331 @@ export function InventoryViews({
           onClose={() => setLightboxTarget(null)}
         />
 
+        {mobileEditItem && (
+          <Modal
+            mobileSheet
+            onClose={() => {
+              if (!mobileEditBusy) {
+                setMobileEditItemId(null);
+                setMobileDeleteConfirm(false);
+              }
+            }}
+            title="Edit inventory card"
+            subtitle={getInventoryCardName(mobileEditItem)}
+            maxWidth="max-w-xl"
+            footer={
+              <div className="flex flex-col-reverse gap-2 sm:flex-row sm:items-center sm:justify-between">
+                {mobileDeleteConfirm ? (
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                    <button
+                      type="button"
+                      disabled={mobileEditBusy}
+                      onClick={() => void handleMobileEditDelete()}
+                      className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                      {mobileEditBusy ? 'Deleting...' : 'Confirm Delete'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={mobileEditBusy}
+                      onClick={() => setMobileDeleteConfirm(false)}
+                      className="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                    >
+                      Keep Card
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={mobileEditBusy}
+                    onClick={() => setMobileDeleteConfirm(true)}
+                    className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-4 py-2 text-xs font-semibold text-red-700 hover:bg-red-100 disabled:opacity-50"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                    Delete Card
+                  </button>
+                )}
+                <div className="flex flex-col-reverse gap-2 sm:flex-row sm:items-center">
+                  <button
+                    type="button"
+                    disabled={mobileEditBusy}
+                    onClick={() => {
+                      setMobileEditItemId(null);
+                      setMobileDeleteConfirm(false);
+                    }}
+                    className="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={mobileEditBusy}
+                    onClick={() => void handleMobileEditSave()}
+                    className="inline-flex min-h-[44px] items-center justify-center rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                  >
+                    {mobileEditBusy ? 'Saving...' : 'Save Changes'}
+                  </button>
+                </div>
+              </div>
+            }
+          >
+            <div className="space-y-4">
+              {mobileEditError && (
+                <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700">
+                  {mobileEditError}
+                </div>
+              )}
+              <Field label="Card title" htmlFor="mobile-inv-title" required>
+                <Input
+                  id="mobile-inv-title"
+                  value={mobileEditDraft.title}
+                  onChange={(e) =>
+                    setMobileEditDraft((prev) => ({...prev, title: e.target.value}))
+                  }
+                  autoComplete="off"
+                />
+              </Field>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <Field label="Set name" htmlFor="mobile-inv-set">
+                  <Input
+                    id="mobile-inv-set"
+                    value={mobileEditDraft.set_name}
+                    onChange={(e) =>
+                      setMobileEditDraft((prev) => ({...prev, set_name: e.target.value}))
+                    }
+                    autoComplete="off"
+                  />
+                </Field>
+                <Field label="Card number" htmlFor="mobile-inv-number">
+                  <Input
+                    id="mobile-inv-number"
+                    value={mobileEditDraft.card_number}
+                    onChange={(e) =>
+                      setMobileEditDraft((prev) => ({...prev, card_number: e.target.value}))
+                    }
+                    autoComplete="off"
+                  />
+                </Field>
+                <div>
+                  <span className="block text-xs font-medium text-slate-700" id="mobile-inv-qty-label">
+                    Quantity
+                  </span>
+                  <div className="mt-1 flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      aria-label="Decrease quantity"
+                      onClick={() =>
+                        setMobileEditDraft((prev) => ({
+                          ...prev,
+                          quantity: String(Math.max(0, Math.floor(Number(prev.quantity) || 0) - 1)),
+                        }))
+                      }
+                      className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                    >
+                      <Minus className="h-4 w-4" />
+                    </button>
+                    <Input
+                      id="mobile-inv-qty"
+                      aria-labelledby="mobile-inv-qty-label"
+                      type="number"
+                      inputMode="numeric"
+                      min={0}
+                      step={1}
+                      numeric
+                      value={mobileEditDraft.quantity}
+                      onChange={(e) =>
+                        setMobileEditDraft((prev) => ({...prev, quantity: e.target.value}))
+                      }
+                      className="text-center"
+                    />
+                    <button
+                      type="button"
+                      aria-label="Increase quantity"
+                      onClick={() =>
+                        setMobileEditDraft((prev) => ({
+                          ...prev,
+                          quantity: String(Math.max(0, Math.floor(Number(prev.quantity) || 0) + 1)),
+                        }))
+                      }
+                      className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                    >
+                      <Plus className="h-4 w-4" />
+                    </button>
+                  </div>
+                </div>
+                <div>
+                  <label
+                    htmlFor="mobile-inv-price"
+                    className="block text-xs font-medium text-slate-700"
+                  >
+                    List price ({currency})
+                  </label>
+                  <div className="relative mt-1">
+                    <span className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-xs font-semibold text-slate-500">
+                      {currency === 'CAD' ? 'CA$' : currency === 'EUR' ? '€' : '$'}
+                    </span>
+                    <Input
+                      id="mobile-inv-price"
+                      type="number"
+                      inputMode="decimal"
+                      min={0}
+                      step="0.01"
+                      numeric
+                      value={mobileEditDraft.list_price}
+                      onChange={(e) =>
+                        setMobileEditDraft((prev) => ({...prev, list_price: e.target.value}))
+                      }
+                      className="pl-10"
+                    />
+                  </div>
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Price source:{' '}
+                    <span className="font-semibold text-slate-700">
+                      {mobileEditItem && !mobileEditDraft.manual_price_override
+                        ? (resolveItemRuleName(mobileEditItem) ?? 'Manual Price')
+                        : 'Manual Price'}
+                    </span>
+                    . Set to 0 to show Unlisted.
+                  </p>
+                  <label className="mt-2 flex min-h-[44px] cursor-pointer items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
+                    <input
+                      type="checkbox"
+                      className="mt-0.5 h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                      checked={mobileEditDraft.manual_price_override}
+                      onChange={(e) =>
+                        setMobileEditDraft((prev) => ({
+                          ...prev,
+                          manual_price_override: e.target.checked,
+                        }))
+                      }
+                    />
+                    <span className="min-w-0">
+                      <span className="block text-xs font-semibold text-slate-800">Price Locked</span>
+                      <span className="block text-[11px] text-slate-500">
+                        Automatic price rules will not overwrite this price.
+                      </span>
+                    </span>
+                  </label>
+                </div>
+                <Field label="Condition" htmlFor="mobile-inv-condition">
+                  <Select
+                    id="mobile-inv-condition"
+                    value={mobileEditDraft.condition}
+                    onChange={(e) =>
+                      setMobileEditDraft((prev) => ({...prev, condition: e.target.value}))
+                    }
+                  >
+                    {Array.from(
+                      new Set([
+                        'NM',
+                        'LP',
+                        'MP',
+                        'HP',
+                        'DMG',
+                        mobileEditItem.condition,
+                        ...conditionOptions.map((o) => o.value),
+                      ].filter(Boolean)),
+                    ).map((value) => (
+                      <option key={value} value={value}>
+                        {value}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+                <Field label="Finish" htmlFor="mobile-inv-finish">
+                  <Select
+                    id="mobile-inv-finish"
+                    value={mobileEditDraft.finish}
+                    onChange={(e) =>
+                      setMobileEditDraft((prev) => ({...prev, finish: e.target.value}))
+                    }
+                  >
+                    {Array.from(
+                      new Set([
+                        ...normalizeFinish(mobileEditItem.finish || 'normal') === 'normal'
+                          ? ['normal']
+                          : [],
+                        ...NORMALIZED_FINISH_OPTIONS,
+                        normalizeFinish(mobileEditItem.finish || 'normal'),
+                      ]),
+                    ).map((value) => (
+                      <option key={value} value={value}>
+                        {value === 'normal'
+                          ? 'Non-Foil'
+                          : FINISH_LABELS[value as keyof typeof FINISH_LABELS] ?? value}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+                <Field label="Location" htmlFor="mobile-inv-location">
+                  <Select
+                    id="mobile-inv-location"
+                    value={mobileEditDraft.location_id}
+                    onChange={(e) =>
+                      setMobileEditDraft((prev) => ({...prev, location_id: e.target.value}))
+                    }
+                  >
+                    <option value="">Unassigned</option>
+                    {workspace.storageLocations.map((loc) => (
+                      <option key={loc.id} value={loc.id}>
+                        {loc.name}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+                <Field label="Slot" htmlFor="mobile-inv-slot">
+                  <Input
+                    id="mobile-inv-slot"
+                    value={mobileEditDraft.location_slot}
+                    onChange={(e) =>
+                      setMobileEditDraft((prev) => ({...prev, location_slot: e.target.value}))
+                    }
+                    placeholder="e.g. A-001"
+                    autoComplete="off"
+                  />
+                </Field>
+                <div className="sm:col-span-2">
+                  <span className="block text-xs font-medium text-slate-700">Listing photo source</span>
+                  <div className="mt-1 grid grid-cols-3 gap-1.5">
+                    {(
+                      [
+                        {id: 'scan', label: 'My Photo'},
+                        {id: 'catalog', label: 'Catalog'},
+                        {id: 'auto', label: 'Auto'},
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() =>
+                          setMobileEditDraft((prev) => ({
+                            ...prev,
+                            listing_image_source: opt.id,
+                          }))
+                        }
+                        className={`min-h-[44px] rounded-xl border px-2 text-xs font-semibold ${
+                          mobileEditDraft.listing_image_source === opt.id
+                            ? 'border-emerald-600 bg-emerald-50 text-emerald-800'
+                            : 'border-slate-200 bg-white text-slate-700'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </Modal>
+        )}
+
         {/* Delete Inventory Confirmation Modal */}
         {deleteConfirmTarget && (
           <div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-[2px]"
+            ref={deleteDialogRef}
+            tabIndex={-1}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-[2px] outline-none"
             role="dialog"
             aria-modal="true"
             aria-labelledby="delete-inventory-title"
@@ -2679,7 +3267,17 @@ export function InventoryViews({
 
         {/* Marketplace CSV Export Modal */}
         {exportModalOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 overflow-y-auto">
+          <div
+            ref={exportDialogRef}
+            tabIndex={-1}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Marketplace Spreadsheet Export"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setExportModalOpen(false);
+            }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 overflow-y-auto outline-none"
+          >
             <div className="animate-modal-in w-full max-w-2xl rounded-xl border border-slate-200 bg-white shadow-lg">
               <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
                 <div>
@@ -2783,7 +3381,17 @@ export function InventoryViews({
 
         {/* TCGplayer Pricing -> Import to Staged Export Modal */}
         {tcgPricingModalOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 overflow-y-auto">
+          <div
+            ref={tcgPricingDialogRef}
+            tabIndex={-1}
+            role="dialog"
+            aria-modal="true"
+            aria-label="TCGplayer Pricing Export"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setTcgPricingModalOpen(false);
+            }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 overflow-y-auto outline-none"
+          >
             <div className="animate-modal-in w-full max-w-2xl rounded-xl border border-slate-200 bg-white shadow-lg">
               <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
                 <div>
@@ -2866,6 +3474,7 @@ export function InventoryViews({
                             <span>Add to Qty</span>
                             <input
                               type="number"
+                              inputMode="numeric"
                               step={1}
                               value={tcgPricingDeltas[item.id] ?? 0}
                               onChange={(e) => {
@@ -2875,7 +3484,7 @@ export function InventoryViews({
                                   [item.id]: Number.isNaN(val) ? 0 : val,
                                 }));
                               }}
-                              className="w-20 rounded border border-slate-300 bg-white px-2 py-1 text-right tabular-nums text-xs"
+                              className="w-24 min-w-[88px] rounded border border-slate-300 bg-white px-2 py-1 text-right tabular-nums text-base sm:text-sm"
                             />
                           </label>
                         </div>
@@ -3054,6 +3663,7 @@ export function InventoryViews({
           <div className="inline-flex items-center gap-2">
             <input
               type="number"
+              inputMode="decimal"
               step="0.01"
               min={0}
               value={draft}
@@ -3311,6 +3921,7 @@ export function InventoryViews({
                 <div className="flex flex-wrap items-center gap-2">
                   <input
                     type="number"
+                    inputMode="decimal"
                     step="0.01"
                     min={0}
                     value={bulkCostValue}

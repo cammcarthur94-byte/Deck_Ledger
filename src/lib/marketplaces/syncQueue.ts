@@ -121,6 +121,23 @@ export async function processSyncQueueItem(
         categoryConfig: (job.payload.categoryConfig as Record<string, unknown>) ?? undefined,
         shippingConfig: (job.payload.shippingConfig as Record<string, unknown>) ?? undefined,
         platformAttributes: (job.payload.platformAttributes as Record<string, unknown>) ?? undefined,
+        itemAttributes:
+          (job.payload.itemAttributes as
+            | {
+                title?: string | null;
+                cardName?: string | null;
+                setName?: string | null;
+                cardNumber?: string | null;
+                sku?: string | null;
+                game?: string | null;
+                category?: string | null;
+                condition?: string | null;
+                finish?: string | null;
+                rarity?: string | null;
+                gradingCompany?: string | null;
+                gradeValue?: string | null;
+              }
+            | undefined) ?? undefined,
       });
       const createdExternalId =
         typeof created?.externalListingId === 'string' ? created.externalListingId.trim() : '';

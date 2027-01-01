@@ -26,10 +26,12 @@ export interface CompactInventoryCardProps {
   cardNumber?: string | null;
   rarity?: string | null;
   listed: boolean;
+  imageSourceLabel?: string | null;
   onNeedsPriceClick?: () => void;
+  onEdit?: () => void;
 }
 
-function CardThumb({src, title, category}: {src: string | null; title: string; category: string}) {
+export function CompactCardThumb({src, title, category}: {src: string | null; title: string; category: string}) {
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
@@ -75,7 +77,9 @@ export function CompactInventoryCard({
   cardNumber,
   rarity,
   listed,
+  imageSourceLabel,
   onNeedsPriceClick,
+  onEdit,
 }: CompactInventoryCardProps) {
   const currency = currencyCtx.baseCurrency;
   const title = getInventoryCardName(item);
@@ -101,8 +105,42 @@ export function CompactInventoryCard({
   const metaParts = [setCode, displayNum ? `#${displayNum.replace(/^#/, '')}` : null].filter(Boolean);
 
   return (
-    <div className="flex items-start gap-3 p-3">
-      <CardThumb src={thumbnailSrc} title={title} category={item.category} />
+    <div
+      role={onEdit ? 'button' : undefined}
+      tabIndex={onEdit ? 0 : undefined}
+      data-testid="mobile-inventory-card"
+      onClick={
+        onEdit
+          ? (e) => {
+              if ((e.target as HTMLElement).closest('button, input, select, label')) return;
+              onEdit();
+            }
+          : undefined
+      }
+      onKeyDown={
+        onEdit
+          ? (e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                onEdit();
+              }
+            }
+          : undefined
+      }
+      className={`flex items-start gap-3 p-3.5${
+        onEdit
+          ? ' cursor-pointer hover:bg-slate-50/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-500/40'
+          : ''
+      }`}
+    >
+      <div className="relative shrink-0">
+        <CompactCardThumb src={thumbnailSrc} title={title} category={item.category} />
+        {imageSourceLabel && (
+          <span className="absolute bottom-0.5 left-0.5 right-0.5 truncate rounded bg-slate-900/80 px-1 py-0.5 text-center text-[8px] font-semibold leading-none text-white">
+            {imageSourceLabel}
+          </span>
+        )}
+      </div>
 
       <div className="min-w-0 flex-1 space-y-1.5">
         <div className="flex items-start justify-between gap-2">
@@ -116,7 +154,7 @@ export function CompactInventoryCard({
                   {market.formatted}
                 </div>
                 {market.showUsdSubLabel && market.usdFormatted && (
-                  <div className="text-[10px] tabular-nums whitespace-nowrap text-slate-400">
+                  <div className="text-[10px] tabular-nums whitespace-nowrap text-slate-500">
                     USD {market.usdFormatted}
                   </div>
                 )}
@@ -169,7 +207,7 @@ export function CompactInventoryCard({
             <span className="inline-flex items-center whitespace-nowrap rounded-full border border-slate-200 bg-white px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-slate-700">
               ×{Math.max(0, item.quantity)}
             </span>
-            {listed ? (
+            {listed && item.list_price > 0 ? (
               <span className="inline-flex items-center whitespace-nowrap rounded-full border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-emerald-800">
                 {formatMoney(item.list_price, currency)}
               </span>
@@ -179,10 +217,25 @@ export function CompactInventoryCard({
               </span>
             )}
           </div>
-          <ChevronRight
-            aria-hidden="true"
-            className="h-4 w-4 shrink-0 text-slate-300"
-          />
+          {onEdit ? (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onEdit();
+              }}
+              aria-label={`Edit ${title}`}
+              className="-my-1 inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center gap-0.5 rounded-lg px-1.5 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+            >
+              <span>Edit</span>
+              <ChevronRight aria-hidden="true" className="h-4 w-4 shrink-0 text-slate-400" />
+            </button>
+          ) : (
+            <ChevronRight
+              aria-hidden="true"
+              className="h-4 w-4 shrink-0 text-slate-300"
+            />
+          )}
         </div>
       </div>
     </div>

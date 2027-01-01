@@ -22,6 +22,8 @@ import {
   type SorterScanHardwareResponse,
 } from '@/src/lib/sorter/bridge';
 import type {SorterDevice, TenantWorkspace} from '@/src/types/domain';
+import {Button} from '@/src/components/ui/Button';
+import {Input, Select} from '@/src/components/ui/FormControls';
 
 interface SorterBridgePanelProps {
   workspace: TenantWorkspace;
@@ -368,7 +370,7 @@ export function SorterBridgePanel({
     <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
       <div className="border-b border-slate-200 px-5 py-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-start gap-2.5">
-          <Cpu className="h-4 w-4 text-blue-600 mt-0.5 shrink-0" />
+          <Cpu className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
           <div>
             <h2 className="text-sm font-semibold text-slate-900">
               Physical Sorter & USB Camera Bridge
@@ -379,15 +381,15 @@ export function SorterBridgePanel({
             </p>
           </div>
         </div>
-        <button
-          type="button"
+        <Button
+          variant="secondary"
+          size="compact"
           disabled={capturing}
           onClick={() => void handleRunTestPulse()}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+          icon={<Play className="h-3.5 w-3.5 text-emerald-600" />}
         >
-          <Play className="h-3.5 w-3.5 text-blue-600" />
-          <span>Test Chute Routing</span>
-        </button>
+          Test Chute Routing
+        </Button>
       </div>
 
       {/* Hardware Chute Command Readout Strip */}
@@ -447,7 +449,7 @@ export function SorterBridgePanel({
             </h3>
             <div className="flex flex-wrap items-center gap-2">
               {cameras.length > 1 && (
-                <select
+                <Select
                   value={selectedCameraId}
                   onChange={(e) => {
                     setSelectedCameraId(e.target.value);
@@ -456,33 +458,32 @@ export function SorterBridgePanel({
                     }
                   }}
                   aria-label="Select USB camera"
-                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-700"
+                  className="max-w-[220px]"
                 >
                   {cameras.map((cam, idx) => (
                     <option key={cam.deviceId} value={cam.deviceId}>
                       {cam.label || `USB Camera ${idx + 1}`}
                     </option>
                   ))}
-                </select>
+                </Select>
               )}
               {!cameraActive ? (
-                <button
-                  type="button"
+                <Button
+                  size="compact"
                   onClick={() => void startCamera(selectedCameraId || undefined)}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 whitespace-nowrap"
+                  icon={<Video className="h-3.5 w-3.5" />}
                 >
-                  <Video className="h-3.5 w-3.5" />
-                  <span>Start USB Camera</span>
-                </button>
+                  Start USB Camera
+                </Button>
               ) : (
-                <button
-                  type="button"
+                <Button
+                  variant="secondary"
+                  size="compact"
                   onClick={stopCamera}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                  icon={<VideoOff className="h-3.5 w-3.5" />}
                 >
-                  <VideoOff className="h-3.5 w-3.5" />
-                  <span>Stop Camera</span>
-                </button>
+                  Stop Camera
+                </Button>
               )}
             </div>
           </div>
@@ -519,35 +520,32 @@ export function SorterBridgePanel({
 
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2">
-              <button
-                type="button"
+              <Button
+                size="compact"
+                loading={capturing}
                 disabled={!cameraActive || capturing}
                 onClick={() => void handleCaptureFrame()}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-40 whitespace-nowrap"
+                icon={<Camera className="h-3.5 w-3.5" />}
               >
-                <Camera className="h-3.5 w-3.5" />
-                <span>{capturing ? 'Scanning Frame...' : 'Capture & Sort Frame'}</span>
-              </button>
-              <button
-                type="button"
+                {capturing ? 'Scanning Frame...' : 'Capture & Sort Frame'}
+              </Button>
+              <Button
+                variant={autoCapture ? 'danger' : 'secondary'}
+                size="compact"
                 disabled={!cameraActive}
                 onClick={() => setAutoCapture((prev) => !prev)}
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold disabled:opacity-40 whitespace-nowrap ${
-                  autoCapture
-                    ? 'border-red-200 bg-red-50 text-red-700'
-                    : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
-                }`}
+                icon={autoCapture ? <Square className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
               >
-                {autoCapture ? <Square className="h-3 w-3" /> : <Play className="h-3 w-3" />}
-                <span>{autoCapture ? 'Stop Auto (4s)' : 'Auto-Capture (4s)'}</span>
-              </button>
+                {autoCapture ? 'Stop Auto (4s)' : 'Auto-Capture (4s)'}
+              </Button>
             </div>
-            <input
+            <Input
               type="password"
               value={activeTokenInput}
               onChange={(e) => setActiveTokenInput(e.target.value)}
               placeholder="Device Bearer token (optional in demo)"
-              className="w-56 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-mono-tabular text-slate-900 focus:border-blue-600 focus:outline-none"
+              aria-label="Device bearer token"
+              className="max-w-[240px] font-mono-tabular"
             />
           </div>
         </div>
@@ -564,20 +562,20 @@ export function SorterBridgePanel({
           </div>
 
           <form onSubmit={handleRegisterDevice} className="space-y-2.5">
-            <input
+            <Input
               type="text"
               required
               value={deviceName}
               onChange={(e) => setDeviceName(e.target.value)}
               placeholder="Device name (e.g. Backroom Tabletop Sorter #2)"
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+              aria-label="Sorter device name"
             />
-            <div className="flex gap-2">
-              <select
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <Select
                 value={defaultSessionId}
                 onChange={(e) => setDefaultSessionId(e.target.value)}
                 aria-label="Default scan session for sorter device"
-                className="flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-700"
+                className="flex-1"
               >
                 <option value="">Latest active session</option>
                 {workspace.scanSessions.map((sess) => (
@@ -585,15 +583,16 @@ export function SorterBridgePanel({
                     {sess.name}
                   </option>
                 ))}
-              </select>
-              <button
+              </Select>
+              <Button
                 type="submit"
-                disabled={creatingDevice}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap"
+                size="compact"
+                loading={creatingDevice}
+                icon={<KeyRound className="h-3.5 w-3.5" />}
+                className="shrink-0"
               >
-                <KeyRound className="h-3.5 w-3.5" />
-                <span>{creatingDevice ? 'Pairing...' : 'Generate Token'}</span>
-              </button>
+                {creatingDevice ? 'Pairing...' : 'Generate Token'}
+              </Button>
             </div>
           </form>
 
@@ -603,18 +602,19 @@ export function SorterBridgePanel({
                 <span className="text-xs font-semibold text-emerald-900">
                   One-Time Token for {revealedToken.name}
                 </span>
-                <button
-                  type="button"
+                <Button
+                  variant="secondary"
+                  size="compact"
                   onClick={() => {
                     void navigator.clipboard?.writeText(revealedToken.token);
                     setCopiedToken(true);
                     setTimeout(() => setCopiedToken(false), 2000);
                   }}
-                  className="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-50"
+                  icon={copiedToken ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                  className="min-h-[28px] border-emerald-200 px-2 py-0.5 text-[11px] text-emerald-800 hover:bg-emerald-50"
                 >
-                  {copiedToken ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
-                  <span>{copiedToken ? 'Copied' : 'Copy Token'}</span>
-                </button>
+                  {copiedToken ? 'Copied' : 'Copy Token'}
+                </Button>
               </div>
               <div className="break-all rounded bg-white px-2.5 py-1.5 font-mono-tabular text-[11px] text-slate-900 border border-emerald-200">
                 {revealedToken.token}
@@ -643,26 +643,28 @@ export function SorterBridgePanel({
                     </div>
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      type="button"
+                    <Button
+                      variant="ghost"
+                      size="compact"
                       onClick={() => void onToggleSorterDevice(dev)}
                       title={dev.is_active ? 'Revoke device token' : 'Reactivate device'}
-                      className={`rounded-md p-1.5 text-xs ${
-                        dev.is_active
-                          ? 'text-emerald-700 hover:bg-emerald-50'
-                          : 'text-slate-400 hover:bg-slate-100'
+                      aria-label={dev.is_active ? 'Revoke device token' : 'Reactivate device'}
+                      className={`min-h-[32px] min-w-[32px] p-1.5 ${
+                        dev.is_active ? 'text-emerald-700 hover:bg-emerald-50' : 'text-slate-400'
                       }`}
                     >
                       <Power className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
+                    </Button>
+                    <Button
+                      variant="danger"
+                      size="compact"
                       onClick={() => void onDeleteSorterDevice(dev.id)}
                       title="Delete device"
-                      className="rounded-md p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                      aria-label="Delete device"
+                      className="min-h-[32px] min-w-[32px] border-transparent p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
-                    </button>
+                    </Button>
                   </div>
                 </div>
               ))

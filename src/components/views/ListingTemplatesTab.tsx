@@ -8,13 +8,18 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react';
-import {useMemo, useRef, useState, type FormEvent} from 'react';
+import {useEffect, useMemo, useRef, useState, type FormEvent} from 'react';
 import {calculatePlatformFees, formatCurrency} from '@/src/lib/formatters';
+import {Badge} from '@/src/components/ui/Badge';
+import {Checkbox} from '@/src/components/ui/BooleanControls';
+import {Button} from '@/src/components/ui/Button';
+import {Field, Input, Select, Textarea} from '@/src/components/ui/FormControls';
 import {
   buildDefaultTemplateForPlatform,
   DEFAULT_CONDITION_MAPPING,
   DEFAULT_MAX_TITLE_LENGTH,
 } from '@/src/lib/templates/defaults';
+import {optimizeListingTitle} from '@/src/lib/marketplaces/titleOptimizer';
 import {
   inventoryItemToTemplateInput,
   LISTING_MERGE_TOKENS,
@@ -74,10 +79,51 @@ export function ListingTemplatesTab({
   const [shopifyHtmlMode, setShopifyHtmlMode] = useState<'formatted' | 'raw'>('formatted');
   const [activeTargetField, setActiveTargetField] = useState<'title' | 'description' | 'tags'>('title');
   const [saving, setSaving] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
 
   const titleInputRef = useRef<HTMLInputElement | null>(null);
   const descInputRef = useRef<HTMLTextAreaElement | null>(null);
   const tagsInputRef = useRef<HTMLInputElement | null>(null);
+  const builderRef = useRef<HTMLFormElement | null>(null);
+  const pickerRootRef = useRef<HTMLDivElement | null>(null);
+  const pickerButtonRef = useRef<HTMLButtonElement | null>(null);
+  const pickerPanelRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!editing) return;
+    const frame = window.requestAnimationFrame(() => {
+      builderRef.current?.scrollIntoView({behavior: 'smooth', block: 'start'});
+      titleInputRef.current?.focus();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [editing?.id]);
+
+  useEffect(() => {
+    if (!pickerOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (!pickerRootRef.current?.contains(event.target as Node)) {
+        setPickerOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      setPickerOpen(false);
+      window.setTimeout(() => pickerButtonRef.current?.focus({preventScroll: true}), 0);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown, true);
+    const frame = window.requestAnimationFrame(() => {
+      pickerPanelRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
+    });
+    return () => {
+      window.cancelAnimationFrame(frame);
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [pickerOpen]);
 
   const previewCard = useMemo(() => {
     const found = inventoryItems.find((i) => i.id === previewCardId) ?? inventoryItems[0];
@@ -200,7 +246,7 @@ export function ListingTemplatesTab({
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-5 py-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-5 py-4">
         <div>
           <h2 className="text-sm font-semibold text-slate-900">
             Per-Marketplace Listing Templates
@@ -209,18 +255,48 @@ export function ListingTemplatesTab({
             Automatically format titles, HTML or plain-text descriptions, mapped conditions, and channel attributes when pushing inventory live.
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {PLATFORMS.map((platform) => (
-            <button
-              key={platform}
-              type="button"
-              onClick={() => openNewTemplate(platform)}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+        <div ref={pickerRootRef} className="relative flex flex-wrap items-center gap-2">
+          <button
+            ref={pickerButtonRef}
+            type="button"
+            aria-haspopup="menu"
+            aria-expanded={pickerOpen}
+            aria-controls="listing-template-picker"
+            onClick={() => setPickerOpen((prev) => !prev)}
+            className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-1 sm:min-h-[36px]"
+          >
+            <Plus className="h-3.5 w-3.5 text-emerald-600" />
+            New Template
+          </button>
+          {pickerOpen && (
+            <div
+              ref={pickerPanelRef}
+              id="listing-template-picker"
+              role="menu"
+              aria-label="Choose a channel for the new template"
+              className="absolute right-0 top-full z-30 mt-1.5 w-64 rounded-2xl border border-slate-200 bg-white p-2 shadow-xl"
             >
-              <Plus className="h-3.5 w-3.5 text-blue-600" />
-              <span>New {PLATFORM_LABELS[platform]}</span>
-            </button>
-          ))}
+              <div className="px-2 py-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                Choose a channel
+              </div>
+              <div className="grid grid-cols-2 gap-1">
+                {PLATFORMS.map((platform) => (
+                  <button
+                    key={platform}
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setPickerOpen(false);
+                      openNewTemplate(platform);
+                    }}
+                    className="min-h-[44px] rounded-xl px-2.5 py-1.5 text-left text-xs font-medium text-slate-700 hover:bg-emerald-50 hover:text-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-inset"
+                  >
+                    {PLATFORM_LABELS[platform]}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
@@ -229,7 +305,7 @@ export function ListingTemplatesTab({
         {PLATFORMS.map((platform) => {
           const list = templates.filter((t) => t.platform === platform);
           return (
-            <div key={platform} className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+            <div key={platform} className="rounded-2xl border border-slate-200 bg-white overflow-hidden">
               <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50/70 px-5 py-3">
                 <div className="flex items-center gap-2">
                   <h3 className="text-sm font-semibold text-slate-900">
@@ -239,13 +315,14 @@ export function ListingTemplatesTab({
                     Max {DEFAULT_MAX_TITLE_LENGTH[platform]} chars
                   </span>
                 </div>
-                <button
-                  type="button"
+                <Button
+                  variant="ghost"
+                  size="compact"
                   onClick={() => openNewTemplate(platform)}
-                  className="text-xs font-semibold text-blue-600 hover:underline"
+                  className="min-h-[44px] px-2 text-emerald-700 hover:bg-emerald-50 hover:text-emerald-800 sm:min-h-[36px]"
                 >
                   + Add
-                </button>
+                </Button>
               </div>
 
               <div className="divide-y divide-slate-100">
@@ -255,58 +332,86 @@ export function ListingTemplatesTab({
                   </div>
                 ) : (
                   list.map((tpl) => (
-                    <div key={tpl.id} className="px-5 py-3.5 space-y-2">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <span className="text-sm font-semibold text-slate-900">{tpl.name}</span>
-                          {tpl.is_default && (
-                            <span className="inline-flex items-center gap-1 rounded-md bg-blue-50 px-2 py-0.5 text-[11px] font-semibold text-blue-700">
-                              <Check className="h-3 w-3" />
-                              Default
+                    <div key={tpl.id} className="px-4 py-3 sm:px-5 sm:py-3.5 space-y-1.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="min-w-0 truncate text-sm font-semibold text-slate-900">
+                          {tpl.name}
+                        </span>
+                        {tpl.is_default && (
+                          <Badge variant="success" className="shrink-0">
+                            <Check className="h-3 w-3" />
+                            Default
+                          </Badge>
+                        )}
+                      </div>
+                      <div className="truncate rounded-md border border-slate-200 bg-slate-50 px-2 py-1 font-mono-tabular text-[11px] text-slate-600">
+                        {tpl.title_template}
+                      </div>
+                      <div className="flex flex-wrap items-center justify-end gap-1.5 pt-0.5">
+                        {!tpl.is_default && (
+                          <Button
+                            variant="secondary"
+                            size="compact"
+                            onClick={() => void onSetDefaultTemplate(tpl)}
+                            className="min-h-[44px] px-3 py-1.5 sm:min-h-[32px]"
+                          >
+                            Set Default
+                          </Button>
+                        )}
+                        <Button
+                          variant="secondary"
+                          size="compact"
+                          onClick={() => setEditing({...tpl})}
+                          className="min-h-[44px] px-3 py-1.5 sm:min-h-[32px]"
+                        >
+                          Edit
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="compact"
+                          onClick={() => void handleDuplicate(tpl)}
+                          title="Duplicate template"
+                          aria-label={`Duplicate ${tpl.name}`}
+                          className="min-h-[44px] min-w-[44px] px-2.5 py-1.5 sm:min-h-[32px] sm:min-w-[32px]"
+                        >
+                          <Copy className="h-3.5 w-3.5" />
+                        </Button>
+                        {list.length > 1 &&
+                          (pendingDeleteId === tpl.id ? (
+                            <span className="ml-2 inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-2 py-1">
+                              <span className="text-[11px] font-medium text-red-800">Delete?</span>
+                              <Button
+                                variant="danger"
+                                size="compact"
+                                onClick={() => {
+                                  setPendingDeleteId(null);
+                                  void onDeleteTemplate(tpl.id);
+                                }}
+                                className="min-h-[44px] px-2.5 sm:min-h-[32px]"
+                              >
+                                Confirm
+                              </Button>
+                              <Button
+                                variant="secondary"
+                                size="compact"
+                                onClick={() => setPendingDeleteId(null)}
+                                className="min-h-[44px] px-2.5 sm:min-h-[32px]"
+                              >
+                                Cancel
+                              </Button>
                             </span>
-                          )}
-                        </div>
-                        <div className="flex items-center gap-1.5">
-                          {!tpl.is_default && (
-                            <button
-                              type="button"
-                              onClick={() => void onSetDefaultTemplate(tpl)}
-                              className="rounded-md border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                            >
-                              Set Default
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => setEditing({...tpl})}
-                            className="rounded-md border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                          >
-                            Edit
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleDuplicate(tpl)}
-                            className="rounded-md border border-slate-200 p-1.5 text-slate-500 hover:bg-slate-50 hover:text-slate-900"
-                            title="Duplicate template"
-                            aria-label={`Duplicate ${tpl.name}`}
-                          >
-                            <Copy className="h-3.5 w-3.5" />
-                          </button>
-                          {list.length > 1 && (
-                            <button
-                              type="button"
-                              onClick={() => void onDeleteTemplate(tpl.id)}
-                              className="rounded-md border border-slate-200 p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                          ) : (
+                            <Button
+                              variant="danger"
+                              size="compact"
+                              onClick={() => setPendingDeleteId(tpl.id)}
                               title="Delete template"
                               aria-label={`Delete ${tpl.name}`}
+                              className="ml-2 min-h-[44px] min-w-[44px] border-slate-200 px-2.5 py-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600 sm:min-h-[32px] sm:min-w-[32px]"
                             >
                               <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                      <div className="font-mono-tabular text-xs text-slate-600 bg-slate-50 rounded-lg px-3 py-1.5">
-                        {tpl.title_template}
+                            </Button>
+                          ))}
                       </div>
                     </div>
                   ))
@@ -320,78 +425,79 @@ export function ListingTemplatesTab({
       {/* Template Builder + Live Preview */}
       {editing && renderedPreview && (
         <form
+          ref={builderRef}
           onSubmit={handleSave}
-          className="rounded-xl border border-slate-200 bg-white overflow-hidden"
+          className="scroll-mt-24 rounded-2xl border border-slate-200 bg-white overflow-hidden"
         >
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-4 bg-slate-50/70">
             <div className="flex items-center gap-2">
-              <Sparkles className="h-4 w-4 text-blue-600" />
+              <Sparkles className="h-4 w-4 text-emerald-600" />
               <div>
                 <h3 className="text-sm font-semibold text-slate-900">
                   Template Builder — {PLATFORM_LABELS[editing.platform]}
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Click any merge token chip to insert at cursor in Title, Description, or Tags.
+                  Click any dynamic field chip to insert at cursor in Title, Description, or Tags.
                 </p>
               </div>
             </div>
             <div className="flex items-center gap-2">
-              <button
-                type="button"
+              <Button
+                variant="secondary"
+                size="compact"
                 onClick={() => setEditing(null)}
-                className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                className="min-h-[44px] sm:min-h-[36px]"
               >
                 Cancel
-              </button>
-              <button
+              </Button>
+              <Button
                 type="submit"
-                disabled={saving}
-                className="rounded-lg bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                size="compact"
+                loading={saving}
+                className="min-h-[44px] sm:min-h-[36px]"
               >
                 {saving ? 'Saving...' : 'Save Template'}
-              </button>
+              </Button>
             </div>
           </div>
 
           {/* Clickable Merge Token Toolbar */}
           <div className="border-b border-slate-100 px-5 py-2.5 bg-slate-50/40 flex flex-wrap items-center gap-1.5">
             <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 mr-1">
-              Insert into {activeTargetField}:
+              Insert dynamic field into {activeTargetField}:
             </span>
-            {LISTING_MERGE_TOKENS.map((token) => (
-              <button
-                key={token}
-                type="button"
-                onClick={() => insertTokenAtCursor(token)}
-                className="rounded border border-slate-200 bg-white px-2 py-0.5 font-mono-tabular text-[11px] font-medium text-slate-700 hover:border-blue-400 hover:text-blue-700"
-              >
-                {token}
-              </button>
-            ))}
+            <div className="flex max-w-full items-center gap-1.5 overflow-x-auto pb-0.5">
+              {LISTING_MERGE_TOKENS.map((token) => (
+                <button
+                  key={token}
+                  type="button"
+                  onClick={() => insertTokenAtCursor(token)}
+                  className="min-h-[44px] shrink-0 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-mono-tabular text-[11px] font-medium text-slate-700 hover:border-emerald-400 hover:bg-emerald-50 hover:text-emerald-700 sm:min-h-[32px]"
+                >
+                  {token}
+                </button>
+              ))}
+            </div>
           </div>
 
           <div className="grid grid-cols-1 xl:grid-cols-12 divide-y xl:divide-y-0 xl:divide-x divide-slate-200">
             {/* Left: Form Inputs (7 cols) */}
             <div className="xl:col-span-7 p-5 space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div className="sm:col-span-2">
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Template Name
-                  </label>
-                  <input
+                <Field label="Template Name" className="sm:col-span-2" required>
+                  <Input
                     type="text"
+                    className="mt-1.5"
                     required
                     value={editing.name}
                     onChange={(e) => setEditing({...editing, name: e.target.value})}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
                   />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Max Title Length
-                  </label>
-                  <input
+                </Field>
+                <Field label="Max Title Length">
+                  <Input
                     type="number"
+                    numeric
+                    className="mt-1.5"
                     min={20}
                     max={255}
                     value={editing.max_title_length}
@@ -401,72 +507,92 @@ export function ListingTemplatesTab({
                         max_title_length: Math.max(20, Number.parseInt(e.target.value, 10) || 80),
                       })
                     }
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono-tabular focus:border-blue-600 focus:outline-none"
                   />
-                </div>
+                </Field>
               </div>
 
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="text-xs font-medium text-slate-700">Title Template</label>
-                  <span className="font-mono-tabular text-[11px] text-slate-500">
-                    Rendered: {renderedPreview.title.length} / {editing.max_title_length}
-                  </span>
-                </div>
-                <input
+              <Field
+                label="Title Template"
+                required
+                helper={`Rendered: ${renderedPreview.title.length} / ${editing.max_title_length}`}
+              >
+                <Input
                   ref={titleInputRef}
                   type="text"
                   required
+                  className="mt-1.5 font-mono-tabular"
                   value={editing.title_template}
                   onFocus={() => setActiveTargetField('title')}
                   onChange={(e) => setEditing({...editing, title_template: e.target.value})}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono-tabular text-xs focus:border-blue-600 focus:outline-none"
                 />
-              </div>
+                <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                  <span
+                    className={`font-mono-tabular text-[11px] font-semibold ${
+                      renderedPreview.title.length > editing.max_title_length
+                        ? 'text-rose-600'
+                        : renderedPreview.title.length > 75
+                          ? 'text-amber-600'
+                          : 'text-slate-500'
+                    }`}
+                  >
+                    {renderedPreview.title.length} / {editing.max_title_length} chars
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const optimized = optimizeListingTitle(
+                        inventoryItemToTemplateInput(previewCard),
+                        {maxLength: editing.max_title_length || 80},
+                      );
+                      setEditing({...editing, title_template: optimized.title});
+                    }}
+                    className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    Optimize for {editing.max_title_length || 80} chars
+                  </button>
+                </div>
+              </Field>
 
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
-                  {editing.platform === 'shopify'
+              <Field
+                label={
+                  editing.platform === 'shopify'
                     ? 'Description HTML Template'
-                    : 'Description Template'}
-                </label>
-                <textarea
+                    : 'Description Template'
+                }
+              >
+                <Textarea
                   ref={descInputRef}
                   rows={4}
+                  className="mt-1.5 font-mono-tabular"
                   value={editing.description_template}
                   onFocus={() => setActiveTargetField('description')}
                   onChange={(e) => setEditing({...editing, description_template: e.target.value})}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono-tabular text-xs focus:border-blue-600 focus:outline-none"
                 />
-              </div>
+              </Field>
 
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Tags Template (comma-separated)
-                </label>
-                <input
+              <Field label="Tags Template (comma-separated)">
+                <Input
                   ref={tagsInputRef}
                   type="text"
+                  className="mt-1.5 font-mono-tabular"
                   value={editing.tags_template}
                   onFocus={() => setActiveTargetField('tags')}
                   onChange={(e) => setEditing({...editing, tags_template: e.target.value})}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono-tabular text-xs focus:border-blue-600 focus:outline-none"
                 />
-              </div>
+              </Field>
 
               {/* Condition Mapping */}
               <div className="rounded-lg border border-slate-200 p-3.5 space-y-2.5">
                 <div className="text-xs font-semibold text-slate-800">
                   Condition Mapping ({PLATFORM_LABELS[editing.platform]})
                 </div>
-                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
                   {(['NM', 'LP', 'MP', 'HP', 'DMG'] as const).map((condKey) => (
-                    <div key={condKey}>
-                      <label className="block text-[11px] font-mono-tabular text-slate-500 mb-1">
-                        {condKey} →
-                      </label>
-                      <input
+                    <Field key={condKey} label={`${condKey} →`}>
+                      <Input
                         type="text"
+                        className="mt-1.5 px-2 font-mono-tabular"
                         value={
                           editing.condition_mapping?.[condKey] ??
                           DEFAULT_CONDITION_MAPPING[condKey]
@@ -481,22 +607,19 @@ export function ListingTemplatesTab({
                             },
                           })
                         }
-                        className="w-full rounded border border-slate-300 px-2 py-1 text-xs focus:border-blue-600 focus:outline-none"
                       />
-                    </div>
+                    </Field>
                   ))}
                 </div>
               </div>
 
               {/* Platform-Specific Dynamic Fields */}
               {editing.platform === 'ebay' && (
-                <div className="rounded-lg border border-slate-200 p-3.5 grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">
-                      eBay Category ID
-                    </label>
-                    <input
+                <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 p-3.5 sm:grid-cols-3">
+                  <Field label="eBay Category ID">
+                    <Input
                       type="text"
+                      className="mt-1.5 font-mono-tabular"
                       value={String(editing.category_config?.category_id ?? '183454')}
                       onChange={(e) =>
                         setEditing({
@@ -504,15 +627,12 @@ export function ListingTemplatesTab({
                           category_config: {...editing.category_config, category_id: e.target.value},
                         })
                       }
-                      className="w-full rounded border border-slate-300 px-2.5 py-1.5 font-mono-tabular text-xs"
                     />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">
-                      Shipping Policy ID
-                    </label>
-                    <input
+                  </Field>
+                  <Field label="Shipping Policy ID">
+                    <Input
                       type="text"
+                      className="mt-1.5 font-mono-tabular"
                       value={String(editing.shipping_config?.shipping_policy_id ?? '')}
                       onChange={(e) =>
                         setEditing({
@@ -523,15 +643,12 @@ export function ListingTemplatesTab({
                           },
                         })
                       }
-                      className="w-full rounded border border-slate-300 px-2.5 py-1.5 font-mono-tabular text-xs"
                     />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">
-                      Return Policy ID
-                    </label>
-                    <input
+                  </Field>
+                  <Field label="Return Policy ID">
+                    <Input
                       type="text"
+                      className="mt-1.5 font-mono-tabular"
                       value={String(editing.shipping_config?.return_policy_id ?? '')}
                       onChange={(e) =>
                         setEditing({
@@ -542,21 +659,18 @@ export function ListingTemplatesTab({
                           },
                         })
                       }
-                      className="w-full rounded border border-slate-300 px-2.5 py-1.5 font-mono-tabular text-xs"
                     />
-                  </div>
+                  </Field>
                 </div>
               )}
 
               {editing.platform === 'shopify' && (
-                <div className="rounded-lg border border-slate-200 p-3.5 space-y-3">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">
-                        Product Type
-                      </label>
-                      <input
+                <div className="space-y-3 rounded-xl border border-slate-200 p-3.5">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <Field label="Product Type">
+                      <Input
                         type="text"
+                        className="mt-1.5"
                         value={String(editing.category_config?.product_type ?? '')}
                         onChange={(e) =>
                           setEditing({
@@ -564,13 +678,12 @@ export function ListingTemplatesTab({
                             category_config: {...editing.category_config, product_type: e.target.value},
                           })
                         }
-                        className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs"
                       />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">Vendor</label>
-                      <input
+                    </Field>
+                    <Field label="Vendor">
+                      <Input
                         type="text"
+                        className="mt-1.5"
                         value={String(editing.category_config?.vendor ?? '')}
                         onChange={(e) =>
                           setEditing({
@@ -578,55 +691,46 @@ export function ListingTemplatesTab({
                             category_config: {...editing.category_config, vendor: e.target.value},
                           })
                         }
-                        className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs"
                       />
-                    </div>
+                    </Field>
                   </div>
                   <div className="flex flex-wrap gap-4">
-                    <label className="inline-flex items-center gap-2 text-xs text-slate-700">
-                      <input
-                        type="checkbox"
-                        checked={Boolean(editing.platform_attributes?.track_inventory ?? true)}
-                        onChange={(e) =>
-                          setEditing({
-                            ...editing,
-                            platform_attributes: {
-                              ...editing.platform_attributes,
-                              track_inventory: e.target.checked,
-                            },
-                          })
-                        }
-                      />
-                      <span>Track Inventory (Anti-Oversell)</span>
-                    </label>
-                    <label className="inline-flex items-center gap-2 text-xs text-slate-700">
-                      <input
-                        type="checkbox"
-                        checked={Boolean(editing.shipping_config?.requires_shipping ?? true)}
-                        onChange={(e) =>
-                          setEditing({
-                            ...editing,
-                            shipping_config: {
-                              ...editing.shipping_config,
-                              requires_shipping: e.target.checked,
-                            },
-                          })
-                        }
-                      />
-                      <span>Requires Shipping</span>
-                    </label>
+                    <Checkbox
+                      label="Track Inventory (Anti-Oversell)"
+                      checked={Boolean(editing.platform_attributes?.track_inventory ?? true)}
+                      onChange={(e) =>
+                        setEditing({
+                          ...editing,
+                          platform_attributes: {
+                            ...editing.platform_attributes,
+                            track_inventory: e.target.checked,
+                          },
+                        })
+                      }
+                    />
+                    <Checkbox
+                      label="Requires Shipping"
+                      checked={Boolean(editing.shipping_config?.requires_shipping ?? true)}
+                      onChange={(e) =>
+                        setEditing({
+                          ...editing,
+                          shipping_config: {
+                            ...editing.shipping_config,
+                            requires_shipping: e.target.checked,
+                          },
+                        })
+                      }
+                    />
                   </div>
                 </div>
               )}
 
               {editing.platform === 'wix' && (
-                <div className="rounded-lg border border-slate-200 p-3.5 grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">
-                      Storefront Ribbon
-                    </label>
-                    <input
+                <div className="grid grid-cols-1 items-end gap-3 rounded-xl border border-slate-200 p-3.5 sm:grid-cols-3">
+                  <Field label="Storefront Ribbon">
+                    <Input
                       type="text"
+                      className="mt-1.5"
                       value={String(editing.platform_attributes?.ribbon ?? '')}
                       onChange={(e) =>
                         setEditing({
@@ -634,15 +738,12 @@ export function ListingTemplatesTab({
                           platform_attributes: {...editing.platform_attributes, ribbon: e.target.value},
                         })
                       }
-                      className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs"
                     />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">
-                      Shipping Profile
-                    </label>
-                    <input
+                  </Field>
+                  <Field label="Shipping Profile">
+                    <Input
                       type="text"
+                      className="mt-1.5"
                       value={String(editing.shipping_config?.shipping_profile ?? '')}
                       onChange={(e) =>
                         setEditing({
@@ -653,12 +754,11 @@ export function ListingTemplatesTab({
                           },
                         })
                       }
-                      className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs"
                     />
-                  </div>
-                  <label className="inline-flex items-center gap-2 text-xs text-slate-700 pb-1.5">
-                    <input
-                      type="checkbox"
+                  </Field>
+                  <div className="pb-2.5">
+                    <Checkbox
+                      label="Manage Variants"
                       checked={Boolean(editing.platform_attributes?.manage_variants ?? false)}
                       onChange={(e) =>
                         setEditing({
@@ -670,19 +770,16 @@ export function ListingTemplatesTab({
                         })
                       }
                     />
-                    <span>Manage Variants</span>
-                  </label>
+                  </div>
                 </div>
               )}
 
               {editing.platform === 'square' && (
-                <div className="rounded-lg border border-slate-200 p-3.5 grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">
-                      POS Category Name
-                    </label>
-                    <input
+                <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 p-3.5 sm:grid-cols-3">
+                  <Field label="POS Category Name">
+                    <Input
                       type="text"
+                      className="mt-1.5"
                       value={String(editing.category_config?.category_name ?? '')}
                       onChange={(e) =>
                         setEditing({
@@ -693,15 +790,12 @@ export function ListingTemplatesTab({
                           },
                         })
                       }
-                      className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs"
                     />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">
-                      Variation Name
-                    </label>
-                    <input
+                  </Field>
+                  <Field label="Variation Name">
+                    <Input
                       type="text"
+                      className="mt-1.5"
                       value={String(editing.platform_attributes?.item_variation_name ?? '')}
                       onChange={(e) =>
                         setEditing({
@@ -712,15 +806,12 @@ export function ListingTemplatesTab({
                           },
                         })
                       }
-                      className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs"
                     />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">
-                      Receipt Label
-                    </label>
-                    <input
+                  </Field>
+                  <Field label="Receipt Label">
+                    <Input
                       type="text"
+                      className="mt-1.5"
                       value={String(editing.platform_attributes?.receipt_label ?? '')}
                       onChange={(e) =>
                         setEditing({
@@ -731,9 +822,8 @@ export function ListingTemplatesTab({
                           },
                         })
                       }
-                      className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs"
                     />
-                  </div>
+                  </Field>
                 </div>
               )}
             </div>
@@ -744,17 +834,18 @@ export function ListingTemplatesTab({
                 <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
                   Live Card Preview
                 </span>
-                <select
+                <Select
                   value={previewCard.id}
                   onChange={(e) => setPreviewCardId(e.target.value)}
-                  className="max-w-[230px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800"
+                  aria-label="Preview card"
+                  className="sm:w-72"
                 >
                   {inventoryItems.map((item) => (
                     <option key={item.id} value={item.id}>
                       {item.title} ({item.sku})
                     </option>
                   ))}
-                </select>
+                </Select>
               </div>
 
               {renderedPreview.warnings.length > 0 && (
@@ -768,7 +859,15 @@ export function ListingTemplatesTab({
                 <div>
                   <div className="flex items-center justify-between text-[11px] text-slate-500 mb-1">
                     <span>Rendered Title</span>
-                    <span className="font-mono-tabular">
+                    <span
+                      className={`font-mono-tabular font-semibold ${
+                        renderedPreview.title.length > editing.max_title_length
+                          ? 'text-rose-600'
+                          : renderedPreview.title.length > 75
+                            ? 'text-amber-600'
+                            : 'text-slate-500'
+                      }`}
+                    >
                       {renderedPreview.title.length} / {editing.max_title_length} chars
                     </span>
                   </div>

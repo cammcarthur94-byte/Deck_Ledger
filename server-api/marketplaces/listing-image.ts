@@ -1,5 +1,10 @@
 import type {Request, Response} from 'express';
 import {getServiceSupabase} from '../../src/lib/marketplaces/serverClient';
+import {
+  resolveListingImageUrl,
+  type ListingImageCandidateItem,
+  type ListingImageOrgSettings,
+} from '../../src/lib/images/listingImageResolver';
 
 export default async function handler(req: Request, res: Response): Promise<void> {
   if (req.method !== 'GET' && req.method !== 'HEAD') {
@@ -16,12 +21,43 @@ export default async function handler(req: Request, res: Response): Promise<void
     res.status(503).json({error: 'Storage unavailable.'});
     return;
   }
-  const {data: item} = await supabase
+
+  const imageColumns =
+    'org_id, listing_image_source, scan_image_url, catalog_image_url, watermarked_image_url, image_url, list_price, market_price';
+  let itemRes = await supabase
     .from('inventory_items')
-    .select('image_url')
+    .select(imageColumns)
     .eq('id', itemId)
     .maybeSingle();
-  const rawUrl = typeof item?.image_url === 'string' ? item.image_url.trim() : '';
+  if (
+    itemRes.error &&
+    /listing_image_source|scan_image_url|catalog_image_url|watermarked_image_url/i.test(
+      itemRes.error.message,
+    )
+  ) {
+    itemRes = await supabase
+      .from('inventory_items')
+      .select('org_id, image_url, list_price, market_price')
+      .eq('id', itemId)
+      .maybeSingle();
+  }
+  const item = itemRes.data as
+    | (ListingImageCandidateItem & {org_id?: string | null})
+    | null;
+
+  let orgSettings: ListingImageOrgSettings | null = null;
+  if (item?.org_id) {
+    const {data: org, error: orgErr} = await supabase
+      .from('organizations')
+      .select('settings')
+      .eq('id', item.org_id)
+      .maybeSingle();
+    if (!orgErr && org && typeof org.settings === 'object') {
+      orgSettings = org.settings as ListingImageOrgSettings;
+    }
+  }
+
+  const rawUrl = resolveListingImageUrl(item, orgSettings) ?? '';
   const signMarker = '/storage/v1/object/sign/card-photos/';
   const publicMarker = '/storage/v1/object/public/card-photos/';
   const signIndex = rawUrl.indexOf(signMarker);

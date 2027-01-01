@@ -1,6 +1,8 @@
 import {AlertCircle, HelpCircle, Info, Layers, X} from 'lucide-react';
 import {useEffect, useMemo, useRef, useState, type FormEvent} from 'react';
 import {createPortal} from 'react-dom';
+import {Button} from '@/src/components/ui/Button';
+import {Input, Select} from '@/src/components/ui/FormControls';
 import {WAREHOUSE_ZONES} from '@/src/lib/locations/chaosInventory';
 import {
   buildSlotPreview,
@@ -14,6 +16,95 @@ import {
   type LocationContainerType,
 } from '@/src/lib/locations/helpers';
 import type {InventoryItem, StorageLocation} from '@/src/types/domain';
+
+const LEGACY_DIALOG_STACK: string[] = [];
+let LEGACY_DIALOG_OVERFLOW: string | null = null;
+let LEGACY_DIALOG_SEQ = 0;
+
+function useLegacyDialog(
+  open: boolean,
+  dialogRef: {current: HTMLElement | null},
+  onClose: () => void,
+  canClose = true,
+) {
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const canCloseRef = useRef(canClose);
+  canCloseRef.current = canClose;
+  const idRef = useRef('');
+  if (!idRef.current) idRef.current = `legacy-dialog-${++LEGACY_DIALOG_SEQ}`;
+
+  useEffect(() => {
+    if (!open) return;
+    const dialog = dialogRef.current;
+    const previousFocus =
+      typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    const id = idRef.current;
+    if (typeof document !== 'undefined') {
+      if (LEGACY_DIALOG_STACK.length === 0) {
+        LEGACY_DIALOG_OVERFLOW = document.body.style.overflow;
+        document.body.style.overflow = 'hidden';
+      }
+      LEGACY_DIALOG_STACK.push(id);
+    }
+    const getFocusable = () => {
+      if (!dialog) return [] as HTMLElement[];
+      return Array.from(
+        dialog.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter((el) => !el.hasAttribute('hidden') && el.getAttribute('aria-hidden') !== 'true');
+    };
+    const timer = window.setTimeout(() => {
+      if (!dialog) return;
+      const focusables = getFocusable();
+      (focusables[0] ?? dialog).focus({preventScroll: true});
+    }, 0);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (LEGACY_DIALOG_STACK[LEGACY_DIALOG_STACK.length - 1] !== id) return;
+      if (event.key === 'Escape') {
+        if (!canCloseRef.current) return;
+        event.preventDefault();
+        event.stopPropagation();
+        onCloseRef.current();
+        return;
+      }
+      if (event.key !== 'Tab' || !dialog) return;
+      const focusables = getFocusable();
+      if (focusables.length === 0) {
+        event.preventDefault();
+        dialog.focus({preventScroll: true});
+        return;
+      }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement;
+      if (event.shiftKey) {
+        if (active === first || !dialog.contains(active)) {
+          event.preventDefault();
+          last.focus({preventScroll: true});
+        }
+      } else if (active === last || !dialog.contains(active)) {
+        event.preventDefault();
+        first.focus({preventScroll: true});
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('keydown', onKeyDown);
+      const index = LEGACY_DIALOG_STACK.lastIndexOf(id);
+      if (index >= 0) LEGACY_DIALOG_STACK.splice(index, 1);
+      if (LEGACY_DIALOG_STACK.length === 0 && typeof document !== 'undefined') {
+        document.body.style.overflow = LEGACY_DIALOG_OVERFLOW ?? '';
+        LEGACY_DIALOG_OVERFLOW = null;
+      }
+      previousFocus?.focus({preventScroll: true});
+    };
+  }, [open, dialogRef]);
+}
 
 export interface LocationSavePayload {
   name: string;
@@ -59,6 +150,8 @@ export function LocationFormDrawer({
 
   const capacityInputRef = useRef<HTMLInputElement>(null);
   const nameInputRef = useRef<HTMLInputElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useLegacyDialog(open, dialogRef, onClose, !saving);
 
   const roomSuggestions = useMemo(
     () => getExistingRoomSuggestions(existingLocations),
@@ -128,21 +221,6 @@ export function LocationFormDrawer({
       setCustomRolloverPrefix('');
     }
   }, [open, editingLocation, existingLocations, otherLocations, roomSuggestions]);
-
-  // Close cleanly on Escape
-  useEffect(() => {
-    if (!open) {
-      return;
-    }
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !saving) {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, saving, onClose]);
 
   const activeAssignedCardCount = useMemo(
     () =>
@@ -312,9 +390,13 @@ export function LocationFormDrawer({
         }
       }}
     >
-      <div className="animate-modal-in flex max-h-[92vh] w-full max-w-[740px] flex-col overflow-hidden rounded-2xl bg-white shadow-2xl border border-slate-200 overscroll-contain-strict">
+      <div
+        ref={dialogRef}
+        tabIndex={-1}
+        className="animate-modal-in flex max-h-[calc(100dvh-1.5rem)] w-full max-w-[740px] flex-col overflow-hidden rounded-2xl bg-white shadow-2xl border border-slate-200 overscroll-contain-strict sm:max-h-[calc(100dvh-3rem)]"
+      >
         {/* Sticky Header */}
-        <div className="shrink-0 flex items-start justify-between gap-4 border-b border-slate-200 px-6 py-3 pt-safe">
+        <div className="shrink-0 flex items-start justify-between gap-4 border-b border-slate-200 px-6 pt-[max(0.75rem,env(safe-area-inset-top))] pb-3">
           <div className="min-w-0">
             <h2
               id="location-drawer-title"
@@ -328,15 +410,15 @@ export function LocationFormDrawer({
                 : 'Configure a container with automatic numbered slots.'}
             </p>
           </div>
-          <button
+          <Button
             type="button"
+            variant="ghost"
+            size="icon"
             disabled={saving}
             onClick={onClose}
             aria-label="Close location form"
-            className="flex min-h-[40px] min-w-[40px] shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-800 transition-colors"
-          >
-            <X className="h-5 w-5" />
-          </button>
+            icon={<X className="h-5 w-5" />}
+          />
         </div>
 
         {/* Scrollable Form Body */}
@@ -354,7 +436,7 @@ export function LocationFormDrawer({
             >
               Location Name <span className="text-red-600">*</span>
             </label>
-            <input
+            <Input
               ref={nameInputRef}
               id="loc-form-name"
               type="text"
@@ -362,11 +444,8 @@ export function LocationFormDrawer({
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="e.g., Singles Cabinet C, Weekend Show Binder, Bulk Box 02"
-              className={`mt-1 w-full min-h-[36px] rounded-xl border bg-white px-3 py-1.5 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 transition-colors ${
-                submittedOnce && validation.nameError
-                  ? 'border-red-400 focus:border-red-500 focus:ring-red-500/20'
-                  : 'border-slate-200 focus:border-emerald-500 focus:ring-emerald-500/20'
-              }`}
+              invalid={Boolean(submittedOnce && validation.nameError)}
+              className="mt-1"
             />
             {submittedOnce && validation.nameError ? (
               <p className="mt-1 flex items-start gap-1.5 text-xs font-medium text-red-700">
@@ -401,7 +480,7 @@ export function LocationFormDrawer({
                     key={opt.type}
                     type="button"
                     onClick={() => handleSelectType(opt.type)}
-                    className={`min-h-[38px] rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                    className={`min-h-[44px] rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap sm:min-h-[38px] ${
                       active
                         ? 'border-emerald-600 bg-emerald-50 text-emerald-800'
                         : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
@@ -431,7 +510,7 @@ export function LocationFormDrawer({
                   <HelpCircle className="h-3.5 w-3.5" />
                 </span>
               </div>
-              <input
+              <Input
                 id="loc-form-prefix"
                 type="text"
                 required
@@ -439,11 +518,8 @@ export function LocationFormDrawer({
                 value={prefix}
                 onChange={(e) => setPrefix(sanitizeSlotPrefix(e.target.value))}
                 placeholder="e.g., C or SHOW"
-                className={`mt-1 w-full min-h-[36px] rounded-xl border bg-white px-3 py-1.5 font-mono-tabular text-sm font-semibold uppercase tracking-wide text-slate-900 placeholder:font-sans placeholder:normal-case placeholder:font-normal placeholder:text-slate-400 focus:outline-none focus:ring-2 transition-colors ${
-                  submittedOnce && validation.prefixError
-                    ? 'border-red-400 focus:border-red-500 focus:ring-red-500/20'
-                    : 'border-slate-200 focus:border-emerald-500 focus:ring-emerald-500/20'
-                }`}
+                invalid={Boolean(submittedOnce && validation.prefixError)}
+                className="mt-1 font-mono-tabular font-semibold uppercase tracking-wide placeholder:font-sans placeholder:normal-case placeholder:font-normal"
               />
               {submittedOnce && validation.prefixError ? (
                 <p className="mt-1 flex items-start gap-1.5 text-xs font-medium text-red-700">
@@ -471,7 +547,7 @@ export function LocationFormDrawer({
                   </span>
                 )}
               </div>
-              <input
+              <Input
                 ref={capacityInputRef}
                 id="loc-form-capacity"
                 type="number"
@@ -488,11 +564,9 @@ export function LocationFormDrawer({
                 }}
                 aria-label="Card Limit"
                 placeholder="e.g., 50 or 500"
-                className={`mt-1 w-full min-h-[36px] rounded-xl border bg-white px-3 py-1.5 font-mono-tabular text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 transition-colors ${
-                  validation.capacityError
-                    ? 'border-red-400 focus:border-red-500 focus:ring-red-500/20'
-                    : 'border-slate-200 focus:border-emerald-500 focus:ring-emerald-500/20'
-                }`}
+                numeric
+                invalid={Boolean(validation.capacityError)}
+                className="mt-1 font-mono-tabular font-semibold"
               />
               {validation.capacityError ? (
                 <p className="mt-1 flex items-start gap-1.5 text-xs font-medium text-red-700 leading-relaxed">
@@ -516,7 +590,7 @@ export function LocationFormDrawer({
                       type="button"
                       disabled={belowStored}
                       onClick={() => handleSelectCapacityPreset(preset.value)}
-                      className={`min-h-[30px] flex-1 rounded-lg border px-2 py-1 text-center font-mono-tabular text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                      className={`min-h-[44px] flex-1 rounded-lg border px-2 py-1 text-center font-mono-tabular text-[11px] font-semibold transition-colors whitespace-nowrap sm:min-h-[30px] ${
                         isSelected
                           ? 'border-emerald-500 bg-emerald-50 text-emerald-700'
                           : belowStored
@@ -531,7 +605,7 @@ export function LocationFormDrawer({
                 <button
                   type="button"
                   onClick={() => handleSelectCapacityPreset('custom')}
-                  className={`min-h-[30px] rounded-lg border px-2.5 py-1 text-center text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                  className={`min-h-[44px] rounded-lg border px-2.5 py-1 text-center text-[11px] font-semibold transition-colors whitespace-nowrap sm:min-h-[30px] ${
                     customCapacityMode
                       ? 'border-emerald-500 bg-emerald-50 text-emerald-700'
                       : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
@@ -563,14 +637,14 @@ export function LocationFormDrawer({
             >
               Area / Room
             </label>
-            <input
+            <Input
               id="loc-form-area"
               type="text"
               list="deckledger-room-suggestions"
               value={areaRoom}
               onChange={(e) => setAreaRoom(e.target.value)}
               placeholder="e.g., Main Floor, Floor Vault, Backroom"
-              className="w-full min-h-[36px] rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 focus:outline-none transition-colors"
+              className="placeholder:text-slate-400"
             />
             <p className="text-[11px] text-slate-500">
               Physical room or display area where this container sits (e.g., Main Floor, Backroom).
@@ -597,7 +671,7 @@ export function LocationFormDrawer({
                     key={room}
                     type="button"
                     onClick={() => setAreaRoom(room)}
-                    className={`min-h-[30px] rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                    className={`min-h-[44px] rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap sm:min-h-[30px] ${
                       isSelected
                         ? 'border-emerald-500 bg-emerald-50 text-emerald-700'
                         : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
@@ -646,11 +720,11 @@ export function LocationFormDrawer({
                 Overflow Box <span className="font-normal text-slate-400">(optional)</span>
               </label>
             </div>
-            <select
+            <Select
               id="loc-form-rollover"
               value={rolloverSelect}
               onChange={(e) => setRolloverSelect(e.target.value)}
-              className="mt-1.5 w-full min-h-[40px] rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 focus:outline-none transition-colors"
+              className="mt-1.5"
             >
               <option value="">No automatic rollover</option>
               {otherLocations.map((loc) => (
@@ -659,7 +733,7 @@ export function LocationFormDrawer({
                 </option>
               ))}
               <option value={CUSTOM_ROLLOVER_VALUE}>Custom label...</option>
-            </select>
+            </Select>
             <p className="mt-1 text-[11px] text-slate-500">
               {rolloverTargetLoc
                 ? `When ${preview.lastSlot} fills up, scans roll automatically to ${rolloverTargetLoc.name}.`
@@ -675,14 +749,14 @@ export function LocationFormDrawer({
               >
                 New Rollover Slot Label
               </label>
-              <input
+              <Input
                 id="loc-form-custom-rollover"
                 type="text"
                 maxLength={12}
                 value={customRolloverPrefix}
                 onChange={(e) => setCustomRolloverPrefix(sanitizeSlotPrefix(e.target.value))}
                 placeholder="e.g., D or BLK2"
-                className="w-full min-h-[40px] rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono-tabular text-sm font-semibold uppercase text-slate-900 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 focus:outline-none"
+                className="font-mono-tabular font-semibold uppercase"
               />
             </div>
           )}
@@ -746,27 +820,22 @@ export function LocationFormDrawer({
         </form>
 
         {/* Sticky Footer */}
-        <div className="shrink-0 flex items-center justify-end gap-3 border-t border-slate-200 bg-white px-6 py-3.5 pb-safe">
-          <button
-            type="button"
-            disabled={saving}
-            onClick={onClose}
-            className="min-h-[40px] rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 motion-safe:transition-colors whitespace-nowrap"
-          >
+        <div className="shrink-0 flex items-center justify-end gap-2.5 border-t border-slate-200 bg-white px-6 py-3.5 pb-safe">
+          <Button type="button" variant="secondary" disabled={saving} onClick={onClose}>
             Cancel
-          </button>
-          <button
+          </Button>
+          <Button
             type="submit"
             form="location-drawer-form"
+            loading={saving}
             disabled={saving || Boolean(validation.capacityError) || Boolean(validation.rolloverError)}
-            className="min-h-[40px] rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 motion-safe:transition-colors whitespace-nowrap"
           >
             {saving
               ? 'Saving...'
               : editingLocation
                 ? 'Save Changes'
                 : 'Save Location'}
-          </button>
+          </Button>
         </div>
       </div>
     </div>

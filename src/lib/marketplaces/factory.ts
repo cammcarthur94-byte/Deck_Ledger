@@ -143,6 +143,21 @@ export function resolveMarketplaceAdapter(
       .eq('id', connection.id);
   };
 
+  const persistSettingsPatch: LiveAdapterCredentials['onSettingsUpdated'] = async (patch) => {
+    if (platform !== 'shopify') return;
+    const supabase = getServiceSupabase();
+    if (!supabase) return;
+    const merged = {
+      ...((connection.settings ?? {}) as Record<string, unknown>),
+      ...patch,
+    };
+    connection.settings = merged;
+    await supabase
+      .from('marketplace_connections')
+      .update({settings: merged, updated_at: new Date().toISOString()})
+      .eq('id', connection.id);
+  };
+
   const creds = {
     accessToken,
     externalStoreId: connection.external_store_id || connection.account_label || '',
@@ -154,6 +169,7 @@ export function resolveMarketplaceAdapter(
       platform === 'shopify' || platform === 'ebay' ? persistRefreshedTokens : undefined,
     onRefreshFailed:
       platform === 'shopify' || platform === 'ebay' ? markNeedsReconnect : undefined,
+    onSettingsUpdated: platform === 'shopify' ? persistSettingsPatch : undefined,
   };
 
   let adapter: MarketplaceAdapter;

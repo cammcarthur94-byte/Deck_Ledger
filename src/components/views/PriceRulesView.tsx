@@ -4,6 +4,7 @@ import {
   ArrowUp,
   Check,
   Eye,
+  MoreHorizontal,
   Pencil,
   Play,
   Plus,
@@ -11,13 +12,18 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import {useMemo, useState, type FormEvent} from 'react';
+import {useEffect, useMemo, useRef, useState, type FormEvent} from 'react';
 import {createPortal} from 'react-dom';
 import {AutoRepricingRuleForm} from '@/src/components/pricing/AutoRepricingRulesSection';
+import {PriceRulePreviewStrip} from '@/src/components/pricing/PriceRulePreviewStrip';
 import {MarketplaceChannelBadge} from '@/src/components/ui/CardTableCells';
 import {DataTable, type DataTableColumn} from '@/src/components/ui/DataTable';
 import {useToast} from '@/src/components/ui/ToastProvider';
 import {calculateListingPrice} from '@/src/lib/pricing/calculateListingPrice';
+import {
+  buildPriceRulePreview,
+  createRepricingRuleEvaluator,
+} from '@/src/lib/pricing/priceRulePreview';
 import {evaluatePriceGuard} from '@/src/lib/catalog/intelligence';
 import type {RepricingCandidate} from '@/src/lib/repricingEngine';
 import {
@@ -29,6 +35,7 @@ import {
   normalizeCurrency,
 } from '@/src/lib/currency';
 import {calculatePlatformFees} from '@/src/lib/formatters';
+import {formatRepricingStrategyLabel} from '@/src/lib/merchantLabels';
 import {
   evaluateRepricingRuleForItem,
   getRulePlatforms,
@@ -133,6 +140,64 @@ function formatRuleActionParts(
   return {actionLabel, roundLabel};
 }
 
+function useDialogA11y(open: boolean, onClose: () => void) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  useEffect(() => {
+    if (!open || typeof document === 'undefined') return;
+    const dialog = dialogRef.current;
+    const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const focusables = () =>
+      Array.from(
+        dialog?.querySelectorAll<HTMLElement>(
+          'button:not([disabled]),[href],input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])',
+        ) ?? [],
+      );
+    const timer = window.setTimeout(() => {
+      (focusables()[0] ?? dialog)?.focus({preventScroll: true});
+    }, 0);
+    const onKeyDown = (e: KeyboardEvent) => {
+      const dialogs = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]'));
+      if (dialogs[dialogs.length - 1] !== dialog) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeRef.current();
+        return;
+      }
+      if (e.key !== 'Tab' || !dialog) return;
+      const list = focusables();
+      if (list.length === 0) {
+        e.preventDefault();
+        dialog.focus({preventScroll: true});
+        return;
+      }
+      const first = list[0];
+      const last = list[list.length - 1];
+      const active = document.activeElement;
+      if (e.shiftKey && (active === first || !dialog.contains(active))) {
+        e.preventDefault();
+        last.focus({preventScroll: true});
+      } else if (!e.shiftKey && (active === last || !dialog.contains(active))) {
+        e.preventDefault();
+        first.focus({preventScroll: true});
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('keydown', onKeyDown);
+      if (!document.querySelector('[role="dialog"][aria-modal="true"]')) {
+        document.body.style.overflow = prevOverflow;
+      }
+      if (trigger?.isConnected) trigger.focus({preventScroll: true});
+    };
+  }, [open]);
+  return dialogRef;
+}
+
 export function PriceRulesView({
   workspace,
   categories,
@@ -171,12 +236,26 @@ export function PriceRulesView({
   const [autoApply, setAutoApply] = useState(false); // Defaults to Manual Approval
   const [skipNonEnglish, setSkipNonEnglish] = useState(true);
   const [dryRunPreview, setDryRunPreview] = useState(false);
+  const [impactDrillDownOpen, setImpactDrillDownOpen] = useState(false);
   const [savingRule, setSavingRule] = useState(false);
   const [ruleNameError, setRuleNameError] = useState<string | null>(null);
   const [runningEval, setRunningEval] = useState(false);
   const [evalSummary, setEvalSummary] = useState<string | null>(null);
   const [ruleTypeFilter, setRuleTypeFilter] = useState<'all' | 'channel_markup' | 'auto_repricing'>('all');
   const [createModalOpen, setCreateModalOpen] = useState(false);
+  const [headerMoreOpen, setHeaderMoreOpen] = useState(false);
+  const headerMoreRef = useRef<HTMLDivElement>(null);
+  const createDialogRef = useDialogA11y(createModalOpen, () => setCreateModalOpen(false));
+  useEffect(() => {
+    if (!headerMoreOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (headerMoreRef.current && !headerMoreRef.current.contains(event.target as Node)) {
+        setHeaderMoreOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    return () => document.removeEventListener('mousedown', onPointerDown);
+  }, [headerMoreOpen]);
   const [createRuleKind, setCreateRuleKind] = useState<'channel_markup' | 'auto_repricing'>('channel_markup');
   const [autoFormPreset, setAutoFormPreset] = useState<'aging' | 'market_drop'>('aging');
   const [autoDryRunResult, setAutoDryRunResult] = useState<{
@@ -211,7 +290,26 @@ export function PriceRulesView({
       before: number;
       after: number;
       currency: SupportedCurrency;
+      ruleName: string;
     }> = [];
+    const drillDown: Array<{
+      id: string;
+      title: string;
+      platform: MarketplacePlatform;
+      ruleName: string;
+      outcome: 'update' | 'skipped';
+      reason: string;
+      before: number;
+      after?: number;
+      currency: SupportedCurrency;
+    }> = [];
+
+    const skipReasonLabel = (reason: string | null): string => {
+      if (reason === 'manual_price_override') return 'Price Locked (manual override)';
+      if (reason === 'non_english_unpriced') return 'Non-English card skipped';
+      if (reason === 'null_market_price') return 'Missing market price';
+      return 'Skipped by rule guardrail';
+    };
 
     for (const listing of workspace.marketplaceListings) {
       if (listing.status !== 'active') {
@@ -221,20 +319,41 @@ export function PriceRulesView({
       if (!item) {
         continue;
       }
-      if (item.manual_price_override || listing.manual_price_override) {
-        skippedLocked += 1;
-        continue;
-      }
-      const lang = normalizeLanguage(item.language ?? 'EN');
-      if (skipNonEnglish && lang !== 'EN' && lang !== 'UNKNOWN') {
-        skippedNonEn += 1;
-        continue;
-      }
       const matchingRule = activeRules.find(
         (r) =>
           (!r.platform || r.platform === listing.platform) &&
           (!r.category || r.category === 'all' || r.category === 'All' || r.category === item.category),
       );
+      const ruleName = matchingRule?.name ?? 'No matching rule';
+      if (item.manual_price_override || listing.manual_price_override) {
+        skippedLocked += 1;
+        drillDown.push({
+          id: listing.id,
+          title: item.title,
+          platform: listing.platform,
+          ruleName,
+          outcome: 'skipped',
+          reason: 'Price Locked (manual override)',
+          before: listing.listed_price,
+          currency: listing.currency ?? 'USD',
+        });
+        continue;
+      }
+      const lang = normalizeLanguage(item.language ?? 'EN');
+      if (skipNonEnglish && lang !== 'EN' && lang !== 'UNKNOWN') {
+        skippedNonEn += 1;
+        drillDown.push({
+          id: listing.id,
+          title: item.title,
+          platform: listing.platform,
+          ruleName,
+          outcome: 'skipped',
+          reason: 'Non-English card skipped',
+          before: listing.listed_price,
+          currency: listing.currency ?? 'USD',
+        });
+        continue;
+      }
       if (!matchingRule) {
         continue;
       }
@@ -245,12 +364,35 @@ export function PriceRulesView({
         feeConfigs: workspace.platformFeeConfigs,
         currencyContext: currencyCtx,
       });
-      if (out.skippedReason === 'null_market_price') {
-        skippedMissing += 1;
+      if (out.skippedReason) {
+        if (out.skippedReason === 'null_market_price') skippedMissing += 1;
+        else if (out.skippedReason === 'non_english_unpriced') skippedNonEn += 1;
+        else if (out.skippedReason === 'manual_price_override') skippedLocked += 1;
+        drillDown.push({
+          id: listing.id,
+          title: item.title,
+          platform: listing.platform,
+          ruleName: matchingRule.name,
+          outcome: 'skipped',
+          reason: skipReasonLabel(out.skippedReason),
+          before: listing.listed_price,
+          currency: out.listingCurrency,
+        });
         continue;
       }
-      if (!out.skippedReason && Math.abs(out.proposedPrice - listing.listed_price) >= 0.01) {
+      if (Math.abs(out.proposedPrice - listing.listed_price) >= 0.01) {
         wouldUpdate += 1;
+        drillDown.push({
+          id: listing.id,
+          title: item.title,
+          platform: listing.platform,
+          ruleName: matchingRule.name,
+          outcome: 'update',
+          reason: 'Would update listing price',
+          before: listing.listed_price,
+          after: out.proposedPrice,
+          currency: out.listingCurrency,
+        });
         if (samples.length < 5) {
           samples.push({
             id: listing.id,
@@ -259,11 +401,23 @@ export function PriceRulesView({
             before: listing.listed_price,
             after: out.proposedPrice,
             currency: out.listingCurrency,
+            ruleName: matchingRule.name,
           });
         }
+      } else {
+        drillDown.push({
+          id: listing.id,
+          title: item.title,
+          platform: listing.platform,
+          ruleName: matchingRule.name,
+          outcome: 'skipped',
+          reason: 'No price change needed',
+          before: listing.listed_price,
+          currency: out.listingCurrency,
+        });
       }
     }
-    return {wouldUpdate, skippedLocked, skippedMissing, skippedNonEn, samples};
+    return {wouldUpdate, skippedLocked, skippedMissing, skippedNonEn, samples, drillDown};
   }, [
     workspace.repricingRules,
     workspace.marketplaceListings,
@@ -483,6 +637,69 @@ export function PriceRulesView({
     currencyCtx,
   ]);
 
+  const rulePreview = useMemo(() => {
+    const targetPlatform = platform === 'all' || platform === 'manual' ? null : platform;
+    const draftRule: RepricingRule = {
+      id: 'preview-rule',
+      org_id: workspace.organization.id,
+      name: name || 'Preview Rule',
+      platform: targetPlatform,
+      platforms: targetPlatform ? [targetPlatform] : [],
+      category: category === 'all' ? null : category,
+      set_filter: null,
+      condition_filter: conditionFilter === 'all' ? null : conditionFilter,
+      language_filter: languageFilter === 'ALL' ? null : languageFilter,
+      min_market_price: minMarketPrice ? Number(minMarketPrice) : null,
+      max_market_price: null,
+      skip_non_english: skipNonEnglish,
+      strategy,
+      adjustment_value: Number.parseFloat(adjustmentValue) || 0,
+      fee_percent_override: feePctOverride ? Number.parseFloat(feePctOverride) : null,
+      fixed_fee_override: fixedFeeOverride ? Number.parseFloat(fixedFeeOverride) : null,
+      min_margin_percent: Number.parseFloat(minMarginPercent) || 0,
+      floor_price:
+        floorPrice.trim() === '' ? 0 : Number.parseFloat(floorPrice) || 0,
+      ceiling_price:
+        ceilingPrice.trim() === '' ? null : Number.parseFloat(ceilingPrice) || null,
+      rounding_mode: roundingMode,
+      priority: 100,
+      auto_apply: autoApply,
+      is_active: true,
+      created_at: '',
+      updated_at: '',
+    };
+    return buildPriceRulePreview({
+      evaluate: createRepricingRuleEvaluator({
+        rule: draftRule,
+        platform: targetPlatform ?? 'ebay',
+        feeConfigs: workspace.platformFeeConfigs,
+        currencyContext: currencyCtx,
+        currency: currencyCtx.baseCurrency,
+      }),
+      currency: currencyCtx.baseCurrency,
+    });
+  }, [
+    workspace.organization.id,
+    workspace.platformFeeConfigs,
+    name,
+    platform,
+    category,
+    conditionFilter,
+    languageFilter,
+    minMarketPrice,
+    skipNonEnglish,
+    strategy,
+    adjustmentValue,
+    feePctOverride,
+    fixedFeeOverride,
+    minMarginPercent,
+    floorPrice,
+    ceilingPrice,
+    roundingMode,
+    autoApply,
+    currencyCtx,
+  ]);
+
   const openEditRepricingRule = (rule: RepricingRule) => {
     setEditingRule(rule);
     setCreateRuleKind('channel_markup');
@@ -512,6 +729,14 @@ export function PriceRulesView({
     const ruleName = name.trim();
     if (!ruleName) {
       setRuleNameError('Please enter a Rule Name before saving.');
+      return;
+    }
+    if (rulePreview.hasZeroOrNegative) {
+      showToast(
+        rulePreview.warningMessage ??
+          'This rule calculates to $0.00 for at least one sample. Adjust it before saving.',
+        'error',
+      );
       return;
     }
     setRuleNameError(null);
@@ -770,7 +995,7 @@ export function PriceRulesView({
     pills.push(getRuleScopeLabel(row));
 
     return (
-      <div className="space-y-2.5">
+      <div className="space-y-1.5 p-3.5">
         <div className="flex items-start justify-between gap-2">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             {firstPlat ? (
@@ -784,18 +1009,25 @@ export function PriceRulesView({
               {r.name}
             </span>
           </div>
-          <button
-            type="button"
-            onClick={() => toggleRuleActive(row)}
-            aria-label={`Toggle status for ${r.name}`}
-            className={`inline-flex min-h-[40px] shrink-0 items-center whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold ${
-              r.is_active
-                ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                : 'border-slate-200 bg-slate-50 text-slate-500'
-            }`}
-          >
-            {r.is_active ? 'Active' : 'Paused'}
-          </button>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <span
+              className={`inline-flex items-center whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold ${
+                r.is_active
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                  : 'border-slate-200 bg-slate-50 text-slate-500'
+              }`}
+            >
+              {r.is_active ? 'Active' : 'Paused'}
+            </span>
+            <button
+              type="button"
+              onClick={() => toggleRuleActive(row)}
+              aria-label={`${r.is_active ? 'Pause' : 'Enable'} ${r.name}`}
+              className="inline-flex min-h-[44px] sm:min-h-[36px] shrink-0 items-center whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+            >
+              {r.is_active ? 'Pause' : 'Enable'}
+            </button>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
@@ -964,7 +1196,7 @@ export function PriceRulesView({
       header: 'Formula / Trigger',
       accessor: (row) =>
         row.kind === 'channel_markup'
-          ? `${STRATEGY_LABELS[row.rule.strategy]} ${row.rule.adjustment_value}`
+          ? `${formatRepricingStrategyLabel(row.rule.strategy)} ${row.rule.adjustment_value}`
           : row.rule.trigger_type,
       sortable: true,
       render: (row) => {
@@ -1111,36 +1343,22 @@ export function PriceRulesView({
       align: 'right',
       render: (row) => (
         <div className="inline-flex items-center justify-end gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              if (row.kind === 'channel_markup') {
-                const r = row.rule;
-                void onSaveRepricingRule({
-                  ...r,
-                  is_active: !r.is_active,
-                  updated_at: new Date().toISOString(),
-                }).then(() => {
-                  showToast(`${r.name} ${r.is_active ? 'paused' : 'activated'}.`, 'success');
-                });
-              } else if (onSavePriceRule) {
-                const r = row.rule;
-                void onSavePriceRule({
-                  ...r,
-                  is_active: !r.is_active,
-                  updated_at: new Date().toISOString(),
-                }).then(() => {
-                  showToast(`${r.name} ${r.is_active ? 'paused' : 'activated'}.`, 'success');
-                });
-              }
-            }}
-            className={`rounded-md border px-2.5 py-1 text-xs font-semibold whitespace-nowrap ${
+          <span
+            className={`inline-flex items-center rounded-full border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap ${
               row.rule.is_active
                 ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
                 : 'border-slate-200 bg-slate-50 text-slate-500'
             }`}
           >
             {row.rule.is_active ? 'Active' : 'Paused'}
+          </span>
+          <button
+            type="button"
+            onClick={() => toggleRuleActive(row)}
+            aria-label={`${row.rule.is_active ? 'Pause' : 'Enable'} ${row.rule.name}`}
+            className="inline-flex min-h-[44px] sm:min-h-[32px] items-center justify-center rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 whitespace-nowrap"
+          >
+            {row.rule.is_active ? 'Pause' : 'Enable'}
           </button>
           {row.kind === 'channel_markup' && (
             <button
@@ -1240,12 +1458,12 @@ export function PriceRulesView({
           <div>
             <div className="text-sm font-medium text-slate-900">
               {inv?.title ?? 'Listing'} · {PLATFORM_NAMES[prop.platform]}{' '}
-              <span className="tabular-nums text-xs text-slate-400">({propCurrency})</span>
+              <span className="tabular-nums text-xs text-slate-500">({propCurrency})</span>
             </div>
             <div className="text-xs text-slate-500 mt-0.5">
               {prop.reason}
               {market?.showUsdSubLabel && market.usdFormatted && (
-                <span className="ml-2 tabular-nums text-slate-400">
+                <span className="ml-2 tabular-nums text-slate-500">
                   · USD {market.usdFormatted}
                 </span>
               )}
@@ -1276,7 +1494,7 @@ export function PriceRulesView({
           currencyCtx.baseCurrency,
         );
         return (
-          <span className="tabular-nums text-xs text-slate-400 line-through whitespace-nowrap">
+          <span className="tabular-nums text-xs text-slate-500 line-through whitespace-nowrap">
             {formatMoneyOrDash(prop.current_price, propCurrency)}
           </span>
         );
@@ -1342,6 +1560,108 @@ export function PriceRulesView({
     },
   ];
 
+  const renderMobileProposalCard = (prop: RepricingProposal) => {
+    const inv = workspace.inventoryItems.find((i) => i.id === prop.inventory_item_id);
+    const lst = workspace.marketplaceListings.find((l) => l.id === prop.listing_id);
+    const feeCfg = workspace.platformFeeConfigs.find((f) => f.platform === prop.platform);
+    const propCurrency = normalizeCurrency(
+      lst?.currency ?? feeCfg?.currency,
+      currencyCtx.baseCurrency,
+    );
+    const market = inv ? getDisplayMarketPrice(inv, currencyCtx, propCurrency) : null;
+    const guard = inv
+      ? evaluatePriceGuard(
+          {
+            id: inv.id,
+            category: inv.category,
+            title: inv.title,
+            set_name: inv.set_name,
+            card_number: inv.card_number,
+            price: prop.proposed_price,
+            market_price: inv.market_price,
+          },
+          workspace.inventoryItems,
+          0.4,
+        )
+      : null;
+
+    return (
+      <div className="space-y-1.5 p-3.5">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <div className="truncate text-sm font-semibold text-slate-900">
+              {inv?.title ?? 'Listing'}
+            </div>
+            <div className="mt-1 flex flex-wrap items-center gap-1.5">
+              <MarketplaceChannelBadge platform={prop.platform} />
+              <span className="text-[11px] tabular-nums text-slate-500">
+                {propCurrency}
+              </span>
+              {guard && (
+                <span className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[11px] font-semibold text-amber-800">
+                  <AlertTriangle className="h-3 w-3 shrink-0" />
+                  {guard.variancePct}% {guard.direction} copies
+                </span>
+              )}
+            </div>
+          </div>
+          <div className="shrink-0 text-right tabular-nums">
+            <div className="text-sm font-semibold text-slate-900">
+              {formatMoneyOrDash(prop.proposed_price, propCurrency)}
+            </div>
+            <div className="text-xs font-medium text-emerald-700">
+              Payout {formatMoneyOrDash(prop.estimated_earnings, propCurrency)}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500">
+          <span>
+            Was{' '}
+            <span className="tabular-nums line-through">
+              {formatMoneyOrDash(prop.current_price, propCurrency)}
+            </span>
+          </span>
+          {market?.formatted && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="tabular-nums">Market {market.formatted}</span>
+            </>
+          )}
+        </div>
+
+        <div className="line-clamp-2 text-[11px] text-slate-500">{prop.reason}</div>
+
+        <div className="flex items-center justify-end gap-2 pt-0.5">
+          <button
+            type="button"
+            onClick={() => {
+              void onApproveProposal(prop.id).then(() => {
+                showToast('Price suggestion approved and applied.', 'success');
+              });
+            }}
+            className="inline-flex min-h-[40px] items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 whitespace-nowrap"
+          >
+            <Check className="h-3.5 w-3.5" />
+            <span>Approve</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              void onRejectProposal(prop.id).then(() => {
+                showToast('Price suggestion dismissed.', 'info');
+              });
+            }}
+            className="inline-flex min-h-[40px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+          >
+            <X className="h-3.5 w-3.5" />
+            <span>Dismiss</span>
+          </button>
+        </div>
+      </div>
+    );
+  };
+
   return (
     <div className="space-y-4">
       {/* Unified Price Rules Header */}
@@ -1349,7 +1669,7 @@ export function PriceRulesView({
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white px-5 py-4 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
           <div>
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-base font-bold text-slate-900">
+              <h2 className="text-base font-semibold text-slate-900">
                 Price Rules ({totalRulesCount})
               </h2>
               <span className="relative inline-flex items-center group/prec">
@@ -1389,9 +1709,9 @@ export function PriceRulesView({
             <button
               type="button"
               disabled={totalRulesCount === 0}
-              title={totalRulesCount === 0 ? 'Create a rule first' : undefined}
+              title={totalRulesCount === 0 ? 'Create a rule first' : 'Preview Changes'}
               onClick={() => void handleToggleDryRunPreview()}
-              className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed motion-safe:transition-colors ${
+              className={`hidden sm:inline-flex min-h-[44px] sm:min-h-[40px] items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed motion-safe:transition-colors ${
                 dryRunPreview
                   ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
                   : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
@@ -1405,11 +1725,50 @@ export function PriceRulesView({
               disabled={runningEval || totalRulesCount === 0}
               title={totalRulesCount === 0 ? 'Create a rule first' : undefined}
               onClick={() => void handleRunEvaluation()}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
+              className="hidden sm:inline-flex min-h-[44px] sm:min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
             >
               <Play className="h-3.5 w-3.5 text-emerald-600" />
               <span>{runningEval ? 'Running...' : 'Run Rules'}</span>
             </button>
+            <div ref={headerMoreRef} className="relative sm:hidden">
+              <button
+                type="button"
+                aria-label="More price rule actions"
+                aria-expanded={headerMoreOpen}
+                onClick={() => setHeaderMoreOpen((prev) => !prev)}
+                className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+              >
+                <MoreHorizontal className="h-4 w-4" />
+              </button>
+              {headerMoreOpen && (
+                <div className="absolute right-0 top-full z-30 mt-1.5 w-48 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl">
+                  <button
+                    type="button"
+                    disabled={totalRulesCount === 0}
+                    onClick={() => {
+                      setHeaderMoreOpen(false);
+                      void handleToggleDryRunPreview();
+                    }}
+                    className="flex min-h-[44px] w-full items-center gap-2 rounded-lg px-2.5 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-45"
+                  >
+                    <Eye className="h-3.5 w-3.5 text-slate-500" />
+                    Preview Changes
+                  </button>
+                  <button
+                    type="button"
+                    disabled={runningEval || totalRulesCount === 0}
+                    onClick={() => {
+                      setHeaderMoreOpen(false);
+                      void handleRunEvaluation();
+                    }}
+                    className="flex min-h-[44px] w-full items-center gap-2 rounded-lg px-2.5 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-45"
+                  >
+                    <Play className="h-3.5 w-3.5 text-emerald-600" />
+                    {runningEval ? 'Running...' : 'Run Rules'}
+                  </button>
+                </div>
+              )}
+            </div>
             <button
               type="button"
               onClick={() => {
@@ -1418,7 +1777,7 @@ export function PriceRulesView({
                 setCreateRuleKind('channel_markup');
                 setCreateModalOpen(true);
               }}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 whitespace-nowrap motion-safe:transition-colors"
+              className="inline-flex min-h-[44px] sm:min-h-[40px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 whitespace-nowrap motion-safe:transition-colors"
             >
               <Plus className="h-3.5 w-3.5" />
               <span>New Rule</span>
@@ -1430,7 +1789,7 @@ export function PriceRulesView({
           <div className="rounded-2xl border border-emerald-200 bg-emerald-50/50 p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <div className="text-sm font-bold text-slate-900">Impact Preview (Dry Run)</div>
+                <div className="text-sm font-bold text-slate-900">Impact Preview</div>
                 <p className="text-xs text-slate-600 mt-0.5 tabular-nums">
                   <strong className="text-emerald-800">{impactPreview.wouldUpdate}</strong> listing(s) would update ·{' '}
                   <strong>{impactPreview.skippedLocked}</strong> Price Locked skipped ·{' '}
@@ -1442,6 +1801,7 @@ export function PriceRulesView({
                 <span>Sample Market (USD):</span>
                 <input
                   type="number"
+                  inputMode="decimal"
                   step="1"
                   min={1}
                   value={sampleMarketInput}
@@ -1452,48 +1812,77 @@ export function PriceRulesView({
             </div>
 
             {/* Side-by-Side Channel Comparison */}
-            <div className="rounded-xl border border-slate-200 bg-white overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
-                  <tr>
-                    <th className="px-4 py-2.5 font-semibold">Channel</th>
-                    <th className="px-4 py-2.5 font-semibold">Winning Rule</th>
-                    <th className="px-4 py-2.5 text-right font-semibold">List Price</th>
-                    <th className="px-4 py-2.5 text-right font-semibold">
-                      Est. Fees
-                      {onOpenMarketplaces && (
-                        <button
-                          type="button"
-                          onClick={onOpenMarketplaces}
-                          className="ml-1.5 font-medium text-emerald-700 hover:underline"
-                        >
-                          (Edit)
-                        </button>
-                      )}
-                    </th>
-                    <th className="px-4 py-2.5 text-right font-semibold">Est. Payout</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 tabular-nums">
-                  {channelComparisonPreview.map((row) => (
-                    <tr key={row.platform}>
-                      <td className="px-4 py-2.5">
-                        <MarketplaceChannelBadge platform={row.platform} />
-                      </td>
-                      <td className="px-4 py-2.5 text-slate-600">{row.ruleName}</td>
-                      <td className="px-4 py-2.5 text-right font-bold text-slate-900">
+            <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+              <div
+                data-testid="channel-preview-mobile"
+                className="md:hidden divide-y divide-slate-100"
+              >
+                {channelComparisonPreview.map((row) => (
+                  <div key={row.platform} className="space-y-1.5 px-4 py-3 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <MarketplaceChannelBadge platform={row.platform} />
+                      <span className="tabular-nums font-bold text-slate-900">
                         {formatMoneyOrDash(row.listPrice, row.currency)}
-                      </td>
-                      <td className="px-4 py-2.5 text-right text-slate-500">
-                        {formatMoneyOrDash(row.fees, row.currency)}
-                      </td>
-                      <td className="px-4 py-2.5 text-right font-semibold text-emerald-700">
-                        {formatMoneyOrDash(row.payout, row.currency)}
-                      </td>
+                      </span>
+                    </div>
+                    <div className="text-slate-600">
+                      Winning rule: <span className="font-medium text-slate-800">{row.ruleName}</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 tabular-nums text-slate-500">
+                      <span>Fees {formatMoneyOrDash(row.fees, row.currency)}</span>
+                      <span>
+                        Payout{' '}
+                        <span className="font-semibold text-emerald-700">
+                          {formatMoneyOrDash(row.payout, row.currency)}
+                        </span>
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                    <tr>
+                      <th className="px-4 py-2.5 font-semibold">Channel</th>
+                      <th className="px-4 py-2.5 font-semibold">Winning Rule</th>
+                      <th className="px-4 py-2.5 text-right font-semibold">List Price</th>
+                      <th className="px-4 py-2.5 text-right font-semibold">
+                        Est. Fees
+                        {onOpenMarketplaces && (
+                          <button
+                            type="button"
+                            onClick={onOpenMarketplaces}
+                            className="ml-1.5 font-medium text-emerald-700 hover:underline"
+                          >
+                            (Edit)
+                          </button>
+                        )}
+                      </th>
+                      <th className="px-4 py-2.5 text-right font-semibold">Est. Payout</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 tabular-nums">
+                    {channelComparisonPreview.map((row) => (
+                      <tr key={row.platform}>
+                        <td className="px-4 py-2.5">
+                          <MarketplaceChannelBadge platform={row.platform} />
+                        </td>
+                        <td className="px-4 py-2.5 text-slate-600">{row.ruleName}</td>
+                        <td className="px-4 py-2.5 text-right font-bold text-slate-900">
+                          {formatMoneyOrDash(row.listPrice, row.currency)}
+                        </td>
+                        <td className="px-4 py-2.5 text-right text-slate-500">
+                          {formatMoneyOrDash(row.fees, row.currency)}
+                        </td>
+                        <td className="px-4 py-2.5 text-right font-semibold text-emerald-700">
+                          {formatMoneyOrDash(row.payout, row.currency)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
 
             {impactPreview.samples.length > 0 && (
@@ -1504,10 +1893,11 @@ export function PriceRulesView({
                     className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs"
                   >
                     <span className="font-semibold text-slate-900">
-                      {s.title} <span className="text-slate-400">({PLATFORM_NAMES[s.platform]})</span>
+                      {s.title} <span className="text-slate-500">({PLATFORM_NAMES[s.platform]})</span>
+                      <span className="ml-1 font-normal text-slate-500">· {s.ruleName}</span>
                     </span>
                     <span className="tabular-nums flex items-center gap-2">
-                      <span className="text-slate-400 line-through">
+                      <span className="text-slate-500 line-through">
                         {formatMoneyOrDash(s.before, s.currency)}
                       </span>
                       <span className="font-bold text-emerald-700">
@@ -1518,6 +1908,64 @@ export function PriceRulesView({
                 ))}
               </div>
             )}
+
+            <div className="rounded-xl border border-slate-200 bg-white p-3.5">
+              <button
+                type="button"
+                onClick={() => setImpactDrillDownOpen((prev) => !prev)}
+                aria-expanded={impactDrillDownOpen}
+                className="inline-flex min-h-[44px] w-full items-center justify-between gap-2 rounded-lg px-1 text-left text-xs font-semibold text-slate-800 hover:text-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 sm:min-h-[36px]"
+              >
+                <span>
+                  {impactDrillDownOpen ? 'Hide' : 'Show'} impact drill-down ({impactPreview.drillDown.length} card{impactPreview.drillDown.length === 1 ? '' : 's'})
+                </span>
+                <span className="text-slate-500">{impactDrillDownOpen ? '−' : '+'}</span>
+              </button>
+              {impactDrillDownOpen && (
+                <div className="mt-2 divide-y divide-slate-100 border-t border-slate-100">
+                  {impactPreview.drillDown.length === 0 ? (
+                    <p className="py-3 text-xs text-slate-500">No affected or skipped cards for the current rules.</p>
+                  ) : (
+                    impactPreview.drillDown.map((entry) => (
+                      <div
+                        key={`${entry.id}:${entry.platform}`}
+                        className="flex flex-col gap-1 py-2.5 text-xs sm:flex-row sm:items-start sm:justify-between sm:gap-3"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-semibold text-slate-900">
+                            {entry.title}{' '}
+                            <span className="font-normal text-slate-500">
+                              ({PLATFORM_NAMES[entry.platform]})
+                            </span>
+                          </div>
+                          <div className="mt-0.5 text-slate-600">
+                            Winning rule: <span className="font-medium">{entry.ruleName}</span>
+                          </div>
+                          <div
+                            className={`mt-0.5 ${
+                              entry.outcome === 'update' ? 'text-emerald-700' : 'text-amber-800'
+                            }`}
+                          >
+                            {entry.outcome === 'update' ? 'Affected' : 'Skipped'}: {entry.reason}
+                          </div>
+                        </div>
+                        {entry.outcome === 'update' && entry.after !== undefined && (
+                          <div className="shrink-0 tabular-nums text-slate-700">
+                            <span className="line-through text-slate-500">
+                              {formatMoneyOrDash(entry.before, entry.currency)}
+                            </span>{' '}
+                            →{' '}
+                            <span className="font-bold text-emerald-700">
+                              {formatMoneyOrDash(entry.after, entry.currency)}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    ))
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         )}
 
@@ -1525,7 +1973,7 @@ export function PriceRulesView({
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white px-4 py-3 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
           <div className="flex w-full flex-col gap-2.5 sm:w-auto sm:flex-row sm:items-center sm:gap-3">
             <div className="flex items-center gap-2">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
                 Type
               </span>
               <div
@@ -1561,7 +2009,7 @@ export function PriceRulesView({
             <span className="hidden sm:block h-5 w-px bg-slate-200" aria-hidden="true" />
 
             <label className="flex w-full items-center justify-between gap-2 text-xs sm:inline-flex sm:w-auto sm:justify-start">
-              <span className="shrink-0 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+              <span className="shrink-0 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
                 Channel
               </span>
               <select
@@ -1590,7 +2038,7 @@ export function PriceRulesView({
         {autoDryRunResult && dryRunPreview && (
           <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 px-4 py-3 text-xs space-y-1.5">
             <div className="font-semibold text-indigo-950">
-              Auto-Repricing Dry Run: {autoDryRunResult.candidates.length} proposed{' '}
+              Auto-Repricing Preview: {autoDryRunResult.candidates.length} proposed{' '}
               {autoDryRunResult.candidates.length === 1 ? 'change' : 'changes'} ({autoDryRunResult.queuedCount}{' '}
               queued · {autoDryRunResult.autoAppliedCount} auto)
             </div>
@@ -1703,19 +2151,21 @@ export function PriceRulesView({
         {createModalOpen &&
           createPortal(
             <div
-              className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 backdrop-blur-[1px] p-4"
+              ref={createDialogRef}
+              tabIndex={-1}
+              className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 backdrop-blur-[1px] p-4 outline-none"
               role="dialog"
               aria-modal="true"
               aria-labelledby="create-price-rule-title"
               onClick={() => setCreateModalOpen(false)}
             >
               <div
-                className="animate-modal-in w-full max-w-3xl max-h-[90vh] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl space-y-4"
+                className="animate-modal-in flex max-h-[100dvh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
                 onClick={(e) => e.stopPropagation()}
               >
-                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
+                <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-6 py-4">
                   <div>
-                    <h3 id="create-price-rule-title" className="text-base font-bold text-slate-900">
+                    <h3 id="create-price-rule-title" className="text-base font-semibold text-slate-900">
                       {editingRule ? 'Edit Price Rule' : 'New Price Rule'}
                     </h3>
                     <p className="text-xs text-slate-500 mt-0.5">
@@ -1761,13 +2211,14 @@ export function PriceRulesView({
                       type="button"
                       onClick={() => setCreateModalOpen(false)}
                       aria-label="Close modal"
-                      className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                      className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700 sm:min-h-[36px] sm:min-w-[36px]"
                     >
                       <X className="h-4 w-4" />
                     </button>
                   </div>
                 </div>
 
+                <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 py-4">
                 {createRuleKind === 'auto_repricing' && onSavePriceRule ? (
                   <AutoRepricingRuleForm
                     key={autoFormPreset}
@@ -1882,6 +2333,7 @@ export function PriceRulesView({
               </label>
               <input
                 type="number"
+                inputMode="decimal"
                 step="0.01"
                 min={0}
                 placeholder="Any (e.g. 20.00)"
@@ -1918,6 +2370,7 @@ export function PriceRulesView({
               </label>
               <input
                 type="number"
+                inputMode="decimal"
                 step="0.01"
                 min={0}
                 disabled={strategy === 'match_market'}
@@ -1932,6 +2385,7 @@ export function PriceRulesView({
               </label>
               <input
                 type="number"
+                inputMode="decimal"
                 step="0.01"
                 min={0.01}
                 value={floorPrice}
@@ -1945,6 +2399,7 @@ export function PriceRulesView({
               </label>
               <input
                 type="number"
+                inputMode="decimal"
                 step="0.01"
                 min={0}
                 placeholder="Optional"
@@ -1959,6 +2414,7 @@ export function PriceRulesView({
               </label>
               <input
                 type="number"
+                inputMode="numeric"
                 step="1"
                 min={0}
                 value={minMarginPercent}
@@ -1991,6 +2447,7 @@ export function PriceRulesView({
                 </label>
                 <input
                   type="number"
+                  inputMode="decimal"
                   step="0.01"
                   min={0}
                   placeholder="Auto (e.g. 13.25% eBay)"
@@ -2005,6 +2462,7 @@ export function PriceRulesView({
                 </label>
                 <input
                   type="number"
+                  inputMode="decimal"
                   step="0.01"
                   min={0}
                   placeholder="Auto (e.g. $0.40 eBay)"
@@ -2015,6 +2473,8 @@ export function PriceRulesView({
               </div>
             </div>
           )}
+
+          <PriceRulePreviewStrip preview={rulePreview} currency={currencyCtx.baseCurrency} />
 
           <div className="rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs text-slate-700 tabular-nums">
             Dry-run impact: Affects{' '}
@@ -2032,7 +2492,7 @@ export function PriceRulesView({
             blocked by floor guardrail
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+          <div className="sticky bottom-0 z-10 -mx-6 -mb-4 mt-3 flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-white px-6 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))]">
             <div className="flex flex-col gap-2">
               <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
                 <input
@@ -2063,8 +2523,13 @@ export function PriceRulesView({
               </button>
               <button
                 type="submit"
-                disabled={savingRule}
-                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                disabled={savingRule || rulePreview.hasZeroOrNegative}
+                title={
+                  rulePreview.hasZeroOrNegative
+                    ? 'Fix the $0.00 price example before saving.'
+                    : undefined
+                }
+                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-[36px]"
               >
                 <Plus className="h-3.5 w-3.5" />
                 <span>{savingRule ? 'Saving...' : 'Save Price Rule'}</span>
@@ -2073,6 +2538,7 @@ export function PriceRulesView({
           </div>
         </form>
                 )}
+                </div>
               </div>
             </div>,
             document.body,
@@ -2114,6 +2580,7 @@ export function PriceRulesView({
             rows={pendingProposals}
             rowKey={(p) => p.id}
             columns={proposalColumns}
+            renderMobileCard={(prop) => renderMobileProposalCard(prop)}
             searchPlaceholder="Filter suggestions by card name or channel..."
             searchAccessor={(prop) => {
               const inv = workspace.inventoryItems.find((i) => i.id === prop.inventory_item_id);
@@ -2127,7 +2594,7 @@ export function PriceRulesView({
 
       {/* Price Locked Guardrail */}
       {overriddenItems.length > 0 && (
-        <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+        <section className="rounded-2xl border border-slate-200 bg-white overflow-hidden">
           <div className="border-b border-slate-200 px-5 py-3.5 flex items-center gap-2">
             <ShieldCheck className="h-4 w-4 text-blue-600" />
             <h2 className="text-sm font-semibold text-slate-900">

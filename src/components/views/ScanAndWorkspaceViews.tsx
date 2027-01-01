@@ -11,7 +11,7 @@ import {
   RotateCcw,
   Shield,
 } from 'lucide-react';
-import {useEffect, useMemo, useState} from 'react';
+import {useEffect, useMemo, useRef, useState} from 'react';
 import {FEATURES} from '@/src/config/features';
 import {InventoryQuotaBanner} from '@/src/components/billing/InventoryQuotaBanner';
 import {ScanQuotaBanner} from '@/src/components/billing/ScanQuotaBanner';
@@ -48,9 +48,11 @@ import {
   runSupabaseConnectionCheck,
   type SupabaseFeatureCheckItem,
 } from '@/src/lib/supabaseClient';
+import {drawWatermarkedPreview} from '@/src/lib/images/watermark';
 import {
   PAID_SAAS_PLANS,
   type ActivityLogEntry,
+  type OrgImageSettings,
   type FxRatesMap,
   type PlanTier,
   type ScanSession,
@@ -76,6 +78,7 @@ interface ScanAndWorkspaceViewsProps {
   onCreateScanSession: (name: string, mode: 'scan' | 'scan_and_sift') => Promise<void>;
   onCommitScanItem: (scanItemId: string) => Promise<void>;
   onUpdateOrgName: (name: string) => Promise<void>;
+  onUpdateOrgSettings?: (settings: OrgImageSettings) => Promise<void>;
   onUpdateOrgCurrency: (payload: {
     baseCurrency: SupportedCurrency;
     fxBufferPct: number;
@@ -137,6 +140,7 @@ export function ScanAndWorkspaceViews({
   onCreateScanSession,
   onCommitScanItem: _onCommitScanItem,
   onUpdateOrgName,
+  onUpdateOrgSettings,
   onUpdateOrgCurrency,
   onChangePlan,
   onAddCustomCategory,
@@ -168,6 +172,47 @@ export function ScanAndWorkspaceViews({
   const [newCategory, setNewCategory] = useState('');
   const [expandedActivityId, setExpandedActivityId] = useState<string | null>(null);
   const [backupPrefs, setBackupPrefs] = useState<BackupPrefs>(() => readBackupPrefs());
+  const [photoThreshold, setPhotoThreshold] = useState(
+    String(workspace.organization.settings?.photoSourceThreshold ?? 20),
+  );
+  const [watermarkEnabled, setWatermarkEnabled] = useState(
+    Boolean(workspace.organization.settings?.watermarkEnabled),
+  );
+  const [watermarkText, setWatermarkText] = useState(
+    workspace.organization.settings?.watermarkText ?? workspace.organization.name,
+  );
+  const [watermarkPosition, setWatermarkPosition] = useState<
+    'bottom-right' | 'bottom-left' | 'top-right' | 'center-subtle'
+  >(workspace.organization.settings?.watermarkPosition ?? 'bottom-right');
+  const [watermarkOpacity, setWatermarkOpacity] = useState(
+    workspace.organization.settings?.watermarkOpacity ?? 0.35,
+  );
+  const [savingPhotoSettings, setSavingPhotoSettings] = useState(false);
+  const watermarkPreviewRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    const s = workspace.organization.settings;
+    setPhotoThreshold(String(s?.photoSourceThreshold ?? 20));
+    setWatermarkEnabled(Boolean(s?.watermarkEnabled));
+    setWatermarkText(s?.watermarkText ?? workspace.organization.name);
+    setWatermarkPosition(s?.watermarkPosition ?? 'bottom-right');
+    setWatermarkOpacity(s?.watermarkOpacity ?? 0.35);
+  }, [workspace.organization]);
+
+  useEffect(() => {
+    if (!watermarkPreviewRef.current) return;
+    drawWatermarkedPreview(
+      watermarkPreviewRef.current,
+      null,
+      {
+        enabled: watermarkEnabled,
+        text: watermarkText || workspace.organization.name,
+        position: watermarkPosition,
+        opacity: watermarkOpacity,
+      },
+      {shopName: workspace.organization.name, width: 300, height: 380},
+    );
+  }, [watermarkEnabled, watermarkText, watermarkPosition, watermarkOpacity, workspace.organization.name]);
 
   useEffect(() => {
     const nextCtx = getOrgCurrencyContext(workspace.organization);
@@ -290,7 +335,7 @@ export function ScanAndWorkspaceViews({
                       <button
                         type="button"
                         onClick={() => onOpenPutAwaySummary(sess)}
-                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap motion-safe:transition-colors"
+                        className="inline-flex min-h-[44px] sm:min-h-[36px] items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap motion-safe:transition-colors"
                       >
                         <span>Put-Away Summary</span>
                       </button>
@@ -310,7 +355,7 @@ export function ScanAndWorkspaceViews({
                             )
                             .finally(() => setReopeningId(null));
                         }}
-                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/40 hover:text-emerald-800 disabled:opacity-50 whitespace-nowrap motion-safe:transition-colors"
+                        className="inline-flex min-h-[44px] sm:min-h-[36px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/40 hover:text-emerald-800 disabled:opacity-50 whitespace-nowrap motion-safe:transition-colors"
                       >
                         <RotateCcw className="h-3.5 w-3.5" />
                         <span>{reopeningId === sess.id ? 'Reopening...' : 'Reopen Session'}</span>
@@ -596,30 +641,36 @@ export function ScanAndWorkspaceViews({
               Manage your shop profile, currency, subscription plan, backups, audit history, and guides.
             </p>
           </div>
-          <div
-            role="tablist"
-            aria-label="Workspace settings tabs"
-            className="flex flex-nowrap items-center gap-1 overflow-x-auto no-scrollbar rounded-full bg-slate-100 p-1 max-w-full"
-          >
-            {tabs.map((tab) => {
-              const active = settingsTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => onSettingsTabChange?.(tab.id)}
-                  className={`inline-flex min-h-[44px] sm:min-h-[36px] items-center rounded-full px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 motion-safe:transition-all motion-safe:duration-200 ${
-                    active
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              );
-            })}
+          <div className="relative max-w-full sm:max-w-none">
+            <div
+              role="tablist"
+              aria-label="Workspace settings tabs"
+              className="flex flex-nowrap items-center gap-1 overflow-x-auto no-scrollbar scroll-px-1 snap-x snap-mandatory rounded-full bg-slate-100 p-1 max-w-full pr-7 sm:pr-1"
+            >
+              {tabs.map((tab) => {
+                const active = settingsTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => onSettingsTabChange?.(tab.id)}
+                    className={`inline-flex min-h-[44px] sm:min-h-[36px] snap-start items-center rounded-full px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 motion-safe:transition-all motion-safe:duration-200 ${
+                      active
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-y-1 right-0 w-8 rounded-r-full bg-gradient-to-l from-slate-100 to-transparent sm:hidden"
+            />
           </div>
         </div>
 
@@ -853,24 +904,16 @@ export function ScanAndWorkspaceViews({
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    onClick={handleDownloadCsvArchive}
-                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 whitespace-nowrap"
+                    onClick={handleDownloadJsonBackup}
+                    className="inline-flex min-h-[44px] sm:min-h-[36px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 whitespace-nowrap"
                   >
                     <Download className="h-3.5 w-3.5" />
                     <span>Export Workspace Data</span>
                   </button>
                   <button
                     type="button"
-                    onClick={handleDownloadJsonBackup}
-                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                    <span>Download Full Backup (.json)</span>
-                  </button>
-                  <button
-                    type="button"
                     onClick={handleDownloadCsvArchive}
-                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
+                    className="inline-flex min-h-[44px] sm:min-h-[36px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
                   >
                     <Download className="h-3.5 w-3.5" />
                     <span>Export Spreadsheet Archive (.csv)</span>
@@ -928,12 +971,128 @@ export function ScanAndWorkspaceViews({
                 </div>
                 <button
                   type="submit"
-                  className="min-h-[40px] rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+                  className="min-h-[44px] sm:min-h-[36px] rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
                 >
                   Save Shop Name
                 </button>
               </div>
             </form>
+
+            <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900">Listing Photos &amp; Watermark</h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Choose when merchant scan photos are used for listings, and preview your optional auto-watermark. Catalog/DB images are never watermarked.
+                </p>
+              </div>
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1fr_auto] items-start">
+                <div className="space-y-3">
+                  <label className="block text-xs font-medium text-slate-700">
+                    Auto photo-source price threshold ($)
+                    <input
+                      type="number"
+                      min={0}
+                      step={1}
+                      value={photoThreshold}
+                      onChange={(e) => setPhotoThreshold(e.target.value)}
+                      className="mt-1 block min-h-[44px] w-32 rounded-xl border border-slate-200 px-3 py-2 text-sm tabular-nums focus:border-emerald-600 focus:outline-none"
+                    />
+                    <span className="mt-1 block text-[11px] text-slate-500">
+                      In Auto mode, cards priced at or above this use your scan photo; lower-priced cards use the catalog image.
+                    </span>
+                  </label>
+                  <label className="inline-flex min-h-[44px] items-center gap-2 text-sm font-medium text-slate-800">
+                    <input
+                      type="checkbox"
+                      checked={watermarkEnabled}
+                      onChange={(e) => setWatermarkEnabled(e.target.checked)}
+                      className="h-4 w-4 rounded border-slate-300 text-emerald-600 accent-emerald-600"
+                    />
+                    Enable auto-watermark on scan photos
+                  </label>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <label className="block text-xs font-medium text-slate-700">
+                      Watermark text
+                      <input
+                        type="text"
+                        value={watermarkText}
+                        onChange={(e) => setWatermarkText(e.target.value)}
+                        placeholder={workspace.organization.name}
+                        className="mt-1 block min-h-[44px] w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none"
+                      />
+                    </label>
+                    <label className="block text-xs font-medium text-slate-700">
+                      Position
+                      <select
+                        value={watermarkPosition}
+                        onChange={(e) =>
+                          setWatermarkPosition(
+                            e.target.value as 'bottom-right' | 'bottom-left' | 'top-right' | 'center-subtle',
+                          )
+                        }
+                        className="mt-1 block min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none"
+                      >
+                        <option value="bottom-right">Bottom right</option>
+                        <option value="bottom-left">Bottom left</option>
+                        <option value="top-right">Top right</option>
+                        <option value="center-subtle">Center (subtle)</option>
+                      </select>
+                    </label>
+                    <label className="block text-xs font-medium text-slate-700 sm:col-span-2">
+                      Opacity ({Math.round(watermarkOpacity * 100)}%)
+                      <input
+                        type="range"
+                        min={0.15}
+                        max={0.65}
+                        step={0.05}
+                        value={watermarkOpacity}
+                        onChange={(e) => setWatermarkOpacity(Number(e.target.value))}
+                        className="mt-1 block w-full accent-emerald-600"
+                      />
+                    </label>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={savingPhotoSettings}
+                    onClick={async () => {
+                      if (!onUpdateOrgSettings) return;
+                      setSavingPhotoSettings(true);
+                      try {
+                        const parsedThreshold = Number(photoThreshold);
+                        await onUpdateOrgSettings({
+                          photoSourceThreshold:
+                            Number.isFinite(parsedThreshold) && parsedThreshold >= 0
+                              ? parsedThreshold
+                              : 20,
+                          watermarkEnabled,
+                          watermarkText: watermarkText.trim() || workspace.organization.name,
+                          watermarkPosition,
+                          watermarkOpacity,
+                        });
+                        showToast('Saved listing photo & watermark settings.', 'success');
+                      } finally {
+                        setSavingPhotoSettings(false);
+                      }
+                    }}
+                    className="min-h-[44px] rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                  >
+                    {savingPhotoSettings ? 'Saving...' : 'Save Photo Settings'}
+                  </button>
+                </div>
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                  <div className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    Live Preview
+                  </div>
+                  <canvas
+                    ref={watermarkPreviewRef}
+                    width={300}
+                    height={380}
+                    className="h-[240px] w-[190px] rounded-lg border border-slate-200 bg-white"
+                    aria-label="Watermark live preview"
+                  />
+                </div>
+              </div>
+            </section>
 
         {/* Cloud Database Connection Check (Supabase Deck_Ledger) - dev only */}
         {import.meta.env.DEV && (
@@ -1091,7 +1250,7 @@ export function ScanAndWorkspaceViews({
                   setRefreshingFx(false);
                 }
               }}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
+              className="inline-flex min-h-[44px] sm:min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${refreshingFx ? 'animate-spin' : ''}`} />
               <span>{refreshingFx ? 'Refreshing...' : 'Refresh Live Rates'}</span>
@@ -1126,12 +1285,13 @@ export function ScanAndWorkspaceViews({
               </label>
               <input
                 type="number"
+                inputMode="decimal"
                 step="0.05"
                 min={0}
                 max={50}
                 value={fxBufferInput}
                 onChange={(e) => setFxBufferInput(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm tabular-nums text-slate-900 focus:border-emerald-600 focus:outline-none"
+                className="w-full min-h-[44px] sm:min-h-[36px] rounded-lg border border-slate-300 px-3 py-2 text-base sm:text-sm tabular-nums text-slate-900 focus:border-emerald-600 focus:outline-none"
               />
               <p className="mt-1 text-xs text-slate-500">
                 Covers card and exchange fees on cross-currency conversions only.
@@ -1165,7 +1325,76 @@ export function ScanAndWorkspaceViews({
             </div>
           </div>
 
-          <div className="rounded-lg border border-slate-200 overflow-hidden">
+          <div className="space-y-2 md:hidden">
+            <div className="rounded-xl border border-slate-200 bg-slate-50/40 p-3.5 space-y-2">
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-sm font-semibold text-slate-900">USD → CAD</span>
+                <span className="text-xs text-slate-500 tabular-nums">
+                  Sample {formatMoney(50, 'USD')}
+                </span>
+              </div>
+              <label className="block text-xs font-medium text-slate-600">
+                Reference rate (editable)
+                <input
+                  type="number"
+                  inputMode="decimal"
+                  step="0.0001"
+                  min={0.01}
+                  value={cadRateInput}
+                  onChange={(e) => setCadRateInput(e.target.value)}
+                  aria-label="USD to CAD exchange rate"
+                  className="mt-1 w-full min-h-[44px] rounded-lg border border-slate-300 bg-white px-3 py-2 tabular-nums text-base sm:text-sm text-slate-900 focus:border-emerald-600 focus:outline-none"
+                />
+              </label>
+              <div className="text-right text-sm font-semibold tabular-nums text-slate-800">
+                {formatMoney(
+                  convertAmount(
+                    50,
+                    'USD',
+                    'CAD',
+                    {USD: 1, CAD: Number.parseFloat(cadRateInput) || DEFAULT_FX_RATES.CAD, EUR: 0.92},
+                    Number.parseFloat(fxBufferInput) || 0,
+                  ),
+                  'CAD',
+                )}
+              </div>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-slate-50/40 p-3.5 space-y-2">
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-sm font-semibold text-slate-900">USD → EUR</span>
+                <span className="text-xs text-slate-500 tabular-nums">
+                  Sample {formatMoney(50, 'USD')}
+                </span>
+              </div>
+              <label className="block text-xs font-medium text-slate-600">
+                Reference rate (editable)
+                <input
+                  type="number"
+                  inputMode="decimal"
+                  step="0.0001"
+                  min={0.01}
+                  value={eurRateInput}
+                  onChange={(e) => setEurRateInput(e.target.value)}
+                  aria-label="USD to EUR exchange rate"
+                  className="mt-1 w-full min-h-[44px] rounded-lg border border-slate-300 bg-white px-3 py-2 tabular-nums text-base sm:text-sm text-slate-900 focus:border-emerald-600 focus:outline-none"
+                />
+              </label>
+              <div className="text-right text-sm font-semibold tabular-nums text-slate-800">
+                {formatMoney(
+                  convertAmount(
+                    50,
+                    'USD',
+                    'EUR',
+                    {USD: 1, CAD: 1.38, EUR: Number.parseFloat(eurRateInput) || DEFAULT_FX_RATES.EUR},
+                    Number.parseFloat(fxBufferInput) || 0,
+                  ),
+                  'EUR',
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="hidden md:block rounded-lg border border-slate-200 overflow-hidden">
             <table className="w-full text-left text-xs">
               <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
                 <tr>
@@ -1180,6 +1409,7 @@ export function ScanAndWorkspaceViews({
                   <td className="px-4 py-2.5">
                     <input
                       type="number"
+                      inputMode="decimal"
                       step="0.0001"
                       min={0.01}
                       value={cadRateInput}
@@ -1206,6 +1436,7 @@ export function ScanAndWorkspaceViews({
                   <td className="px-4 py-2.5">
                     <input
                       type="number"
+                      inputMode="decimal"
                       step="0.0001"
                       min={0.01}
                       value={eurRateInput}
@@ -1250,7 +1481,7 @@ export function ScanAndWorkspaceViews({
             <button
               type="submit"
               disabled={savingFx}
-              className="min-h-[40px] rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 whitespace-nowrap"
+              className="min-h-[44px] sm:min-h-[36px] rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 whitespace-nowrap"
             >
               {savingFx ? 'Saving...' : 'Save Currency Settings'}
             </button>
@@ -1337,7 +1568,7 @@ export function ScanAndWorkspaceViews({
             />
             <button
               type="submit"
-              className="min-h-[40px] rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
+              className="min-h-[44px] sm:min-h-[36px] rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
             >
               Add Game
             </button>
@@ -1359,7 +1590,7 @@ export function ScanAndWorkspaceViews({
                   setBaseCurrency(currencyCtx.baseCurrency);
                   setFxBufferInput(String(currencyCtx.fxBufferPct));
                 }}
-                className="min-h-[40px] rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                className="min-h-[44px] sm:min-h-[36px] rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
                 Discard
               </button>
@@ -1381,7 +1612,7 @@ export function ScanAndWorkspaceViews({
                   }
                   showToast('Saved workspace settings.', 'success');
                 }}
-                className="min-h-[40px] rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+                className="min-h-[44px] sm:min-h-[36px] rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
               >
                 Save Changes
               </button>

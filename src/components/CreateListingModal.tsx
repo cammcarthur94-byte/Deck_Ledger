@@ -1,6 +1,8 @@
-import {AlertTriangle, ArrowLeft, ChevronDown, Lock, Sparkles, X} from 'lucide-react';
+import {AlertTriangle, ArrowLeft, ChevronDown, Lock, Sparkles} from 'lucide-react';
 import {useEffect, useMemo, useState, type FormEvent} from 'react';
-import {createPortal} from 'react-dom';
+import {Button} from '@/src/components/ui/Button';
+import {Checkbox} from '@/src/components/ui/BooleanControls';
+import {Modal} from '@/src/components/ui/Modal';
 import {
   convertAmount,
   DEFAULT_FX_RATES,
@@ -155,7 +157,7 @@ export function CreateListingModal({
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [bulkPriceInput, setBulkPriceInput] = useState('');
-  const [showDisconnected, setShowDisconnected] = useState(true);
+  const [showDisconnected, setShowDisconnected] = useState(false);
 
   const selectedItem = useMemo(
     () => availableItems.find((i) => i.id === selectedItemId) ?? availableItems[0] ?? null,
@@ -511,13 +513,11 @@ export function CreateListingModal({
         }`}
       >
         <div className="flex items-center justify-between gap-2 md:contents">
-          <label className="inline-flex min-h-[44px] md:min-h-0 items-center gap-2.5 cursor-pointer">
-            <input
-              type="checkbox"
+          <label className="inline-flex min-h-[44px] cursor-pointer items-center gap-2.5 md:min-h-0">
+            <Checkbox
               checked={checked}
               onChange={() => togglePlatform(platform)}
               aria-label={`Select ${PLATFORM_NAMES[platform]}`}
-              className="h-4 w-4 rounded border-slate-300 accent-emerald-600 focus-visible:ring-2 focus-visible:ring-emerald-500/40"
             />
           </label>
 
@@ -586,6 +586,7 @@ export function CreateListingModal({
             </span>
             <input
               type="number"
+              inputMode="decimal"
               step="0.01"
               min="0.01"
               disabled={!checked}
@@ -598,7 +599,7 @@ export function CreateListingModal({
                   [platform]: Math.max(0.01, Number.parseFloat(e.target.value) || 0),
                 }));
               }}
-              className="w-full min-h-[44px] md:min-h-[36px] rounded-lg border border-slate-200 bg-white pl-9 pr-2.5 py-1.5 text-right font-mono-tabular text-sm text-slate-900 focus:border-emerald-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/30 disabled:bg-slate-50 disabled:text-slate-400"
+              className="w-full min-h-[44px] rounded-lg border border-slate-200 bg-white pl-9 pr-2.5 py-1.5 text-right font-mono-tabular text-base text-slate-900 focus:border-emerald-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/30 disabled:bg-slate-50 disabled:text-slate-400 sm:text-sm md:min-h-[36px]"
             />
           </div>
 
@@ -671,25 +672,21 @@ export function CreateListingModal({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
+            <Button
+              variant={pricingMode === 'manual' ? 'primary' : 'secondary'}
+              size="compact"
               onClick={() => setPricingMode('manual')}
-              className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors ${
-                pricingMode === 'manual'
-                  ? 'border-emerald-600 bg-emerald-600 text-white'
-                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-              }`}
+              icon={<Lock className="h-3.5 w-3.5" />}
             >
-              <Lock className="h-3.5 w-3.5" />
-              <span>Enter Price Manually (Price Locked)</span>
-            </button>
+              Enter Price Manually (Price Locked)
+            </Button>
 
             {matchingRules.length > 0 && (
               <div className="inline-flex flex-wrap items-center gap-2">
                 <select
                   value={selectedRuleId}
                   onChange={(e) => handleApplyRule(e.target.value)}
-                  className="min-h-[36px] rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 focus:border-emerald-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/30"
+                  className="min-h-[44px] rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-base font-medium text-slate-700 focus:border-emerald-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/30 sm:min-h-[36px] sm:text-xs"
                 >
                   {matchingRules.map((rule) => {
                     const preview = previewRulePriceForPlatform(rule, previewPlatform);
@@ -703,26 +700,22 @@ export function CreateListingModal({
                     );
                   })}
                 </select>
-                <button
-                  type="button"
+                <Button
+                  variant={pricingMode === 'rule' ? 'primary' : 'soft'}
+                  size="compact"
                   onClick={() => handleApplyRule(selectedRuleId)}
-                  className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors ${
-                    pricingMode === 'rule'
-                      ? 'border-emerald-600 bg-emerald-600 text-white'
-                      : 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
-                  }`}
+                  icon={<Sparkles className="h-3.5 w-3.5" />}
                 >
-                  <Sparkles className="h-3.5 w-3.5" />
-                  <span>Apply Selected Rule</span>
-                </button>
+                  Apply Selected Rule
+                </Button>
                 {Object.values(winningRuleByPlatform).some(Boolean) && (
-                  <button
-                    type="button"
+                  <Button
+                    variant="soft"
+                    size="compact"
                     onClick={handleApplyWinningPlatformRules}
-                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-emerald-300 bg-white px-3 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-50"
                   >
-                    <span>Use Winning Platform Rules</span>
-                  </button>
+                    Use Winning Platform Rules
+                  </Button>
                 )}
               </div>
             )}
@@ -738,22 +731,24 @@ export function CreateListingModal({
           </span>
 
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="compact"
+              className="min-h-[44px] px-2.5 sm:min-h-[34px]"
               onClick={handleSelectAllConnected}
               disabled={connectedPlatforms.length === 0}
-              className="inline-flex min-h-[34px] items-center rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
             >
               Select all connected
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
+              variant="secondary"
+              size="compact"
+              className="min-h-[44px] px-2.5 sm:min-h-[34px]"
               onClick={handleClearChannels}
               disabled={selectedPlatforms.length === 0}
-              className="inline-flex min-h-[34px] items-center rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-40"
             >
               Clear
-            </button>
+            </Button>
             <div className="flex items-center gap-1.5">
               <div className="relative flex items-center">
                 <span className="pointer-events-none absolute left-2 text-[11px] font-medium tabular-nums text-slate-400">
@@ -761,23 +756,25 @@ export function CreateListingModal({
                 </span>
                 <input
                   type="number"
+                  inputMode="decimal"
                   step="0.01"
                   min="0.01"
                   value={bulkPriceInput}
                   onChange={(e) => setBulkPriceInput(e.target.value)}
                   placeholder="0.00"
                   aria-label="Apply price to all channels"
-                  className="w-24 min-h-[34px] rounded-lg border border-slate-200 bg-white pl-8 pr-2 text-right font-mono-tabular text-xs text-slate-900 focus:border-emerald-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/30"
+                  className="w-24 min-h-[44px] rounded-lg border border-slate-200 bg-white pl-8 pr-2 text-right font-mono-tabular text-base text-slate-900 focus:border-emerald-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/30 sm:min-h-[34px] sm:text-xs"
                 />
               </div>
-              <button
-                type="button"
+              <Button
+                variant="soft"
+                size="compact"
+                className="min-h-[44px] px-2.5 sm:min-h-[34px]"
                 onClick={handleApplyBulkPrice}
                 disabled={!bulkPriceInput || Number.parseFloat(bulkPriceInput) <= 0}
-                className="inline-flex min-h-[34px] items-center rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-40"
               >
                 Apply
-              </button>
+              </Button>
             </div>
           </div>
         </div>
@@ -802,7 +799,7 @@ export function CreateListingModal({
               <button
                 type="button"
                 onClick={() => setShowDisconnected((prev) => !prev)}
-                className="flex w-full items-center justify-between bg-slate-50/60 px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100/70"
+                className="flex min-h-[44px] w-full items-center justify-between bg-slate-50/60 px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100/70 sm:min-h-[36px]"
               >
                 <span>
                   Disconnected / Draft-Only Channels ({disconnectedPlatforms.length})
@@ -831,18 +828,15 @@ export function CreateListingModal({
             </span>
             <div className="flex flex-wrap items-center gap-1">
               {PLATFORMS.map((p) => (
-                <button
+                <Button
                   key={p}
-                  type="button"
+                  variant={previewPlatform === p ? 'secondary' : 'ghost'}
+                  size="compact"
+                  className="min-h-[44px] px-2.5 py-1 text-[11px] sm:min-h-[28px]"
                   onClick={() => setPreviewPlatform(p)}
-                  className={`rounded-lg px-2.5 py-1 text-[11px] font-medium ${
-                    previewPlatform === p
-                      ? 'bg-white text-slate-900 shadow-xs border border-slate-200'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
                 >
                   {PLATFORM_NAMES[p]}
-                </button>
+                </Button>
               ))}
             </div>
           </div>
@@ -876,14 +870,14 @@ export function CreateListingModal({
       <form onSubmit={handleSubmit} className="space-y-5 animate-page-enter">
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white px-5 py-4 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
           <div className="flex items-center gap-3 min-w-0">
-            <button
-              type="button"
+            <Button
+              variant="secondary"
               onClick={onClose}
-              className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+              className="px-3"
+              icon={<ArrowLeft className="h-3.5 w-3.5" />}
             >
-              <ArrowLeft className="h-3.5 w-3.5" />
-              <span>Back to Listings</span>
-            </button>
+              Back to Listings
+            </Button>
             <div className="min-w-0">
               <h1 className="text-base font-semibold text-slate-900">
                 Create Multichannel Listing
@@ -900,20 +894,16 @@ export function CreateListingModal({
               {selectedPlatforms.length}{' '}
               {selectedPlatforms.length === 1 ? 'channel' : 'channels'} selected
             </span>
-            <button
-              type="button"
-              onClick={onClose}
-              className="min-h-[44px] sm:min-h-[38px] rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-            >
+            <Button variant="secondary" onClick={onClose}>
               Cancel
-            </button>
-            <button
+            </Button>
+            <Button
               type="submit"
               disabled={submitting || !selectedItem || selectedPlatforms.length === 0}
-              className="min-h-[44px] sm:min-h-[38px] rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+              loading={submitting}
             >
               {submitting ? 'Creating...' : 'Create Listings'}
-            </button>
+            </Button>
           </div>
         </div>
 
@@ -927,101 +917,68 @@ export function CreateListingModal({
             {selectedPlatforms.length === 1 ? 'channel' : 'channels'} selected
           </span>
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="min-h-[44px] sm:min-h-[38px] rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-            >
+            <Button variant="secondary" onClick={onClose}>
               Cancel
-            </button>
-            <button
+            </Button>
+            <Button
               type="submit"
               disabled={submitting || !selectedItem || selectedPlatforms.length === 0}
-              className="min-h-[44px] sm:min-h-[38px] rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+              loading={submitting}
             >
               {submitting ? 'Creating...' : 'Create Listings'}
-            </button>
+            </Button>
           </div>
         </div>
       </form>
     );
   }
 
-  const modalContent = (
-    <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/40 backdrop-blur-[2px] sm:p-4 overscroll-contain-strict"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Create Multichannel Listing"
-      data-text-entry-modal="true"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) {
-          onClose();
-        }
-      }}
-    >
-      <form
-        onSubmit={handleSubmit}
-        className="max-w-4xl w-full max-h-[92dvh] sm:max-h-[88vh] flex flex-col rounded-t-2xl sm:rounded-2xl bg-white shadow-2xl border border-slate-200 animate-sheet-up sm:animate-modal-in overflow-hidden"
-      >
-        {/* Sticky Header */}
-        <div className="shrink-0 border-b border-slate-200 bg-white px-4 sm:px-6 pt-2.5 sm:pt-4 pb-3.5">
-          <div aria-hidden="true" className="mx-auto mb-2.5 h-1.5 w-10 rounded-full bg-slate-300 sm:hidden" />
-          <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0">
-              <h2 className="text-base font-semibold text-slate-900">
-                Create Multichannel Listing
-              </h2>
-              <p className="text-xs text-slate-500 mt-0.5 truncate tabular-nums">
-                {selectedItem
-                  ? `${selectedItem.title} · ${selectedItem.sku} · Qty ${selectedItem.quantity}`
-                  : 'Select an inventory card and target channels.'}
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={onClose}
-              className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-[38px] sm:min-w-[38px] -mr-2 -mt-1 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
-              aria-label="Close Create Listing modal"
-            >
-              <X className="h-5 w-5" />
-            </button>
-          </div>
-        </div>
-
-        {/* Scrollable Body */}
-        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain-strict px-4 sm:px-6 py-5">
-          {formBody}
-        </div>
-
-        {/* Sticky Footer */}
-        <div className="shrink-0 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-white px-4 sm:px-6 py-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))]">
+  return (
+    <Modal
+      onClose={onClose}
+      ariaLabel="Create Multichannel Listing"
+      title="Create Multichannel Listing"
+      subtitle={
+        <span className="block truncate tabular-nums">
+          {selectedItem
+            ? `${selectedItem.title} · ${selectedItem.sku} · Qty ${selectedItem.quantity}`
+            : 'Select an inventory card and target channels.'}
+        </span>
+      }
+      closeButtonLabel="Close Create Listing modal"
+      maxWidth="max-w-4xl"
+      mobileSheet
+      bodyClassName="px-4 py-5 sm:px-6"
+      footer={
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <span className="text-xs font-medium tabular-nums text-slate-600">
             {selectedPlatforms.length}{' '}
             {selectedPlatforms.length === 1 ? 'channel' : 'channels'} selected
           </span>
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="min-h-[44px] sm:min-h-[38px] rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
-            >
+            <Button variant="secondary" onClick={onClose}>
               Cancel
-            </button>
-            <button
+            </Button>
+            <Button
               type="submit"
+              form="create-listing-form"
               disabled={submitting || !selectedItem || selectedPlatforms.length === 0}
-              className="min-h-[44px] sm:min-h-[38px] rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+              loading={submitting}
             >
               {submitting ? 'Creating...' : 'Create Listings'}
-            </button>
+            </Button>
           </div>
         </div>
+      }
+    >
+      <form
+        id="create-listing-form"
+        onSubmit={handleSubmit}
+        data-text-entry-modal="true"
+        className="space-y-5"
+      >
+        {formBody}
       </form>
-    </div>
+    </Modal>
   );
-
-  return typeof document !== 'undefined'
-    ? createPortal(modalContent, document.body)
-    : modalContent;
 }

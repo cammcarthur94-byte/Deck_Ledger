@@ -10,6 +10,21 @@ export interface ConnectionHealthCheck {
   checkedAt: string;
 }
 
+export interface AdapterItemAttributes {
+  title?: string | null;
+  cardName?: string | null;
+  setName?: string | null;
+  cardNumber?: string | null;
+  sku?: string | null;
+  game?: string | null;
+  category?: string | null;
+  condition?: string | null;
+  finish?: string | null;
+  rarity?: string | null;
+  gradingCompany?: string | null;
+  gradeValue?: string | null;
+}
+
 export interface AdapterCreateListingInput {
   listingId?: string;
   inventoryItemId: string;
@@ -24,6 +39,7 @@ export interface AdapterCreateListingInput {
   categoryConfig?: Record<string, unknown>;
   shippingConfig?: Record<string, unknown>;
   platformAttributes?: Record<string, unknown>;
+  itemAttributes?: AdapterItemAttributes;
 }
 
 export interface AdapterCreateListingResult {

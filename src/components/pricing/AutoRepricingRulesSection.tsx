@@ -1,7 +1,13 @@
 import {Check, ChevronDown, Eye, Play, Plus, ShieldAlert, Trash2} from 'lucide-react';
-import {useRef, useState, type FormEvent} from 'react';
+import {useMemo, useRef, useState, type FormEvent} from 'react';
 import {createPortal} from 'react-dom';
+import {PriceRulePreviewStrip} from '@/src/components/pricing/PriceRulePreviewStrip';
 import {useToast} from '@/src/components/ui/ToastProvider';
+import {getOrgCurrencyContext} from '@/src/lib/currency';
+import {
+  buildPriceRulePreview,
+  createPriceRuleEvaluator,
+} from '@/src/lib/pricing/priceRulePreview';
 import type {RepricingCandidate} from '@/src/lib/repricingEngine';
 import type {
   AgingUnsoldTier,
@@ -114,9 +120,98 @@ export function AutoRepricingRuleForm({
   const [filtersExpanded, setFiltersExpanded] = useState(false);
   const [saving, setSaving] = useState(false);
 
+  const currencyCtx = useMemo(
+    () => getOrgCurrencyContext(workspace.organization),
+    [workspace.organization],
+  );
+
+  const rulePreview = useMemo(() => {
+    const triggerConfig: AgingUnsoldTriggerConfig | MarketDeltaTriggerConfig | MarketDriftTriggerConfig =
+      triggerType === 'aging_unsold'
+        ? {
+            tiers: tiers
+              .filter((t) => Number.isFinite(t.days) && t.days > 0)
+              .sort((a, b) => a.days - b.days),
+            base: agingBase,
+          }
+        : triggerType === 'market_delta_pct'
+          ? {
+              direction: deltaDirection,
+              threshold_pct: Math.max(1, deltaThresholdPct),
+              action: deltaAction,
+              value: deltaAction === 'pct_vs_market' ? deltaActionValue : 0,
+            }
+          : {
+              threshold_pct: Math.max(1, deltaThresholdPct),
+              action: deltaAction,
+              value: deltaAction === 'pct_vs_market' ? deltaActionValue : 0,
+            };
+    const parsedFloor = Number.parseFloat(minFloor);
+    const parsedMargin = Number.parseFloat(minMarginPct);
+    const parsedMaxDrop = Number.parseFloat(maxDropPct);
+    const parsedCooldown = Number.parseInt(cooldownDays, 10);
+    const draftRule: PriceRule = {
+      id: 'preview-rule',
+      org_id: workspace.organization.id,
+      name: name.trim() || 'Preview Rule',
+      is_active: true,
+      priority: Number.isFinite(priority) ? priority : 100,
+      trigger_type: triggerType,
+      scope: {exclude_bulk: excludeBulk},
+      trigger_config: triggerConfig,
+      approval_mode: approvalMode,
+      guardrails: {
+        min_price_floor: Number.isFinite(parsedFloor) ? parsedFloor : 0.25,
+        min_margin_over_cost_pct: Number.isFinite(parsedMargin) ? parsedMargin : null,
+        max_single_drop_pct: Number.isFinite(parsedMaxDrop) ? parsedMaxDrop : 25,
+        cooldown_days: Number.isFinite(parsedCooldown) ? parsedCooldown : 7,
+        min_delta_amount: 0.1,
+        min_delta_pct: 2,
+        rounding_mode: 'nickel',
+      },
+      created_at: '',
+      updated_at: '',
+    };
+    return buildPriceRulePreview({
+      evaluate: createPriceRuleEvaluator({
+        rule: draftRule,
+        currency: currencyCtx.baseCurrency,
+      }),
+      currency: currencyCtx.baseCurrency,
+    });
+  }, [
+    workspace.organization.id,
+    name,
+    priority,
+    triggerType,
+    approvalMode,
+    tiers,
+    agingBase,
+    deltaDirection,
+    deltaThresholdPct,
+    deltaAction,
+    deltaActionValue,
+    excludeBulk,
+    minFloor,
+    minMarginPct,
+    maxDropPct,
+    cooldownDays,
+    currencyCtx.baseCurrency,
+  ]);
+
   const handleCreateRule = async (e: FormEvent) => {
     e.preventDefault();
     if (!name.trim() || saving) return;
+    if (rulePreview.hasZeroOrNegative) {
+      pushToast({
+        tone: 'error',
+        title: 'Cannot save this rule',
+        description:
+          rulePreview.warningMessage ??
+          'Adjust the rule so every sample stays above $0.00.',
+      });
+      return;
+    }
     setSaving(true);
     try {
       const now = new Date().toISOString();
@@ -305,6 +400,7 @@ export function AutoRepricingRuleForm({
                 <span className="text-slate-600">After</span>
                 <input
                   type="number"
+                  inputMode="numeric"
                   min={1}
                   value={tier.days}
                   onChange={(e) =>
@@ -314,7 +410,7 @@ export function AutoRepricingRuleForm({
                       ),
                     )
                   }
-                  className="w-20 rounded-lg border border-slate-200 bg-white px-2 py-1 tabular-nums"
+                  className="w-24 min-w-[88px] rounded-lg border border-slate-200 bg-white px-2 py-1 text-base sm:text-sm tabular-nums"
                 />
                 <span className="text-slate-600">days →</span>
                 <select
@@ -338,6 +434,7 @@ export function AutoRepricingRuleForm({
                 </select>
                 <input
                   type="number"
+                  inputMode="decimal"
                   step="0.5"
                   value={tier.value}
                   onChange={(e) =>
@@ -347,7 +444,7 @@ export function AutoRepricingRuleForm({
                       ),
                     )
                   }
-                  className="w-20 rounded-lg border border-slate-200 bg-white px-2 py-1 tabular-nums"
+                  className="w-24 min-w-[88px] rounded-lg border border-slate-200 bg-white px-2 py-1 text-base sm:text-sm tabular-nums"
                 />
                 {tiers.length > 1 && (
                   <button
@@ -413,6 +510,8 @@ export function AutoRepricingRuleForm({
           )}
         </div>
       )}
+
+      <PriceRulePreviewStrip preview={rulePreview} currency={currencyCtx.baseCurrency} />
 
       {/* Collapsible Scope Filters & Guardrails */}
       <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
@@ -613,8 +712,13 @@ export function AutoRepricingRuleForm({
         )}
         <button
           type="submit"
-          disabled={saving}
-          className="inline-flex min-h-[38px] items-center gap-1 rounded-xl bg-emerald-600 px-4 py-2 font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+          disabled={saving || rulePreview.hasZeroOrNegative}
+          title={
+            rulePreview.hasZeroOrNegative
+              ? 'Fix the $0.00 price example before saving.'
+              : undefined
+          }
+          className="inline-flex min-h-[44px] items-center gap-1 rounded-xl bg-emerald-600 px-4 py-2 font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-[36px]"
         >
           <Check className="h-3.5 w-3.5" />
           <span>{saving ? 'Saving...' : 'Save Rule'}</span>
@@ -687,9 +791,98 @@ export function AutoRepricingRulesSection({
     candidates: RepricingCandidate[];
   } | null>(null);
 
+  const currencyCtx = useMemo(
+    () => getOrgCurrencyContext(workspace.organization),
+    [workspace.organization],
+  );
+
+  const rulePreview = useMemo(() => {
+    const triggerConfig: AgingUnsoldTriggerConfig | MarketDeltaTriggerConfig | MarketDriftTriggerConfig =
+      triggerType === 'aging_unsold'
+        ? {
+            tiers: tiers
+              .filter((t) => Number.isFinite(t.days) && t.days > 0)
+              .sort((a, b) => a.days - b.days),
+            base: agingBase,
+          }
+        : triggerType === 'market_delta_pct'
+          ? {
+              direction: deltaDirection,
+              threshold_pct: Math.max(1, deltaThresholdPct),
+              action: deltaAction,
+              value: deltaAction === 'pct_vs_market' ? deltaActionValue : 0,
+            }
+          : {
+              threshold_pct: Math.max(1, deltaThresholdPct),
+              action: deltaAction,
+              value: deltaAction === 'pct_vs_market' ? deltaActionValue : 0,
+            };
+    const parsedFloor = Number.parseFloat(minFloor);
+    const parsedMargin = Number.parseFloat(minMarginPct);
+    const parsedMaxDrop = Number.parseFloat(maxDropPct);
+    const parsedCooldown = Number.parseInt(cooldownDays, 10);
+    const draftRule: PriceRule = {
+      id: 'preview-rule',
+      org_id: workspace.organization.id,
+      name: name.trim() || 'Preview Rule',
+      is_active: true,
+      priority: Number.isFinite(priority) ? priority : 100,
+      trigger_type: triggerType,
+      scope: {exclude_bulk: excludeBulk},
+      trigger_config: triggerConfig,
+      approval_mode: approvalMode,
+      guardrails: {
+        min_price_floor: Number.isFinite(parsedFloor) ? parsedFloor : 0.25,
+        min_margin_over_cost_pct: Number.isFinite(parsedMargin) ? parsedMargin : null,
+        max_single_drop_pct: Number.isFinite(parsedMaxDrop) ? parsedMaxDrop : 25,
+        cooldown_days: Number.isFinite(parsedCooldown) ? parsedCooldown : 7,
+        min_delta_amount: 0.1,
+        min_delta_pct: 2,
+        rounding_mode: 'nickel',
+      },
+      created_at: '',
+      updated_at: '',
+    };
+    return buildPriceRulePreview({
+      evaluate: createPriceRuleEvaluator({
+        rule: draftRule,
+        currency: currencyCtx.baseCurrency,
+      }),
+      currency: currencyCtx.baseCurrency,
+    });
+  }, [
+    workspace.organization.id,
+    name,
+    priority,
+    triggerType,
+    approvalMode,
+    tiers,
+    agingBase,
+    deltaDirection,
+    deltaThresholdPct,
+    deltaAction,
+    deltaActionValue,
+    excludeBulk,
+    minFloor,
+    minMarginPct,
+    maxDropPct,
+    cooldownDays,
+    currencyCtx.baseCurrency,
+  ]);
+
   const handleCreateRule = async (e: FormEvent) => {
     e.preventDefault();
     if (!name.trim() || saving) return;
+    if (rulePreview.hasZeroOrNegative) {
+      pushToast({
+        tone: 'error',
+        title: 'Cannot save this rule',
+        description:
+          rulePreview.warningMessage ??
+          'Adjust the rule so every sample stays above $0.00.',
+      });
+      return;
+    }
     setSaving(true);
     try {
       const now = new Date().toISOString();
@@ -805,16 +998,16 @@ export function AutoRepricingRulesSection({
             type="button"
             disabled={evaluating !== null || rules.length === 0}
             onClick={() => void handleRun(true)}
-            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
           >
             <Eye className="h-3.5 w-3.5 text-slate-500" />
-            <span>{evaluating === 'dry' ? 'Previewing...' : 'Preview (Dry Run)'}</span>
+            <span>{evaluating === 'dry' ? 'Previewing...' : 'Preview Changes'}</span>
           </button>
           <button
             type="button"
             disabled={evaluating !== null || rules.length === 0}
             onClick={() => void handleRun(false)}
-            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50"
+            className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50"
           >
             <Play className="h-3.5 w-3.5" />
             <span>{evaluating === 'run' ? 'Running...' : 'Run Rules Now'}</span>
@@ -822,7 +1015,7 @@ export function AutoRepricingRulesSection({
           <button
             type="button"
             onClick={() => setBuilderOpen((v) => !v)}
-            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+            className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
           >
             <Plus className="h-3.5 w-3.5" />
             <span>New Auto Rule</span>
@@ -834,7 +1027,7 @@ export function AutoRepricingRulesSection({
         <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-3.5 text-xs space-y-2">
           <div className="flex items-center justify-between gap-2">
             <span className="font-semibold text-indigo-950">
-              Dry Run Preview: {dryRunPreview.candidates.length} proposed{' '}
+              Impact Preview: {dryRunPreview.candidates.length} proposed{' '}
               {dryRunPreview.candidates.length === 1 ? 'change' : 'changes'} ({dryRunPreview.queuedCount}{' '}
               queued · {dryRunPreview.autoAppliedCount} auto)
             </span>
@@ -969,6 +1162,7 @@ export function AutoRepricingRulesSection({
                     <span className="text-slate-600">After</span>
                     <input
                       type="number"
+                      inputMode="numeric"
                       min={1}
                       value={tier.days}
                       onChange={(e) =>
@@ -978,7 +1172,7 @@ export function AutoRepricingRulesSection({
                           ),
                         )
                       }
-                      className="w-20 rounded-lg border border-slate-200 px-2 py-1 tabular-nums"
+                      className="w-24 min-w-[88px] rounded-lg border border-slate-200 bg-white px-2 py-1 text-base sm:text-sm tabular-nums"
                     />
                     <span className="text-slate-600">days →</span>
                     <select
@@ -1002,6 +1196,7 @@ export function AutoRepricingRulesSection({
                     </select>
                     <input
                       type="number"
+                      inputMode="decimal"
                       step="0.5"
                       value={tier.value}
                       onChange={(e) =>
@@ -1011,7 +1206,7 @@ export function AutoRepricingRulesSection({
                           ),
                         )
                       }
-                      className="w-20 rounded-lg border border-slate-200 px-2 py-1 tabular-nums"
+                      className="w-24 min-w-[88px] rounded-lg border border-slate-200 px-2 py-1 text-base sm:text-sm tabular-nums"
                     />
                     {tiers.length > 1 && (
                       <button
@@ -1080,6 +1275,8 @@ export function AutoRepricingRulesSection({
               )}
             </div>
           )}
+
+          <PriceRulePreviewStrip preview={rulePreview} currency={currencyCtx.baseCurrency} />
 
           {/* Scope & Guardrails */}
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
@@ -1241,8 +1438,13 @@ export function AutoRepricingRulesSection({
               </button>
               <button
                 type="submit"
-                disabled={saving}
-                className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3.5 py-1.5 font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                disabled={saving || rulePreview.hasZeroOrNegative}
+                title={
+                  rulePreview.hasZeroOrNegative
+                    ? 'Fix the $0.00 price example before saving.'
+                    : undefined
+                }
+                className="inline-flex min-h-[44px] items-center gap-1 rounded-xl bg-emerald-600 px-3.5 py-1.5 font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-[36px]"
               >
                 <Check className="h-3.5 w-3.5" />
                 <span>{saving ? 'Saving...' : 'Save Rule'}</span>

@@ -1,6 +1,9 @@
-import {Check, Copy, ExternalLink, RefreshCw, ShieldCheck, X} from 'lucide-react';
+import {Check, Copy, ExternalLink, RefreshCw, ShieldCheck} from 'lucide-react';
 import {useEffect, useState, type FormEvent} from 'react';
-import {createPortal} from 'react-dom';
+import {Badge} from '@/src/components/ui/Badge';
+import {Button, buttonClassName} from '@/src/components/ui/Button';
+import {Field, Input, Textarea} from '@/src/components/ui/FormControls';
+import {Modal} from '@/src/components/ui/Modal';
 import {formatCurrency} from '@/src/lib/formatters';
 import {getSupabaseSqlEditorUrl} from '@/src/lib/supabaseClient';
 import HOSTED_SETUP_SQL from '@/supabase/deckledger_hosted_setup.sql?raw';
@@ -83,16 +86,7 @@ export function AuthPlanModal({
     if (initialPlan) {
       setSelectedPlan(initialPlan);
     }
-    if (!canClose) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, canClose, onClose, initialTab, initialPlan]);
+  }, [open, initialTab, initialPlan]);
 
   if (!open) {
     return null;
@@ -186,55 +180,37 @@ export function AuthPlanModal({
   const needsSupabaseLogin = runtimeMode === 'supabase' && !isAuthenticated;
   const needsOrgOnboarding = runtimeMode === 'supabase' && isAuthenticated && !organization;
 
-  const modalContent = (
-    <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/45 sm:p-4 overscroll-contain-strict"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Workspace Account and Plans"
-      onClick={(e) => {
-        if (canClose && e.target === e.currentTarget) {
-          onClose();
-        }
-      }}
-    >
-      <div className="w-full sm:max-w-4xl max-h-[92dvh] sm:max-h-[90vh] flex flex-col rounded-t-2xl sm:rounded-xl border border-slate-200 bg-white shadow-xl overflow-hidden animate-sheet-up sm:animate-modal-in pb-safe">
-        <div className="shrink-0 border-b border-slate-200 px-4 sm:px-6 pt-2.5 sm:pt-4 pb-3.5">
-          <div aria-hidden="true" className="mx-auto mb-2.5 h-1.5 w-10 rounded-full bg-slate-300 sm:hidden" />
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <h2 className="text-lg font-semibold text-slate-900">
-                {needsSupabaseLogin
-                  ? 'Sign in to DeckLedger'
-                  : needsOrgOnboarding
-                    ? 'Create Your Card Shop Workspace'
-                    : 'Workspace Account & Shop Plans'}
-              </h2>
-              <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
-                {runtimeMode === 'demo'
-                  ? 'Offline Demo Mode active · All features work locally in your browser'
-                  : 'Connected with Secure Shop Privacy'}
-              </p>
-            </div>
-            {canClose && (
-              <button
-                type="button"
-                onClick={onClose}
-                className="inline-flex min-h-[44px] min-w-[44px] -mr-2 -mt-1 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900"
-                aria-label="Close modal"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            )}
-          </div>
-        </div>
+  const requestClose = () => {
+    if (canClose) onClose();
+  };
 
-        <div className="flex-1 overflow-y-auto overscroll-contain-strict p-4 sm:p-6 space-y-6">
+  return (
+    <Modal
+      onClose={requestClose}
+      title={
+        needsSupabaseLogin
+          ? 'Sign in to DeckLedger'
+          : needsOrgOnboarding
+            ? 'Create Your Card Shop Workspace'
+            : 'Workspace Account & Shop Plans'
+      }
+      subtitle={
+        runtimeMode === 'demo'
+          ? 'Offline Demo Mode active · All features work locally in your browser'
+          : 'Connected with Secure Shop Privacy'
+      }
+      ariaLabel="Workspace Account and Plans"
+      maxWidth="max-w-4xl"
+      mobileSheet
+      showCloseButton={canClose}
+      closeOnBackdrop={canClose}
+      bodyClassName="p-4 sm:p-6 space-y-6"
+    >
           {error && (
-            <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 space-y-3">
+            <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 space-y-3">
               <div>{error}</div>
               {needsDbSetupHelp && (
-                <div className="rounded-lg border border-blue-200 bg-white p-3.5 text-slate-800 space-y-3">
+                <div className="rounded-xl border border-emerald-200 bg-white p-3.5 text-slate-800 space-y-3">
                   <div className="space-y-1">
                     <div className="text-sm font-semibold text-slate-900">
                       One-Time Database Setup Needed
@@ -251,53 +227,44 @@ export function AuthPlanModal({
                   </ol>
 
                   <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
+                    <Button
+                      variant="primary"
+                      size="compact"
                       onClick={handleCopySetupSql}
-                      className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-700"
+                      icon={sqlCopied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
                     >
-                      {sqlCopied ? (
-                        <>
-                          <Check className="h-4 w-4" />
-                          <span>Setup SQL Copied</span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="h-4 w-4" />
-                          <span>Copy Setup SQL</span>
-                        </>
-                      )}
-                    </button>
+                      {sqlCopied ? 'Setup SQL Copied' : 'Copy Setup SQL'}
+                    </Button>
 
                     {sqlEditorUrl && (
                       <a
                         href={sqlEditorUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+                        className={buttonClassName({variant: 'secondary', size: 'compact'})}
                       >
                         <span>Open Supabase SQL Editor</span>
                         <ExternalLink className="h-3.5 w-3.5" />
                       </a>
                     )}
 
-                    <button
-                      type="button"
+                    <Button
+                      variant="ghost"
+                      size="compact"
                       onClick={() => setShowRawSql((prev) => !prev)}
-                      className="inline-flex min-h-[44px] items-center justify-center rounded-lg px-2.5 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100"
                     >
                       {showRawSql ? 'Hide SQL' : 'View SQL'}
-                    </button>
+                    </Button>
                   </div>
 
                   {showRawSql && (
-                    <textarea
+                    <Textarea
                       readOnly
                       value={HOSTED_SETUP_SQL}
                       onFocus={(e) => e.currentTarget.select()}
                       rows={8}
                       aria-label="DeckLedger hosted Supabase setup SQL"
-                      className="w-full rounded-lg border border-slate-200 bg-slate-50 p-2.5 font-mono text-[11px] text-slate-700 focus:border-blue-600 focus:outline-none"
+                      className="bg-slate-50 font-mono text-[11px] text-slate-700"
                     />
                   )}
                 </div>
@@ -305,7 +272,7 @@ export function AuthPlanModal({
             </div>
           )}
           {notice && (
-            <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700">
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700">
               {notice}
             </div>
           )}
@@ -314,35 +281,37 @@ export function AuthPlanModal({
             <div className="max-w-md mx-auto space-y-4">
               {onSignInWithGoogle && (
                 <div className="space-y-3">
-                  <button
-                    type="button"
+                  <Button
+                    variant="secondary"
                     disabled={busy || googleBusy}
                     onClick={handleGoogleSignIn}
-                    className="w-full min-h-[44px] inline-flex items-center justify-center gap-2.5 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-800 hover:bg-slate-50 transition-colors disabled:opacity-50"
+                    className="w-full"
+                    icon={
+                      <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                        <path
+                          fill="#4285F4"
+                          d="M23.49 12.27c0-.79-.07-1.55-.2-2.27H12v4.3h6.44a5.5 5.5 0 0 1-2.39 3.61v3h3.87c2.26-2.08 3.57-5.15 3.57-8.64Z"
+                        />
+                        <path
+                          fill="#34A853"
+                          d="M12 24c3.24 0 5.96-1.07 7.95-2.91l-3.87-3a7.17 7.17 0 0 1-10.68-3.77H1.4v3.09A12 12 0 0 0 12 24Z"
+                        />
+                        <path
+                          fill="#FBBC05"
+                          d="M5.4 14.32a7.2 7.2 0 0 1 0-4.64V6.59H1.4a12 12 0 0 0 0 10.82l4-3.09Z"
+                        />
+                        <path
+                          fill="#EA4335"
+                          d="M12 4.75c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.4 6.59l4 3.09A7.16 7.16 0 0 1 12 4.75Z"
+                        />
+                      </svg>
+                    }
                   >
-                    <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                      <path
-                        fill="#4285F4"
-                        d="M23.49 12.27c0-.79-.07-1.55-.2-2.27H12v4.3h6.44a5.5 5.5 0 0 1-2.39 3.61v3h3.87c2.26-2.08 3.57-5.15 3.57-8.64Z"
-                      />
-                      <path
-                        fill="#34A853"
-                        d="M12 24c3.24 0 5.96-1.07 7.95-2.91l-3.87-3a7.17 7.17 0 0 1-10.68-3.77H1.4v3.09A12 12 0 0 0 12 24Z"
-                      />
-                      <path
-                        fill="#FBBC05"
-                        d="M5.4 14.32a7.2 7.2 0 0 1 0-4.64V6.59H1.4a12 12 0 0 0 0 10.82l4-3.09Z"
-                      />
-                      <path
-                        fill="#EA4335"
-                        d="M12 4.75c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.4 6.59l4 3.09A7.16 7.16 0 0 1 12 4.75Z"
-                      />
-                    </svg>
                     <span>{googleBusy ? 'Connecting to Google...' : 'Continue with Google'}</span>
-                  </button>
+                  </Button>
 
                   {googleExternalUrl && (
-                    <div className="rounded-lg border border-blue-200 bg-blue-50 px-3.5 py-3 text-xs text-blue-900 space-y-2">
+                    <div className="rounded-xl border border-sky-200 bg-sky-50 px-3.5 py-3 text-xs text-sky-900 space-y-2">
                       <p className="leading-relaxed">
                         Google sign-in needs a full browser tab when opened inside a preview frame.
                       </p>
@@ -350,7 +319,7 @@ export function AuthPlanModal({
                         href={googleExternalUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex min-h-[44px] sm:min-h-0 items-center justify-center rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-700"
+                        className={buttonClassName({variant: 'primary', size: 'compact'})}
                       >
                         Open Google Sign-In in New Tab
                       </a>
@@ -389,43 +358,42 @@ export function AuthPlanModal({
                   </button>
                 </div>
 
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Work Email</label>
-                  <input
+                <Field label="Work Email">
+                  <Input
                     type="email"
                     required
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="you@yourcardshop.com"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+                    className="mt-1.5"
                   />
-                </div>
+                </Field>
 
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Password</label>
-                  <input
+                <Field label="Password">
+                  <Input
                     type="password"
                     required
                     minLength={6}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="Minimum 6 characters"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+                    className="mt-1.5"
                   />
-                </div>
+                </Field>
 
-                <button
+                <Button
                   type="submit"
+                  loading={busy}
                   disabled={busy || googleBusy}
-                  className="w-full min-h-[44px] rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                  className="w-full"
                 >
                   {busy ? 'Authenticating...' : authTab === 'signin' ? 'Sign In' : 'Create Account'}
-                </button>
+                </Button>
               </form>
             </div>
           ) : (
             <>
-              <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-slate-200 bg-slate-50 px-4 py-3">
+              <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
                 <div className="text-sm">
                   <div className="font-semibold text-slate-900">
                     {organization ? organization.name : 'New Organization Setup'}
@@ -438,51 +406,47 @@ export function AuthPlanModal({
                 </div>
                 <div className="flex items-center gap-2">
                   {runtimeMode === 'demo' ? (
-                    <button
-                      type="button"
+                    <Button
+                      variant="secondary"
+                      size="compact"
+                      icon={<RefreshCw className="h-3.5 w-3.5" />}
                       onClick={() => {
                         onResetDemo();
                         setNotice('Demo shop reset to clean initial seed state.');
                       }}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
                     >
-                      <RefreshCw className="h-3.5 w-3.5" />
                       <span>Reset Demo Data</span>
-                    </button>
+                    </Button>
                   ) : (
-                    <button
-                      type="button"
-                      onClick={onSignOut}
-                      className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
-                    >
+                    <Button variant="secondary" size="compact" onClick={onSignOut}>
                       Sign Out
-                    </button>
+                    </Button>
                   )}
                 </div>
               </div>
 
               {needsOrgOnboarding && (
-                <form onSubmit={handleOrgSubmit} className="space-y-3 rounded-lg border border-slate-200 p-4">
-                  <label className="block text-xs font-semibold text-slate-700">
-                    Organization / Card Shop Name
-                  </label>
-                  <div className="flex gap-3">
-                    <input
-                      type="text"
-                      required
-                      value={orgName}
-                      onChange={(e) => setOrgName(e.target.value)}
-                      placeholder="e.g. Summit Peak Collectibles"
-                      className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-600 focus:outline-none"
-                    />
-                    <button
-                      type="submit"
-                      disabled={busy || !orgName.trim()}
-                      className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap"
-                    >
-                      {busy ? 'Creating...' : 'Create Workspace'}
-                    </button>
-                  </div>
+                <form onSubmit={handleOrgSubmit} className="space-y-3 rounded-xl border border-slate-200 p-4">
+                  <Field label="Organization / Card Shop Name">
+                    <div className="mt-1.5 flex flex-col gap-2 sm:flex-row sm:gap-3">
+                      <Input
+                        type="text"
+                        required
+                        value={orgName}
+                        onChange={(e) => setOrgName(e.target.value)}
+                        placeholder="e.g. Summit Peak Collectibles"
+                        className="flex-1"
+                      />
+                      <Button
+                        type="submit"
+                        loading={busy}
+                        disabled={busy || !orgName.trim()}
+                        className="shrink-0"
+                      >
+                        {busy ? 'Creating...' : 'Create Workspace'}
+                      </Button>
+                    </div>
+                  </Field>
                 </form>
               )}
 
@@ -535,10 +499,10 @@ export function AuthPlanModal({
                           <div className="flex items-center justify-between">
                             <span className="text-sm font-bold text-slate-900">{plan.name}</span>
                             {isCurrent && (
-                              <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700">
+                              <Badge variant="success">
                                 <ShieldCheck className="h-3.5 w-3.5" />
                                 Active
-                              </span>
+                              </Badge>
                             )}
                           </div>
                           <p className="text-xs text-slate-500 mt-1">{plan.audience}</p>
@@ -564,17 +528,13 @@ export function AuthPlanModal({
                           </ul>
                         </div>
 
-                        <button
-                          type="button"
+                        <Button
+                          variant={isCurrent ? 'primary' : 'secondary'}
                           disabled={busy || (Boolean(organization) && isCurrent)}
                           onClick={() =>
                             needsOrgOnboarding ? setSelectedPlan(plan.tier) : handlePlanApply(plan.tier)
                           }
-                          className={`mt-4 w-full min-h-[44px] sm:min-h-[38px] rounded-xl px-3 py-2 text-xs font-semibold transition-colors ${
-                            isCurrent
-                              ? 'bg-emerald-600 text-white'
-                              : 'border border-slate-300 bg-white text-slate-800 hover:bg-slate-50'
-                          } disabled:opacity-60`}
+                          className="mt-4 w-full"
                         >
                           {needsOrgOnboarding
                             ? selectedPlan === plan.tier
@@ -583,7 +543,7 @@ export function AuthPlanModal({
                             : isCurrent
                               ? 'Current Plan'
                               : `Switch to ${plan.name}`}
-                        </button>
+                        </Button>
                       </div>
                     );
                   })}
@@ -591,10 +551,6 @@ export function AuthPlanModal({
               </div>
             </>
           )}
-        </div>
-      </div>
-    </div>
+    </Modal>
   );
-
-  return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : modalContent;
 }

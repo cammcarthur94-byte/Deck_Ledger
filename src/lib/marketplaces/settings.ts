@@ -41,6 +41,16 @@ export interface EbayChannelSettings extends ChannelListingLimitSettings {
   applyPriceRules: boolean;
 }
 
+export interface ShopifyTaxonomyCache {
+  categoryGid?: string;
+  categoryName?: string;
+  categoryFullName?: string;
+  categoryKind?: 'sports' | 'tcg';
+  resolvedAt?: string;
+  metaobjects?: Record<string, string>;
+  attributes?: Array<{id: string; name: string}>;
+}
+
 export interface ShopifyChannelSettings extends ChannelListingLimitSettings {
   defaultLocationName: string;
   onlineStoreEnabled: boolean;
@@ -53,6 +63,21 @@ export interface ShopifyChannelSettings extends ChannelListingLimitSettings {
   useCompareAtPrice: boolean;
   chargeTax: boolean;
   skuFormat: 'game_set_num_finish' | 'custom_sku';
+  /** OAuth scopes granted on the latest Shopify reconnect. */
+  grantedScopes?: string[];
+  /** Native Shopify Trading Card category + category metaobjects. */
+  shopifyTaxonomyEnabled?: boolean;
+  shopifyTaxonomyCache?: ShopifyTaxonomyCache;
+}
+
+export const SHOPIFY_METAOBJECT_SCOPES = ['read_metaobjects', 'write_metaobjects'] as const;
+
+export function hasShopifyMetaobjectScopes(
+  settings: Pick<ShopifyChannelSettings, 'grantedScopes'> | null | undefined,
+): boolean {
+  const granted = Array.isArray(settings?.grantedScopes) ? settings!.grantedScopes! : [];
+  const normalized = new Set(granted.map((scope) => String(scope).trim().toLowerCase()));
+  return SHOPIFY_METAOBJECT_SCOPES.every((scope) => normalized.has(scope));
 }
 
 export interface SquareChannelSettings extends ChannelListingLimitSettings {
@@ -181,6 +206,7 @@ export function getDefaultMarketplaceSettings(
         useCompareAtPrice: false,
         chargeTax: true,
         skuFormat: 'game_set_num_finish',
+        shopifyTaxonomyEnabled: true,
         listingLimitEnabled: false,
         listingLimitPeriod: 'monthly',
         listingLimitCount: 250,

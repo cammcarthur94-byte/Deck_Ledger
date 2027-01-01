@@ -1,6 +1,7 @@
 import {Image as ImageIcon, Sparkles, Store, X} from 'lucide-react';
-import {useEffect, useState} from 'react';
+import {useEffect, useRef, useState} from 'react';
 import type {TableDensity} from '@/src/components/ui/DataTable';
+import {useFocusTrap} from '@/src/hooks/useFocusTrap';
 import {MarketplaceLogo} from '@/src/components/ui/MarketplaceLogo';
 import {
   formatMoney,
@@ -553,18 +554,17 @@ export function CardImageLightboxModal({
   target: LightboxImageTarget | null;
   onClose: () => void;
 }) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(dialogRef, Boolean(target), onClose);
+
   useEffect(() => {
-    if (!target) {
-      return;
-    }
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onClose();
-      }
+    if (!target || typeof document === 'undefined') return;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = previousOverflow;
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [target, onClose]);
+  }, [target]);
 
   if (!target) {
     return null;
@@ -572,14 +572,15 @@ export function CardImageLightboxModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-[2px] p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-[2px] p-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))]"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
       aria-label={target.title}
     >
       <div
-        className="animate-modal-in relative w-full max-w-md rounded-2xl border border-slate-200 bg-white p-4 shadow-2xl"
+        ref={dialogRef}
+        className="animate-modal-in relative max-h-[calc(100dvh-2rem)] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-200 bg-white p-4 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-3 pb-3 border-b border-slate-100">
@@ -593,7 +594,7 @@ export function CardImageLightboxModal({
             type="button"
             onClick={onClose}
             aria-label="Close image preview"
-            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+            className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-[36px] sm:min-w-[36px] items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
           >
             <X className="h-4 w-4" />
           </button>
@@ -602,7 +603,7 @@ export function CardImageLightboxModal({
           <img
             src={target.src}
             alt={target.title}
-            className="max-h-[65vh] w-auto rounded-xl object-contain shadow-sm"
+            className="max-h-[calc(100dvh-10rem)] w-auto rounded-xl object-contain shadow-sm"
           />
         </div>
       </div>

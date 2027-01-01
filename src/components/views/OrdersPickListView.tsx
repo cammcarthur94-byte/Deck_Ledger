@@ -15,16 +15,23 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import {useEffect, useMemo, useState} from 'react';
+import {useEffect, useMemo, useRef, useState} from 'react';
 import {ImportShippingCsvModal} from '@/src/components/orders/ImportShippingCsvModal';
 import {PullSheetPrintModal} from '@/src/components/orders/PullSheetPrintModal';
 import {
   RecordOrderModal,
   type RecordOrderSubmitPayload,
 } from '@/src/components/orders/RecordOrderModal';
-import {FinishBadge, MarketplaceChannelBadge} from '@/src/components/ui/CardTableCells';
+import {Button} from '@/src/components/ui/Button';
+import {
+  FinishBadge,
+  MarketplaceChannelBadge,
+  resolveInventoryThumbnailUrl,
+} from '@/src/components/ui/CardTableCells';
+import {CompactCardThumb} from '@/src/components/ui/CompactInventoryCard';
 import {DataTable, type DataTableColumn, type DataTableFilterDef} from '@/src/components/ui/DataTable';
 import {InlineSavedCheck, useToast} from '@/src/components/ui/ToastProvider';
+import {formatMerchantError} from '@/src/lib/errors/merchantError';
 import {computeOrderAccounting} from '@/src/lib/analytics/metrics';
 import {formatMoneyOrDash, getOrgCurrencyContext} from '@/src/lib/currency';
 import {downloadCsvFile} from '@/src/lib/marketplaces/csvExport';
@@ -117,6 +124,64 @@ const ORDER_STATUS_PILLS: Record<Order['status'], string> = {
   refunded: 'bg-red-50 text-red-700 border-red-200',
 };
 
+function useDialogA11y(open: boolean, onClose: () => void) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  useEffect(() => {
+    if (!open || typeof document === 'undefined') return;
+    const dialog = dialogRef.current;
+    const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const focusables = () =>
+      Array.from(
+        dialog?.querySelectorAll<HTMLElement>(
+          'button:not([disabled]),[href],input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])',
+        ) ?? [],
+      );
+    const timer = window.setTimeout(() => {
+      (focusables()[0] ?? dialog)?.focus({preventScroll: true});
+    }, 0);
+    const onKeyDown = (e: KeyboardEvent) => {
+      const dialogs = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]'));
+      if (dialogs[dialogs.length - 1] !== dialog) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeRef.current();
+        return;
+      }
+      if (e.key !== 'Tab' || !dialog) return;
+      const list = focusables();
+      if (list.length === 0) {
+        e.preventDefault();
+        dialog.focus({preventScroll: true});
+        return;
+      }
+      const first = list[0];
+      const last = list[list.length - 1];
+      const active = document.activeElement;
+      if (e.shiftKey && (active === first || !dialog.contains(active))) {
+        e.preventDefault();
+        last.focus({preventScroll: true});
+      } else if (!e.shiftKey && (active === last || !dialog.contains(active))) {
+        e.preventDefault();
+        first.focus({preventScroll: true});
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('keydown', onKeyDown);
+      if (!document.querySelector('[role="dialog"][aria-modal="true"]')) {
+        document.body.style.overflow = prevOverflow;
+      }
+      if (trigger?.isConnected) trigger.focus({preventScroll: true});
+    };
+  }, [open]);
+  return dialogRef;
+}
+
 export function OrdersPickListView({
   workspace,
   initialStatusFilter,
@@ -130,7 +195,7 @@ export function OrdersPickListView({
   onLinkTcgplayerSku,
   onReassignItemLocation,
 }: OrdersPickListViewProps) {
-  const {showToast} = useToast();
+  const {showToast, pushToast} = useToast();
   const currencyCtx = useMemo(
     () => getOrgCurrencyContext(workspace.organization),
     [workspace.organization],
@@ -165,6 +230,12 @@ export function OrdersPickListView({
   const [showFailedUploadPanel, setShowFailedUploadPanel] = useState(false);
   const [failedUploadNote, setFailedUploadNote] = useState('');
   const [confirmBusy, setConfirmBusy] = useState(false);
+  const confirmDialogRef = useDialogA11y(
+    Boolean(confirmUploadModal),
+    () => {
+      if (!confirmBusy) setConfirmUploadModal(null);
+    },
+  );
 
   useEffect(() => {
     if (initialStatusFilter) {
@@ -297,10 +368,16 @@ export function OrdersPickListView({
       setTcgCsvText('');
       return true;
     } catch (err) {
-      showToast(
-        err instanceof Error ? err.message : 'Failed to import TCGplayer orders.',
-        'error',
+      const formatted = formatMerchantError(
+        err,
+        'Could not import TCGplayer orders. Please try again.',
       );
+      pushToast({
+        title: 'Order import failed',
+        description: formatted.summary,
+        details: formatted.details,
+        tone: 'error',
+      });
       return false;
     } finally {
       setTcgImporting(false);
@@ -458,8 +535,13 @@ export function OrdersPickListView({
         'success',
       );
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Order could not be processed';
-      showToast(msg, 'error');
+      const formatted = formatMerchantError(err, 'Could not record this order. Please try again.');
+      pushToast({
+        title: 'Could not record order',
+        description: formatted.summary,
+        details: formatted.details,
+        tone: 'error',
+      });
       throw err;
     }
   };
@@ -488,6 +570,149 @@ export function OrdersPickListView({
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
     showToast(`Exported ${pickListRows.length} pick list line(s) to CSV.`, 'success');
+  };
+
+  const renderMobileOrderCard = (o: Order) => {
+    const fx = o.fx_rate_snapshot && o.fx_rate_snapshot > 0 ? o.fx_rate_snapshot : 1;
+    const total = o.total_amount * fx;
+    const orderItemsForOrder = workspace.orderItems.filter((li) => li.order_id === o.id);
+    const cardCount = orderItemsForOrder.reduce((sum, li) => sum + li.quantity, 0);
+    const cogs = orderItemsForOrder.reduce((sum, li) => {
+      const inv = li.inventory_item_id
+        ? workspace.inventoryItems.find((i) => i.id === li.inventory_item_id)
+        : undefined;
+      return sum + (inv?.cost_basis ?? 0) * li.quantity;
+    }, 0);
+    const net = computeOrderAccounting(o, cogs).netProfit;
+    const orderValue = o.value_of_products ?? o.subtotal;
+    const needsSignature = orderValue > 250;
+    const needsTracking = orderValue > 49.99;
+
+    return (
+      <div className="flex items-start gap-3 p-3.5">
+        <div className="min-w-0 flex-1 space-y-1.5">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <div className="truncate text-sm font-semibold tabular-nums text-slate-900">
+                #{o.external_order_id}
+              </div>
+              <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                <MarketplaceChannelBadge platform={o.platform} />
+                <span
+                  className={`inline-flex items-center rounded-md border px-1.5 py-0.5 text-[11px] font-semibold ${
+                    ORDER_STATUS_PILLS[o.status]
+                  }`}
+                >
+                  {ORDER_STATUS_LABELS[o.status]}
+                </span>
+                {needsSignature ? (
+                  <span className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-red-50 px-1.5 py-0.5 text-[11px] font-semibold text-red-700">
+                    <AlertTriangle className="h-3 w-3" />
+                    Signature
+                  </span>
+                ) : needsTracking ? (
+                  <span className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[11px] font-semibold text-amber-800">
+                    <AlertTriangle className="h-3 w-3" />
+                    Tracking
+                  </span>
+                ) : null}
+              </div>
+            </div>
+            <div className="shrink-0 text-right tabular-nums">
+              <div className="text-sm font-semibold text-slate-900">
+                {formatMoneyOrDash(total, currencyCtx.baseCurrency)}
+              </div>
+              <div
+                className={`text-[11px] font-medium ${
+                  net >= 0 ? 'text-emerald-700' : 'text-rose-600'
+                }`}
+              >
+                Net {formatMoneyOrDash(net, currencyCtx.baseCurrency)}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500">
+            <span className="max-w-full truncate text-slate-700">{o.buyer_name}</span>
+            <span aria-hidden="true">·</span>
+            <span className="tabular-nums">
+              {cardCount} {cardCount === 1 ? 'card' : 'cards'}
+            </span>
+            <span aria-hidden="true">·</span>
+            <span className="tabular-nums">{new Date(o.ordered_at).toLocaleDateString()}</span>
+            {o.tracking_export_batch_id && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="font-medium text-slate-500 tabular-nums">
+                  Batch {o.tracking_export_batch_id}
+                </span>
+              </>
+            )}
+          </div>
+
+          {o.status === 'needs_attention' && o.fulfillment_note && (
+            <div className="text-[11px] text-red-700">{o.fulfillment_note}</div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-end gap-1.5 pt-0.5">
+            <InlineSavedCheck visible={savedOrderId === o.id} />
+            <select
+              value={o.status}
+              onChange={(e) => void handleStatusChange(o, e.target.value as Order['status'])}
+              aria-label={`Status for order ${o.external_order_id}`}
+              className="min-h-[44px] sm:min-h-[40px] rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-base sm:text-xs font-semibold text-slate-700 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/15"
+            >
+              {Object.entries(ORDER_STATUS_LABELS).map(([status, label]) => (
+                <option key={status} value={status}>
+                  {label}
+                </option>
+              ))}
+            </select>
+            {o.status === 'tracking_exported' && (
+              <Button
+                type="button"
+                variant="soft"
+                size="compact"
+                onClick={() =>
+                  openConfirmUploadModal(
+                    [o.id],
+                    o.tracking_export_batch_id || `#${o.external_order_id}`,
+                  )
+                }
+                icon={<CheckCircle2 className="h-3.5 w-3.5" />}
+                className="px-2.5 text-[11px]"
+              >
+                Mark Uploaded
+              </Button>
+            )}
+            {o.status === 'confirmed_shipped' && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="compact"
+                onClick={() => void handleRevertToTrackingExported([o.id])}
+                icon={<RotateCcw className="h-3.5 w-3.5" />}
+                className="px-2.5 text-[11px]"
+              >
+                Move Back
+              </Button>
+            )}
+            {o.status === 'needs_attention' && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="compact"
+                onClick={() => handleExportTrackingCsv([o])}
+                icon={<Download className="h-3.5 w-3.5" />}
+                className="border-amber-300 bg-amber-50 px-2.5 text-[11px] text-amber-900 hover:bg-amber-100"
+              >
+                Re-export CSV
+              </Button>
+            )}
+          </div>
+        </div>
+      </div>
+    );
   };
 
   const orderColumns: DataTableColumn<Order>[] = [
@@ -532,9 +757,14 @@ export function OrdersPickListView({
       header: 'Buyer',
       accessor: (o) => o.buyer_name,
       sortable: true,
-      className: 'min-w-[170px]',
+      className: 'max-w-[200px]',
       render: (o) => (
-        <span className="text-sm text-slate-800 whitespace-nowrap">{o.buyer_name}</span>
+        <span
+          className="block max-w-[200px] truncate text-sm text-slate-800"
+          title={o.buyer_name}
+        >
+          {o.buyer_name}
+        </span>
       ),
     },
     {
@@ -726,6 +956,7 @@ export function OrdersPickListView({
             )}
             <input
               type="number"
+              inputMode="decimal"
               step="0.01"
               min={0}
               defaultValue={currentCost.toFixed(2)}
@@ -737,7 +968,7 @@ export function OrdersPickListView({
                   e.currentTarget.blur();
                 }
               }}
-              className="w-20 rounded-lg border border-transparent bg-transparent px-1.5 py-1 text-right text-xs tabular-nums text-slate-800 hover:border-slate-200 hover:bg-white focus:border-emerald-600 focus:bg-white focus:outline-none motion-safe:transition-colors"
+              className="w-24 min-w-[88px] rounded-lg border border-transparent bg-transparent px-1.5 py-1.5 text-right text-base tabular-nums text-slate-800 hover:border-slate-200 hover:bg-white focus:border-emerald-600 focus:bg-white focus:outline-none motion-safe:transition-colors sm:text-sm"
             />
           </div>
         );
@@ -884,30 +1115,62 @@ export function OrdersPickListView({
         <div className="flex flex-wrap items-center gap-2.5">
           {subTab === 'orders' && (
             <>
-              <button
+              <div className="hidden items-center gap-2.5 sm:flex">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="compact"
+                  onClick={() => handleExportTrackingCsv()}
+                  icon={<Download className="h-3.5 w-3.5" />}
+                  className="motion-safe:transition-colors"
+                >
+                  Export Tracking CSV
+                </Button>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="compact"
+                  onClick={() => setImportCsvModalOpen(true)}
+                  icon={<Upload className="h-3.5 w-3.5" />}
+                  className="motion-safe:transition-colors"
+                >
+                  Import Shipping CSV
+                </Button>
+              </div>
+              <details className="relative sm:hidden">
+                <summary className="inline-flex min-h-[44px] cursor-pointer list-none items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 [&::-webkit-details-marker]:hidden">
+                  More
+                  <ChevronDown className="h-3.5 w-3.5" />
+                </summary>
+                <div className="absolute right-0 z-20 mt-1 w-56 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl">
+                  <button
+                    type="button"
+                    onClick={() => handleExportTrackingCsv()}
+                    className="flex min-h-[44px] w-full items-center gap-2 rounded-lg px-3 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    Export Tracking CSV
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setImportCsvModalOpen(true)}
+                    className="flex min-h-[44px] w-full items-center gap-2 rounded-lg px-3 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    Import Shipping CSV
+                  </button>
+                </div>
+              </details>
+              <Button
                 type="button"
-                onClick={() => handleExportTrackingCsv()}
-                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap motion-safe:transition-colors"
-              >
-                <Download className="h-3.5 w-3.5" />
-                <span>Export Tracking CSV</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setImportCsvModalOpen(true)}
-                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap motion-safe:transition-colors"
-              >
-                <Upload className="h-3.5 w-3.5" />
-                <span>Import Shipping CSV</span>
-              </button>
-              <button
-                type="button"
+                variant="primary"
+                size="compact"
                 onClick={() => setRecordOrderOpen(true)}
-                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 whitespace-nowrap motion-safe:transition-colors"
+                icon={<Plus className="h-3.5 w-3.5" />}
+                className="motion-safe:transition-colors"
               >
-                <Plus className="h-3.5 w-3.5" />
-                <span>Record Order</span>
-              </button>
+                Record Order
+              </Button>
             </>
           )}
           <div
@@ -1110,6 +1373,7 @@ export function OrdersPickListView({
             rows={displayedOrders}
             rowKey={(o) => o.id}
             columns={orderColumns}
+            renderMobileCard={(o) => renderMobileOrderCard(o)}
             filters={orderFilters}
             filterLayout="sidebar"
             defaultSideFiltersCollapsed={true}
@@ -1163,35 +1427,39 @@ export function OrdersPickListView({
                     {checkedIds.length} selected · Shift+Click to select a range
                   </span>
                   <div className="flex flex-wrap items-center gap-2">
-                    <button
+                    <Button
                       type="button"
+                      variant="primary"
+                      size="compact"
                       onClick={() =>
                         openConfirmUploadModal(checkedIds, `${checkedIds.length} Selected`)
                       }
-                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                      icon={<CheckCircle2 className="h-3.5 w-3.5" />}
                     >
-                      <CheckCircle2 className="h-3.5 w-3.5" />
-                      <span>Mark Uploaded to TCGplayer ({checkedIds.length})</span>
-                    </button>
-                    <button
+                      Mark Uploaded to TCGplayer ({checkedIds.length})
+                    </Button>
+                    <Button
                       type="button"
+                      variant="secondary"
+                      size="compact"
                       onClick={() =>
                         handleExportTrackingCsv(
                           workspace.orders.filter((o) => checkedIds.includes(o.id)),
                         )
                       }
-                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                      icon={<Download className="h-3.5 w-3.5" />}
                     >
-                      <Download className="h-3.5 w-3.5" />
-                      <span>Export Tracking CSV</span>
-                    </button>
-                    <button
+                      Export Tracking CSV
+                    </Button>
+                    <Button
                       type="button"
+                      variant="ghost"
+                      size="compact"
                       onClick={() => setSelectedOrderIds({})}
-                      className="text-xs font-semibold text-slate-600 hover:text-slate-900 px-2"
+                      className="px-2"
                     >
                       Clear
-                    </button>
+                    </Button>
                   </div>
                 </div>
               );
@@ -1231,12 +1499,17 @@ export function OrdersPickListView({
 
           {confirmUploadModal && (
             <div
+              ref={confirmDialogRef}
+              tabIndex={-1}
+              onClick={(e) => {
+                if (e.target === e.currentTarget && !confirmBusy) setConfirmUploadModal(null);
+              }}
               role="dialog"
               aria-modal="true"
               aria-labelledby="confirm-upload-title"
-              className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
+              className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 outline-none"
             >
-              <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-xl space-y-4">
+              <div className="max-h-[100dvh] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-xl space-y-4">
                 <div className="flex items-start justify-between gap-3">
                   <div>
                     <h3 id="confirm-upload-title" className="text-sm font-bold text-slate-900">
@@ -1251,14 +1524,16 @@ export function OrdersPickListView({
                       ({confirmUploadModal.batchLabel}).
                     </p>
                   </div>
-                  <button
+                  <Button
                     type="button"
+                    variant="ghost"
+                    size="icon"
                     onClick={() => setConfirmUploadModal(null)}
                     aria-label="Close confirmation dialog"
-                    className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                    className="-mr-1 -mt-1 shrink-0"
                   >
                     <X className="h-4 w-4" />
-                  </button>
+                  </Button>
                 </div>
 
                 <label className="flex items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3 cursor-pointer">
@@ -1288,8 +1563,10 @@ export function OrdersPickListView({
                       className="w-full rounded-lg border border-red-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-red-400 focus:outline-none"
                     />
                     <div className="flex flex-wrap items-center justify-end gap-2">
-                      <button
+                      <Button
                         type="button"
+                        variant="secondary"
+                        size="compact"
                         onClick={() =>
                           handleExportTrackingCsv(
                             workspace.orders.filter((o) =>
@@ -1297,47 +1574,51 @@ export function OrdersPickListView({
                             ),
                           )
                         }
-                        className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                        icon={<Download className="h-3.5 w-3.5" />}
                       >
-                        <Download className="h-3.5 w-3.5" />
-                        <span>Re-export Tracking CSV</span>
-                      </button>
-                      <button
+                        Re-export Tracking CSV
+                      </Button>
+                      <Button
                         type="button"
+                        variant="dangerSolid"
+                        size="compact"
                         disabled={confirmBusy}
                         onClick={() => void handleFlagFailedRows()}
-                        className="inline-flex min-h-[36px] items-center gap-1 rounded-lg bg-red-600 px-3 py-1 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
                       >
-                        <span>Flag Needs Attention</span>
-                      </button>
+                        Flag Needs Attention
+                      </Button>
                     </div>
                   </div>
                 )}
 
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                  <button
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 pb-[max(0.25rem,env(safe-area-inset-bottom))]">
+                  <Button
                     type="button"
+                    variant="ghost"
+                    size="compact"
                     onClick={() => setShowFailedUploadPanel((v) => !v)}
-                    className="text-xs font-semibold text-red-700 hover:text-red-900 underline"
+                    className="px-1 text-red-700 underline hover:bg-red-50 hover:text-red-900"
                   >
                     {showFailedUploadPanel ? 'Hide failure options' : 'Some rows failed'}
-                  </button>
+                  </Button>
                   <div className="flex items-center gap-2">
-                    <button
+                    <Button
                       type="button"
+                      variant="secondary"
+                      size="compact"
                       onClick={() => setConfirmUploadModal(null)}
-                      className="min-h-[40px] rounded-xl border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                     >
                       Cancel
-                    </button>
-                    <button
+                    </Button>
+                    <Button
                       type="button"
+                      variant="primary"
+                      size="compact"
                       disabled={!uploadConfirmedChecked || confirmBusy}
                       onClick={() => void handleConfirmShipped()}
-                      className="min-h-[40px] rounded-xl bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
                     >
                       {confirmBusy ? 'Confirming...' : 'Confirm Shipped'}
-                    </button>
+                    </Button>
                   </div>
                 </div>
               </div>
@@ -1364,22 +1645,22 @@ export function OrdersPickListView({
                     role="tab"
                     aria-selected={sortMode === 'by_location'}
                     onClick={() => setSortMode('by_location')}
-                    className={`relative z-10 min-h-[36px] sm:min-h-[32px] px-3 py-1 text-xs font-semibold whitespace-nowrap ${
+                    className={`relative z-10 min-h-[44px] sm:min-h-[36px] px-3 py-1 text-xs font-semibold whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
                       sortMode === 'by_location' ? 'text-slate-900' : 'text-slate-600'
                     }`}
                   >
-                    Walk Order (Pick)
+                    Storage Walk Order
                   </button>
                   <button
                     type="button"
                     role="tab"
                     aria-selected={sortMode === 'alphabetical'}
                     onClick={() => setSortMode('alphabetical')}
-                    className={`relative z-10 min-h-[36px] sm:min-h-[32px] px-3 py-1 text-xs font-semibold whitespace-nowrap ${
+                    className={`relative z-10 min-h-[44px] sm:min-h-[36px] px-3 py-1 text-xs font-semibold whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
                       sortMode === 'alphabetical' ? 'text-slate-900' : 'text-slate-600'
                     }`}
                   >
-                    Alphabetical (Pack)
+                    Card Name (A–Z)
                   </button>
                 </div>
 
@@ -1387,7 +1668,7 @@ export function OrdersPickListView({
                   value={channelFilter}
                   onChange={(e) => setChannelFilter(e.target.value as 'all' | OrderPlatform)}
                   aria-label="Filter pull sheet by channel"
-                  className="min-h-[38px] rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 focus:border-emerald-600 focus:outline-none"
+                  className="min-h-[44px] rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 focus:border-emerald-600 focus:outline-none sm:min-h-[36px]"
                 >
                   <option value="all">All Channels</option>
                   <option value="ebay">eBay</option>
@@ -1398,7 +1679,7 @@ export function OrdersPickListView({
                 </select>
 
                 <div className="flex flex-wrap items-center gap-2 text-xs text-slate-700">
-                  <label className="inline-flex min-h-[36px] items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-3 py-1 cursor-pointer">
+                  <label className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-3 py-1 cursor-pointer sm:min-h-[36px]">
                     <input
                       type="checkbox"
                       checked={includePaid}
@@ -1407,7 +1688,7 @@ export function OrdersPickListView({
                     />
                     <span className="font-medium">Paid</span>
                   </label>
-                  <label className="inline-flex min-h-[36px] items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-3 py-1 cursor-pointer">
+                  <label className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-3 py-1 cursor-pointer sm:min-h-[36px]">
                     <input
                       type="checkbox"
                       checked={includePending}
@@ -1416,7 +1697,7 @@ export function OrdersPickListView({
                     />
                     <span className="font-medium">Pending</span>
                   </label>
-                  <label className="inline-flex min-h-[36px] items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-3 py-1 cursor-pointer">
+                  <label className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-3 py-1 cursor-pointer sm:min-h-[36px]">
                     <input
                       type="checkbox"
                       checked={includePacked}
@@ -1438,15 +1719,17 @@ export function OrdersPickListView({
                   <Download className="h-3.5 w-3.5 text-emerald-600" />
                   <span>Export CSV</span>
                 </button>
-                <button
+                <Button
                   type="button"
+                  variant="primary"
+                  size="compact"
                   disabled={pickListRows.length === 0}
                   onClick={() => setPrintModalOpen(true)}
-                  className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-40 whitespace-nowrap motion-safe:transition-colors"
+                  icon={<Printer className="h-3.5 w-3.5" />}
+                  className="motion-safe:transition-colors"
                 >
-                  <Printer className="h-3.5 w-3.5" />
-                  <span>Print Pull Sheet</span>
-                </button>
+                  Print Pull Sheet
+                </Button>
               </div>
             </div>
           </div>
@@ -1497,11 +1780,11 @@ export function OrdersPickListView({
                       onChange={(e) => setVerifyPullInput(e.target.value)}
                       placeholder="Scan/type internal SKU..."
                       aria-label="Verify pull by internal SKU"
-                      className="min-h-[34px] w-44 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-800 placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none"
+                      className="min-h-[44px] w-44 rounded-lg border border-slate-200 bg-white px-2.5 text-base font-medium text-slate-800 placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none sm:min-h-[36px] sm:text-sm"
                     />
                     <button
                       type="submit"
-                      className="min-h-[34px] rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                      className="min-h-[44px] rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 sm:min-h-[36px]"
                     >
                       Verify Pull
                     </button>
@@ -1530,14 +1813,106 @@ export function OrdersPickListView({
                 No open order lines match the selected statuses and channel filter.
               </div>
             ) : (
-              <div className="overflow-x-auto">
+              <>
+                <div className="divide-y divide-slate-200 md:hidden">
+                  {pickListRows.map((row) => {
+                    const checked = Boolean(pulledRowIds[row.rowId]);
+                    const matchedInv = workspace.inventoryItems.find(
+                      (i) => i.sku === row.sku || i.title === row.title,
+                    );
+                    return (
+                      <div
+                        key={row.rowId}
+                        className={`flex items-start gap-2 p-3.5 ${
+                          checked ? 'bg-emerald-50/35' : 'bg-white'
+                        }`}
+                      >
+                        <CompactCardThumb
+                          src={matchedInv ? resolveInventoryThumbnailUrl(matchedInv) : null}
+                          title={row.title}
+                          category={matchedInv?.category ?? 'Card'}
+                        />
+                        <label className="flex min-h-[44px] min-w-[44px] shrink-0 cursor-pointer items-start justify-center pt-1.5">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) =>
+                              setPulledRowIds((prev) => ({
+                                ...prev,
+                                [row.rowId]: e.target.checked,
+                              }))
+                            }
+                            aria-label={`Mark ${row.title} pulled`}
+                            className="h-5 w-5 rounded border-slate-300 text-emerald-600"
+                          />
+                        </label>
+                        <div className="min-w-0 flex-1 space-y-1.5">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                              <span className="inline-flex shrink-0 items-center rounded-md border border-slate-300 bg-slate-100 px-2 py-0.5 text-[11px] font-bold tabular-nums text-slate-900">
+                                {row.locationSlot}
+                                {row.slotPosition !== null
+                                  ? ` · #${String(row.slotPosition).padStart(3, '0')}`
+                                  : ''}
+                              </span>
+                              <span
+                                className={`min-w-0 truncate text-sm font-semibold ${
+                                  checked ? 'text-slate-400 line-through' : 'text-slate-900'
+                                }`}
+                              >
+                                {row.title}
+                              </span>
+                            </div>
+                            <span className="shrink-0 rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-semibold tabular-nums text-slate-700">
+                              ×{row.quantity}
+                            </span>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
+                            {row.setName && <span className="truncate">{row.setName}</span>}
+                            {row.sku && <span className="tabular-nums">{row.sku}</span>}
+                            <span className="inline-flex items-center rounded-md border border-slate-200 bg-slate-100 px-1.5 py-0.5 text-[11px] font-semibold text-slate-700">
+                              {row.condition}
+                            </span>
+                            <FinishBadge finish={row.finish} />
+                            <span className="tabular-nums font-semibold text-slate-700">
+                              #{row.externalOrderId}
+                            </span>
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-slate-500">
+                              <MarketplaceChannelBadge platform={row.platform} />
+                              <span className="truncate">{row.buyerName}</span>
+                            </div>
+                            <Button
+                              type="button"
+                              variant={checked ? 'secondary' : 'primary'}
+                              size="compact"
+                              onClick={() =>
+                                setPulledRowIds((prev) => ({
+                                  ...prev,
+                                  [row.rowId]: !checked,
+                                }))
+                              }
+                              className="min-h-[44px] shrink-0"
+                            >
+                              {checked ? 'Picked ✓' : 'Mark Picked'}
+                            </Button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="hidden overflow-x-auto md:block">
                 <table className="w-full text-left text-sm">
                   <thead className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
                     <tr>
                       <th className="px-4 py-2.5 w-14">Pull</th>
                       <th className="px-4 py-2.5">Slot</th>
                       <th className="px-4 py-2.5">Card</th>
-                      <th className="px-4 py-2.5">Condition</th>
                       <th className="px-4 py-2.5">Order / Channel</th>
                       <th className="px-5 py-2.5 text-right">Qty</th>
                     </tr>
@@ -1658,9 +2033,6 @@ export function OrdersPickListView({
                               </div>
                             </div>
                           </td>
-                          <td className="px-4 py-3 text-xs font-semibold text-slate-700">
-                            {row.condition}
-                          </td>
                           <td className="px-4 py-3 text-xs">
                             <div className="flex flex-wrap items-center gap-1.5">
                               <span className="tabular-nums font-semibold text-slate-800">
@@ -1685,7 +2057,8 @@ export function OrdersPickListView({
                     })}
                   </tbody>
                 </table>
-              </div>
+                </div>
+              </>
             )}
           </div>
           <PullSheetPrintModal

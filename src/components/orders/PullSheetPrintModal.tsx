@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import {useEffect, useMemo, useRef, useState} from 'react';
 import {createPortal} from 'react-dom';
+import {useFocusTrap} from '@/src/hooks/useFocusTrap';
 import type {PickListRow, PickListSortMode} from '@/src/lib/orders/pickList';
 import {
   buildPrintablePullSheetHtml,
@@ -235,6 +236,17 @@ export function PullSheetPrintModal({
   const [format, setFormat] = useState<PullSheetPaperFormat>(() => readSavedPullSheetFormat());
   const [printFallbackMsg, setPrintFallbackMsg] = useState<string | null>(null);
   const printBtnRef = useRef<HTMLButtonElement | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  useFocusTrap(dialogRef, open, onClose);
+
+  useEffect(() => {
+    if (!open || typeof document === 'undefined') return;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = previousOverflow;
+    };
+  }, [open]);
 
   const printedAtLabel = useMemo(
     () =>
@@ -267,27 +279,15 @@ export function PullSheetPrintModal({
     };
   }, [rows.length]);
 
-  // Esc key & initial focus inside modal
+  // Initial focus inside modal
   useEffect(() => {
     if (!open) return;
     setPrintFallbackMsg(null);
-    const prevActive = document.activeElement as HTMLElement | null;
     const timer = window.setTimeout(() => {
       printBtnRef.current?.focus();
     }, 20);
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => {
-      window.clearTimeout(timer);
-      window.removeEventListener('keydown', handleKeyDown);
-      prevActive?.focus?.();
-    };
-  }, [open, onClose]);
+    return () => window.clearTimeout(timer);
+  }, [open]);
 
   const handlePrintNow = () => {
     setPrintFallbackMsg(null);
@@ -332,7 +332,7 @@ export function PullSheetPrintModal({
     <>
       {open && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 sm:p-6 backdrop-blur-[1px] print:hidden"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] backdrop-blur-[1px] print:hidden sm:p-6"
           role="dialog"
           aria-modal="true"
           aria-labelledby="pull-sheet-print-title"
@@ -340,7 +340,10 @@ export function PullSheetPrintModal({
             if (e.target === e.currentTarget) onClose();
           }}
         >
-          <div className="flex max-h-[92vh] w-full max-w-5xl xl:max-w-6xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+          <div
+            ref={dialogRef}
+            className="flex max-h-[calc(100dvh-2rem)] w-full max-w-5xl xl:max-w-6xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl sm:max-h-[calc(100dvh-3rem)]"
+          >
             {/* Header */}
             <div className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-200 px-5 py-3.5">
               <div>
@@ -358,16 +361,16 @@ export function PullSheetPrintModal({
                 type="button"
                 onClick={onClose}
                 aria-label="Close print preview"
-                className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-slate-200 text-slate-500 hover:bg-slate-50 hover:text-slate-700"
+                className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-slate-200 text-slate-500 hover:bg-slate-50 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-1"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
             {/* Body: Spacious Two-Column Layout */}
-            <div className="flex flex-1 min-h-0 flex-col lg:flex-row overflow-hidden">
+            <div className="flex flex-1 min-h-0 flex-col overflow-y-auto lg:flex-row lg:overflow-hidden">
               {/* Left Column (~320px): Compact Controls */}
-              <div className="w-full lg:w-[320px] shrink-0 border-b lg:border-b-0 lg:border-r border-slate-200 bg-slate-50/60 p-4 space-y-4 overflow-y-auto">
+              <div className="w-full lg:w-[320px] shrink-0 border-b lg:border-b-0 lg:border-r border-slate-200 bg-slate-50/60 p-4 space-y-4 lg:overflow-y-auto">
                 <div>
                   <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 mb-2">
                     Paper Size &amp; Format
@@ -453,7 +456,7 @@ export function PullSheetPrintModal({
               </div>
 
               {/* Right Column (flex-1): Live Paper Preview */}
-              <div className="flex-1 min-w-0 bg-slate-100 p-4 sm:p-6 overflow-y-auto flex flex-col items-center">
+              <div className="flex-1 min-w-0 bg-slate-100 p-4 sm:p-6 overflow-visible lg:overflow-y-auto flex flex-col items-center">
                 <div
                   className={`mb-2.5 flex w-full ${selectedCfg.previewAspectClass} items-center justify-between text-xs text-slate-500`}
                 >
@@ -479,7 +482,7 @@ export function PullSheetPrintModal({
             </div>
 
             {/* Footer */}
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-white px-5 py-3.5">
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-white px-5 pt-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))]">
               <button
                 type="button"
                 onClick={handleDownloadHtml}
