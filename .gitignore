@@ -16,3 +16,5 @@ benchmarks/results/
 
 .vercel
 .env*
+
+supabase/.temp/
