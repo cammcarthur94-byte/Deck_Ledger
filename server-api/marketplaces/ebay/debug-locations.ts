@@ -14,21 +14,31 @@ export default async function handler(req: Request, res: Response): Promise<void
     .maybeSingle();
   if (error || !conn?.encrypted_access_token) { res.status(404).json({error: error?.message ?? 'no connection'}); return; }
   const token = decryptToken(conn.encrypted_access_token as string);
-  const identity = await fetch('https://apiz.ebay.com/commerce/identity/v1/user/', {
-    headers: {Authorization: `Bearer ${token}`, Accept: 'application/json'},
-  }).catch((e) => ({status: 0, text: async () => String(e)}));
-  const identityText = await identity.text();
-  const trading = await fetch('https://api.ebay.com/ws/api.dll', {
+  const r = await fetch('https://api.ebay.com/sell/inventory/v1/location/main-shop', {
     method: 'POST',
     headers: {
-      'X-EBAY-API-CALL-NAME': 'GetUser',
-      'X-EBAY-API-SITEID': '0',
-      'X-EBAY-API-COMPATIBILITY-LEVEL': '1193',
-      'X-EBAY-API-IAF-TOKEN': token,
-      'Content-Type': 'text/xml',
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+      'Accept-Language': 'en-CA',
+      'Content-Language': 'en-CA',
     },
-    body: '<?xml version="1.0" encoding="utf-8"?><GetUserRequest xmlns="urn:ebay:apis:eBLBaseComponents"><DetailLevel>ReturnAll</DetailLevel></GetUserRequest>',
-  }).catch((e) => ({status: 0, text: async () => String(e)}));
-  const tradingText = await trading.text();
-  res.status(200).json({identityStatus: identity.status, identityBody: identityText, tradingStatus: trading.status, tradingBody: tradingText});
+    body: JSON.stringify({
+      location: {
+        address: {
+          addressLine1: '387 Equestrian Way',
+          city: 'Cambridge',
+          stateOrProvince: 'ON',
+          postalCode: 'N3E0B9',
+          country: 'CA',
+        },
+      },
+      name: 'Lighthouse TCG',
+      merchantLocationStatus: 'ENABLED',
+      locationTypes: ['WAREHOUSE'],
+      phone: '5192776239',
+    }),
+  });
+  const text = await r.text();
+  res.status(200).json({status: r.status, body: text});
 }
