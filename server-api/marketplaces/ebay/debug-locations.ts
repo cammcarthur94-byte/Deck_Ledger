@@ -27,7 +27,7 @@ export default async function handler(req: Request, res: Response): Promise<void
       'X-EBAY-API-IAF-TOKEN': token,
       'Content-Type': 'text/xml',
     },
-    body: '<?xml version="1.0" encoding="utf-8"?><GetUserRequest xmlns="urn:ebay:apis:eBLBaseComponents"></GetUserRequest>',
+    body: '<?xml version="1.0" encoding="utf-8"?><GetUserRequest xmlns="urn:ebay:apis:eBLBaseComponents"><DetailLevel>ReturnAll</DetailLevel></GetUserRequest>',
   }).catch((e) => ({status: 0, text: async () => String(e)}));
   const tradingText = await trading.text();
   res.status(200).json({identityStatus: identity.status, identityBody: identityText, tradingStatus: trading.status, tradingBody: tradingText});
