@@ -12,6 +12,7 @@ import inventoryImportCommitHandler from './inventory/import-commit';
 import inventoryImportMatchHandler from './inventory/import-match';
 import marketplaceConnectCredentialsHandler from './marketplaces/connect-credentials';
 import marketplaceEbayPoliciesHandler from './marketplaces/ebay/policies';
+import debugLocationsHandler from './marketplaces/ebay/debug-locations';
 import marketplaceOAuthCallbackHandler from './marketplaces/oauth/callback';
 import marketplaceOAuthConnectHandler from './marketplaces/oauth/connect';
 import marketplaceSyncWorkerHandler from './marketplaces/sync-worker';
@@ -57,6 +58,7 @@ const ROUTE_TABLE: Record<string, (req: Request, res: Response) => Promise<void>
   '/api/billing/webhook': billingWebhookHandler,
   '/api/marketplaces/verify': marketplaceVerifyHandler,
   '/api/marketplaces/ebay/policies': marketplaceEbayPoliciesHandler,
+  '/api/marketplaces/ebay/locations': debugLocationsHandler,
   '/api/marketplaces/connect-credentials': marketplaceConnectCredentialsHandler,
   '/api/marketplaces/sync-worker': marketplaceSyncWorkerHandler,
   '/api/marketplaces/oauth/connect': marketplaceOAuthConnectHandler,
