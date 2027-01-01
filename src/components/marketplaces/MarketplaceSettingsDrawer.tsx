@@ -113,8 +113,12 @@ const EBAY_SITE_TO_MARKETPLACE_ID: Record<EbayChannelSettings['marketplaceSite']
   'ebay.com.au': 'EBAY_AU',
 };
 
-const INPUT_CLASS =
-  'mt-1.5 w-full h-[44px] sm:h-[40px] rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs leading-normal text-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.03)] focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/15 motion-safe:transition-colors';
+const CONTROL_CLASS =
+  'h-[44px] sm:h-[40px] rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs leading-normal text-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.03)] focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/15 motion-safe:transition-colors';
+
+const INPUT_CLASS = `mt-1.5 w-full ${CONTROL_CLASS}`;
+const UNIT_SELECT_CLASS = `${CONTROL_CLASS} w-20 shrink-0`;
+const DIMENSION_UNIT_CLASS = `${CONTROL_CLASS} mt-1.5 w-full sm:w-24`;
 
 function ToggleRow({
   label,
@@ -128,7 +132,7 @@ function ToggleRow({
   onChange: (next: boolean) => void;
 }) {
   return (
-    <div className="flex items-center justify-between gap-4 rounded-xl border border-slate-200/80 bg-slate-50/50 px-3.5 py-3">
+    <div className="flex w-full items-center justify-between gap-4 rounded-xl border border-slate-200/80 bg-slate-50/50 px-3.5 py-3">
       <div className="min-w-0">
         <p className="text-xs font-semibold text-slate-800">{label}</p>
         {description && <p className="text-[11px] text-slate-500 mt-0.5">{description}</p>}
@@ -183,6 +187,7 @@ export function MarketplaceSettingsDrawer({
   const [savingRule, setSavingRule] = useState(false);
   const [activeTab, setActiveTab] = useState<'general' | 'templates'>('general');
   const [draft, setDraft] = useState<MarketplaceChannelSettings | null>(null);
+  const [savedDraft, setSavedDraft] = useState<MarketplaceChannelSettings | null>(null);
   const [saving, setSaving] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [policiesLoading, setPoliciesLoading] = useState(false);
@@ -204,6 +209,7 @@ export function MarketplaceSettingsDrawer({
   useEffect(() => {
     if (!open || !connection) {
       setDraft(null);
+      setSavedDraft(null);
       setValidationError(null);
       setPoliciesNote(null);
       setEditingTemplate(null);
@@ -214,7 +220,9 @@ export function MarketplaceSettingsDrawer({
     const base = getDefaultMarketplaceSettings(connection.platform);
     const local = readLocalMarketplaceSettings(orgId, connection.platform);
     const existing = connection.settings ?? local;
-    setDraft({...base, ...existing} as MarketplaceChannelSettings);
+    const nextDraft = {...base, ...existing} as MarketplaceChannelSettings;
+    setDraft(nextDraft);
+    setSavedDraft(nextDraft);
     setValidationError(null);
     setPoliciesNote(null);
     setEditingTemplate(null);
@@ -362,6 +370,19 @@ export function MarketplaceSettingsDrawer({
   if (!open || !connection || !draft) {
     return null;
   }
+
+  const isDirty = Boolean(
+    savedDraft && JSON.stringify(draft) !== JSON.stringify(savedDraft),
+  );
+
+  const handleCancelChanges = () => {
+    if (isDirty && savedDraft) {
+      setDraft(savedDraft);
+      setValidationError(null);
+      return;
+    }
+    onClose();
+  };
 
   const handleRefreshEbayPolicies = async () => {
     if (connection.platform !== 'ebay') return;
@@ -541,20 +562,21 @@ export function MarketplaceSettingsDrawer({
 
   const drawerContent = (
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-slate-900/45 backdrop-blur-[1px]"
-      role="dialog"
-      aria-modal="true"
-      aria-label={`${PLATFORM_TITLES[connection.platform]} settings`}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-[1px]"
       onClick={(e) => {
         if (e.target === e.currentTarget) {
           onClose();
         }
       }}
     >
-      <div className="flex h-full w-full max-w-4xl flex-col bg-slate-50 shadow-2xl overflow-hidden">
-        <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5">
-      {/* Top Channel Settings Header Card */}
-      <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
+      <div
+        className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl bg-slate-50 shadow-2xl animate-modal-in"
+        role="dialog"
+        aria-modal="true"
+        aria-label={`${PLATFORM_TITLES[connection.platform]} settings`}
+      >
+        {/* Fixed Modal Header */}
+        <div className="shrink-0 border-b border-slate-200 bg-white px-4 py-4 sm:px-6">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3.5 min-w-0">
             <button
@@ -623,10 +645,11 @@ export function MarketplaceSettingsDrawer({
             </button>
           </div>
         </div>
-      </div>
+        </div>
 
       {activeTab === 'general' ? (
-        <form onSubmit={handleSubmit} className="space-y-5">
+        <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
+          <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5">
           {validationError && (
             <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-800">
               {validationError}
@@ -648,7 +671,7 @@ export function MarketplaceSettingsDrawer({
             ];
 
             return (
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
+              <div className="space-y-5">
                 {/* Business Policies Card */}
                 <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -713,35 +736,46 @@ export function MarketplaceSettingsDrawer({
                           </option>
                         ))}
                       </select>
+                      <span className="mt-1 block text-[11px] font-normal text-slate-500">
+                        Policy ID: <span className="font-mono text-slate-400">{d.fulfillmentPolicyId}</span>
+                      </span>
                     </label>
-                    <label className="block text-xs font-medium text-slate-700">
-                      Payment Policy
-                      <select
-                        value={d.paymentPolicyId}
-                        onChange={(e) => setDraft({...d, paymentPolicyId: e.target.value})}
-                        className={INPUT_CLASS}
-                      >
-                        {paymentOptions.map((o) => (
-                          <option key={o.id} value={o.id}>
-                            {o.name}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <label className="block text-xs font-medium text-slate-700">
-                      Return Policy
-                      <select
-                        value={d.returnPolicyId}
-                        onChange={(e) => setDraft({...d, returnPolicyId: e.target.value})}
-                        className={INPUT_CLASS}
-                      >
-                        {returnOptions.map((o) => (
-                          <option key={o.id} value={o.id}>
-                            {o.name}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <label className="block text-xs font-medium text-slate-700">
+                        Payment Policy
+                        <select
+                          value={d.paymentPolicyId}
+                          onChange={(e) => setDraft({...d, paymentPolicyId: e.target.value})}
+                          className={INPUT_CLASS}
+                        >
+                          {paymentOptions.map((o) => (
+                            <option key={o.id} value={o.id}>
+                              {o.name}
+                            </option>
+                          ))}
+                        </select>
+                        <span className="mt-1 block text-[11px] font-normal text-slate-500">
+                          Policy ID: <span className="font-mono text-slate-400">{d.paymentPolicyId}</span>
+                        </span>
+                      </label>
+                      <label className="block text-xs font-medium text-slate-700">
+                        Return Policy
+                        <select
+                          value={d.returnPolicyId}
+                          onChange={(e) => setDraft({...d, returnPolicyId: e.target.value})}
+                          className={INPUT_CLASS}
+                        >
+                          {returnOptions.map((o) => (
+                            <option key={o.id} value={o.id}>
+                              {o.name}
+                            </option>
+                          ))}
+                        </select>
+                        <span className="mt-1 block text-[11px] font-normal text-slate-500">
+                          Policy ID: <span className="font-mono text-slate-400">{d.returnPolicyId}</span>
+                        </span>
+                      </label>
+                    </div>
                   </div>
                 </section>
 
@@ -856,8 +890,8 @@ export function MarketplaceSettingsDrawer({
 
                   <div className="border-t border-slate-100 pt-4 space-y-3">
                     <div className="text-xs font-semibold text-slate-700">Shipping Package</div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <label className="block text-xs font-medium text-slate-700">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <label className="block text-xs font-medium text-slate-700 sm:col-span-2">
                         Package Type
                         <select
                           value={d.packageType}
@@ -881,12 +915,13 @@ export function MarketplaceSettingsDrawer({
                             step="0.1"
                             value={d.packageWeightValue}
                             onChange={(e) => setDraft({...d, packageWeightValue: Number(e.target.value || 0)})}
-                            className={`${INPUT_CLASS} tabular-nums`}
+                            className={`${CONTROL_CLASS} min-w-0 flex-1 tabular-nums`}
                           />
                           <select
                             value={d.packageWeightUnit}
                             onChange={(e) => setDraft({...d, packageWeightUnit: e.target.value as EbayChannelSettings['packageWeightUnit']})}
-                            className={INPUT_CLASS}
+                            className={UNIT_SELECT_CLASS}
+                            aria-label="Package weight unit"
                           >
                             <option value="OUNCE">oz</option>
                             <option value="POUND">lb</option>
@@ -896,7 +931,7 @@ export function MarketplaceSettingsDrawer({
                         </div>
                       </label>
                     </div>
-                    <div className="grid grid-cols-3 gap-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-[1fr_1fr_1fr_auto] gap-3 items-end">
                       {(['packageLength', 'packageWidth', 'packageHeight'] as const).map((field) => (
                         <label key={field} className="block text-xs font-medium text-slate-700">
                           {field === 'packageLength' ? 'Length' : field === 'packageWidth' ? 'Width' : 'Height'} ({d.packageDimensionUnit === 'INCH' ? 'in' : 'cm'})
@@ -910,98 +945,106 @@ export function MarketplaceSettingsDrawer({
                           />
                         </label>
                       ))}
+                      <label className="block text-xs font-medium text-slate-700">
+                        Unit
+                        <select
+                          value={d.packageDimensionUnit}
+                          onChange={(e) => setDraft({...d, packageDimensionUnit: e.target.value as EbayChannelSettings['packageDimensionUnit']})}
+                          className={DIMENSION_UNIT_CLASS}
+                          aria-label="Package dimension unit"
+                        >
+                          <option value="INCH">in</option>
+                          <option value="CENTIMETER">cm</option>
+                        </select>
+                      </label>
                     </div>
-                    <label className="block text-xs font-medium text-slate-700 sm:w-1/2">
-                      Dimension Unit
-                      <select
-                        value={d.packageDimensionUnit}
-                        onChange={(e) => setDraft({...d, packageDimensionUnit: e.target.value as EbayChannelSettings['packageDimensionUnit']})}
-                        className={INPUT_CLASS}
-                      >
-                        <option value="INCH">Inches</option>
-                        <option value="CENTIMETER">Centimeters</option>
-                      </select>
-                    </label>
                   </div>
 
-                  <ToggleRow
-                    label="Enable Best Offer on listings"
-                    description="Allow buyers to submit offers with automatic accept/decline thresholds."
-                    checked={d.bestOfferEnabled}
-                    onChange={(next) => setDraft({...d, bestOfferEnabled: next})}
-                  />
+                  <div className="border-t border-slate-100 pt-4 space-y-3">
+                    <div className="text-xs font-semibold text-slate-700">Best Offer</div>
+                    <ToggleRow
+                      label="Enable Best Offer on listings"
+                      description="Allow buyers to submit offers with automatic accept/decline thresholds."
+                      checked={d.bestOfferEnabled}
+                      onChange={(next) => setDraft({...d, bestOfferEnabled: next})}
+                    />
 
-                  {d.bestOfferEnabled && (
-                    <div className="grid grid-cols-2 gap-3">
-                      <label className="block text-xs font-medium text-slate-700">
-                        Auto-Accept (% of price)
-                        <input
-                          type="number"
-                          min={10}
-                          max={100}
-                          value={d.bestOfferAutoAcceptPct}
-                          onChange={(e) =>
-                            setDraft({
-                              ...d,
-                              bestOfferAutoAcceptPct: Number(e.target.value || 90),
-                            })
-                          }
-                          className={`${INPUT_CLASS} tabular-nums`}
-                        />
-                      </label>
-                      <label className="block text-xs font-medium text-slate-700">
-                        Auto-Decline (% of price)
-                        <input
-                          type="number"
-                          min={10}
-                          max={99}
-                          value={d.bestOfferAutoDeclinePct}
-                          onChange={(e) =>
-                            setDraft({
-                              ...d,
-                              bestOfferAutoDeclinePct: Number(e.target.value || 70),
-                            })
-                          }
-                          className={`${INPUT_CLASS} tabular-nums`}
-                        />
-                      </label>
-                    </div>
-                  )}
+                    {d.bestOfferEnabled && (
+                      <div className="grid grid-cols-2 gap-3">
+                        <label className="block text-xs font-medium text-slate-700">
+                          Auto-Accept (% of price)
+                          <input
+                            type="number"
+                            min={10}
+                            max={100}
+                            value={d.bestOfferAutoAcceptPct}
+                            onChange={(e) =>
+                              setDraft({
+                                ...d,
+                                bestOfferAutoAcceptPct: Number(e.target.value || 90),
+                              })
+                            }
+                            className={`${INPUT_CLASS} tabular-nums`}
+                          />
+                        </label>
+                        <label className="block text-xs font-medium text-slate-700">
+                          Auto-Decline (% of price)
+                          <input
+                            type="number"
+                            min={10}
+                            max={99}
+                            value={d.bestOfferAutoDeclinePct}
+                            onChange={(e) =>
+                              setDraft({
+                                ...d,
+                                bestOfferAutoDeclinePct: Number(e.target.value || 70),
+                              })
+                            }
+                            className={`${INPUT_CLASS} tabular-nums`}
+                          />
+                        </label>
+                      </div>
+                    )}
+                  </div>
                 </section>
 
                 {/* Sync Rules Card */}
                 <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
-                  <div>
-                    <h3 className="text-sm font-semibold text-slate-900">Sync Rules</h3>
-                    <p className="text-xs text-slate-500 mt-0.5">
-                      Control automatic delisting and fee-adjusted pricing for eBay.
-                    </p>
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <h3 className="text-sm font-semibold text-slate-900">Sync Rules</h3>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        Control automatic delisting and fee-adjusted pricing for eBay.
+                      </p>
+                    </div>
+                    {onOpenPriceRules && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onClose();
+                          onOpenPriceRules();
+                        }}
+                        className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
+                      >
+                        <span>Configure Price &amp; Fee Rules</span>
+                        <ExternalLink className="h-3.5 w-3.5" />
+                      </button>
+                    )}
                   </div>
-                  <ToggleRow
-                    label="Auto-delist on sale"
-                    description="Automatically end or zero out quantity when sold in-store or on another channel."
-                    checked={d.autoDelistOnSale}
-                    onChange={(next) => setDraft({...d, autoDelistOnSale: next})}
-                  />
-                  <ToggleRow
-                    label="Apply channel price markup / fee rules"
-                    description="Adjust list prices using your eBay fee & markup rules."
-                    checked={d.applyPriceRules}
-                    onChange={(next) => setDraft({...d, applyPriceRules: next})}
-                  />
-                  {onOpenPriceRules && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onClose();
-                        onOpenPriceRules();
-                      }}
-                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
-                    >
-                      <span>Configure Price &amp; Fee Rules</span>
-                      <ExternalLink className="h-3.5 w-3.5" />
-                    </button>
-                  )}
+                  <div className="space-y-2.5">
+                    <ToggleRow
+                      label="Auto-delist on sale"
+                      description="Automatically end or zero out quantity when sold in-store or on another channel."
+                      checked={d.autoDelistOnSale}
+                      onChange={(next) => setDraft({...d, autoDelistOnSale: next})}
+                    />
+                    <ToggleRow
+                      label="Apply channel price markup / fee rules"
+                      description="Adjust list prices using your eBay fee & markup rules."
+                      checked={d.applyPriceRules}
+                      onChange={(next) => setDraft({...d, applyPriceRules: next})}
+                    />
+                  </div>
                 </section>
               </div>
             );
@@ -1010,7 +1053,7 @@ export function MarketplaceSettingsDrawer({
           {connection.platform === 'shopify' && (() => {
             const d = draft as ShopifyChannelSettings;
             return (
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
+              <div className="space-y-5">
                 <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
                   <h3 className="text-sm font-semibold text-slate-900">Store &amp; Location</h3>
                   <label className="block text-xs font-medium text-slate-700">
@@ -1087,9 +1130,9 @@ export function MarketplaceSettingsDrawer({
                   </div>
                 </section>
 
-                <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4 lg:col-span-2">
+                <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
                   <h3 className="text-sm font-semibold text-slate-900">Pricing &amp; Tax</h3>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div className="space-y-2.5">
                     <ToggleRow
                       label="Include Compare-at Price"
                       description="Show market price as compare-at price when discounted."
@@ -1128,7 +1171,7 @@ export function MarketplaceSettingsDrawer({
           {connection.platform === 'square' && (() => {
             const d = draft as SquareChannelSettings;
             return (
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
+              <div className="space-y-5">
                 <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
                   <h3 className="text-sm font-semibold text-slate-900">POS Location &amp; Catalog</h3>
                   <label className="block text-xs font-medium text-slate-700">
@@ -1182,7 +1225,7 @@ export function MarketplaceSettingsDrawer({
           {connection.platform === 'wix' && (() => {
             const d = draft as WixChannelSettings;
             return (
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
+              <div className="space-y-5">
                 <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
                   <h3 className="text-sm font-semibold text-slate-900">Storefront &amp; Inventory</h3>
                   <label className="block text-xs font-medium text-slate-700">
@@ -1265,7 +1308,7 @@ export function MarketplaceSettingsDrawer({
           {connection.platform === 'mana_pool' && (() => {
             const d = draft as ManaPoolChannelSettings;
             return (
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
+              <div className="space-y-5">
                 <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
                   <div className="flex items-center justify-between gap-2">
                     <h3 className="text-sm font-semibold text-slate-900">Inventory &amp; Pricing</h3>
@@ -1341,7 +1384,7 @@ export function MarketplaceSettingsDrawer({
           {connection.platform === 'woocommerce' && (() => {
             const d = draft as WooCommerceChannelSettings;
             return (
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
+              <div className="space-y-5">
                 <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
                   <h3 className="text-sm font-semibold text-slate-900">Store &amp; Catalog</h3>
                   <label className="block text-xs font-medium text-slate-700">
@@ -1457,7 +1500,7 @@ export function MarketplaceSettingsDrawer({
           {connection.platform === 'tcgplayer' && (() => {
             const d = draft as TcgplayerChannelSettings;
             return (
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
+              <div className="space-y-5">
                 <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
                   <h3 className="text-sm font-semibold text-slate-900">Export &amp; Pricing</h3>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1593,7 +1636,7 @@ export function MarketplaceSettingsDrawer({
           {connection.platform === 'cardmarket' && (() => {
             const d = draft as CardmarketChannelSettings;
             return (
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
+              <div className="space-y-5">
                 <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
                   <h3 className="text-sm font-semibold text-slate-900">Region &amp; Pricing</h3>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1661,7 +1704,7 @@ export function MarketplaceSettingsDrawer({
                       </select>
                     </label>
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div className="space-y-2.5">
                     <ToggleRow
                       label="Default Foil"
                       checked={d.defaultFoil}
@@ -2137,32 +2180,40 @@ export function MarketplaceSettingsDrawer({
             );
           })()}
 
-          {/* Sticky Bottom Save Bar */}
-          <div className="sticky bottom-0 z-20 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white/95 backdrop-blur px-5 py-3.5 shadow-[0_8px_24px_-6px_rgba(15,23,42,0.12)] mt-6">
-            <p className="text-xs text-slate-500">
-              Changes apply to new {PLATFORM_NAMES[connection.platform]} listings and sync jobs.
-            </p>
-            <div className="flex items-center gap-2.5 ml-auto">
-              <button
-                type="button"
-                onClick={onClose}
-                className="inline-flex min-h-[44px] sm:min-h-[38px] items-center rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={saving}
-                className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
-              >
-                {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                <span>{saving ? 'Saving...' : 'Save Settings'}</span>
-              </button>
+          </div>
+
+          {/* Pinned Opaque Footer */}
+          <div className="shrink-0 border-t border-slate-200 bg-white px-4 py-4 sm:px-6">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p className="text-xs text-slate-500" aria-live="polite">
+                Changes apply to new {PLATFORM_NAMES[connection.platform]} listings and sync jobs.
+                {isDirty && (
+                  <span className="ml-2 font-medium text-amber-600">Unsaved changes</span>
+                )}
+              </p>
+              <div className="flex items-center gap-2.5 ml-auto">
+                <button
+                  type="button"
+                  onClick={handleCancelChanges}
+                  className="inline-flex min-h-[44px] sm:min-h-[38px] items-center rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  {isDirty ? 'Cancel' : 'Close'}
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving || !isDirty}
+                  className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                >
+                  {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  <span>{saving ? 'Saving...' : 'Save Settings'}</span>
+                </button>
+              </div>
             </div>
           </div>
         </form>
       ) : (
-        <div className="space-y-5">
+        <div className="flex min-h-0 flex-1 flex-col">
+        <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5">
           {!editingTemplate ? (
             <>
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
@@ -2460,8 +2511,14 @@ export function MarketplaceSettingsDrawer({
                 )}
               </div>
 
-              {/* Sticky Bottom Bar for Template Editor */}
-              <div className="sticky bottom-4 z-20 flex items-center justify-end gap-2.5 rounded-2xl border border-slate-200 bg-white/95 backdrop-blur px-5 py-3.5 shadow-[0_8px_24px_-6px_rgba(15,23,42,0.12)]">
+            </div>
+          )}
+        </div>
+
+        <div className="shrink-0 border-t border-slate-200 bg-white px-4 py-4 sm:px-6">
+          <div className="flex items-center justify-end gap-2.5">
+            {editingTemplate ? (
+              <>
                 <button
                   type="button"
                   onClick={() => {
@@ -2481,12 +2538,20 @@ export function MarketplaceSettingsDrawer({
                   {savingTemplate && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                   <span>{savingTemplate ? 'Saving...' : 'Save Template'}</span>
                 </button>
-              </div>
-            </div>
-          )}
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={onClose}
+                className="inline-flex min-h-[44px] sm:min-h-[38px] items-center rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Close
+              </button>
+            )}
+          </div>
+        </div>
         </div>
       )}
-        </div>
       </div>
     </div>
   );
