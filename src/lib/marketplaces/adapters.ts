@@ -1411,7 +1411,13 @@ export class EbayAdapter implements MarketplaceAdapter {
             },
           ],
           packageWeightAndSize: {
-            packageType: 'LETTER',
+            packageType: 'PARCEL_OR_PADDED_ENVELOPE',
+            dimensions: {
+              length: 6,
+              width: 4,
+              height: 1,
+              unit: 'INCH',
+            },
             weight: {
               value: 2,
               unit: 'OUNCE',
