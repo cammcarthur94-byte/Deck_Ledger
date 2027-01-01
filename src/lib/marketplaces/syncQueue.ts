@@ -113,6 +113,7 @@ export async function processSyncQueueItem(
         sku,
         title: String(job.payload.title ?? sku),
         description: String(job.payload.description ?? ''),
+        imageUrl: typeof job.payload.imageUrl === 'string' ? job.payload.imageUrl : undefined,
         price: Number(job.payload.price ?? 0),
         quantity: Number(job.payload.quantity ?? 0),
         condition: String(job.payload.condition ?? 'NM'),

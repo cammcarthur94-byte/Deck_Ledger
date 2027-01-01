@@ -138,6 +138,33 @@ export default async function handler(req: Request, res: Response) {
 
   const connections = (connRows ?? []) as ServerConnectionRecord[];
 
+  const resolvePublishImageUrl = async (
+    inventoryItemId: string,
+    fallback?: unknown,
+  ): Promise<string | undefined> => {
+    const fallbackUrl = typeof fallback === 'string' ? fallback.trim() : '';
+    const {data: item} = inventoryItemId
+      ? await supabase.from('inventory_items').select('image_url').eq('id', inventoryItemId).maybeSingle()
+      : {data: null};
+    const raw = typeof item?.image_url === 'string' ? item.image_url.trim() : '';
+    const candidate = raw || fallbackUrl;
+    if (!candidate) return undefined;
+    const signMarker = '/storage/v1/object/sign/card-photos/';
+    const publicMarker = '/storage/v1/object/public/card-photos/';
+    const signIndex = candidate.indexOf(signMarker);
+    const publicIndex = candidate.indexOf(publicMarker);
+    const marker = signIndex >= 0 ? signMarker : publicMarker;
+    const markerIndex = signIndex >= 0 ? signIndex : publicIndex;
+    if (markerIndex >= 0) {
+      const storagePath = decodeURIComponent(candidate.slice(markerIndex + marker.length).split('?')[0]);
+      const {data: signed} = await supabase.storage
+        .from('card-photos')
+        .createSignedUrl(storagePath, 3600);
+      if (signed?.signedUrl) return signed.signedUrl;
+    }
+    return candidate;
+  };
+
   let succeeded = 0;
   let retrying = 0;
   let deadLettered = 0;
@@ -183,7 +210,15 @@ export default async function handler(req: Request, res: Response) {
         }
         return job;
       }
-      const updated = await processSyncQueueItem(job, adapter, new Date());
+      let jobForProcess = job;
+      if (job.operation === 'publish_listing') {
+        const imageUrl = await resolvePublishImageUrl(
+          String(job.payload.inventoryItemId ?? ''),
+          job.payload.imageUrl,
+        );
+        if (imageUrl) jobForProcess = {...job, payload: {...job.payload, imageUrl}};
+      }
+      const updated = await processSyncQueueItem(jobForProcess, adapter, new Date());
 
       if (updated.listingUpdate) {
         await persistListingPublishUpdate(supabase, job.org_id, updated.listingUpdate);

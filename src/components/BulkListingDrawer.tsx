@@ -269,6 +269,7 @@ export function BulkListingDrawer({
               payload: {
                 listingId,
                 inventoryItemId: item.id,
+                imageUrl: item.image_url ?? undefined,
                 price: resolvedPrice,
               },
               status: 'queued',

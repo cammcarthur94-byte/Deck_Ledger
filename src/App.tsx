@@ -1722,6 +1722,7 @@ export default function App() {
           payload: {
             inventoryItemId: newInvId,
             sku: newItem.sku,
+            imageUrl: newItem.image_url ?? undefined,
             title: rendered.title,
             description: rendered.description,
             price: listPrice,
@@ -2310,6 +2311,7 @@ export default function App() {
         payload: {
           inventoryItemId: inv.id,
           sku: inv.sku,
+          imageUrl: inv.image_url ?? undefined,
           title: ch.renderedTitle,
           description: ch.renderedDescription,
           price: ch.listedPrice,

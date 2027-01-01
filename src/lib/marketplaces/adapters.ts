@@ -1352,6 +1352,8 @@ export class EbayAdapter implements MarketplaceAdapter {
 
   async createListing(input: AdapterCreateListingInput): Promise<AdapterCreateListingResult> {
     const qty = Math.max(0, Math.round(input.quantity));
+    const imageUrl = input.imageUrl?.trim();
+    const imageUrls = imageUrl && imageUrl.startsWith('https://') ? [imageUrl] : undefined;
     const res = await this.ebayFetch(
       `https://api.ebay.com/sell/inventory/v1/inventory_item/${encodeURIComponent(input.sku)}`,
       {
@@ -1365,6 +1367,7 @@ export class EbayAdapter implements MarketplaceAdapter {
           product: {
             title: input.title,
             description: input.description,
+            ...(imageUrls ? {imageUrls} : {}),
           },
           condition: 'USED_EXCELLENT',
           availability: {
@@ -1410,47 +1413,70 @@ export class EbayAdapter implements MarketplaceAdapter {
     const categoryId =
       this.settings.defaultCategory === 'sports_cards' ? '261328' : '183454';
 
-    const offerRes = await this.ebayFetch('https://api.ebay.com/sell/inventory/v1/offer', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${this.accessToken}`,
-        'Content-Type': 'application/json',
-        'Content-Language': this.contentLanguage,
+    let offerId = '';
+    const existingOffersRes = await this.ebayFetch(
+      `https://api.ebay.com/sell/inventory/v1/offer?sku=${encodeURIComponent(input.sku)}&marketplaceId=${encodeURIComponent(mp.id)}&format=FIXED_PRICE&limit=25`,
+      {
+        headers: {
+          Authorization: `Bearer ${this.accessToken}`,
+          Accept: 'application/json',
+          'Content-Language': this.contentLanguage,
+        },
       },
-      body: JSON.stringify({
-        sku: input.sku,
-        marketplaceId: mp.id,
-        format: 'FIXED_PRICE',
-        availableQuantity: Math.max(1, qty),
-        categoryId,
-        listingDescription: input.description,
-        listingDuration: 'GTC',
-        merchantLocationKey: this.settings.merchantLocationKey || undefined,
-        pricingSummary: {
-          price: {
-            value: input.price.toFixed(2),
-            currency: mp.currency,
-          },
-        },
-        listingPolicies: {
-          fulfillmentPolicyId: this.settings.fulfillmentPolicyId,
-          paymentPolicyId: this.settings.paymentPolicyId,
-          returnPolicyId: this.settings.returnPolicyId,
-          ...(this.settings.bestOfferEnabled
-            ? {bestOfferTerms: {bestOfferEnabled: true}}
-            : {}),
-        },
-      }),
-    });
-    if (!offerRes.ok) {
-      const text = await offerRes.text().catch(() => '');
-      const snippet = text.replace(/\s+/g, ' ').trim().slice(0, 500);
-      throw new Error(`eBay offer creation failed (HTTP ${offerRes.status})${snippet ? `: ${snippet}` : ''}`);
+    );
+    if (existingOffersRes.ok) {
+      const existingJson = (await existingOffersRes.json().catch(() => ({}))) as {
+        offers?: Array<{offerId?: string; status?: string}>;
+      };
+      const existingOffer = (existingJson.offers ?? []).find(
+        (offer) => offer.offerId?.trim() && offer.status !== 'PUBLISHED',
+      );
+      offerId = existingOffer?.offerId?.trim() ?? '';
     }
-    const offerJson = (await offerRes.json()) as {offerId?: string};
-    const offerId = offerJson.offerId?.trim();
+
     if (!offerId) {
-      throw new Error('eBay offer creation returned no offer id.');
+      const offerRes = await this.ebayFetch('https://api.ebay.com/sell/inventory/v1/offer', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${this.accessToken}`,
+          'Content-Type': 'application/json',
+          'Content-Language': this.contentLanguage,
+        },
+        body: JSON.stringify({
+          sku: input.sku,
+          marketplaceId: mp.id,
+          format: 'FIXED_PRICE',
+          availableQuantity: Math.max(1, qty),
+          categoryId,
+          listingDescription: input.description,
+          listingDuration: 'GTC',
+          merchantLocationKey: this.settings.merchantLocationKey || undefined,
+          pricingSummary: {
+            price: {
+              value: input.price.toFixed(2),
+              currency: mp.currency,
+            },
+          },
+          listingPolicies: {
+            fulfillmentPolicyId: this.settings.fulfillmentPolicyId,
+            paymentPolicyId: this.settings.paymentPolicyId,
+            returnPolicyId: this.settings.returnPolicyId,
+            ...(this.settings.bestOfferEnabled
+              ? {bestOfferTerms: {bestOfferEnabled: true}}
+              : {}),
+          },
+        }),
+      });
+      if (!offerRes.ok) {
+        const text = await offerRes.text().catch(() => '');
+        const snippet = text.replace(/\s+/g, ' ').trim().slice(0, 500);
+        throw new Error(`eBay offer creation failed (HTTP ${offerRes.status})${snippet ? `: ${snippet}` : ''}`);
+      }
+      const offerJson = (await offerRes.json()) as {offerId?: string};
+      offerId = offerJson.offerId?.trim() ?? '';
+      if (!offerId) {
+        throw new Error('eBay offer creation returned no offer id.');
+      }
     }
 
     const publishRes = await this.ebayFetch(

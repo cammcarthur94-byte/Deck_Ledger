@@ -16,6 +16,7 @@ export interface AdapterCreateListingInput {
   sku: string;
   title: string;
   description: string;
+  imageUrl?: string;
   price: number;
   quantity: number;
   condition: string;

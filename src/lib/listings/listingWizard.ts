@@ -512,6 +512,7 @@ export function buildWizardBatchPayload(params: {
             batch_id: batchId,
             listingId,
             inventoryItemId: row.item.id,
+            imageUrl: row.item.image_url ?? undefined,
             price: resolvedPrice,
           },
           batch_id: batchId,
