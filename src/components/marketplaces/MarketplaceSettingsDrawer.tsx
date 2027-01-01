@@ -120,6 +120,19 @@ const INPUT_CLASS = `mt-1.5 w-full ${CONTROL_CLASS}`;
 const UNIT_SELECT_CLASS = `${CONTROL_CLASS} w-20 shrink-0`;
 const DIMENSION_UNIT_CLASS = `${CONTROL_CLASS} mt-1.5 w-full sm:w-24`;
 
+const BUTTON_BASE_CLASS =
+  'inline-flex min-h-[44px] sm:min-h-[38px] items-center justify-center gap-1.5 rounded-xl px-4 py-2 text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 transition-colors whitespace-nowrap disabled:opacity-50';
+const PRIMARY_BUTTON_CLASS = `${BUTTON_BASE_CLASS} bg-emerald-600 text-white shadow-sm hover:bg-emerald-700 focus-visible:ring-emerald-500/40`;
+const SECONDARY_BUTTON_CLASS = `${BUTTON_BASE_CLASS} border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 focus-visible:ring-emerald-500/40`;
+const SOFT_BUTTON_CLASS = `${BUTTON_BASE_CLASS} border border-emerald-200 bg-emerald-50/70 text-emerald-700 hover:bg-emerald-100 focus-visible:ring-emerald-500/40`;
+const DANGER_BUTTON_CLASS = `${BUTTON_BASE_CLASS} border border-red-200 bg-white text-red-700 hover:bg-red-50 focus-visible:ring-red-500/40`;
+const COMPACT_SECONDARY_BUTTON_CLASS =
+  'inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 transition-colors whitespace-nowrap disabled:opacity-50';
+const COMPACT_SOFT_BUTTON_CLASS =
+  'inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 transition-colors whitespace-nowrap disabled:opacity-50';
+const COMPACT_DANGER_BUTTON_CLASS =
+  'inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-xl border border-red-200 bg-white px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500/40 transition-colors whitespace-nowrap disabled:opacity-50';
+
 function ToggleRow({
   label,
   description,
@@ -582,7 +595,7 @@ export function MarketplaceSettingsDrawer({
             <button
               type="button"
               onClick={onClose}
-              className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 motion-safe:transition-colors"
+              className={SECONDARY_BUTTON_CLASS}
             >
               <ArrowLeft className="h-3.5 w-3.5" />
               <span>Marketplaces</span>
@@ -687,7 +700,7 @@ export function MarketplaceSettingsDrawer({
                       type="button"
                       disabled={policiesLoading}
                       onClick={() => void handleRefreshEbayPolicies()}
-                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                      className={COMPACT_SECONDARY_BUTTON_CLASS}
                     >
                       <RefreshCw className={`h-3.5 w-3.5 ${policiesLoading ? 'animate-spin' : ''}`} />
                       <span>{policiesLoading ? 'Syncing...' : 'Refresh from eBay'}</span>
@@ -713,7 +726,7 @@ export function MarketplaceSettingsDrawer({
                           <button
                             type="button"
                             onClick={() => onReconnect('ebay')}
-                            className="inline-flex min-h-[32px] items-center rounded-lg bg-emerald-600 px-3 text-[11px] font-semibold text-white hover:bg-emerald-700"
+                            className="inline-flex min-h-[32px] items-center rounded-lg bg-emerald-600 px-3 text-[11px] font-semibold text-white hover:bg-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 transition-colors"
                           >
                             Reconnect eBay
                           </button>
@@ -1024,7 +1037,7 @@ export function MarketplaceSettingsDrawer({
                           onClose();
                           onOpenPriceRules();
                         }}
-                        className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
+                        className={`${SOFT_BUTTON_CLASS} shrink-0`}
                       >
                         <span>Configure Price &amp; Fee Rules</span>
                         <ExternalLink className="h-3.5 w-3.5" />
@@ -1562,12 +1575,12 @@ export function MarketplaceSettingsDrawer({
                         downloadCsvFile('deckledger-tcgplayer-inventory.csv', csv);
                         onNotify?.('Exported TCGplayer inventory CSV.', 'success');
                       }}
-                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                      className={PRIMARY_BUTTON_CLASS}
                     >
                       <Download className="h-3.5 w-3.5" />
                       <span>Export Inventory CSV</span>
                     </button>
-                    <label className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-700 hover:bg-slate-50">
+                    <label className={`${SECONDARY_BUTTON_CLASS} cursor-pointer`}>
                       <Upload className="h-3.5 w-3.5" />
                       <span>Import Orders CSV</span>
                       <input
@@ -1622,7 +1635,7 @@ export function MarketplaceSettingsDrawer({
                             connectionMode: d.connectionMode === 'api' ? 'csv' : 'api',
                           })
                         }
-                        className="inline-flex min-h-[38px] items-center rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                        className={SECONDARY_BUTTON_CLASS}
                       >
                         Switch to {d.connectionMode === 'api' ? 'CSV Mode' : 'Legacy API Mode'}
                       </button>
@@ -1729,7 +1742,7 @@ export function MarketplaceSettingsDrawer({
                         downloadCsvFile('deckledger-cardmarket-inventory.csv', csv);
                         onNotify?.('Exported Cardmarket inventory CSV.', 'success');
                       }}
-                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                      className={PRIMARY_BUTTON_CLASS}
                     >
                       <Download className="h-3.5 w-3.5" />
                       <span>Export Inventory CSV</span>
@@ -2005,7 +2018,7 @@ export function MarketplaceSettingsDrawer({
                         onClose();
                         onOpenPriceRules();
                       }}
-                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                      className={COMPACT_SECONDARY_BUTTON_CLASS}
                     >
                       <span>Open Price Rules</span>
                       <ExternalLink className="h-3.5 w-3.5" />
@@ -2054,7 +2067,7 @@ export function MarketplaceSettingsDrawer({
                                   updated_at: new Date().toISOString(),
                                 })
                               }
-                              className="inline-flex min-h-[32px] items-center rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                              className="inline-flex min-h-[32px] items-center rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 transition-colors"
                             >
                               {rule.is_active ? 'Pause' : 'Enable'}
                             </button>
@@ -2063,7 +2076,7 @@ export function MarketplaceSettingsDrawer({
                             <button
                               type="button"
                               onClick={() => void onDeleteRepricingRule(rule.id)}
-                              className="inline-flex min-h-[32px] items-center rounded-lg border border-red-200 bg-white px-2.5 text-[11px] font-semibold text-red-700 hover:bg-red-50"
+                              className="inline-flex min-h-[32px] items-center rounded-lg border border-red-200 bg-white px-2.5 text-[11px] font-semibold text-red-700 hover:bg-red-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500/40 transition-colors"
                             >
                               Remove
                             </button>
@@ -2168,7 +2181,7 @@ export function MarketplaceSettingsDrawer({
                         type="button"
                         disabled={savingRule}
                         onClick={() => void handleCreateChannelRule()}
-                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                        className={PRIMARY_BUTTON_CLASS}
                       >
                         <Plus className="h-3.5 w-3.5" />
                         <span>{savingRule ? 'Saving...' : 'Add Channel Rule'}</span>
@@ -2195,14 +2208,14 @@ export function MarketplaceSettingsDrawer({
                 <button
                   type="button"
                   onClick={handleCancelChanges}
-                  className="inline-flex min-h-[44px] sm:min-h-[38px] items-center rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  className={SECONDARY_BUTTON_CLASS}
                 >
                   {isDirty ? 'Cancel' : 'Close'}
                 </button>
                 <button
                   type="submit"
                   disabled={saving || !isDirty}
-                  className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                  className={PRIMARY_BUTTON_CLASS}
                 >
                   {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                   <span>{saving ? 'Saving...' : 'Save Settings'}</span>
@@ -2229,7 +2242,7 @@ export function MarketplaceSettingsDrawer({
                 <button
                   type="button"
                   onClick={openNewTemplate}
-                  className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 whitespace-nowrap"
+                  className={PRIMARY_BUTTON_CLASS}
                 >
                   <Plus className="h-3.5 w-3.5" />
                   <span>New {PLATFORM_NAMES[connection.platform]} Template</span>
@@ -2249,7 +2262,7 @@ export function MarketplaceSettingsDrawer({
                   <button
                     type="button"
                     onClick={openNewTemplate}
-                    className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+                    className={PRIMARY_BUTTON_CLASS}
                   >
                     <Plus className="h-3.5 w-3.5" />
                     <span>+ New {PLATFORM_NAMES[connection.platform]} Template</span>
@@ -2283,7 +2296,7 @@ export function MarketplaceSettingsDrawer({
                             setTemplateError(null);
                             setEditingTemplate(tpl);
                           }}
-                          className="inline-flex min-h-[36px] items-center rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                          className={COMPACT_SECONDARY_BUTTON_CLASS}
                         >
                           Edit
                         </button>
@@ -2294,7 +2307,7 @@ export function MarketplaceSettingsDrawer({
                               void onSetDefaultTemplate(tpl);
                               onNotify?.(`"${tpl.name}" set as default.`, 'success');
                             }}
-                            className="inline-flex min-h-[36px] items-center rounded-xl border border-emerald-200 bg-emerald-50 px-3 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
+                            className={COMPACT_SOFT_BUTTON_CLASS}
                           >
                             Set Default
                           </button>
@@ -2302,7 +2315,7 @@ export function MarketplaceSettingsDrawer({
                         <button
                           type="button"
                           onClick={() => void handleDuplicateTemplate(tpl)}
-                          className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                          className={COMPACT_SECONDARY_BUTTON_CLASS}
                         >
                           <Copy className="h-3.5 w-3.5" />
                           <span>Duplicate</span>
@@ -2313,7 +2326,7 @@ export function MarketplaceSettingsDrawer({
                             void onDeleteTemplate(tpl.id);
                             onNotify?.(`Deleted "${tpl.name}".`, 'info');
                           }}
-                          className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-red-200 bg-white px-3 text-xs font-semibold text-red-700 hover:bg-red-50 ml-auto"
+                          className={`${COMPACT_DANGER_BUTTON_CLASS} ml-auto`}
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                           <span>Delete</span>
@@ -2525,7 +2538,7 @@ export function MarketplaceSettingsDrawer({
                     setEditingTemplate(null);
                     setTemplateError(null);
                   }}
-                  className="inline-flex min-h-[44px] sm:min-h-[38px] items-center rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  className={SECONDARY_BUTTON_CLASS}
                 >
                   Back to Templates
                 </button>
@@ -2533,7 +2546,7 @@ export function MarketplaceSettingsDrawer({
                   type="button"
                   disabled={savingTemplate}
                   onClick={() => void handleSaveTemplateDraft()}
-                  className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                  className={PRIMARY_BUTTON_CLASS}
                 >
                   {savingTemplate && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                   <span>{savingTemplate ? 'Saving...' : 'Save Template'}</span>
@@ -2543,7 +2556,7 @@ export function MarketplaceSettingsDrawer({
               <button
                 type="button"
                 onClick={onClose}
-                className="inline-flex min-h-[44px] sm:min-h-[38px] items-center rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                className={SECONDARY_BUTTON_CLASS}
               >
                 Close
               </button>
