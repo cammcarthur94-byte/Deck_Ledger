@@ -104,7 +104,7 @@ export function resolveMarketplaceAdapter(
   }
 
   let refreshToken: string | null = null;
-  if (platform === 'shopify' && connection.encrypted_refresh_token) {
+  if ((platform === 'shopify' || platform === 'ebay') && connection.encrypted_refresh_token) {
     try {
       refreshToken = decryptSecret(connection.encrypted_refresh_token, keyValue);
     } catch {
@@ -112,10 +112,10 @@ export function resolveMarketplaceAdapter(
     }
   }
 
-  const persistShopifyTokens: LiveAdapterCredentials['onTokensRefreshed'] = async (tokens) => {
+  const persistRefreshedTokens: LiveAdapterCredentials['onTokensRefreshed'] = async (tokens) => {
     const supabase = getServiceSupabase();
     if (!supabase) {
-      throw new Error('Supabase service client unavailable; cannot persist refreshed Shopify tokens.');
+      throw new Error(`Supabase service client unavailable; cannot persist refreshed ${platform} tokens.`);
     }
     const patch: Record<string, unknown> = {
       encrypted_access_token: encryptSecret(tokens.accessToken, keyValue),
@@ -130,11 +130,11 @@ export function resolveMarketplaceAdapter(
       .update(patch)
       .eq('id', connection.id);
     if (error) {
-      throw new Error(`Failed to persist refreshed Shopify tokens: ${error.message}`);
+      throw new Error(`Failed to persist refreshed ${platform} tokens: ${error.message}`);
     }
   };
 
-  const markShopifyNeedsReconnect: LiveAdapterCredentials['onRefreshFailed'] = async () => {
+  const markNeedsReconnect: LiveAdapterCredentials['onRefreshFailed'] = async () => {
     const supabase = getServiceSupabase();
     if (!supabase) return;
     await supabase
@@ -147,10 +147,13 @@ export function resolveMarketplaceAdapter(
     accessToken,
     externalStoreId: connection.external_store_id || connection.account_label || '',
     settings: connection.settings ?? null,
-    refreshToken: platform === 'shopify' ? refreshToken : null,
-    tokenExpiresAt: platform === 'shopify' ? connection.token_expires_at ?? null : null,
-    onTokensRefreshed: platform === 'shopify' ? persistShopifyTokens : undefined,
-    onRefreshFailed: platform === 'shopify' ? markShopifyNeedsReconnect : undefined,
+    refreshToken: platform === 'shopify' || platform === 'ebay' ? refreshToken : null,
+    tokenExpiresAt:
+      platform === 'shopify' || platform === 'ebay' ? connection.token_expires_at ?? null : null,
+    onTokensRefreshed:
+      platform === 'shopify' || platform === 'ebay' ? persistRefreshedTokens : undefined,
+    onRefreshFailed:
+      platform === 'shopify' || platform === 'ebay' ? markNeedsReconnect : undefined,
   };
 
   let adapter: MarketplaceAdapter;

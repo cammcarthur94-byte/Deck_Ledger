@@ -569,19 +569,15 @@ export class ShopifyAdapter implements MarketplaceAdapter {
 
     const publicationId = await this.resolveOnlineStorePublicationId();
     const publishMutation = `
-      mutation PublishProduct($id: ID!, $input: [PublicationInput!]!, $idempotencyKey: String!) {
-        publishablePublish(id: $id, input: $input) @idempotent(key: $idempotencyKey) {
+      mutation PublishProduct($id: ID!, $input: [PublicationInput!]!) {
+        publishablePublish(id: $id, input: $input) {
           userErrors { field message }
         }
       }
     `;
     const published = await this.graphql<{
       publishablePublish: {userErrors: ShopifyUserError[]};
-    }>(publishMutation, {
-      id: product.id,
-      input: [{publicationId}],
-      idempotencyKey: crypto.randomUUID(),
-    });
+    }>(publishMutation, {id: product.id, input: [{publicationId}]});
     const publishErrors = published.publishablePublish.userErrors ?? [];
     if (publishErrors.length > 0) {
       throw new Error(formatShopifyUserErrors(publishErrors, 'Shopify publishablePublish failed'));
@@ -651,8 +647,8 @@ export class ShopifyAdapter implements MarketplaceAdapter {
     }
 
     const mutation = `
-      mutation InventorySetQuantities($input: InventorySetQuantitiesInput!) {
-        inventorySetQuantities(input: $input) {
+      mutation InventorySetQuantities($input: InventorySetQuantitiesInput!, $idempotencyKey: String!) {
+        inventorySetQuantities(input: $input) @idempotent(key: $idempotencyKey) {
           inventoryAdjustmentGroup { createdAt }
           userErrors { field message code }
         }
@@ -675,6 +671,7 @@ export class ShopifyAdapter implements MarketplaceAdapter {
           },
         ],
       },
+      idempotencyKey: crypto.randomUUID(),
     });
     const userErrors = data.inventorySetQuantities.userErrors ?? [];
     if (userErrors.length > 0) {
@@ -1174,22 +1171,122 @@ export class EbayAdapter implements MarketplaceAdapter {
   public readonly platform = 'ebay' as const;
   public readonly mode = 'live' as const;
   public readonly requiresExternalListingId = true;
-  private readonly accessToken: string;
+  private accessToken: string;
+  private readonly refreshToken: string | null;
+  private tokenExpiresAt: string | null;
+  private readonly onTokensRefreshed?: LiveAdapterCredentials['onTokensRefreshed'];
+  private readonly onRefreshFailed?: LiveAdapterCredentials['onRefreshFailed'];
+  private refreshPromise: Promise<void> | null = null;
   private readonly settings: EbayChannelSettings;
 
   constructor(creds: LiveAdapterCredentials) {
     this.accessToken = creds.accessToken;
+    this.refreshToken = creds.refreshToken ?? null;
+    this.tokenExpiresAt = creds.tokenExpiresAt ?? null;
+    this.onTokensRefreshed = creds.onTokensRefreshed;
+    this.onRefreshFailed = creds.onRefreshFailed;
     const defaults = getDefaultMarketplaceSettings('ebay') as EbayChannelSettings;
     this.settings = {
       ...defaults,
       ...((creds.settings as Partial<EbayChannelSettings> | null | undefined) ?? {}),
     };
   }
+  private async refreshAccessToken(): Promise<void> {
+    if (!this.refreshToken) {
+      throw new Error('AUTH_ERROR: eBay access token expired and no refresh token is available. Reconnect eBay in Marketplaces.');
+    }
+    const clientId = process.env.EBAY_CLIENT_ID || process.env.EBAY_APP_ID;
+    const clientSecret = process.env.EBAY_CLIENT_SECRET || process.env.EBAY_CERT_ID;
+    if (!clientId || !clientSecret) {
+      throw new Error('AUTH_ERROR: eBay OAuth client credentials are missing on the server.');
+    }
+    const basicAuth = Buffer.from(`${clientId}:${clientSecret}`, 'utf8').toString('base64');
+    const res = await fetch('https://api.ebay.com/identity/v1/oauth2/token', {
+      method: 'POST',
+      headers: {
+        Authorization: `Basic ${basicAuth}`,
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: new URLSearchParams({
+        grant_type: 'refresh_token',
+        refresh_token: this.refreshToken,
+        scope: [
+          'https://api.ebay.com/oauth/api_scope',
+          'https://api.ebay.com/oauth/api_scope/sell.inventory',
+          'https://api.ebay.com/oauth/api_scope/sell.fulfillment',
+          'https://api.ebay.com/oauth/api_scope/sell.account.readonly',
+        ].join(' '),
+      }).toString(),
+    });
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      const snippet = text.replace(/\s+/g, ' ').trim().slice(0, 240);
+      const message = `AUTH_ERROR: eBay token refresh failed (HTTP ${res.status})${snippet ? `: ${snippet}` : ''}. Reconnect eBay in Marketplaces.`;
+      try {
+        await this.onRefreshFailed?.(message);
+      } catch {
+        // Keep the original auth error if persistence fails.
+      }
+      throw new Error(message);
+    }
+    const json = (await res.json()) as {
+      access_token?: string;
+      refresh_token?: string;
+      expires_in?: number;
+    };
+    if (!json.access_token) {
+      throw new Error('AUTH_ERROR: eBay token refresh returned no access_token. Reconnect eBay in Marketplaces.');
+    }
+    this.accessToken = json.access_token;
+    this.tokenExpiresAt =
+      typeof json.expires_in === 'number' && Number.isFinite(json.expires_in)
+        ? new Date(Date.now() + json.expires_in * 1000).toISOString()
+        : null;
+    await this.onTokensRefreshed?.({
+      accessToken: this.accessToken,
+      refreshToken: json.refresh_token || this.refreshToken,
+      tokenExpiresAt: this.tokenExpiresAt,
+    });
+  }
+
+  private async ensureFreshToken(): Promise<void> {
+    if (!this.refreshToken) return;
+    const expiresMs = this.tokenExpiresAt ? Date.parse(this.tokenExpiresAt) : NaN;
+    if (Number.isNaN(expiresMs) || expiresMs - Date.now() > 5 * 60 * 1000) return;
+    if (!this.refreshPromise) {
+      this.refreshPromise = this.refreshAccessToken().finally(() => {
+        this.refreshPromise = null;
+      });
+    }
+    await this.refreshPromise;
+  }
+
+  private async ebayFetch(
+    url: string,
+    init?: RequestInit,
+    retryOnUnauthorized = true,
+  ): Promise<Response> {
+    await this.ensureFreshToken();
+    const res = await fetch(url, init);
+    if (res.status === 401 && retryOnUnauthorized && this.refreshToken) {
+      await res.text().catch(() => '');
+      if (!this.refreshPromise) {
+        this.refreshPromise = this.refreshAccessToken().finally(() => {
+          this.refreshPromise = null;
+        });
+      }
+      await this.refreshPromise;
+      const headers = new Headers(init?.headers);
+      headers.set('Authorization', `Bearer ${this.accessToken}`);
+      return fetch(url, {...init, headers});
+    }
+    return res;
+  }
 
   async verifyConnection(): Promise<ConnectionHealthCheck> {
     const checkedAt = new Date().toISOString();
     try {
-      let res = await fetch('https://api.ebay.com/sell/inventory/v1/inventory_item?limit=1', {
+      let res = await this.ebayFetch('https://api.ebay.com/sell/inventory/v1/inventory_item?limit=1', {
         headers: {
           Authorization: `Bearer ${this.accessToken}`,
           Accept: 'application/json',
@@ -1197,7 +1294,7 @@ export class EbayAdapter implements MarketplaceAdapter {
       });
       if (res.status === 400 || res.status === 404) {
         // Accounts with no Inventory API items yet may return 400; verify token via Fulfillment API
-        res = await fetch('https://api.ebay.com/sell/fulfillment/v1/order?limit=1', {
+        res = await this.ebayFetch('https://api.ebay.com/sell/fulfillment/v1/order?limit=1', {
           headers: {
             Authorization: `Bearer ${this.accessToken}`,
             Accept: 'application/json',
@@ -1239,7 +1336,7 @@ export class EbayAdapter implements MarketplaceAdapter {
 
   async createListing(input: AdapterCreateListingInput): Promise<AdapterCreateListingResult> {
     const qty = Math.max(0, Math.round(input.quantity));
-    const res = await fetch(
+    const res = await this.ebayFetch(
       `https://api.ebay.com/sell/inventory/v1/inventory_item/${encodeURIComponent(input.sku)}`,
       {
         method: 'PUT',
@@ -1264,7 +1361,7 @@ export class EbayAdapter implements MarketplaceAdapter {
     );
     if (!res.ok) {
       const text = await res.text().catch(() => '');
-      const snippet = text.replace(/s+/g, ' ').trim().slice(0, 500);
+      const snippet = text.replace(/\s+/g, ' ').trim().slice(0, 500);
       throw new Error(`eBay inventory_item PUT failed (HTTP ${res.status})${snippet ? `: ${snippet}` : ''}`);
     }
 
@@ -1297,7 +1394,7 @@ export class EbayAdapter implements MarketplaceAdapter {
     const categoryId =
       this.settings.defaultCategory === 'sports_cards' ? '261328' : '183454';
 
-    const offerRes = await fetch('https://api.ebay.com/sell/inventory/v1/offer', {
+    const offerRes = await this.ebayFetch('https://api.ebay.com/sell/inventory/v1/offer', {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${this.accessToken}`,
@@ -1331,7 +1428,7 @@ export class EbayAdapter implements MarketplaceAdapter {
     });
     if (!offerRes.ok) {
       const text = await offerRes.text().catch(() => '');
-      const snippet = text.replace(/s+/g, ' ').trim().slice(0, 500);
+      const snippet = text.replace(/\s+/g, ' ').trim().slice(0, 500);
       throw new Error(`eBay offer creation failed (HTTP ${offerRes.status})${snippet ? `: ${snippet}` : ''}`);
     }
     const offerJson = (await offerRes.json()) as {offerId?: string};
@@ -1340,7 +1437,7 @@ export class EbayAdapter implements MarketplaceAdapter {
       throw new Error('eBay offer creation returned no offer id.');
     }
 
-    const publishRes = await fetch(
+    const publishRes = await this.ebayFetch(
       `https://api.ebay.com/sell/inventory/v1/offer/${encodeURIComponent(offerId)}/publish`,
       {
         method: 'POST',
@@ -1352,7 +1449,7 @@ export class EbayAdapter implements MarketplaceAdapter {
     );
     if (!publishRes.ok) {
       const text = await publishRes.text().catch(() => '');
-      const snippet = text.replace(/s+/g, ' ').trim().slice(0, 500);
+      const snippet = text.replace(/\s+/g, ' ').trim().slice(0, 500);
       throw new Error(`eBay offer publish failed (HTTP ${publishRes.status})${snippet ? `: ${snippet}` : ''}`);
     }
     const pubJson = (await publishRes.json().catch(() => ({}))) as {listingId?: string};
