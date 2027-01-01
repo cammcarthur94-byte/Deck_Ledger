@@ -383,6 +383,14 @@ export function MarketplaceSettingsDrawer({
         setValidationError('Please enter a default merchant location key.');
         return;
       }
+      if (!(Number(d.packageWeightValue) > 0)) {
+        setValidationError('Package weight must be greater than zero.');
+        return;
+      }
+      if (![d.packageLength, d.packageWidth, d.packageHeight].every((value) => Number(value) > 0)) {
+        setValidationError('Package length, width, and height must be greater than zero.');
+        return;
+      }
       if (
         d.bestOfferEnabled &&
         (d.bestOfferAutoAcceptPct <= d.bestOfferAutoDeclinePct ||
@@ -843,6 +851,76 @@ export function MarketplaceSettingsDrawer({
                         }
                         className={`${INPUT_CLASS} tabular-nums`}
                       />
+                    </label>
+                  </div>
+
+                  <div className="border-t border-slate-100 pt-4 space-y-3">
+                    <div className="text-xs font-semibold text-slate-700">Shipping Package</div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <label className="block text-xs font-medium text-slate-700">
+                        Package Type
+                        <select
+                          value={d.packageType}
+                          onChange={(e) => setDraft({...d, packageType: e.target.value as EbayChannelSettings['packageType']})}
+                          className={INPUT_CLASS}
+                        >
+                          <option value="PARCEL_OR_PADDED_ENVELOPE">Parcel or Padded Envelope</option>
+                          <option value="PACKAGE_THICK_ENVELOPE">Thick Envelope</option>
+                          <option value="LETTER">Letter</option>
+                          <option value="LARGE_ENVELOPE">Large Envelope</option>
+                          <option value="PADDED_BAGS">Padded Bag</option>
+                          <option value="MAILING_BOX">Mailing Box</option>
+                        </select>
+                      </label>
+                      <label className="block text-xs font-medium text-slate-700">
+                        Package Weight
+                        <div className="mt-1.5 flex gap-2">
+                          <input
+                            type="number"
+                            min={0}
+                            step="0.1"
+                            value={d.packageWeightValue}
+                            onChange={(e) => setDraft({...d, packageWeightValue: Number(e.target.value || 0)})}
+                            className={`${INPUT_CLASS} tabular-nums`}
+                          />
+                          <select
+                            value={d.packageWeightUnit}
+                            onChange={(e) => setDraft({...d, packageWeightUnit: e.target.value as EbayChannelSettings['packageWeightUnit']})}
+                            className={INPUT_CLASS}
+                          >
+                            <option value="OUNCE">oz</option>
+                            <option value="POUND">lb</option>
+                            <option value="GRAM">g</option>
+                            <option value="KILOGRAM">kg</option>
+                          </select>
+                        </div>
+                      </label>
+                    </div>
+                    <div className="grid grid-cols-3 gap-3">
+                      {(['packageLength', 'packageWidth', 'packageHeight'] as const).map((field) => (
+                        <label key={field} className="block text-xs font-medium text-slate-700">
+                          {field === 'packageLength' ? 'Length' : field === 'packageWidth' ? 'Width' : 'Height'} ({d.packageDimensionUnit === 'INCH' ? 'in' : 'cm'})
+                          <input
+                            type="number"
+                            min={0}
+                            step="0.1"
+                            value={d[field]}
+                            onChange={(e) => setDraft({...d, [field]: Number(e.target.value || 0)})}
+                            className={`${INPUT_CLASS} tabular-nums`}
+                          />
+                        </label>
+                      ))}
+                    </div>
+                    <label className="block text-xs font-medium text-slate-700 sm:w-1/2">
+                      Dimension Unit
+                      <select
+                        value={d.packageDimensionUnit}
+                        onChange={(e) => setDraft({...d, packageDimensionUnit: e.target.value as EbayChannelSettings['packageDimensionUnit']})}
+                        className={INPUT_CLASS}
+                      >
+                        <option value="INCH">Inches</option>
+                        <option value="CENTIMETER">Centimeters</option>
+                      </select>
                     </label>
                   </div>
 

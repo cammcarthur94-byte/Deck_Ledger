@@ -1411,16 +1411,16 @@ export class EbayAdapter implements MarketplaceAdapter {
             },
           ],
           packageWeightAndSize: {
-            packageType: 'PARCEL_OR_PADDED_ENVELOPE',
+            packageType: this.settings.packageType,
             dimensions: {
-              length: 6,
-              width: 4,
-              height: 1,
-              unit: 'INCH',
+              length: this.settings.packageLength,
+              width: this.settings.packageWidth,
+              height: this.settings.packageHeight,
+              unit: this.settings.packageDimensionUnit,
             },
             weight: {
-              value: 2,
-              unit: 'OUNCE',
+              value: this.settings.packageWeightValue,
+              unit: this.settings.packageWeightUnit,
             },
           },
           availability: {

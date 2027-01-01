@@ -6,6 +6,17 @@ export interface ChannelListingLimitSettings {
   listingLimitCount?: number;
 }
 
+export type EbayPackageType =
+  | 'PARCEL_OR_PADDED_ENVELOPE'
+  | 'PACKAGE_THICK_ENVELOPE'
+  | 'LETTER'
+  | 'LARGE_ENVELOPE'
+  | 'PADDED_BAGS'
+  | 'MAILING_BOX';
+
+export type EbayWeightUnit = 'OUNCE' | 'POUND' | 'GRAM' | 'KILOGRAM';
+export type EbayDimensionUnit = 'INCH' | 'CENTIMETER';
+
 export interface EbayChannelSettings extends ChannelListingLimitSettings {
   fulfillmentPolicyId: string;
   paymentPolicyId: string;
@@ -15,6 +26,13 @@ export interface EbayChannelSettings extends ChannelListingLimitSettings {
   listingFormat: 'FIXED_PRICE_GTC';
   conditionMapping: 'standard_tcg' | 'raw_and_graded';
   merchantLocationKey: string;
+  packageType: EbayPackageType;
+  packageWeightValue: number;
+  packageWeightUnit: EbayWeightUnit;
+  packageLength: number;
+  packageWidth: number;
+  packageHeight: number;
+  packageDimensionUnit: EbayDimensionUnit;
   handlingTimeDays: number;
   bestOfferEnabled: boolean;
   bestOfferAutoAcceptPct: number;
@@ -133,6 +151,13 @@ export function getDefaultMarketplaceSettings(
         listingFormat: 'FIXED_PRICE_GTC',
         conditionMapping: 'standard_tcg',
         merchantLocationKey: 'main-shop',
+        packageType: 'PARCEL_OR_PADDED_ENVELOPE',
+        packageWeightValue: 2,
+        packageWeightUnit: 'OUNCE',
+        packageLength: 6,
+        packageWidth: 4,
+        packageHeight: 1,
+        packageDimensionUnit: 'INCH',
         handlingTimeDays: 1,
         bestOfferEnabled: false,
         bestOfferAutoAcceptPct: 90,
