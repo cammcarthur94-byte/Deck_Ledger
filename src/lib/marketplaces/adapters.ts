@@ -1191,6 +1191,19 @@ export class EbayAdapter implements MarketplaceAdapter {
       ...((creds.settings as Partial<EbayChannelSettings> | null | undefined) ?? {}),
     };
   }
+  private get contentLanguage(): string {
+    switch (this.settings.marketplaceSite) {
+      case 'ebay.ca':
+        return 'en-CA';
+      case 'ebay.co.uk':
+        return 'en-GB';
+      case 'ebay.com.au':
+        return 'en-AU';
+      default:
+        return 'en-US';
+    }
+  }
+
   private async refreshAccessToken(): Promise<void> {
     if (!this.refreshToken) {
       throw new Error('AUTH_ERROR: eBay access token expired and no refresh token is available. Reconnect eBay in Marketplaces.');
@@ -1268,7 +1281,7 @@ export class EbayAdapter implements MarketplaceAdapter {
   ): Promise<Response> {
     await this.ensureFreshToken();
     const headers = new Headers(init?.headers);
-    if (!headers.has('Accept-Language')) headers.set('Accept-Language', 'en-US');
+    if (!headers.has('Accept-Language')) headers.set('Accept-Language', this.contentLanguage);
     const requestInit = {...init, headers};
     const res = await fetch(url, requestInit);
     if (res.status === 401 && retryOnUnauthorized && this.refreshToken) {
@@ -1346,7 +1359,7 @@ export class EbayAdapter implements MarketplaceAdapter {
         headers: {
           Authorization: `Bearer ${this.accessToken}`,
           'Content-Type': 'application/json',
-          'Content-Language': 'en-US',
+          'Content-Language': this.contentLanguage,
         },
         body: JSON.stringify({
           product: {
@@ -1402,7 +1415,7 @@ export class EbayAdapter implements MarketplaceAdapter {
       headers: {
         Authorization: `Bearer ${this.accessToken}`,
         'Content-Type': 'application/json',
-        'Content-Language': 'en-US',
+        'Content-Language': this.contentLanguage,
       },
       body: JSON.stringify({
         sku: input.sku,
