@@ -1267,7 +1267,10 @@ export class EbayAdapter implements MarketplaceAdapter {
     retryOnUnauthorized = true,
   ): Promise<Response> {
     await this.ensureFreshToken();
-    const res = await fetch(url, init);
+    const headers = new Headers(init?.headers);
+    if (!headers.has('Accept-Language')) headers.set('Accept-Language', 'en-US');
+    const requestInit = {...init, headers};
+    const res = await fetch(url, requestInit);
     if (res.status === 401 && retryOnUnauthorized && this.refreshToken) {
       await res.text().catch(() => '');
       if (!this.refreshPromise) {
@@ -1276,9 +1279,9 @@ export class EbayAdapter implements MarketplaceAdapter {
         });
       }
       await this.refreshPromise;
-      const headers = new Headers(init?.headers);
-      headers.set('Authorization', `Bearer ${this.accessToken}`);
-      return fetch(url, {...init, headers});
+      const retryHeaders = new Headers(requestInit.headers);
+      retryHeaders.set('Authorization', `Bearer ${this.accessToken}`);
+      return fetch(url, {...requestInit, headers: retryHeaders});
     }
     return res;
   }
