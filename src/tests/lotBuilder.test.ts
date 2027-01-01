@@ -1,4 +1,10 @@
-import {afterEach, describe, expect, it, vi} from 'vitest';
+// @vitest-environment jsdom
+import {act, createElement} from 'react';
+import {createRoot} from 'react-dom/client';
+import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import {LotBuilderModal} from '@/src/components/lots/LotBuilderModal';
+import inventoryLotsHandler from '../../server-api/inventory/lots';
+import inventoryLotBreakUpHandler from '../../server-api/inventory/lot-break-up';
 import {
   calculateLotPricing,
   generateBalancedLots,
@@ -17,7 +23,15 @@ import type {
   Order,
   OrderItem,
   StorageLocation,
+  TenantWorkspace,
 } from '@/src/types/domain';
+
+const lotApiState = vi.hoisted(() => ({supabase: null as unknown}));
+vi.mock('@/src/lib/marketplaces/serverClient', () => ({
+  getServiceSupabase: () => lotApiState.supabase,
+  resolveAuthenticatedOrg: async () => ({ok: true, orgId: 'org-1'}),
+}));
+vi.mock('@/src/lib/observability/reportError', () => ({reportError: () => {}}));
 
 function poolItem(overrides: Partial<LotPoolItem> & {id: string}): LotPoolItem {
   return {
@@ -168,6 +182,68 @@ describe('lot listing formatter', () => {
     expect(title).not.toMatch(/\s$/);
   });
 
+  it('formats generated titles with natural em-dash and plus separators', () => {
+    const title = buildLotTitle(
+      {
+        game: 'Pokemon',
+        setName: 'Surging Sparks',
+        conditionSummary: 'NM',
+        lot_card_count: 4,
+      },
+      [
+        {
+          cardName: 'Woobat',
+          setName: 'Surging Sparks',
+          condition: 'NM',
+          quantity: 1,
+          marketPrice: 5,
+        },
+        {
+          cardName: 'Basic Energy',
+          setName: 'Surging Sparks',
+          condition: 'NM',
+          quantity: 3,
+          marketPrice: 1,
+        },
+      ],
+      80,
+    );
+    expect(title).toBe('4x Pokemon Surging Sparks Lot NM — Woobat + 3 More');
+    expect(title.length).toBeLessThanOrEqual(80);
+  });
+
+  it('does not leave a dangling + or separator when truncating at a boundary', () => {
+    const base = '4x Pokemon Surging Sparks Lot NM — Woobat';
+    const title = buildLotTitle(
+      {
+        game: 'Pokemon',
+        setName: 'Surging Sparks',
+        conditionSummary: 'NM',
+        lot_card_count: 4,
+      },
+      [
+        {
+          cardName: 'Woobat',
+          setName: 'Surging Sparks',
+          condition: 'NM',
+          quantity: 1,
+          marketPrice: 5,
+        },
+        {
+          cardName: 'Basic Energy',
+          setName: 'Surging Sparks',
+          condition: 'NM',
+          quantity: 3,
+          marketPrice: 1,
+        },
+      ],
+      base.length + 2,
+    );
+    expect(title).toBe(base);
+    expect(title.length).toBeLessThanOrEqual(base.length + 2);
+    expect(title).not.toMatch(/[\s\-—–|/,;:+·]$/);
+  });
+
   it('renders a full manifest for <= 50 unique cards', () => {
     const components = Array.from({length: 8}, (_, index) => ({
       cardName: `Manifest Card ${index + 1}`,
@@ -201,6 +277,130 @@ describe('lot listing formatter', () => {
     expect(html).toContain('Card 60');
     expect(html).not.toContain('Card 01');
     expect(html).toContain('+ 45 additional cards');
+  });
+});
+
+function makeLotInventoryItem(
+  id: string,
+  overrides: Partial<InventoryItem> = {},
+): InventoryItem {
+  return {
+    id,
+    org_id: 'org-1',
+    sku: `SKU-${id}`,
+    category: 'Pokemon',
+    title: `Card ${id}`,
+    card_name: `Card ${id}`,
+    set_name: 'Surging Sparks',
+    card_number: '001',
+    condition: 'NM',
+    finish: 'holo',
+    quantity: 2,
+    is_bulk: false,
+    cost_basis: 1,
+    market_price: 5,
+    list_price: 6,
+    location_id: 'loc-1',
+    location_slot: null,
+    image_url: null,
+    scan_image_url: null,
+    catalog_image_url: null,
+    watermarked_image_url: null,
+    grading_company: null,
+    grade_value: null,
+    status: 'in_stock',
+    notes: '',
+    item_type: 'single',
+    created_at: '2027-01-01T00:00:00.000Z',
+    updated_at: '2027-01-01T00:00:00.000Z',
+    deleted_at: null,
+    ...overrides,
+  } as InventoryItem;
+}
+
+describe('LotBuilderModal 3-step wizard', () => {
+  function findButton(label: string): HTMLButtonElement | undefined {
+    return Array.from(document.body.querySelectorAll('button')).find((button) =>
+      button.textContent?.replace(/\s+/g, ' ').trim().includes(label),
+    );
+  }
+
+  it('progresses from Build Lot to Pricing & Photo to Review & Save', async () => {
+    const workspace = {
+      organization: {
+        id: 'org-1',
+        name: 'Test Org',
+        base_currency: 'CAD',
+        currency: 'CAD',
+        settings: {},
+      },
+      inventoryItems: [
+        makeLotInventoryItem('a', {
+          card_name: 'Woobat',
+          title: 'Woobat',
+          catalog_image_url: 'https://cdn.example.com/woobat.webp',
+        }),
+        makeLotInventoryItem('b', {card_name: 'Energy', title: 'Energy'}),
+      ],
+      storageLocations: [
+        {id: 'loc-1', org_id: 'org-1', name: 'Bin A'},
+      ],
+      marketplaceListings: [],
+    } as unknown as TenantWorkspace;
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(
+        createElement(LotBuilderModal, {
+          open: true,
+          workspace,
+          initialSelectedIds: ['a', 'b'],
+          onClose: () => {},
+          onSave: async () => {},
+        }),
+      );
+    });
+
+    const stepText = document.body.textContent ?? '';
+    expect(stepText).toContain('Selected cards (2)');
+    expect(stepText).toContain('Build Lot');
+    expect(document.body.querySelectorAll('img').length).toBeGreaterThan(0);
+    expect(
+      document.body.querySelector('[data-testid="card-thumbnail-placeholder"]'),
+    ).not.toBeNull();
+
+    const nextPricing = findButton('Next: Pricing & Photo');
+    expect(nextPricing).toBeTruthy();
+    expect(nextPricing?.disabled).toBe(false);
+    await act(async () => {
+      nextPricing?.dispatchEvent(new MouseEvent('click', {bubbles: true}));
+    });
+    expect(document.body.textContent).toContain('Photo & Collage');
+    expect(document.body.textContent).toContain('Next: Review');
+
+    const nextReview = findButton('Next: Review');
+    expect(nextReview?.disabled).toBe(false);
+    await act(async () => {
+      nextReview?.dispatchEvent(new MouseEvent('click', {bubbles: true}));
+    });
+    expect(document.body.textContent).toContain('Manifest preview');
+    expect(findButton('Save Lot(s)')).toBeTruthy();
+    expect(findButton('Save & List Now')).toBeTruthy();
+    expect(findButton('Save Lot(s)')?.disabled).toBe(false);
+    expect(findButton('Save & List Now')?.disabled).toBe(false);
+
+    const backToBuild = findButton('1. Build Lot');
+    expect(backToBuild?.disabled).toBe(false);
+    await act(async () => {
+      backToBuild?.dispatchEvent(new MouseEvent('click', {bubbles: true}));
+    });
+    expect(document.body.textContent).toContain('Selected cards (2)');
+
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
   });
 });
 
@@ -516,6 +716,284 @@ describe('marketplace adapter lot mapping', () => {
     ]);
     expect(metafieldBodies.some((body) => body.includes('lot_card_count'))).toBe(true);
     expect(metafieldBodies.some((body) => body.includes('"25"'))).toBe(true);
+  });
+});
+
+describe('atomic lot API routes', () => {
+  interface ApiInventoryItem {
+    id: string;
+    title: string;
+    quantity: number;
+    status: string;
+    item_type: 'single' | 'lot';
+    market_price?: number;
+  }
+  interface ApiLotItemRow {
+    id: string;
+    lot_item_id: string;
+    component_item_id: string;
+    quantity: number;
+  }
+  interface ApiListingRow {
+    id: string;
+    inventory_item_id: string;
+    status: string;
+  }
+  let api: ReturnType<typeof makeLotApi>;
+
+  function makeLotApi() {
+    const items = new Map<string, ApiInventoryItem>([
+      ['card-a', {id: 'card-a', title: 'Card A', quantity: 2, status: 'in_stock', item_type: 'single', market_price: 10}],
+      ['card-b', {id: 'card-b', title: 'Card B', quantity: 3, status: 'in_stock', item_type: 'single', market_price: 20}],
+    ]);
+    const lots = new Map<string, Record<string, unknown>>();
+    const lotItems: ApiLotItemRow[] = [];
+    const listings: ApiListingRow[] = [];
+    const rpc = async (name: string, params: Record<string, unknown>) => {
+      if (name === 'create_inventory_lots') {
+        const requestedLots = (params.p_lots ?? []) as Array<Record<string, unknown>>;
+        for (const lot of requestedLots) {
+          const components = (lot.components ?? []) as Array<{inventoryItemId: string; quantity: number}>;
+          for (const component of components) {
+            const item = items.get(component.inventoryItemId);
+            if (!item) {
+              return {data: null, error: {message: `LOT_ERROR:404:One or more component cards in "${String(lot.title)}" were not found.`}};
+            }
+            if (item.item_type === 'lot') {
+              return {data: null, error: {message: `LOT_ERROR:400:Component "${item.title}" is already a lot.`}};
+            }
+            if (item.quantity < component.quantity) {
+              return {
+                data: null,
+                error: {
+                  message: `LOT_ERROR:409:Not enough stock for "${item.title}" (need ${component.quantity}, have ${item.quantity}).`,
+                },
+              };
+            }
+          }
+        }
+        const createdLots: Array<Record<string, unknown>> = [];
+        const createdItems: ApiLotItemRow[] = [];
+        for (const lot of requestedLots) {
+          const components = (lot.components ?? []) as Array<{inventoryItemId: string; quantity: number}>;
+          const lotId = String(lot.clientId);
+          let cardCount = 0;
+          for (const component of components) {
+            const item = items.get(component.inventoryItemId)!;
+            item.quantity -= component.quantity;
+            if (item.quantity === 0) item.status = 'sold_out';
+            cardCount += component.quantity;
+            const row: ApiLotItemRow = {
+              id: crypto.randomUUID(),
+              lot_item_id: lotId,
+              component_item_id: item.id,
+              quantity: component.quantity,
+            };
+            lotItems.push(row);
+            createdItems.push(row);
+          }
+          const lotRow = {
+            id: lotId,
+            org_id: params.p_org_id,
+            title: lot.title,
+            item_type: 'lot',
+            quantity: 1,
+            status: 'in_stock',
+            lot_card_count: components.length > 0 ? cardCount : lot.uncataloguedCardCount,
+            lot_pricing_mode: lot.pricingMode,
+          };
+          lots.set(lotId, lotRow);
+          createdLots.push(lotRow);
+        }
+        return {data: {lots: createdLots, lotItems: createdItems}, error: null};
+      }
+      if (name === 'break_up_inventory_lot') {
+        const lotId = String(params.p_lot_item_id);
+        const lot = lots.get(lotId);
+        if (!lot) return {data: null, error: {message: 'LOT_ERROR:404:Lot not found.'}};
+        if (lot.item_type !== 'lot') return {data: null, error: {message: 'LOT_ERROR:400:This inventory item is not a lot.'}};
+        if (listings.some((listing) => listing.inventory_item_id === lotId && ['active', 'pending'].includes(listing.status))) {
+          return {
+            data: null,
+            error: {
+              message:
+                'LOT_ERROR:409:This lot has an active or pending marketplace listing. End or archive the listing first, then break up the lot.',
+            },
+          };
+        }
+        const rows = lotItems.filter((row) => row.lot_item_id === lotId);
+        for (const row of rows) {
+          const item = items.get(row.component_item_id);
+          if (!item) continue;
+          item.quantity += row.quantity;
+          if (item.quantity > 0 && item.status === 'sold_out') item.status = 'in_stock';
+        }
+        for (let index = lotItems.length - 1; index >= 0; index -= 1) {
+          if (lotItems[index].lot_item_id === lotId) lotItems.splice(index, 1);
+        }
+        lots.delete(lotId);
+        return {
+          data: {ok: true, lotItemId: lotId, title: lot.title, restoredComponents: rows.length},
+          error: null,
+        };
+      }
+      return {data: null, error: {message: `Unknown RPC ${name}`}};
+    };
+    return {
+      supabase: {rpc},
+      items,
+      lots,
+      lotItems,
+      listings,
+    };
+  }
+
+  function makeRes() {
+    let statusCode = 200;
+    let body: unknown = null;
+    const res = {
+      status: (code: number) => {
+        statusCode = code;
+        return res;
+      },
+      json: (value: unknown) => {
+        body = value;
+        return res;
+      },
+    };
+    return {res: res as never, getStatus: () => statusCode, getBody: () => body as Record<string, unknown>};
+  }
+
+  async function createLot(body: Record<string, unknown>) {
+    const out = makeRes();
+    await inventoryLotsHandler({method: 'POST', body} as never, out.res);
+    return out;
+  }
+
+  async function breakUpLot(lotItemId: string) {
+    const out = makeRes();
+    await inventoryLotBreakUpHandler(
+      {method: 'POST', query: {}, body: {lotItemId}} as never,
+      out.res,
+    );
+    return out;
+  }
+
+  beforeEach(() => {
+    api = makeLotApi();
+    lotApiState.supabase = api.supabase;
+  });
+
+  it('creates a component-backed lot, decrements stock, and rejects over-stock requests', async () => {
+    const created = await createLot({
+      lots: [
+        {
+          title: 'Two Card Lot',
+          pricingMode: 'flat',
+          pricingValue: 25,
+          listPrice: 25,
+          components: [
+            {inventoryItemId: 'card-a', quantity: 1},
+            {inventoryItemId: 'card-b', quantity: 2},
+          ],
+        },
+      ],
+    });
+    expect(created.getStatus()).toBe(201);
+    expect((created.getBody().lotIds as string[])).toHaveLength(1);
+    expect(api.items.get('card-a')?.quantity).toBe(1);
+    expect(api.items.get('card-b')?.quantity).toBe(1);
+    expect(api.lots.size).toBe(1);
+    expect(api.lotItems).toHaveLength(2);
+
+    const rejected = await createLot({
+      lots: [
+        {
+          title: 'Over Stock Lot',
+          pricingMode: 'flat',
+          pricingValue: 25,
+          listPrice: 25,
+          components: [{inventoryItemId: 'card-a', quantity: 2}],
+        },
+      ],
+    });
+    expect(rejected.getStatus()).toBe(409);
+    expect(String(rejected.getBody().error)).toContain('Not enough stock');
+    expect(api.items.get('card-a')?.quantity).toBe(1);
+    expect(api.lots.size).toBe(1);
+  });
+
+  it('creates a quick uncatalogued bulk lot with zero lot component rows', async () => {
+    const created = await createLot({
+      lots: [
+        {
+          title: '50 Card Bulk Lot',
+          pricingMode: 'flat',
+          pricingValue: 15,
+          listPrice: 15,
+          components: [],
+          uncataloguedCardCount: 50,
+        },
+      ],
+    });
+    expect(created.getStatus()).toBe(201);
+    const lot = Array.from(api.lots.values())[0];
+    expect(lot.lot_card_count).toBe(50);
+    expect(api.lotItems.filter((row) => row.lot_item_id === lot.id)).toHaveLength(0);
+  });
+
+  it.each(['active', 'pending'] as const)(
+    'returns 409 and leaves stock untouched when breaking up a lot with a %s listing',
+    async (listingStatus) => {
+      const created = await createLot({
+        lots: [
+          {
+            title: 'Listed Lot',
+            pricingMode: 'flat',
+            pricingValue: 20,
+            listPrice: 20,
+            components: [{inventoryItemId: 'card-a', quantity: 1}],
+          },
+        ],
+      });
+      const lotId = (created.getBody().lotIds as string[])[0];
+      api.listings.push({id: 'listing-1', inventory_item_id: lotId, status: listingStatus});
+
+      const result = await breakUpLot(lotId);
+      expect(result.getStatus()).toBe(409);
+      expect(String(result.getBody().error)).toContain('active or pending');
+      expect(api.items.get('card-a')?.quantity).toBe(1);
+      expect(api.lots.has(lotId)).toBe(true);
+      expect(api.lotItems).toHaveLength(1);
+    },
+  );
+
+  it('breaks up an unlisted lot, restores exact quantities, and removes the lot', async () => {
+    const created = await createLot({
+      lots: [
+        {
+          title: 'Unlisted Lot',
+          pricingMode: 'flat',
+          pricingValue: 20,
+          listPrice: 20,
+          components: [
+            {inventoryItemId: 'card-a', quantity: 1},
+            {inventoryItemId: 'card-b', quantity: 2},
+          ],
+        },
+      ],
+    });
+    const lotId = (created.getBody().lotIds as string[])[0];
+    expect(api.items.get('card-a')?.quantity).toBe(1);
+    expect(api.items.get('card-b')?.quantity).toBe(1);
+
+    const result = await breakUpLot(lotId);
+    expect(result.getStatus()).toBe(200);
+    expect(result.getBody().restoredComponents).toBe(2);
+    expect(api.items.get('card-a')?.quantity).toBe(2);
+    expect(api.items.get('card-b')?.quantity).toBe(3);
+    expect(api.lots.has(lotId)).toBe(false);
+    expect(api.lotItems).toHaveLength(0);
   });
 });
 

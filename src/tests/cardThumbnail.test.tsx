@@ -3,6 +3,7 @@ import React, {act} from 'react';
 import {createRoot} from 'react-dom/client';
 import {afterEach, describe, expect, it} from 'vitest';
 import {CardThumbnail} from '@/src/components/ui/CardThumbnail';
+import {loadTenantWorkspace} from '@/src/lib/workspaceDb';
 
 function mount(ui: React.ReactElement) {
   const container = document.createElement('div');
@@ -102,5 +103,111 @@ describe('CardThumbnail', () => {
       failing.container.querySelector('[data-testid="card-thumbnail-placeholder"]'),
     ).not.toBeNull();
     failing.unmount();
+  });
+
+  it('hydrates catalog_image_url onto listings even when listing image_url is null or expired', async () => {
+    const catalogUrl = 'https://cdn.example.com/cards/card-1.jpg';
+    const expiredSignedUrl =
+      'https://project.supabase.co/storage/v1/object/sign/card-photos/org-1/card-1.webp?token=expired';
+    const inventoryItem = {
+      id: 'inv-1',
+      org_id: 'org-1',
+      sku: 'PKM-001',
+      category: 'Pokemon',
+      title: 'Pikachu ex',
+      card_name: 'Pikachu ex',
+      set_name: 'Surging Sparks',
+      card_number: '001',
+      condition: 'NM',
+      finish: 'holo',
+      quantity: 1,
+      status: 'in_stock',
+      item_type: 'single',
+      listing_image_source: 'auto',
+      image_url: expiredSignedUrl,
+      scan_image_url: null,
+      watermarked_image_url: null,
+      catalog_image_url: catalogUrl,
+      notes: '',
+      created_at: '2027-01-01T00:00:00.000Z',
+      updated_at: '2027-01-01T00:00:00.000Z',
+      deleted_at: null,
+    };
+    const listings = [
+      {
+        id: 'lst-null',
+        org_id: 'org-1',
+        inventory_item_id: 'inv-1',
+        connection_id: 'conn-1',
+        platform: 'shopify',
+        external_listing_id: 'SHOP-1',
+        status: 'active',
+        currency: 'USD',
+        listed_price: 25,
+        listed_quantity: 1,
+        estimated_fees: 1,
+        estimated_earnings: 24,
+        image_url: null,
+        created_at: '2027-01-01T00:00:00.000Z',
+        updated_at: '2027-01-01T00:00:00.000Z',
+      },
+      {
+        id: 'lst-expired',
+        org_id: 'org-1',
+        inventory_item_id: 'inv-1',
+        connection_id: 'conn-2',
+        platform: 'ebay',
+        external_listing_id: 'EBAY-1',
+        status: 'active',
+        currency: 'USD',
+        listed_price: 26,
+        listed_quantity: 1,
+        estimated_fees: 2,
+        estimated_earnings: 24,
+        image_url: expiredSignedUrl,
+        created_at: '2027-01-01T00:00:00.000Z',
+        updated_at: '2027-01-01T00:00:00.000Z',
+      },
+    ];
+    const tables: Record<string, unknown> = {
+      organizations: {
+        id: 'org-1',
+        name: 'Cobalt Crown Cards',
+        base_currency: 'USD',
+        currency: 'USD',
+        settings: {},
+      },
+      inventory_items: [inventoryItem],
+      marketplace_listings: listings,
+    };
+    const fakeSupabase = {
+      from(table: string) {
+        const rows = tables[table] ?? [];
+        const builder = {
+          select: () => builder,
+          eq: () => builder,
+          is: () => builder,
+          in: () => builder,
+          order: () => builder,
+          limit: () => builder,
+          single: async () => ({
+            data: table === 'organizations' ? rows : (rows as unknown[])[0] ?? null,
+            error: null,
+          }),
+          then: (resolve: (value: unknown) => unknown, reject?: (reason: unknown) => unknown) =>
+            Promise.resolve({
+              data: table === 'organizations' ? undefined : rows,
+              error: null,
+            }).then(resolve, reject),
+        };
+        return builder;
+      },
+    };
+    const workspace = await loadTenantWorkspace('org-1', fakeSupabase as never);
+    expect(workspace.marketplaceListings).toHaveLength(2);
+    const nullListing = workspace.marketplaceListings.find((l) => l.id === 'lst-null');
+    const expiredListing = workspace.marketplaceListings.find((l) => l.id === 'lst-expired');
+    expect(nullListing?.inventory_catalog_image_url).toBe(catalogUrl);
+    expect(expiredListing?.inventory_catalog_image_url).toBe(catalogUrl);
   });
 });

@@ -100,29 +100,32 @@ export function buildLotTitle(
   const sorted = [...components].sort((a, b) => componentValue(b) - componentValue(a));
   const top = sorted[0] ? componentName(sorted[0]) : '';
   const remaining = Math.max(0, count - (sorted[0]?.quantity ?? 1));
-  const baseParts = [
-    `${count}x ${game}`,
-    setName,
-    finish,
-    'Lot',
-    condition,
-    top ? `- ${top}` : '',
-    remaining > 0 ? `+ ${remaining} More` : '',
-  ].filter(Boolean);
-  const raw = lot.title?.trim() || baseParts.join(' ').replace(/\s+/g, ' ').trim();
+  const prefix = [`${count}x ${game}`, setName, finish, 'Lot', condition]
+    .filter(Boolean)
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const topClause = top ? `— ${top}` : '';
+  const moreClause = remaining > 0 ? `+ ${remaining} More` : '';
+  const explicitTitle = lot.title?.trim() ?? '';
+  const raw = explicitTitle || [prefix, topClause, moreClause].filter(Boolean).join(' ').trim();
 
-  const optimized = optimizeListingTitle(
-    {
-      cardName: raw,
-      game,
-      setName: setName || undefined,
-      condition,
-      finish: finish || undefined,
-    },
-    {maxLength: max},
-  ).title.trim();
+  // Keep generated titles readable with em-dash and plus separators, while
+  // explicit titles still use the shared priority/word-deduping optimizer.
+  const optimized = explicitTitle
+    ? optimizeListingTitle(
+        {
+          cardName: raw,
+          game,
+          setName: setName || undefined,
+          condition,
+          finish: finish || undefined,
+        },
+        {maxLength: max},
+      ).title.trim()
+    : raw;
 
-  const candidate = optimized || raw;
+  const candidate = (optimized || raw).replace(/\s+/g, ' ').trim();
   if (candidate.length <= max) return candidate;
 
   // Whole-word fallback: never cut a word in half.
@@ -133,7 +136,10 @@ export function buildLotTitle(
     if (next.length > max) break;
     kept.push(word);
   }
-  const result = kept.join(' ').trim();
+  const result = kept
+    .join(' ')
+    .replace(/[\s\-—–|/,;:+·]+$/g, '')
+    .trim();
   if (result) return result;
   return candidate.slice(0, max).trim();
 }
