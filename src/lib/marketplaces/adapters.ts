@@ -1410,6 +1410,13 @@ export class EbayAdapter implements MarketplaceAdapter {
               ],
             },
           ],
+          packageWeightAndSize: {
+            packageType: 'LETTER',
+            weight: {
+              value: 2,
+              unit: 'OUNCE',
+            },
+          },
           availability: {
             shipToLocationAvailability: {
               quantity: qty,
