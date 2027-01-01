@@ -1,5 +1,5 @@
-import {Upload, X} from 'lucide-react';
-import {useRef, useState, type ChangeEvent, type DragEvent} from 'react';
+import {Loader2, Upload, X} from 'lucide-react';
+import {useEffect, useRef, useState, type ChangeEvent, type DragEvent} from 'react';
 import {useFocusTrap} from '@/src/hooks/useFocusTrap';
 import type {TcgplayerOrderCsvParseResult} from '@/src/lib/marketplaces/tcgplayerCsvSync';
 
@@ -23,8 +23,20 @@ export function ImportShippingCsvModal({
   onClose,
 }: ImportShippingCsvModalProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
-  useFocusTrap(dialogRef, open, onClose);
+  const requestClose = () => {
+    if (!importing) onClose();
+  };
+  useFocusTrap(dialogRef, open, requestClose);
   const [dragActive, setDragActive] = useState(false);
+
+  useEffect(() => {
+    if (!open || typeof document === 'undefined') return;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = previousOverflow;
+    };
+  }, [open]);
 
   if (!open) {
     return null;
@@ -67,7 +79,7 @@ export function ImportShippingCsvModal({
       aria-labelledby="import-shipping-csv-title"
       onClick={(e) => {
         if (e.target === e.currentTarget) {
-          onClose();
+          requestClose();
         }
       }}
     >
@@ -89,9 +101,10 @@ export function ImportShippingCsvModal({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            disabled={importing}
+            onClick={requestClose}
             aria-label="Close Import Shipping CSV modal"
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-[36px] sm:min-w-[36px]"
           >
             <X className="h-4 w-4" />
           </button>
@@ -159,20 +172,23 @@ export function ImportShippingCsvModal({
         <div className="flex items-center justify-end gap-2.5 border-t border-slate-200 bg-white px-6 py-4">
           <button
             type="button"
+            disabled={importing}
             onClick={() => {
               onChangeCsvText('');
               onClose();
             }}
-            className="min-h-[40px] rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            className="min-h-[44px] rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-[40px]"
           >
             Cancel
           </button>
           <button
             type="button"
             disabled={!parsePreview || importing}
+            aria-busy={importing || undefined}
             onClick={() => void handleImportClick()}
-            className="min-h-[40px] rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+            className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-[40px]"
           >
+            {importing && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
             {importing
               ? 'Importing...'
               : parsePreview

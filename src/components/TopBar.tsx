@@ -1,5 +1,5 @@
-import {BellRing, ChevronRight, Plus, ScanLine, UserCircle2} from 'lucide-react';
-import {useEffect, useRef, useState} from 'react';
+import {BellRing, Check, ChevronRight, Plus, ScanLine, UserCircle2} from 'lucide-react';
+import {useEffect, useRef, useState, type CSSProperties} from 'react';
 import {FEATURES} from '@/src/config/features';
 import type {OrgBillingRecord} from '@/src/lib/billing/plans';
 import {SETTINGS_NAV_ITEM, SIDEBAR_SECTIONS, type NavViewId} from '@/src/types/domain';
@@ -8,7 +8,12 @@ export interface TopBarUrgentAlert {
   id: string;
   label: string;
   detail?: string;
+  count?: number;
   onClick: () => void;
+}
+
+function alertKey(alert: TopBarUrgentAlert): string {
+  return `${alert.id}:${alert.count ?? 1}`;
 }
 
 interface TopBarProps {
@@ -22,6 +27,7 @@ interface TopBarProps {
   onQuickScan?: () => void;
   onOpenActionCenter?: () => void;
   onOpenAccountModal: () => void;
+  onUnreadCountChange?: (count: number) => void;
 }
 
 export function TopBar({
@@ -35,8 +41,14 @@ export function TopBar({
   onQuickScan,
   onOpenActionCenter,
   onOpenAccountModal,
+  onUnreadCountChange,
 }: TopBarProps) {
   const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [mobilePanelTop, setMobilePanelTop] = useState<number | null>(null);
+  const [acknowledgedAlertKeys, setAcknowledgedAlertKeys] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const headerRef = useRef<HTMLElement>(null);
   const bellContainerRef = useRef<HTMLDivElement>(null);
   const bellButtonRef = useRef<HTMLButtonElement>(null);
 
@@ -46,6 +58,40 @@ export function TopBar({
       window.setTimeout(() => bellButtonRef.current?.focus({preventScroll: true}), 0);
     }
   };
+
+  useEffect(() => {
+    setAcknowledgedAlertKeys((prev) => {
+      if (prev.size === 0) return prev;
+      const validKeys = new Set(urgentAlerts.map(alertKey));
+      const next = new Set(Array.from(prev).filter((key) => validKeys.has(key)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [urgentAlerts]);
+
+  const markAlertRead = (alert: TopBarUrgentAlert) => {
+    setAcknowledgedAlertKeys((prev) => {
+      const next = new Set(prev);
+      next.add(alertKey(alert));
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    if (!notificationsOpen) return;
+    const update = () => {
+      const header = headerRef.current;
+      if (!header) return;
+      const next = Math.round(header.getBoundingClientRect().bottom + 8);
+      setMobilePanelTop((prev) => (prev === next ? prev : next));
+    };
+    update();
+    window.addEventListener('scroll', update, {passive: true});
+    window.addEventListener('resize', update);
+    return () => {
+      window.removeEventListener('scroll', update);
+      window.removeEventListener('resize', update);
+    };
+  }, [notificationsOpen]);
 
   useEffect(() => {
     if (!notificationsOpen) return;
@@ -94,14 +140,44 @@ export function TopBar({
 
   const addCardIsSecondary = new Set<NavViewId>([
     'listings',
+    'listings_new',
     'orders',
     'price_rules',
     'csv_center',
+    'inventory',
+    'locations',
+    'scanning',
+    'scan_sift',
+    'marketplaces',
+    'settings',
+    'buylist',
+    'pricing',
   ]).has(activeView);
-  const previewAlerts = urgentAlerts.slice(0, 3);
+  const remainingAlerts = urgentAlerts.filter(
+    (alert) => !acknowledgedAlertKeys.has(alertKey(alert)),
+  );
+  const acknowledgedCount = urgentAlerts.reduce(
+    (sum, alert) =>
+      acknowledgedAlertKeys.has(alertKey(alert)) ? sum + (alert.count ?? 1) : sum,
+    0,
+  );
+  const unreadCount =
+    urgentAlerts.length === 0
+      ? actionCount
+      : remainingAlerts.length === 0
+        ? 0
+        : Math.max(0, actionCount - acknowledgedCount);
+  const previewAlerts = remainingAlerts.slice(0, 3);
+
+  useEffect(() => {
+    onUnreadCountChange?.(unreadCount);
+  }, [onUnreadCountChange, unreadCount]);
 
   return (
-    <header className="sticky top-0 z-20 flex flex-nowrap items-center justify-between gap-2 sm:gap-4 bg-white/95 backdrop-blur-md border-b border-slate-200 pt-safe px-3 sm:px-6 py-2 sm:py-3 print:hidden">
+    <header
+      ref={headerRef}
+      className="sticky top-0 z-20 flex flex-nowrap items-center justify-between gap-2 sm:gap-4 bg-white/95 backdrop-blur-md border-b border-slate-200 pt-safe px-3 sm:px-6 py-2 sm:py-3 print:hidden"
+    >
       <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
         <div className="flex items-center gap-2 text-sm min-w-0">
           <span className="hidden sm:inline text-slate-500 whitespace-nowrap">{sectionLabel}</span>
@@ -117,18 +193,6 @@ export function TopBar({
       </div>
 
       <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
-        <button
-          type="button"
-          onClick={onOpenAccountModal}
-          aria-label={runtimeMode === 'demo' ? 'Demo Workspace account' : `Account ${userEmail}`}
-          className="inline-flex min-h-[44px] min-w-[44px] lg:min-h-[40px] items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-2.5 sm:px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 hover:text-slate-900 motion-safe:transition-colors motion-safe:duration-150 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-1"
-        >
-          <UserCircle2 className="h-5 w-5 sm:h-4 sm:w-4 text-slate-500 shrink-0" />
-          <span className="hidden md:inline">
-            {runtimeMode === 'demo' ? 'Demo Workspace' : userEmail}
-          </span>
-        </button>
-
         {onQuickScan && activeView !== 'scanning' && (
           <button
             type="button"
@@ -147,10 +211,10 @@ export function TopBar({
               ref={bellButtonRef}
               type="button"
               onClick={() => setNotificationsOpen((prev) => !prev)}
-              title={actionCount > 0 ? `Needs Attention (${actionCount})` : 'Notifications'}
+              title={unreadCount > 0 ? `Needs Attention (${unreadCount})` : 'Notifications'}
               aria-label={
-                actionCount > 0
-                  ? `Notifications, ${actionCount} urgent ${actionCount === 1 ? 'alert' : 'alerts'}`
+                unreadCount > 0
+                  ? `Notifications, ${unreadCount} urgent ${unreadCount === 1 ? 'alert' : 'alerts'}`
                   : 'Notifications'
               }
               aria-haspopup="dialog"
@@ -166,14 +230,14 @@ export function TopBar({
                 className={`h-4 w-4 sm:h-3.5 sm:w-3.5 shrink-0 ${
                   activeView === 'action_center'
                     ? 'text-emerald-600'
-                    : actionCount > 0
+                    : unreadCount > 0
                       ? 'text-amber-600'
                       : 'text-slate-500'
                 }`}
               />
-              {actionCount > 0 && (
+              {unreadCount > 0 && (
                 <span className="rounded-full border border-amber-200/80 bg-amber-100 px-1.5 py-0.5 tabular-nums text-[11px] font-semibold leading-none text-amber-800">
-                  {actionCount}
+                  {unreadCount}
                 </span>
               )}
             </button>
@@ -182,31 +246,49 @@ export function TopBar({
               <div
                 role="dialog"
                 aria-label="Notifications and urgent alerts"
-                className="fixed left-3 right-3 top-[calc(3.75rem+env(safe-area-inset-top,0px))] z-50 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl md:absolute md:left-auto md:right-0 md:top-full md:mt-2 md:w-[360px] md:max-w-[calc(100vw-1.5rem)] animate-modal-in"
+                style={
+                  mobilePanelTop !== null
+                    ? ({'--notification-panel-top': `${mobilePanelTop}px`} as CSSProperties)
+                    : undefined
+                }
+                className="fixed left-3 right-3 top-[var(--notification-panel-top,calc(3.75rem+env(safe-area-inset-top,0px)))] z-50 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl md:absolute md:left-auto md:right-0 md:top-full md:mt-2 md:w-[360px] md:max-w-[calc(100vw-1.5rem)] animate-modal-in"
               >
                 <div className="flex items-center justify-between gap-3 border-b border-slate-100 px-4 py-3">
-                  <div>
+                  <div className="min-w-0">
                     <div className="text-sm font-semibold text-slate-900">Needs Attention</div>
                     <div className="text-[11px] text-slate-500 tabular-nums">
-                      {actionCount} urgent {actionCount === 1 ? 'alert' : 'alerts'}
+                      {unreadCount} urgent {unreadCount === 1 ? 'alert' : 'alerts'}
                     </div>
                   </div>
-                  <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800 tabular-nums">
-                    {actionCount}
-                  </span>
+                  <div className="flex shrink-0 items-center gap-2">
+                    {previewAlerts.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setAcknowledgedAlertKeys(new Set(urgentAlerts.map(alertKey)))
+                        }
+                        className="inline-flex min-h-[44px] items-center justify-center rounded-lg px-2 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-1 lg:min-h-[32px]"
+                      >
+                        Mark all read
+                      </button>
+                    )}
+                    <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800 tabular-nums">
+                      {unreadCount}
+                    </span>
+                  </div>
                 </div>
 
                 {previewAlerts.length > 0 ? (
                   <ul className="divide-y divide-slate-100">
                     {previewAlerts.map((alert) => (
-                      <li key={alert.id}>
+                      <li key={alertKey(alert)} className="flex items-start">
                         <button
                           type="button"
                           onClick={() => {
                             closePopover(false);
                             alert.onClick();
                           }}
-                          className="flex w-full min-h-[44px] items-start justify-between gap-2 px-4 py-2.5 text-left hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-1"
+                          className="flex min-h-[44px] min-w-0 flex-1 items-start justify-between gap-2 px-4 py-2.5 text-left hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-1"
                         >
                           <span className="min-w-0">
                             <span className="block text-xs font-semibold text-slate-900">
@@ -220,12 +302,22 @@ export function TopBar({
                           </span>
                           <ChevronRight className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400" />
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => markAlertRead(alert)}
+                          aria-label={`Mark ${alert.label} as read`}
+                          title="Mark as read"
+                          className="mr-2 mt-1 inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-1 lg:min-h-[32px] lg:min-w-[32px]"
+                        >
+                          <Check className="h-4 w-4" />
+                        </button>
                       </li>
                     ))}
                   </ul>
                 ) : (
                   <div className="px-4 py-5 text-xs text-slate-500">
-                    No urgent alerts right now.
+                    <div className="font-semibold text-slate-700">You&apos;re all caught up.</div>
+                    <div className="mt-0.5">No urgent alerts right now.</div>
                   </div>
                 )}
 
@@ -260,6 +352,18 @@ export function TopBar({
         >
           <Plus className="h-4 w-4 sm:h-3.5 sm:w-3.5 shrink-0" />
           <span className="hidden sm:inline">Add Card</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenAccountModal}
+          aria-label={runtimeMode === 'demo' ? 'Demo Workspace account' : `Account ${userEmail}`}
+          className="inline-flex min-h-[44px] min-w-[44px] lg:min-h-[40px] items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-2.5 sm:px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 hover:text-slate-900 motion-safe:transition-colors motion-safe:duration-150 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-1"
+        >
+          <UserCircle2 className="h-5 w-5 sm:h-4 sm:w-4 text-slate-500 shrink-0" />
+          <span className="hidden md:inline">
+            {runtimeMode === 'demo' ? 'Demo Workspace' : userEmail}
+          </span>
         </button>
       </div>
     </header>

@@ -126,6 +126,7 @@ export function ToastProvider({children}: {children: ReactNode}) {
   const [exitingIds, setExitingIds] = useState<Set<string>>(() => new Set());
   const [expanded, setExpanded] = useState(false);
   const [isDesktop, setIsDesktop] = useState<boolean>(() => isDesktopViewport());
+  const [mobileTopOffset, setMobileTopOffset] = useState<number | null>(null);
   const [heldIds, setHeldIds] = useState<Set<string>>(() => new Set());
   const [openDetailsIds, setOpenDetailsIds] = useState<Set<string>>(() => new Set());
   const [documentHidden, setDocumentHidden] = useState(false);
@@ -407,6 +408,34 @@ export function ToastProvider({children}: {children: ReactNode}) {
   }, []);
 
   useEffect(() => {
+    if (isDesktop || typeof window === 'undefined') {
+      setMobileTopOffset(null);
+      return;
+    }
+    const update = () => {
+      const header = document.querySelector('header');
+      const bottom = header ? header.getBoundingClientRect().bottom : 64;
+      const next = Math.round(Math.max(8, bottom + 8));
+      setMobileTopOffset((prev) => (prev === next ? prev : next));
+    };
+    update();
+    window.addEventListener('scroll', update, {passive: true});
+    window.addEventListener('resize', update);
+    const header = document.querySelector('header');
+    const observer =
+      typeof ResizeObserver !== 'undefined' && header ? new ResizeObserver(update) : null;
+    if (header && observer) {
+      observer.observe(header);
+      if (header.parentElement) observer.observe(header.parentElement);
+    }
+    return () => {
+      window.removeEventListener('scroll', update);
+      window.removeEventListener('resize', update);
+      observer?.disconnect();
+    };
+  }, [isDesktop]);
+
+  useEffect(() => {
     if (typeof window === 'undefined') return;
     const update = () => setIsDesktop(isDesktopViewport());
     window.addEventListener('resize', update);
@@ -632,7 +661,9 @@ export function ToastProvider({children}: {children: ReactNode}) {
         onMouseLeave={() => {
           hoveredRootRef.current = false;
         }}
-        className="fixed top-[calc(4rem+env(safe-area-inset-top,0px))] inset-x-3 md:inset-x-auto md:top-[calc(4.5rem+env(safe-area-inset-top,0px))] md:right-6 md:w-[380px] md:max-w-[400px] z-[60] flex flex-col gap-2.5 pointer-events-none"
+        data-toast-viewport="true"
+        style={!isDesktop && mobileTopOffset !== null ? {top: mobileTopOffset} : undefined}
+        className="fixed top-[calc(4rem+env(safe-area-inset-top,0px))] inset-x-3 md:inset-x-auto md:top-auto md:bottom-6 md:right-6 md:w-[380px] md:max-w-[400px] z-[60] flex flex-col gap-2.5 pointer-events-none"
       >
         <div
           data-toast-root="true"

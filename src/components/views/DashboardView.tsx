@@ -22,6 +22,7 @@ import {
 import {useEffect, useMemo, useState} from 'react';
 import {FEATURES} from '@/src/config/features';
 import {MarketplaceLogo} from '@/src/components/ui/MarketplaceLogo';
+import {useToast} from '@/src/components/ui/ToastProvider';
 import {
   Bar,
   BarChart,
@@ -189,6 +190,7 @@ export function DashboardView({
   onRetryBatchFailedJobs,
   onAutoPriceAll,
 }: DashboardViewProps) {
+  const {pushToast} = useToast();
   const currency = getOrgCurrencyContext(workspace.organization).baseCurrency;
   const orgId = workspace.organization.id;
 
@@ -378,14 +380,14 @@ export function DashboardView({
           Shop overview for <span className="font-semibold text-slate-700">{workspace.organization.name}</span>
         </span>
         <nav aria-label="Quick actions" className="flex flex-wrap items-center gap-1.5">
-          {FEATURES.buylistEnabled && (
+          {workspace.marketplaceConnections.length === 0 && (
             <button
               type="button"
-              onClick={() => onNavigate('buylist')}
-              className="inline-flex min-h-[44px] sm:min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/40 hover:text-emerald-800 motion-safe:transition-colors"
+              onClick={() => onNavigate('marketplaces')}
+              className="inline-flex min-h-[44px] sm:min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-700 hover:border-amber-300 hover:bg-amber-50/40 hover:text-amber-800 motion-safe:transition-colors"
             >
-              <HandCoins className="h-3.5 w-3.5 text-emerald-600" />
-              <span>Start Buylist</span>
+              <Store className="h-3.5 w-3.5 text-amber-600" />
+              <span>Connect Store</span>
             </button>
           )}
           <button
@@ -396,14 +398,14 @@ export function DashboardView({
             <Upload className="h-3.5 w-3.5 text-indigo-600" />
             <span>Import CSV</span>
           </button>
-          {workspace.marketplaceConnections.length === 0 && (
+          {FEATURES.buylistEnabled && (
             <button
               type="button"
-              onClick={() => onNavigate('marketplaces')}
-              className="inline-flex min-h-[44px] sm:min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-700 hover:border-amber-300 hover:bg-amber-50/40 hover:text-amber-800 motion-safe:transition-colors"
+              onClick={() => onNavigate('buylist')}
+              className="inline-flex min-h-[44px] sm:min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/40 hover:text-emerald-800 motion-safe:transition-colors"
             >
-              <Store className="h-3.5 w-3.5 text-amber-600" />
-              <span>Connect Store</span>
+              <HandCoins className="h-3.5 w-3.5 text-emerald-600" />
+              <span>Start Buylist</span>
             </button>
           )}
         </nav>
@@ -590,20 +592,6 @@ export function DashboardView({
                   </div>
 
                   <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:shrink-0">
-                    {item.id === 'missing-price' && onAutoPriceAll && (
-                      <button
-                        type="button"
-                        disabled={autoPricing}
-                        onClick={() => {
-                          setAutoPricing(true);
-                          void onAutoPriceAll().finally(() => setAutoPricing(false));
-                        }}
-                        className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 motion-safe:transition-colors motion-safe:duration-150 sm:min-h-[38px] sm:flex-initial"
-                      >
-                        <Sparkles className="h-3.5 w-3.5" />
-                        <span>{autoPricing ? 'Auto-Pricing...' : 'Auto-Price All'}</span>
-                      </button>
-                    )}
                     <button
                       type="button"
                       disabled={item.actionType === 'sync_price_drift' && syncingDrift}
@@ -614,7 +602,22 @@ export function DashboardView({
                         }
                         if (item.actionType === 'sync_price_drift' && onSyncPriceDrift && driftedListings.length > 0) {
                           setSyncingDrift(true);
-                          void onSyncPriceDrift(driftedListings).finally(() => setSyncingDrift(false));
+                          void onSyncPriceDrift(driftedListings)
+                            .then(() =>
+                              pushToast({
+                                tone: 'success',
+                                title: 'Rule prices synced',
+                                description: `Queued ${driftedListings.length} ${driftedListings.length === 1 ? 'listing' : 'listings'} for marketplace sync.`,
+                              }),
+                            )
+                            .catch((err) =>
+                              pushToast({
+                                tone: 'error',
+                                title: 'Failed to sync rule prices',
+                                description: err instanceof Error ? err.message : 'Please try again.',
+                              }),
+                            )
+                            .finally(() => setSyncingDrift(false));
                           return;
                         }
                         onNavigate(item.targetView, item.preset);
@@ -628,6 +631,28 @@ export function DashboardView({
                       </span>
                       <ArrowRight className="h-3.5 w-3.5" />
                     </button>
+                    {item.id === 'missing-price' && onAutoPriceAll && (
+                      <button
+                        type="button"
+                        disabled={autoPricing}
+                        onClick={() => {
+                          setAutoPricing(true);
+                          void onAutoPriceAll()
+                            .catch((err) =>
+                              pushToast({
+                                tone: 'error',
+                                title: 'Failed to auto-price cards',
+                                description: err instanceof Error ? err.message : 'Please try again.',
+                              }),
+                            )
+                            .finally(() => setAutoPricing(false));
+                        }}
+                        className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 motion-safe:transition-colors motion-safe:duration-150 sm:min-h-[38px] sm:flex-initial"
+                      >
+                        <Sparkles className="h-3.5 w-3.5" />
+                        <span>{autoPricing ? 'Auto-Pricing...' : 'Auto-Price All'}</span>
+                      </button>
+                    )}
                   </div>
                 </div>
               );
@@ -882,7 +907,22 @@ export function DashboardView({
                   disabled={isRetrying}
                   onClick={() => {
                     setRetryingBatchId(batch.id);
-                    void onRetryBatchFailedJobs(batch).finally(() => setRetryingBatchId(null));
+                    void onRetryBatchFailedJobs(batch)
+                      .then(() =>
+                        pushToast({
+                          tone: 'success',
+                          title: 'Retrying failed listings',
+                          description: `${batch.label || 'Listing batch'} queued for another sync attempt.`,
+                        }),
+                      )
+                      .catch((err) =>
+                        pushToast({
+                          tone: 'error',
+                          title: 'Failed to retry listings',
+                          description: err instanceof Error ? err.message : 'Please try again.',
+                        }),
+                      )
+                      .finally(() => setRetryingBatchId(null));
                   }}
                   className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 whitespace-nowrap"
                 >
@@ -1290,19 +1330,19 @@ export function DashboardView({
                 <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
                   <button
                     type="button"
-                    onClick={() => onNavigate('scanning')}
-                    className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 motion-safe:transition-colors motion-safe:duration-150 whitespace-nowrap"
-                  >
-                    <ScanLine className="h-3.5 w-3.5" />
-                    <span>Scan Cards</span>
-                  </button>
-                  <button
-                    type="button"
                     onClick={onOpenAddInventory}
                     className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 motion-safe:transition-colors motion-safe:duration-150 whitespace-nowrap"
                   >
                     <Plus className="h-3.5 w-3.5" />
                     <span>Add Card</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('scanning')}
+                    className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 motion-safe:transition-colors motion-safe:duration-150 whitespace-nowrap"
+                  >
+                    <ScanLine className="h-3.5 w-3.5" />
+                    <span>Scan Cards</span>
                   </button>
                 </div>
               </div>

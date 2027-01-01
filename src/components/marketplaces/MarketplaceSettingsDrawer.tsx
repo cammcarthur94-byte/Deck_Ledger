@@ -749,15 +749,22 @@ export function MarketplaceSettingsDrawer({
 
   const handleDuplicateTemplate = async (tpl: ListingTemplate) => {
     const now = new Date().toISOString();
-    await onSaveTemplate({
-      ...tpl,
-      id: crypto.randomUUID(),
-      name: `${tpl.name} (Copy)`,
-      is_default: false,
-      created_at: now,
-      updated_at: now,
-    });
-    onNotify?.(`Duplicated "${tpl.name}".`, 'success');
+    try {
+      await onSaveTemplate({
+        ...tpl,
+        id: crypto.randomUUID(),
+        name: `${tpl.name} (Copy)`,
+        is_default: false,
+        created_at: now,
+        updated_at: now,
+      });
+      onNotify?.(`Duplicated "${tpl.name}".`, 'success');
+    } catch (err) {
+      onNotify?.(
+        err instanceof Error ? err.message : `Could not duplicate "${tpl.name}".`,
+        'error',
+      );
+    }
   };
 
   const insertTokenAtCursor = (token: string) => {
@@ -832,7 +839,7 @@ export function MarketplaceSettingsDrawer({
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-[1px]"
       onClick={(e) => {
-        if (e.target === e.currentTarget) {
+        if (e.target === e.currentTarget && !saving) {
           onClose();
         }
       }}
@@ -851,8 +858,11 @@ export function MarketplaceSettingsDrawer({
           <div className="flex items-center gap-3.5 min-w-0">
             <button
               type="button"
-              onClick={onClose}
-              className={SECONDARY_BUTTON_CLASS}
+              disabled={saving}
+              onClick={() => {
+                if (!saving) onClose();
+              }}
+              className={`${SECONDARY_BUTTON_CLASS} disabled:cursor-not-allowed disabled:opacity-50`}
             >
               <ArrowLeft className="h-3.5 w-3.5" />
               <span>Marketplaces</span>
@@ -2438,6 +2448,13 @@ export function MarketplaceSettingsDrawer({
                   `Saved ${PLATFORM_NAMES[connection.platform]} repricing rule.`,
                   'success',
                 );
+              } catch (err) {
+                onNotify?.(
+                  err instanceof Error
+                    ? err.message
+                    : `Could not save ${PLATFORM_NAMES[connection.platform]} repricing rule.`,
+                  'error',
+                );
               } finally {
                 setSavingRule(false);
               }
@@ -2533,7 +2550,21 @@ export function MarketplaceSettingsDrawer({
                                   type="button"
                                   onClick={() => {
                                     setConfirmDeleteRuleId(null);
-                                    void onDeleteRepricingRule(rule.id);
+                                    void onDeleteRepricingRule(rule.id)
+                                      .then(() =>
+                                        onNotify?.(
+                                          `Removed ${PLATFORM_NAMES[connection.platform]} rule "${rule.name}".`,
+                                          'info',
+                                        ),
+                                      )
+                                      .catch((err) =>
+                                        onNotify?.(
+                                          err instanceof Error
+                                            ? err.message
+                                            : 'Could not remove the repricing rule.',
+                                          'error',
+                                        ),
+                                      );
                                   }}
                                   className="inline-flex min-h-[44px] sm:min-h-[32px] items-center rounded-lg border border-red-200 bg-red-50 px-2.5 text-[11px] font-semibold text-red-700 hover:bg-red-100"
                                 >
@@ -2797,8 +2828,18 @@ export function MarketplaceSettingsDrawer({
                           <button
                             type="button"
                             onClick={() => {
-                              void onSetDefaultTemplate(tpl);
-                              onNotify?.(`"${tpl.name}" set as default.`, 'success');
+                              void onSetDefaultTemplate(tpl)
+                                .then(() =>
+                                  onNotify?.(`"${tpl.name}" set as default.`, 'success'),
+                                )
+                                .catch((err) =>
+                                  onNotify?.(
+                                    err instanceof Error
+                                      ? err.message
+                                      : 'Could not update the default template.',
+                                    'error',
+                                  ),
+                                );
                             }}
                             className={COMPACT_SOFT_BUTTON_CLASS}
                           >
@@ -2819,8 +2860,16 @@ export function MarketplaceSettingsDrawer({
                               type="button"
                               onClick={() => {
                                 setConfirmDeleteTemplateId(null);
-                                void onDeleteTemplate(tpl.id);
-                                onNotify?.(`Deleted "${tpl.name}".`, 'info');
+                                void onDeleteTemplate(tpl.id)
+                                  .then(() => onNotify?.(`Deleted "${tpl.name}".`, 'info'))
+                                  .catch((err) =>
+                                    onNotify?.(
+                                      err instanceof Error
+                                        ? err.message
+                                        : 'Could not delete the template.',
+                                      'error',
+                                    ),
+                                  );
                               }}
                               className={`${COMPACT_DANGER_BUTTON_CLASS} min-h-[44px] sm:min-h-[36px]`}
                             >

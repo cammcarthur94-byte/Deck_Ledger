@@ -682,6 +682,7 @@ export default function App() {
     return getActionCenterCounts(workspace, dismissedIds);
   }, [workspace, dismissedIds]);
   const actionCount = actionCenterCounts?.urgentCount ?? 0;
+  const [topBarUnreadCount, setTopBarUnreadCount] = useState<number | null>(null);
 
   const reloadCurrentOrg = useCallback(async () => {
     if (!workspace) {
@@ -3639,6 +3640,7 @@ export default function App() {
         id: `sync_job:${job.id}`,
         label: `${job.platform.toUpperCase()} sync failed`,
         detail: `${job.operation.replace(/_/g, ' ')} (${String(job.payload?.sku ?? '')})`,
+        count: 1,
         onClick: openAlerts,
       });
     }
@@ -3647,6 +3649,7 @@ export default function App() {
         id: `expired_conn:${conn.id}`,
         label: `${conn.platform.toUpperCase()} needs reconnection`,
         detail: conn.account_label || 'Connection expired',
+        count: 1,
         onClick: openAlerts,
       });
     }
@@ -3655,6 +3658,7 @@ export default function App() {
         id: 'open_orders',
         label: `${actionCenterCounts.openOrders.length} ${actionCenterCounts.openOrders.length === 1 ? 'order needs' : 'orders need'} shipping`,
         detail: 'Open the Pull Sheet to pack and ship.',
+        count: actionCenterCounts.openOrders.length,
         onClick: () => navigateToView('orders', {ordersStatus: 'open'}),
       });
     }
@@ -3662,6 +3666,7 @@ export default function App() {
       items.push({
         id: 'pending_buylists',
         label: `${actionCenterCounts.pendingBuylists.length} trade-in ${actionCenterCounts.pendingBuylists.length === 1 ? 'quote needs' : 'quotes need'} review`,
+        count: actionCenterCounts.pendingBuylists.length,
         onClick: openAlerts,
       });
     }
@@ -3670,6 +3675,7 @@ export default function App() {
         id: 'price_guard',
         label: `${actionCenterCounts.priceOutlierEntries.length} price ${actionCenterCounts.priceOutlierEntries.length === 1 ? 'alert' : 'alerts'}`,
         detail: 'Review large price differences before listing.',
+        count: actionCenterCounts.priceOutlierEntries.length,
         onClick: openAlerts,
       });
     }
@@ -3677,6 +3683,7 @@ export default function App() {
       items.push({
         id: 'scan_review',
         label: `${actionCenterCounts.manualReviewItems.length} ${actionCenterCounts.manualReviewItems.length === 1 ? 'scan needs' : 'scans need'} review`,
+        count: actionCenterCounts.manualReviewItems.length,
         onClick: openAlerts,
       });
     }
@@ -5123,7 +5130,7 @@ export default function App() {
         onSelectView={navigateToView}
         orgName={workspace?.organization.name ?? ''}
         planTier={workspace?.organization.plan_tier ?? 'starter'}
-        actionCount={actionCount}
+        actionCount={topBarUnreadCount ?? actionCount}
         orgBilling={workspace ? getCurrentBillingRecord() : null}
         onOpenAccountModal={() => setAuthModalOpen(true)}
         mobileOpen={mobileMenuOpen}
@@ -5173,6 +5180,7 @@ export default function App() {
           orgBilling={workspace ? getCurrentBillingRecord() : null}
           actionCount={actionCount}
           urgentAlerts={urgentAlertPreviews}
+          onUnreadCountChange={setTopBarUnreadCount}
           onOpenAddInventory={() => setAddModalOpen(true)}
           onQuickScan={() => navigateToView('scanning')}
           onOpenActionCenter={() => navigateToView('action_center')}

@@ -14,6 +14,7 @@ import {Badge} from '@/src/components/ui/Badge';
 import {Checkbox} from '@/src/components/ui/BooleanControls';
 import {Button} from '@/src/components/ui/Button';
 import {Field, Input, Select, Textarea} from '@/src/components/ui/FormControls';
+import {useToast} from '@/src/components/ui/ToastProvider';
 import {
   buildDefaultTemplateForPlatform,
   DEFAULT_CONDITION_MAPPING,
@@ -74,6 +75,7 @@ export function ListingTemplatesTab({
   onDeleteTemplate,
   onSetDefaultTemplate,
 }: ListingTemplatesTabProps) {
+  const {showToast} = useToast();
   const [editing, setEditing] = useState<ListingTemplate | null>(null);
   const [previewCardId, setPreviewCardId] = useState<string>(inventoryItems[0]?.id ?? '');
   const [shopifyHtmlMode, setShopifyHtmlMode] = useState<'formatted' | 'raw'>('formatted');
@@ -184,14 +186,50 @@ export function ListingTemplatesTab({
 
   const handleDuplicate = async (tpl: ListingTemplate) => {
     const now = new Date().toISOString();
-    await onSaveTemplate({
-      ...tpl,
-      id: crypto.randomUUID(),
-      name: `${tpl.name} (Copy)`,
-      is_default: false,
-      created_at: now,
-      updated_at: now,
-    });
+    try {
+      await onSaveTemplate({
+        ...tpl,
+        id: crypto.randomUUID(),
+        name: `${tpl.name} (Copy)`,
+        is_default: false,
+        created_at: now,
+        updated_at: now,
+      });
+      showToast(`Duplicated ${tpl.name}.`, 'success');
+    } catch (err) {
+      showToast(
+        'Could not duplicate template',
+        'error',
+        err instanceof Error ? err.message : 'Please try again.',
+      );
+    }
+  };
+
+  const handleSetDefault = async (tpl: ListingTemplate) => {
+    try {
+      await onSetDefaultTemplate(tpl);
+      showToast(`${tpl.name} is now the default template.`, 'success');
+    } catch (err) {
+      showToast(
+        'Could not set default template',
+        'error',
+        err instanceof Error ? err.message : 'Please try again.',
+      );
+    }
+  };
+
+  const handleDelete = async (tpl: ListingTemplate) => {
+    try {
+      await onDeleteTemplate(tpl.id);
+      setPendingDeleteId(null);
+      showToast(`Deleted ${tpl.name}.`, 'success');
+    } catch (err) {
+      showToast(
+        'Could not delete template',
+        'error',
+        err instanceof Error ? err.message : 'Please try again.',
+      );
+    }
   };
 
   const insertTokenAtCursor = (token: string) => {
@@ -238,7 +276,14 @@ export function ListingTemplatesTab({
         ...editing,
         updated_at: new Date().toISOString(),
       });
+      showToast(`Saved ${editing.name}.`, 'success');
       setEditing(null);
+    } catch (err) {
+      showToast(
+        'Could not save template',
+        'error',
+        err instanceof Error ? err.message : 'Please try again.',
+      );
     } finally {
       setSaving(false);
     }
@@ -263,9 +308,9 @@ export function ListingTemplatesTab({
             aria-expanded={pickerOpen}
             aria-controls="listing-template-picker"
             onClick={() => setPickerOpen((prev) => !prev)}
-            className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-1 sm:min-h-[36px]"
+            className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-1 sm:min-h-[36px]"
           >
-            <Plus className="h-3.5 w-3.5 text-emerald-600" />
+            <Plus className="h-3.5 w-3.5" />
             New Template
           </button>
           {pickerOpen && (
@@ -348,16 +393,6 @@ export function ListingTemplatesTab({
                         {tpl.title_template}
                       </div>
                       <div className="flex flex-wrap items-center justify-end gap-1.5 pt-0.5">
-                        {!tpl.is_default && (
-                          <Button
-                            variant="secondary"
-                            size="compact"
-                            onClick={() => void onSetDefaultTemplate(tpl)}
-                            className="min-h-[44px] px-3 py-1.5 sm:min-h-[32px]"
-                          >
-                            Set Default
-                          </Button>
-                        )}
                         <Button
                           variant="secondary"
                           size="compact"
@@ -366,6 +401,16 @@ export function ListingTemplatesTab({
                         >
                           Edit
                         </Button>
+                        {!tpl.is_default && (
+                          <Button
+                            variant="secondary"
+                            size="compact"
+                            onClick={() => void handleSetDefault(tpl)}
+                            className="min-h-[44px] px-3 py-1.5 sm:min-h-[32px]"
+                          >
+                            Set Default
+                          </Button>
+                        )}
                         <Button
                           variant="ghost"
                           size="compact"
@@ -378,19 +423,8 @@ export function ListingTemplatesTab({
                         </Button>
                         {list.length > 1 &&
                           (pendingDeleteId === tpl.id ? (
-                            <span className="ml-2 inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-2 py-1">
+                            <span className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-2 py-1">
                               <span className="text-[11px] font-medium text-red-800">Delete?</span>
-                              <Button
-                                variant="danger"
-                                size="compact"
-                                onClick={() => {
-                                  setPendingDeleteId(null);
-                                  void onDeleteTemplate(tpl.id);
-                                }}
-                                className="min-h-[44px] px-2.5 sm:min-h-[32px]"
-                              >
-                                Confirm
-                              </Button>
                               <Button
                                 variant="secondary"
                                 size="compact"
@@ -399,18 +433,29 @@ export function ListingTemplatesTab({
                               >
                                 Cancel
                               </Button>
+                              <Button
+                                variant="danger"
+                                size="compact"
+                                onClick={() => void handleDelete(tpl)}
+                                className="min-h-[44px] px-2.5 sm:min-h-[32px]"
+                              >
+                                Confirm
+                              </Button>
                             </span>
                           ) : (
-                            <Button
-                              variant="danger"
-                              size="compact"
-                              onClick={() => setPendingDeleteId(tpl.id)}
-                              title="Delete template"
-                              aria-label={`Delete ${tpl.name}`}
-                              className="ml-2 min-h-[44px] min-w-[44px] border-slate-200 px-2.5 py-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600 sm:min-h-[32px] sm:min-w-[32px]"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </Button>
+                            <span className="inline-flex items-center gap-1.5">
+                              <span aria-hidden="true" className="mx-0.5 h-5 w-px bg-slate-200" />
+                              <Button
+                                variant="danger"
+                                size="compact"
+                                onClick={() => setPendingDeleteId(tpl.id)}
+                                title="Delete template"
+                                aria-label={`Delete ${tpl.name}`}
+                                className="min-h-[44px] min-w-[44px] border-slate-200 px-2.5 py-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600 sm:min-h-[32px] sm:min-w-[32px]"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </Button>
+                            </span>
                           ))}
                       </div>
                     </div>

@@ -5,6 +5,7 @@ import {
   ChevronRight,
   ChevronUp,
   ExternalLink,
+  Loader2,
   Lock,
   MoreHorizontal,
   Plus,
@@ -41,6 +42,7 @@ import {
   type TableDensity,
 } from '@/src/components/ui/DataTable';
 import {MarketplaceLogo} from '@/src/components/ui/MarketplaceLogo';
+import {Modal} from '@/src/components/ui/Modal';
 import {CompactCardThumb} from '@/src/components/ui/CompactInventoryCard';
 import {CardThumbnail} from '@/src/components/ui/CardThumbnail';
 import {FINISH_LABELS, normalizeFinish} from '@/src/lib/scanning/foil-detection';
@@ -294,6 +296,9 @@ export function SellingViews({
   const [connectModalPlatform, setConnectModalPlatform] =
     useState<CredentialConnectPlatform | null>(null);
   const [openMenuPlatform, setOpenMenuPlatform] = useState<MarketplacePlatform | null>(null);
+  const [pendingDisconnect, setPendingDisconnect] = useState<MarketplaceConnectionSafe | null>(null);
+  const [disconnecting, setDisconnecting] = useState(false);
+  const [channelActionBusyKey, setChannelActionBusyKey] = useState<string | null>(null);
   const [expandedDetailsByPlatform, setExpandedDetailsByPlatform] = useState<
     Partial<Record<MarketplacePlatform, boolean>>
   >({});
@@ -310,6 +315,30 @@ export function SellingViews({
   const [retryingListingId, setRetryingListingId] = useState<string | null>(null);
   const [listingDensity, setListingDensity] = useState<TableDensity>('comfortable');
   const [lightboxTarget, setLightboxTarget] = useState<LightboxImageTarget | null>(null);
+
+  const runChannelAction = async (
+    key: string,
+    action: () => Promise<void>,
+    errorTitle: string,
+    successMessage?: string,
+  ) => {
+    if (channelActionBusyKey) return;
+    setChannelActionBusyKey(key);
+    try {
+      await action();
+      if (successMessage) {
+        showToast(successMessage, 'success');
+      }
+    } catch (err) {
+      showToast(
+        errorTitle,
+        'error',
+        err instanceof Error ? err.message : 'Please try again.',
+      );
+    } finally {
+      setChannelActionBusyKey(null);
+    }
+  };
 
   useEffect(() => {
     if (!openMenuPlatform) return;
@@ -355,6 +384,14 @@ export function SellingViews({
       if (platform) {
         showToast(`Checked connection status for ${PLATFORM_NAMES[platform]}.`, 'info');
       }
+    } catch (err) {
+      showToast(
+        platform
+          ? `Could not check ${PLATFORM_NAMES[platform]} status`
+          : 'Could not check marketplace connections',
+        'error',
+        err instanceof Error ? err.message : 'Please try again.',
+      );
     } finally {
       setVerifying(false);
     }
@@ -578,15 +615,13 @@ export function SellingViews({
               <div className="text-xs text-slate-500 mt-0.5 tabular-nums flex flex-wrap items-center gap-x-2 gap-y-0.5">
                 <span>{lst.external_listing_id ?? 'Draft'}</span>
                 {tpl && <span>· {tpl.name}</span>}
-                {market?.formatted && (
-                  <span>
-                    · Market {market.formatted}
-                    {market.showUsdSubLabel && market.usdFormatted
-                      ? ` (USD ${market.usdFormatted})`
-                      : ''}
-                  </span>
-                )}
+                {market?.formatted && <span>· Market {market.formatted}</span>}
               </div>
+              {market?.showUsdSubLabel && market.usdFormatted && (
+                <div className="mt-0.5 text-[11px] text-slate-500 tabular-nums">
+                  USD {market.usdFormatted}
+                </div>
+              )}
               {guard && (
                 <div className="mt-1">
                   <span
@@ -1381,20 +1416,31 @@ export function SellingViews({
           <button
             type="button"
             disabled={retryingJobId === j.id}
-            onClick={() => {
+            onClick={async () => {
               setRetryingJobId(j.id);
-              void onRetrySyncJob(j.id)
-                .then(() => {
-                  showToast(
-                    `Queued a fresh sync retry for ${PLATFORM_NAMES[j.platform]}.`,
-                    'success',
-                  );
-                })
-                .finally(() => setRetryingJobId(null));
+              try {
+                await onRetrySyncJob(j.id);
+                showToast(
+                  `Queued a fresh sync retry for ${PLATFORM_NAMES[j.platform]}.`,
+                  'success',
+                );
+              } catch (err) {
+                showToast(
+                  `Could not retry ${PLATFORM_NAMES[j.platform]} sync`,
+                  'error',
+                  err instanceof Error ? err.message : 'Please try again.',
+                );
+              } finally {
+                setRetryingJobId(null);
+              }
             }}
-            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap motion-safe:transition-colors"
+            className="inline-flex min-h-[44px] sm:min-h-[36px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap motion-safe:transition-colors"
           >
-            <RotateCcw className="h-3.5 w-3.5" />
+            {retryingJobId === j.id ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <RotateCcw className="h-3.5 w-3.5" />
+            )}
             <span>{retryingJobId === j.id ? 'Retrying...' : 'Retry Sync'}</span>
           </button>
         );
@@ -1442,14 +1488,20 @@ export function SellingViews({
         listings={workspace.marketplaceListings}
         repricingRules={workspace.repricingRules}
         onClose={() => setSettingsConnection(null)}
-        onReconnect={(platform) =>
+        onReconnect={(platform) => {
           void onConnectOAuth(
             platform,
             platform === 'shopify'
               ? (settingsConnection.external_store_id ?? undefined)
               : undefined,
-          )
-        }
+          ).catch((err) => {
+            showToast(
+              `Could not reconnect ${PLATFORM_NAMES[platform]}`,
+              'error',
+              err instanceof Error ? err.message : 'Please try again.',
+            );
+          });
+        }}
         onOpenPriceRules={onOpenPriceRules}
         onSaveRepricingRule={onSaveRepricingRule}
         onDeleteRepricingRule={onDeleteRepricingRule}
@@ -1522,20 +1574,32 @@ export function SellingViews({
           </div>
           <button
             type="button"
-            onClick={() => {
+            disabled={retryingJobId !== null}
+            onClick={async () => {
               if (failedSyncJobs[0]) {
                 setRetryingJobId(failedSyncJobs[0].id);
-                void onRetrySyncJob(failedSyncJobs[0].id)
-                  .then(() => {
-                    showToast('Queued sync retry for failed channel update.', 'success');
-                  })
-                  .finally(() => setRetryingJobId(null));
+                try {
+                  await onRetrySyncJob(failedSyncJobs[0].id);
+                  showToast('Queued sync retry for failed channel update.', 'success');
+                } catch (err) {
+                  showToast(
+                    'Could not retry failed channel update',
+                    'error',
+                    err instanceof Error ? err.message : 'Please try again.',
+                  );
+                } finally {
+                  setRetryingJobId(null);
+                }
               }
             }}
-            className="inline-flex min-h-[36px] items-center gap-1 rounded-xl bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 whitespace-nowrap"
+            className="inline-flex min-h-[44px] sm:min-h-[36px] items-center gap-1 rounded-xl border border-red-300 bg-white px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap"
           >
-            <RotateCcw className="h-3.5 w-3.5" />
-            <span>Retry Sync</span>
+            {retryingJobId !== null ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <RotateCcw className="h-3.5 w-3.5" />
+            )}
+            <span>{retryingJobId !== null ? 'Retrying...' : 'Retry Sync'}</span>
           </button>
         </div>
       )}
@@ -1880,9 +1944,19 @@ export function SellingViews({
                   {conn ? (
                     <>
                       <div className="flex flex-1 flex-wrap items-center gap-2">
-                        {needsReconnect ? (
+                        <button
+                          type="button"
+                          onClick={() => setSettingsConnection(conn)}
+                          className="inline-flex min-h-[44px] sm:min-h-[38px] flex-1 sm:flex-initial items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap motion-safe:transition-colors"
+                        >
+                          <Settings className="h-3.5 w-3.5" />
+                          <span>Settings</span>
+                        </button>
+
+                        {needsReconnect && (
                           <button
                             type="button"
+                            disabled={channelActionBusyKey === `connect:${platform}`}
                             onClick={() => {
                               if (
                                 platform === 'mana_pool' ||
@@ -1904,31 +1978,20 @@ export function SellingViews({
                                 );
                                 return;
                               }
-                              void onConnectOAuth(platform, resolvedShop);
+                              void runChannelAction(
+                                `connect:${platform}`,
+                                () => onConnectOAuth(platform, resolvedShop),
+                                `Could not reconnect ${PLATFORM_NAMES[platform]}`,
+                              );
                             }}
-                            className="inline-flex min-h-[44px] sm:min-h-[38px] flex-1 sm:flex-initial items-center justify-center rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap motion-safe:transition-colors"
+                            className="inline-flex min-h-[44px] sm:min-h-[38px] flex-1 sm:flex-initial items-center justify-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap motion-safe:transition-colors"
                           >
-                            Reconnect {PLATFORM_NAMES[platform]}
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => setSettingsConnection(conn)}
-                            className="inline-flex min-h-[44px] sm:min-h-[38px] flex-1 sm:flex-initial items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap motion-safe:transition-colors"
-                          >
-                            <Settings className="h-3.5 w-3.5" />
-                            <span>Settings</span>
-                          </button>
-                        )}
-
-                        {needsReconnect && (
-                          <button
-                            type="button"
-                            onClick={() => setSettingsConnection(conn)}
-                            className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap motion-safe:transition-colors"
-                          >
-                            <Settings className="h-3.5 w-3.5" />
-                            <span>Settings</span>
+                            {channelActionBusyKey === `connect:${platform}` && (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            )}
+                            {channelActionBusyKey === `connect:${platform}`
+                              ? 'Reconnecting...'
+                              : `Reconnect ${PLATFORM_NAMES[platform]}`}
                           </button>
                         )}
                       </div>
@@ -1989,17 +2052,21 @@ export function SellingViews({
                             <button
                               type="button"
                               role="menuitem"
+                              disabled={channelActionBusyKey === `toggle:${platform}`}
                               onClick={() => {
                                 setOpenMenuPlatform(null);
-                                void onToggleConnection(conn).then(() => {
-                                  showToast(
-                                    `${PLATFORM_NAMES[platform]} ${isActive ? 'paused' : 'resumed'}.`,
-                                    'success',
-                                  );
-                                });
+                                void runChannelAction(
+                                  `toggle:${platform}`,
+                                  () => onToggleConnection(conn),
+                                  `Could not ${isActive ? 'pause' : 'resume'} ${PLATFORM_NAMES[platform]}`,
+                                  `${PLATFORM_NAMES[platform]} ${isActive ? 'paused' : 'resumed'}.`,
+                                );
                               }}
-                              className="flex w-full min-h-[40px] items-center rounded-lg px-3 py-1.5 text-left text-xs font-medium text-slate-700 hover:bg-slate-50"
+                              className="flex w-full min-h-[44px] sm:min-h-[36px] items-center gap-1.5 rounded-lg px-3 py-1.5 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
                             >
+                              {channelActionBusyKey === `toggle:${platform}` && (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              )}
                               {isActive ? 'Pause Channel' : 'Resume Channel'}
                             </button>
                             <div className="my-1 border-t border-slate-100" />
@@ -2008,12 +2075,7 @@ export function SellingViews({
                               role="menuitem"
                               onClick={() => {
                                 setOpenMenuPlatform(null);
-                                void onRemoveConnection(conn).then(() => {
-                                  showToast(
-                                    `${PLATFORM_NAMES[platform]} disconnected.`,
-                                    'info',
-                                  );
-                                });
+                                setPendingDisconnect(conn);
                               }}
                               className="flex w-full min-h-[40px] items-center rounded-lg px-3 py-1.5 text-left text-xs font-semibold text-red-700 hover:bg-red-50"
                             >
@@ -2027,20 +2089,27 @@ export function SellingViews({
                     <>
                       <button
                         type="button"
+                        disabled={channelActionBusyKey === `add:${platform}`}
                         onClick={() => {
-                          void onAddConnection(platform).then(() => {
-                            showToast(
-                              `${PLATFORM_NAMES[platform]} added in Practice Mode.`,
-                              'success',
-                            );
-                          });
+                          void runChannelAction(
+                            `add:${platform}`,
+                            () => onAddConnection(platform),
+                            `Could not add ${PLATFORM_NAMES[platform]} in Practice Mode`,
+                            `${PLATFORM_NAMES[platform]} added in Practice Mode.`,
+                          );
                         }}
-                        className="inline-flex min-h-[44px] sm:min-h-[38px] flex-1 sm:flex-initial items-center justify-center rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap motion-safe:transition-colors"
+                        className="inline-flex min-h-[44px] sm:min-h-[38px] flex-1 sm:flex-initial items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap motion-safe:transition-colors"
                       >
-                        Add Practice Mode
+                        {channelActionBusyKey === `add:${platform}` && (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        )}
+                        {channelActionBusyKey === `add:${platform}`
+                          ? 'Adding...'
+                          : 'Add Practice Mode'}
                       </button>
                       <button
                         type="button"
+                        disabled={channelActionBusyKey === `connect:${platform}`}
                         onClick={() => {
                           if (
                             platform === 'mana_pool' ||
@@ -2055,14 +2124,24 @@ export function SellingViews({
                             showToast('Enter your your-store.myshopify.com domain first.', 'info');
                             return;
                           }
-                          void onConnectOAuth(
-                            platform,
-                            platform === 'shopify' ? shopifyDomainInput.trim() : undefined,
+                          void runChannelAction(
+                            `connect:${platform}`,
+                            () =>
+                              onConnectOAuth(
+                                platform,
+                                platform === 'shopify' ? shopifyDomainInput.trim() : undefined,
+                              ),
+                            `Could not connect ${PLATFORM_NAMES[platform]}`,
                           );
                         }}
-                        className="inline-flex min-h-[44px] sm:min-h-[38px] flex-1 sm:flex-initial items-center justify-center rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap motion-safe:transition-colors"
+                        className="inline-flex min-h-[44px] sm:min-h-[38px] flex-1 sm:flex-initial items-center justify-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap motion-safe:transition-colors"
                       >
-                        Connect {PLATFORM_NAMES[platform]}
+                        {channelActionBusyKey === `connect:${platform}` && (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        )}
+                        {channelActionBusyKey === `connect:${platform}`
+                          ? 'Connecting...'
+                          : `Connect ${PLATFORM_NAMES[platform]}`}
                       </button>
                     </>
                   )}
@@ -2116,6 +2195,60 @@ export function SellingViews({
           showToast(`${PLATFORM_NAMES[payload.platform]} connected.`, 'success');
         }}
       />
+
+      {pendingDisconnect && (
+        <Modal
+          onClose={() => {
+            if (!disconnecting) setPendingDisconnect(null);
+          }}
+          title={`Disconnect ${PLATFORM_NAMES[pendingDisconnect.platform]}?`}
+          subtitle="Existing listings stay in DeckLedger, but automatic stock and price sync for this channel will stop."
+          maxWidth="max-w-md"
+          closeOnBackdrop={!disconnecting}
+          footer={
+            <>
+              <button
+                type="button"
+                disabled={disconnecting}
+                onClick={() => setPendingDisconnect(null)}
+                className="inline-flex min-h-[44px] sm:min-h-[38px] items-center justify-center rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={disconnecting}
+                onClick={async () => {
+                  const conn = pendingDisconnect;
+                  setDisconnecting(true);
+                  try {
+                    await onRemoveConnection(conn);
+                    showToast(`${PLATFORM_NAMES[conn.platform]} disconnected.`, 'info');
+                    setPendingDisconnect(null);
+                  } catch (err) {
+                    showToast(
+                      `Could not disconnect ${PLATFORM_NAMES[conn.platform]}`,
+                      'error',
+                      err instanceof Error ? err.message : 'Please try again.',
+                    );
+                  } finally {
+                    setDisconnecting(false);
+                  }
+                }}
+                className="inline-flex min-h-[44px] sm:min-h-[38px] items-center justify-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-700 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {disconnecting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                {disconnecting ? 'Disconnecting...' : 'Disconnect channel'}
+              </button>
+            </>
+          }
+        >
+          <p className="text-sm leading-relaxed text-slate-600">
+            Disconnecting <strong className="text-slate-900">{PLATFORM_NAMES[pendingDisconnect.platform]}</strong>{' '}
+            removes its saved credentials and sync connection. You can reconnect the channel later.
+          </p>
+        </Modal>
+      )}
     </div>
   );
 }

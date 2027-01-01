@@ -26,6 +26,7 @@ export function DeleteLocationModal({
 }: DeleteLocationModalProps) {
   const [destinationId, setDestinationId] = useState<string>('');
   const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const otherLocations = useMemo(
     () => (location ? allLocations.filter((loc) => loc.id !== location.id) : []),
@@ -38,6 +39,7 @@ export function DeleteLocationModal({
       return;
     }
     setDeleting(false);
+    setDeleteError(null);
     const openFirst =
       otherLocations.find((loc) => loc.last_sequence_num < loc.max_capacity) ??
       otherLocations[0];
@@ -56,12 +58,19 @@ export function DeleteLocationModal({
 
   const handleConfirm = async () => {
     setDeleting(true);
+    setDeleteError(null);
     try {
       await onConfirmDelete(
         location.id,
         hasCards && hasDestinationChoice ? destinationId || null : null,
       );
       onClose();
+    } catch (err) {
+      setDeleteError(
+        err instanceof Error && err.message
+          ? err.message
+          : 'Could not delete this location. Cards were not moved. Please try again.',
+      );
     } finally {
       setDeleting(false);
     }
@@ -155,6 +164,15 @@ export function DeleteLocationModal({
         </div>
       }
     >
+      {deleteError && (
+        <div
+          role="alert"
+          className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700"
+        >
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>{deleteError}</span>
+        </div>
+      )}
       {hasCards && hasDestinationChoice && (
         <div className="space-y-2.5">
           <div>

@@ -95,6 +95,7 @@ import {
   type SalesCsvColumnMapping,
   type SalesDateFormat,
 } from '@/src/lib/inventory/csvImporter';
+import {Modal} from '@/src/components/ui/Modal';
 import {downloadCsvFile} from '@/src/lib/marketplaces/csvExport';
 import {getSupabaseAuthHeaders} from '@/src/lib/supabaseClient';
 import {persistWorkspaceDiff} from '@/src/lib/workspaceDb';
@@ -318,6 +319,7 @@ export function CsvHubView({
   );
   const [newProfileName, setNewProfileName] = useState('');
   const [rollingBackId, setRollingBackId] = useState<string | null>(null);
+  const [pendingRollbackEntry, setPendingRollbackEntry] = useState<ActivityLogEntry | null>(null);
   const [mappingSort, setMappingSort] = useState<'default' | 'az'>('default');
   const [mappingPage, setMappingPage] = useState(1);
   const [previewSort, setPreviewSort] = useState<'default' | 'row' | 'status'>('default');
@@ -423,6 +425,10 @@ export function CsvHubView({
         description: formatted.summary,
         details: formatted.details,
         tone: 'error',
+        action: {
+          label: 'Retry',
+          onClick: () => void handleRunExport(exportDataset, filters, cardKey),
+        },
       });
     } finally {
       setExportingId(null);
@@ -659,7 +665,13 @@ export function CsvHubView({
   };
 
   const handleDeleteProfile = (profileId: string) => {
+    const profile = savedProfiles.find((item) => item.id === profileId);
     setSavedProfiles(deleteMappingProfile(workspace.organization.id, profileId));
+    pushToast({
+      title: 'Mapping profile deleted',
+      description: profile ? `Removed "${profile.name}".` : undefined,
+      tone: 'success',
+    });
   };
 
   const handleDatasetSwitch = (nextDataset: CsvImportDataset) => {
@@ -3748,21 +3760,6 @@ export function CsvHubView({
                     </div>
                     {(item.canRollback || item.problemRows.length > 0) && (
                       <div className="flex flex-wrap items-center justify-end gap-2 pt-0.5">
-                        {item.canRollback && (
-                          <button
-                            type="button"
-                            disabled={rollingBackId === entry.id}
-                            onClick={() => handleRollbackImport(entry)}
-                            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 text-xs font-medium text-rose-700 hover:bg-rose-100 disabled:opacity-50"
-                          >
-                            {rollingBackId === entry.id ? (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            ) : (
-                              <RotateCcw className="h-3.5 w-3.5" />
-                            )}
-                            <span>Rollback</span>
-                          </button>
-                        )}
                         {item.problemRows.length > 0 && (
                           <button
                             type="button"
@@ -3771,6 +3768,21 @@ export function CsvHubView({
                           >
                             <Download className="h-3.5 w-3.5" />
                             <span>Problem Rows ({item.problemRows.length})</span>
+                          </button>
+                        )}
+                        {item.canRollback && (
+                          <button
+                            type="button"
+                            disabled={rollingBackId !== null}
+                            onClick={() => setPendingRollbackEntry(entry)}
+                            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 text-xs font-medium text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                          >
+                            {rollingBackId === entry.id ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <RotateCcw className="h-3.5 w-3.5" />
+                            )}
+                            <span>Rollback</span>
                           </button>
                         )}
                       </div>
@@ -3852,21 +3864,6 @@ export function CsvHubView({
                       <td className="px-4 py-2.5 text-slate-700 tabular-nums">{rowSummary}</td>
                       <td className="px-4 py-2.5 text-slate-600">{statusLabel}</td>
                       <td className="sticky right-0 bg-white px-4 py-2.5 text-right space-x-1.5 whitespace-nowrap">
-                        {canRollback && (
-                          <button
-                            type="button"
-                            disabled={rollingBackId === entry.id}
-                            onClick={() => handleRollbackImport(entry)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-medium text-rose-700 hover:bg-rose-100 disabled:opacity-50"
-                          >
-                            {rollingBackId === entry.id ? (
-                              <Loader2 className="h-3 w-3 animate-spin" />
-                            ) : (
-                              <RotateCcw className="h-3 w-3" />
-                            )}
-                            <span>Rollback</span>
-                          </button>
-                        )}
                         {problemRows.length > 0 && (
                           <button
                             type="button"
@@ -3875,6 +3872,21 @@ export function CsvHubView({
                           >
                             <Download className="h-3 w-3" />
                             <span>Problem Rows ({problemRows.length})</span>
+                          </button>
+                        )}
+                        {canRollback && (
+                          <button
+                            type="button"
+                            disabled={rollingBackId !== null}
+                            onClick={() => setPendingRollbackEntry(entry)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-medium text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                          >
+                            {rollingBackId === entry.id ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <RotateCcw className="h-3 w-3" />
+                            )}
+                            <span>Rollback</span>
                           </button>
                         )}
                         {!canRollback && problemRows.length === 0 && (
@@ -3991,6 +4003,60 @@ export function CsvHubView({
           </div>,
           document.body,
         )}
+
+      {pendingRollbackEntry && (() => {
+        const rollback = (pendingRollbackEntry.metadata?.rollback ?? {}) as {
+          created_ids?: string[];
+          previous_snapshots?: InventoryRollbackSnapshot[];
+        };
+        const createdCount = Array.isArray(rollback.created_ids) ? rollback.created_ids.length : 0;
+        const restoredCount = Array.isArray(rollback.previous_snapshots)
+          ? rollback.previous_snapshots.length
+          : 0;
+        const busy = rollingBackId !== null;
+        return (
+          <Modal
+            onClose={() => {
+              if (!busy) setPendingRollbackEntry(null);
+            }}
+            title="Rollback this import?"
+            subtitle="The import will be reversed and the activity log will record the rollback."
+            maxWidth="max-w-md"
+            closeOnBackdrop={!busy}
+            footer={
+              <>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setPendingRollbackEntry(null)}
+                  className="inline-flex min-h-[44px] sm:min-h-[38px] items-center justify-center rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    const entry = pendingRollbackEntry;
+                    void handleRollbackImport(entry).finally(() => setPendingRollbackEntry(null));
+                  }}
+                  className="inline-flex min-h-[44px] sm:min-h-[38px] items-center justify-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-700 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  {busy ? 'Rolling back...' : 'Rollback import'}
+                </button>
+              </>
+            }
+          >
+            <p className="text-sm leading-relaxed text-slate-600">
+              This will remove <strong className="tabular-nums text-slate-900">{createdCount}</strong>{' '}
+              created {createdCount === 1 ? 'row' : 'rows'} and restore{' '}
+              <strong className="tabular-nums text-slate-900">{restoredCount}</strong>{' '}
+              previously updated {restoredCount === 1 ? 'row' : 'rows'}. This action cannot be undone.
+            </p>
+          </Modal>
+        );
+      })()}
     </div>
   );
 }

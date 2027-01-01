@@ -7,6 +7,7 @@ import {
   Download,
   History,
   Keyboard,
+  Loader2,
   RefreshCw,
   RotateCcw,
   Shield,
@@ -157,6 +158,7 @@ export function ScanAndWorkspaceViews({
     [workspace.organization],
   );
   const [reopeningId, setReopeningId] = useState<string | null>(null);
+  const [billingBusy, setBillingBusy] = useState<string | null>(null);
   const [orgNameInput, setOrgNameInput] = useState(workspace.organization.name);
   const [baseCurrency, setBaseCurrency] = useState<SupportedCurrency>(currencyCtx.baseCurrency);
   const [fxBufferInput, setFxBufferInput] = useState(String(currencyCtx.fxBufferPct));
@@ -164,6 +166,8 @@ export function ScanAndWorkspaceViews({
   const [eurRateInput, setEurRateInput] = useState(String(currencyCtx.fxRates.EUR));
   const [syncChannelsToBase, setSyncChannelsToBase] = useState(true);
   const [savingFx, setSavingFx] = useState(false);
+  const [savingShopName, setSavingShopName] = useState(false);
+  const [savingWorkspaceSettings, setSavingWorkspaceSettings] = useState(false);
   const [checkingConnection, setCheckingConnection] = useState(false);
   const [connectionChecks, setConnectionChecks] = useState<SupabaseFeatureCheckItem[] | null>(null);
   const [connectedProjectUrl, setConnectedProjectUrl] = useState<string>('');
@@ -773,9 +777,23 @@ export function ScanAndWorkspaceViews({
                   {onOpenBillingPortal && (
                     <button
                       type="button"
-                      onClick={() => void onOpenBillingPortal()}
-                      className="inline-flex min-h-[44px] sm:min-h-[38px] items-center rounded-xl border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                      disabled={billingBusy === 'portal'}
+                      onClick={async () => {
+                        setBillingBusy('portal');
+                        try {
+                          await onOpenBillingPortal();
+                        } catch (err) {
+                          showToast(
+                            err instanceof Error ? err.message : 'Could not open the billing portal.',
+                            'error',
+                          );
+                        } finally {
+                          setBillingBusy(null);
+                        }
+                      }}
+                      className="inline-flex min-h-[44px] sm:min-h-[38px] items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
                     >
+                      {billingBusy === 'portal' && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                       Manage Subscription
                     </button>
                   )}
@@ -821,37 +839,42 @@ export function ScanAndWorkspaceViews({
                       </div>
                       <button
                         type="button"
-                        disabled={active}
-                        onClick={() => {
-                          if (runtimeMode === 'supabase') {
-                            const hasStripeCustomer = Boolean(
-                              workspace.billing?.stripe_subscription_id ||
-                                workspace.billing?.stripe_customer_id,
-                            );
-                            if (hasStripeCustomer && onOpenBillingPortal) {
-                              void onOpenBillingPortal();
-                            } else if (onStartPlanCheckout) {
-                              void onStartPlanCheckout(plan.id).catch((err) => {
-                                showToast(
-                                  err instanceof Error ? err.message : 'Could not start checkout.',
-                                  'error',
-                                );
-                              });
-                            } else if (onOpenPricing) {
-                              onOpenPricing();
+                        disabled={active || billingBusy === plan.id}
+                        onClick={async () => {
+                          setBillingBusy(plan.id);
+                          try {
+                            if (runtimeMode === 'supabase') {
+                              const hasStripeCustomer = Boolean(
+                                workspace.billing?.stripe_subscription_id ||
+                                  workspace.billing?.stripe_customer_id,
+                              );
+                              if (hasStripeCustomer && onOpenBillingPortal) {
+                                await onOpenBillingPortal();
+                              } else if (onStartPlanCheckout) {
+                                await onStartPlanCheckout(plan.id);
+                              } else if (onOpenPricing) {
+                                onOpenPricing();
+                              }
+                              return;
                             }
-                            return;
-                          }
-                          void onChangePlan(plan.legacyTier).then(() => {
+                            await onChangePlan(plan.legacyTier);
                             showToast(`Switched shop plan to ${plan.name}.`, 'success');
-                          });
+                          } catch (err) {
+                            showToast(
+                              err instanceof Error ? err.message : 'Could not update the shop plan.',
+                              'error',
+                            );
+                          } finally {
+                            setBillingBusy(null);
+                          }
                         }}
-                        className={`mt-4 w-full min-h-[44px] sm:min-h-[38px] rounded-xl px-3 py-2 text-xs font-semibold ${
+                        className={`mt-4 w-full min-h-[44px] sm:min-h-[38px] inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-50 ${
                           active
                             ? 'bg-emerald-600 text-white'
                             : 'border border-slate-200 text-slate-700 hover:bg-slate-50'
                         }`}
                       >
+                        {billingBusy === plan.id && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                         {active
                           ? 'Current Plan'
                           : runtimeMode === 'supabase'
@@ -870,9 +893,23 @@ export function ScanAndWorkspaceViews({
                 {onBuyScanPack && (
                   <button
                     type="button"
-                    onClick={() => void onBuyScanPack()}
-                    className="inline-flex min-h-[44px] sm:min-h-[36px] items-center rounded-xl border border-emerald-200 bg-white px-3 py-1.5 font-semibold text-emerald-700 hover:bg-emerald-50 whitespace-nowrap"
+                    disabled={billingBusy === 'scan-pack'}
+                    onClick={async () => {
+                      setBillingBusy('scan-pack');
+                      try {
+                        await onBuyScanPack();
+                      } catch (err) {
+                        showToast(
+                          err instanceof Error ? err.message : 'Could not start the scan pack purchase.',
+                          'error',
+                        );
+                      } finally {
+                        setBillingBusy(null);
+                      }
+                    }}
+                    className="inline-flex min-h-[44px] sm:min-h-[36px] items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-white px-3 py-1.5 font-semibold text-emerald-700 hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap"
                   >
+                    {billingBusy === 'scan-pack' && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                     Buy {SCAN_PACK_ADDON.bonusScans} Scans (US${SCAN_PACK_ADDON.priceUsd})
                   </button>
                 )}
@@ -943,12 +980,22 @@ export function ScanAndWorkspaceViews({
         ) : (
           <div className="animate-page-enter space-y-6">
             <form
-              onSubmit={(e) => {
+              onSubmit={async (e) => {
                 e.preventDefault();
-                if (orgNameInput.trim()) {
-                  void onUpdateOrgName(orgNameInput.trim()).then(() => {
-                    showToast(`Updated shop name to "${orgNameInput.trim()}".`, 'success');
-                  });
+                const trimmedName = orgNameInput.trim();
+                if (!trimmedName || savingShopName) return;
+                setSavingShopName(true);
+                try {
+                  await onUpdateOrgName(trimmedName);
+                  showToast(`Updated shop name to "${trimmedName}".`, 'success');
+                } catch (err) {
+                  showToast(
+                    'Could not save shop name',
+                    'error',
+                    err instanceof Error ? err.message : 'Please try again.',
+                  );
+                } finally {
+                  setSavingShopName(false);
                 }
               }}
               className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4"
@@ -971,9 +1018,11 @@ export function ScanAndWorkspaceViews({
                 </div>
                 <button
                   type="submit"
-                  className="min-h-[44px] sm:min-h-[36px] rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+                  disabled={savingShopName || !orgNameInput.trim()}
+                  className="min-h-[44px] sm:min-h-[36px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  Save Shop Name
+                  {savingShopName && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  {savingShopName ? 'Saving...' : 'Save Shop Name'}
                 </button>
               </div>
             </form>
@@ -1055,7 +1104,10 @@ export function ScanAndWorkspaceViews({
                     type="button"
                     disabled={savingPhotoSettings}
                     onClick={async () => {
-                      if (!onUpdateOrgSettings) return;
+                      if (!onUpdateOrgSettings) {
+                        showToast('Photo settings are not available right now.', 'error');
+                        return;
+                      }
                       setSavingPhotoSettings(true);
                       try {
                         const parsedThreshold = Number(photoThreshold);
@@ -1070,12 +1122,19 @@ export function ScanAndWorkspaceViews({
                           watermarkOpacity,
                         });
                         showToast('Saved listing photo & watermark settings.', 'success');
+                      } catch (err) {
+                        showToast(
+                          'Could not save photo settings',
+                          'error',
+                          err instanceof Error ? err.message : 'Please try again.',
+                        );
                       } finally {
                         setSavingPhotoSettings(false);
                       }
                     }}
-                    className="min-h-[44px] rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                    className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
                   >
+                    {savingPhotoSettings && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                     {savingPhotoSettings ? 'Saving...' : 'Save Photo Settings'}
                   </button>
                 </div>
@@ -1125,6 +1184,12 @@ export function ScanAndWorkspaceViews({
                       ? 'Checked live connection to your Supabase project.'
                       : 'Running in Local Demo Mode (Supabase not configured).',
                     res.connected ? 'success' : 'info',
+                  );
+                } catch (err) {
+                  showToast(
+                    'Could not check the database connection',
+                    'error',
+                    err instanceof Error ? err.message : 'Please try again.',
                   );
                 } finally {
                   setCheckingConnection(false);
@@ -1198,6 +1263,10 @@ export function ScanAndWorkspaceViews({
               const msg = `Saved ${baseCurrency} currency settings (${buffer.toFixed(2)}% conversion buffer). Market display updated; existing list prices stay stable.`;
               setFxNotice(msg);
               showToast(`Saved ${baseCurrency} store currency settings.`, 'success');
+            } catch (err) {
+              const message = err instanceof Error ? err.message : 'Please try again.';
+              setFxNotice(`Could not save currency settings: ${message}`);
+              showToast('Could not save currency settings', 'error', message);
             } finally {
               setSavingFx(false);
             }
@@ -1596,25 +1665,39 @@ export function ScanAndWorkspaceViews({
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  void onUpdateOrgName(orgNameInput.trim() || workspace.organization.name);
-                  if (onUpdateOrgCurrency) {
-                    void onUpdateOrgCurrency({
-                      baseCurrency,
-                      fxBufferPct: Math.max(0, Number.parseFloat(fxBufferInput) || 0),
-                      fxRates: {
-                        USD: 1,
-                        CAD: Number.parseFloat(cadRateInput) || currencyCtx.fxRates.CAD,
-                        EUR: Number.parseFloat(eurRateInput) || currencyCtx.fxRates.EUR,
-                      },
-                      syncChannelCurrencies: syncChannelsToBase,
-                    });
+                disabled={savingWorkspaceSettings}
+                onClick={async () => {
+                  if (savingWorkspaceSettings) return;
+                  setSavingWorkspaceSettings(true);
+                  try {
+                    await onUpdateOrgName(orgNameInput.trim() || workspace.organization.name);
+                    if (onUpdateOrgCurrency) {
+                      await onUpdateOrgCurrency({
+                        baseCurrency,
+                        fxBufferPct: Math.max(0, Number.parseFloat(fxBufferInput) || 0),
+                        fxRates: {
+                          USD: 1,
+                          CAD: Number.parseFloat(cadRateInput) || currencyCtx.fxRates.CAD,
+                          EUR: Number.parseFloat(eurRateInput) || currencyCtx.fxRates.EUR,
+                        },
+                        syncChannelCurrencies: syncChannelsToBase,
+                      });
+                    }
+                    showToast('Saved workspace settings.', 'success');
+                  } catch (err) {
+                    showToast(
+                      'Could not save workspace settings',
+                      'error',
+                      err instanceof Error ? err.message : 'Please try again.',
+                    );
+                  } finally {
+                    setSavingWorkspaceSettings(false);
                   }
-                  showToast('Saved workspace settings.', 'success');
                 }}
-                className="min-h-[44px] sm:min-h-[36px] rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+                className="inline-flex min-h-[44px] sm:min-h-[36px] items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
               >
-                Save Changes
+                {savingWorkspaceSettings && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                {savingWorkspaceSettings ? 'Saving...' : 'Save Changes'}
               </button>
             </div>
           </div>

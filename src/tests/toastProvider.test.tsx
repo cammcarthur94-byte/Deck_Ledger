@@ -242,6 +242,26 @@ describe('ToastProvider unified notifications', () => {
     container = null;
   });
 
+  it('places desktop toasts bottom-right and mobile toasts safely below the top bar', () => {
+    setupToastHarness();
+    const viewport = document.querySelector('[data-toast-viewport="true"]') as HTMLElement;
+    expect(viewport.className).toContain('md:bottom-6');
+    expect(viewport.className).toContain('md:right-6');
+    expect(viewport.className).toContain('md:top-auto');
+    expect(viewport.className).toContain('top-[calc(4rem+env(safe-area-inset-top,0px))]');
+  });
+
+  it('offsets mobile toasts below the visible top header, including the demo banner', () => {
+    setViewport(false);
+    const header = document.createElement('header');
+    header.getBoundingClientRect = () =>
+      ({bottom: 180, top: 130, left: 0, right: 390, width: 390, height: 50, x: 0, y: 130, toJSON: () => ({})}) as DOMRect;
+    document.body.appendChild(header);
+    setupToastHarness();
+    const viewport = document.querySelector('[data-toast-viewport="true"]') as HTMLElement;
+    expect(viewport.style.top).toBe('188px');
+  });
+
   it('separates polite and assertive ARIA live regions', () => {
     const harness = setupToastHarness();
     act(() => {
@@ -309,6 +329,30 @@ describe('ToastProvider unified notifications', () => {
 });
 
 describe('TopBar notifications popover', () => {
+  it('orders global quick actions Quick Scan, Notifications, Add Card, Account', () => {
+    mount(
+      <TopBar
+        activeView="dashboard"
+        runtimeMode="demo"
+        userEmail="demo@example.com"
+        actionCount={0}
+        onOpenAddInventory={vi.fn()}
+        onQuickScan={vi.fn()}
+        onOpenActionCenter={vi.fn()}
+        onOpenAccountModal={vi.fn()}
+      />,
+    );
+    const labels = Array.from(document.querySelectorAll('header button')).map((button) =>
+      button.getAttribute('aria-label'),
+    );
+    expect(labels).toEqual([
+      'Quick Scan',
+      'Notifications',
+      'Add Card',
+      'Demo Workspace account',
+    ]);
+  });
+
   beforeEach(() => {
     vi.useFakeTimers();
     setViewport(true);
@@ -375,5 +419,78 @@ describe('TopBar notifications popover', () => {
     });
     expect(document.querySelector('[role="dialog"][aria-label="Notifications and urgent alerts"]')).toBeNull();
     expect(document.activeElement).toBe(bell);
+  });
+
+  it('marks alerts read individually and clears all into an all-caught-up state, and keeps the sidebar badge count in sync', () => {
+    const unreadChange = vi.fn();
+    mount(
+      <TopBar
+        activeView="dashboard"
+        runtimeMode="demo"
+        userEmail="demo@example.com"
+        actionCount={3}
+        onUnreadCountChange={unreadChange}
+        urgentAlerts={[
+          {id: 'a1', label: 'Shopify sync failed', count: 1, onClick: vi.fn()},
+          {id: 'a2', label: '2 orders need shipping', count: 2, onClick: vi.fn()},
+          {id: 'a3', label: '3 scans need review', count: 3, onClick: vi.fn()},
+        ]}
+        onOpenAddInventory={vi.fn()}
+        onOpenActionCenter={vi.fn()}
+        onOpenAccountModal={vi.fn()}
+      />,
+    );
+    const bell = document.querySelector('button[aria-label^="Notifications"]') as HTMLButtonElement;
+    act(() => {
+      bell.click();
+    });
+    const dialog = document.querySelector('[role="dialog"][aria-label="Notifications and urgent alerts"]');
+    expect(dialog?.textContent).toContain('3 urgent alerts');
+    const markOne = Array.from(dialog?.querySelectorAll('button') ?? []).find((button) =>
+      button.getAttribute('aria-label') === 'Mark Shopify sync failed as read',
+    );
+    expect(markOne).toBeTruthy();
+    act(() => {
+      markOne?.click();
+    });
+    expect(dialog?.textContent).not.toContain('Shopify sync failed');
+    expect(bell.getAttribute('aria-label')).toBe('Notifications, 2 urgent alerts');
+
+    const markAll = Array.from(dialog?.querySelectorAll('button') ?? []).find((button) =>
+      button.textContent?.includes('Mark all read'),
+    );
+    expect(markAll).toBeTruthy();
+    act(() => {
+      markAll?.click();
+    });
+    expect(dialog?.textContent).toContain("You're all caught up.");
+    expect(bell.getAttribute('aria-label')).toBe('Notifications');
+    expect(unreadChange).toHaveBeenLastCalledWith(0);
+  });
+
+  it('positions the mobile notification panel below the measured header bottom', () => {
+    mount(
+      <TopBar
+        activeView="dashboard"
+        runtimeMode="demo"
+        userEmail="demo@example.com"
+        actionCount={1}
+        urgentAlerts={[{id: 'a1', label: 'Shopify sync failed', onClick: vi.fn()}]}
+        onOpenAddInventory={vi.fn()}
+        onOpenActionCenter={vi.fn()}
+        onOpenAccountModal={vi.fn()}
+      />,
+    );
+    const header = document.querySelector('header') as HTMLElement;
+    header.getBoundingClientRect = () =>
+      ({bottom: 170, top: 120, left: 0, right: 390, width: 390, height: 50, x: 0, y: 120, toJSON: () => ({})}) as DOMRect;
+    const bell = document.querySelector('button[aria-label^="Notifications"]') as HTMLButtonElement;
+    act(() => {
+      bell.click();
+    });
+    const dialog = document.querySelector(
+      '[role="dialog"][aria-label="Notifications and urgent alerts"]',
+    ) as HTMLElement;
+    expect(dialog.style.getPropertyValue('--notification-panel-top')).toBe('178px');
   });
 });

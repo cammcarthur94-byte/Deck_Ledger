@@ -150,6 +150,7 @@ export async function generateLotCollageBlob(
 
   const gridSize = loaded.length > 4 ? 3 : 2;
   const selected = loaded.slice(0, gridSize === 3 ? 9 : 4);
+  const totalRows = Math.ceil(selected.length / gridSize);
 
   let canvas: HTMLCanvasElement;
   try {
@@ -175,12 +176,22 @@ export async function generateLotCollageBlob(
   const padding = gridSize === 3 ? 36 : 52;
   const gap = gridSize === 3 ? 18 : 26;
   const cell = (size - padding * 2 - gap * (gridSize - 1)) / gridSize;
+  // A single row (2 cards) is centered vertically. Rows with fewer cards
+  // than the grid width center horizontally, including 3-card and final
+  // partial rows in the 3-column layout.
+  const startY = totalRows === 1 ? (size - cell) / 2 : padding;
 
-  for (let index = 0; index < gridSize * gridSize; index += 1) {
+  for (let index = 0; index < selected.length; index += 1) {
     const row = Math.floor(index / gridSize);
     const col = index % gridSize;
-    const x = padding + col * (cell + gap);
-    const y = padding + row * (cell + gap);
+    const itemsInRow =
+      row === totalRows - 1
+        ? selected.length - row * gridSize
+        : gridSize;
+    const rowWidth = itemsInRow * cell + Math.max(0, itemsInRow - 1) * gap;
+    const rowStartX = (size - rowWidth) / 2;
+    const x = rowStartX + col * (cell + gap);
+    const y = startY + row * (cell + gap);
     const entry = selected[index];
     if (!entry) continue;
 
@@ -205,7 +216,7 @@ export async function generateLotCollageBlob(
     const metrics = ctx.measureText(text);
     const badgeWidth = Math.min(size - 96, Math.ceil(metrics.width) + 44);
     const badgeHeight = 56;
-    const badgeX = (size - badgeWidth) / 2;
+    const badgeX = size - padding - badgeWidth;
     const badgeY = size - padding - badgeHeight;
     roundedRectPath(ctx, badgeX, badgeY, badgeWidth, badgeHeight, 28);
     ctx.fillStyle = 'rgba(5, 150, 105, 0.92)';

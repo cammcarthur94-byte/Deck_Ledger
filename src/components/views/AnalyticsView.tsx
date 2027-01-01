@@ -12,7 +12,7 @@ import {
   Store,
   TrendingUp,
 } from 'lucide-react';
-import {useMemo, useState, type ReactNode} from 'react';
+import {useEffect, useMemo, useRef, useState, type ReactNode} from 'react';
 import {
   Area,
   AreaChart,
@@ -342,10 +342,18 @@ function AnalyticsResponsiveTable<T>({
     return [...rows].sort((a, b) => {
       const av = col.sortValue(a);
       const bv = col.sortValue(b);
+      const aEmpty = av === '' || av === null || av === undefined;
+      const bEmpty = bv === '' || bv === null || bv === undefined;
+      if (aEmpty && bEmpty) return 0;
+      if (aEmpty) return 1;
+      if (bEmpty) return -1;
       const result =
         typeof av === 'number' && typeof bv === 'number'
           ? av - bv
-          : String(av).localeCompare(String(bv));
+          : String(av).localeCompare(String(bv), undefined, {
+              numeric: true,
+              sensitivity: 'base',
+            });
       return sortState.dir === 'asc' ? result : -result;
     });
   }, [rows, columns, sortState]);
@@ -388,6 +396,13 @@ function AnalyticsResponsiveTable<T>({
               {columns.map((col, idx) => (
                 <th
                   key={col.id}
+                  aria-sort={
+                    sortState.id === col.id
+                      ? sortState.dir === 'asc'
+                        ? 'ascending'
+                        : 'descending'
+                      : 'none'
+                  }
                   className={`whitespace-nowrap px-3 py-2.5 font-semibold ${
                     col.align === 'right' ? 'text-right' : 'text-left'
                   } ${idx === 0 ? 'sticky left-0 z-20 bg-slate-50 px-4' : ''}`}
@@ -395,12 +410,21 @@ function AnalyticsResponsiveTable<T>({
                   <button
                     type="button"
                     onClick={() => toggleSort(col.id)}
-                    className="inline-flex items-center gap-1 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+                    className={`inline-flex min-h-[44px] md:min-h-[32px] items-center gap-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 ${
+                      sortState.id === col.id ? 'text-emerald-700' : 'hover:text-slate-900'
+                    }`}
                   >
                     {col.label}
-                    {sortState.id === col.id ? (
-                      <span aria-hidden="true">{sortState.dir === 'asc' ? '↑' : '↓'}</span>
-                    ) : null}
+                    <span
+                      aria-hidden="true"
+                      className={sortState.id === col.id ? 'text-emerald-600' : 'text-slate-400'}
+                    >
+                      {sortState.id === col.id
+                        ? sortState.dir === 'asc'
+                          ? '↑'
+                          : '↓'
+                        : '⇅'}
+                    </span>
                   </button>
                 </th>
               ))}
@@ -410,10 +434,22 @@ function AnalyticsResponsiveTable<T>({
             {pagedRows.map((row) => (
               <tr
                 key={getRowKey(row)}
+                tabIndex={onRowClick ? 0 : undefined}
                 onClick={onRowClick ? () => onRowClick(row) : undefined}
+                onKeyDown={
+                  onRowClick
+                    ? (event) => {
+                        if (event.target !== event.currentTarget) return;
+                        if (event.key === 'Enter' || event.key === ' ') {
+                          event.preventDefault();
+                          onRowClick(row);
+                        }
+                      }
+                    : undefined
+                }
                 className={
                   onRowClick
-                    ? 'cursor-pointer odd:bg-white even:bg-slate-50/40 hover:bg-emerald-50/40 focus-within:bg-emerald-50/40'
+                    ? 'cursor-pointer odd:bg-white even:bg-slate-50/40 hover:bg-emerald-50/40 focus-within:bg-emerald-50/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-500/40'
                     : 'odd:bg-white even:bg-slate-50/40'
                 }
               >
@@ -480,6 +516,30 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
   );
   const [comparePrevious, setComparePrevious] = useState(false);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const exportMenuRef = useRef<HTMLDivElement>(null);
+  const exportMenuButtonRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!exportMenuOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (!exportMenuRef.current?.contains(event.target as Node)) {
+        setExportMenuOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      setExportMenuOpen(false);
+      exportMenuButtonRef.current?.focus({preventScroll: true});
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [exportMenuOpen]);
   const [salesChannelFilter, setSalesChannelFilter] = useState<'all' | OrderPlatform>('all');
   const [salesChartKindOverride, setSalesChartKindOverride] = useState<
     'area' | 'line' | 'bar' | null
@@ -979,11 +1039,13 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
               <Printer className="h-3.5 w-3.5 text-slate-600" />
               <span>Print / PDF</span>
             </button>
-            <div className="relative sm:hidden">
+            <div ref={exportMenuRef} className="relative sm:hidden">
               <button
+                ref={exportMenuButtonRef}
                 type="button"
                 onClick={() => setExportMenuOpen((prev) => !prev)}
                 aria-expanded={exportMenuOpen}
+                aria-haspopup="menu"
                 className="print:hidden inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
               >
                 <Download className="h-3.5 w-3.5 text-emerald-600" />
@@ -991,7 +1053,11 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
                 <ChevronDown className="h-3.5 w-3.5 text-slate-500" />
               </button>
               {exportMenuOpen && (
-                <div className="absolute right-0 z-30 mt-1 w-44 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg">
+                <div
+                  role="menu"
+                  aria-label="Export options"
+                  className="absolute right-0 z-30 mt-1 w-44 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg"
+                >
                   <button
                     type="button"
                     disabled={exportRowCount === 0}

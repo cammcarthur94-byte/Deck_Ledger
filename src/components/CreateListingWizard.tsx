@@ -259,6 +259,63 @@ export function CreateListingWizard({
   const [newRuleAutoApply, setNewRuleAutoApply] = useState(false);
   const [isSavingRule, setIsSavingRule] = useState(false);
   const [ruleSaveError, setRuleSaveError] = useState<string | null>(null);
+  const ruleModalRef = useRef<HTMLDivElement>(null);
+  const isSavingRuleRef = useRef(isSavingRule);
+  isSavingRuleRef.current = isSavingRule;
+
+  useEffect(() => {
+    if (!ruleModalState || typeof document === 'undefined') return;
+    const dialog = ruleModalRef.current;
+    const trigger =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const getFocusable = () =>
+      Array.from(
+        dialog?.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ) ?? [],
+      );
+    const focusTimer = window.setTimeout(() => {
+      const target = getFocusable()[0] ?? dialog;
+      target?.focus({preventScroll: true});
+    }, 0);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        if (isSavingRuleRef.current) return;
+        event.preventDefault();
+        event.stopPropagation();
+        setRuleModalState(null);
+        return;
+      }
+      if (event.key !== 'Tab' || !dialog) return;
+      const focusables = getFocusable();
+      if (focusables.length === 0) {
+        event.preventDefault();
+        dialog.focus({preventScroll: true});
+        return;
+      }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement;
+      if (event.shiftKey) {
+        if (active === first || !dialog.contains(active)) {
+          event.preventDefault();
+          last.focus({preventScroll: true});
+        }
+      } else if (active === last || !dialog.contains(active)) {
+        event.preventDefault();
+        first.focus({preventScroll: true});
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.clearTimeout(focusTimer);
+      window.removeEventListener('keydown', onKeyDown);
+      document.body.style.overflow = previousOverflow;
+      if (trigger?.isConnected) trigger.focus({preventScroll: true});
+    };
+  }, [ruleModalState]);
 
   const openCreateRuleModal = () => {
     setNewRuleName(`${PLATFORM_NAMES[currentTabPlatform]} Custom Rule`);
@@ -2101,7 +2158,7 @@ export function CreateListingWizard({
                     <button
                       type="button"
                       onClick={openCreateRuleModal}
-                      className="inline-flex min-h-[34px] items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1 text-xs font-semibold text-white hover:bg-emerald-700"
+                      className="inline-flex min-h-[44px] items-center gap-1 rounded-lg border border-emerald-200 bg-white px-3 py-1 text-xs font-semibold text-emerald-700 hover:bg-emerald-50"
                     >
                       <Plus className="h-3.5 w-3.5" />
                       Create New Rule
@@ -2826,7 +2883,11 @@ export function CreateListingWizard({
               }
             }}
           >
-            <div className="flex max-h-[100dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl sm:max-h-[90dvh]">
+            <div
+              ref={ruleModalRef}
+              tabIndex={-1}
+              className="flex max-h-[100dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl outline-none sm:max-h-[90dvh]"
+            >
               <div className="flex shrink-0 items-center justify-between border-b border-slate-200 px-5 py-4">
                 <div>
                   <h3 className="text-base font-semibold text-slate-900">
@@ -3129,22 +3190,22 @@ export function CreateListingWizard({
               <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-5 pt-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))]">
                 {ruleModalState.mode === 'view' ? (
                   <>
+                    <button
+                      type="button"
+                      onClick={() => setRuleModalState(null)}
+                      className="min-h-[44px] rounded-lg border border-slate-200 bg-white px-4 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      Close
+                    </button>
                     {onSaveRepricingRule && (
                       <button
                         type="button"
                         onClick={openCreateRuleModal}
-                        className="min-h-[38px] rounded-lg border border-emerald-200 bg-white px-3.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-50"
+                        className="min-h-[44px] rounded-lg bg-emerald-600 px-4 text-xs font-semibold text-white hover:bg-emerald-700"
                       >
                         Create New Rule
                       </button>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => setRuleModalState(null)}
-                      className="min-h-[38px] rounded-lg bg-emerald-600 px-4 text-xs font-semibold text-white hover:bg-emerald-700"
-                    >
-                      Close
-                    </button>
                   </>
                 ) : (
                   <>

@@ -601,7 +601,13 @@ export function CsvImportModal({
 
   const handleDownloadProblemRows = () => {
     const csv = buildProblemRowsCsv(mappedRows);
-    downloadCsvFile(`deckledger-import-review-${Date.now()}.csv`, csv);
+    const filename = `deckledger-import-review-${Date.now()}.csv`;
+    downloadCsvFile(filename, csv);
+    pushToast({
+      tone: 'success',
+      title: 'Problem rows downloaded',
+      description: `Saved to ${filename}.`,
+    });
   };
 
   return createPortal(
@@ -731,9 +737,14 @@ export function CsvImportModal({
                   </label>
                   <button
                     type="button"
-                    onClick={() =>
-                      downloadCsvFile('deckledger-inventory-template.csv', DECKLEDGER_TEMPLATE_CSV)
-                    }
+                    onClick={() => {
+                      downloadCsvFile('deckledger-inventory-template.csv', DECKLEDGER_TEMPLATE_CSV);
+                      pushToast({
+                        tone: 'success',
+                        title: 'Template downloaded',
+                        description: 'Saved to deckledger-inventory-template.csv.',
+                      });
+                    }}
                     className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                   >
                     <Download className="h-3.5 w-3.5 text-slate-500" />

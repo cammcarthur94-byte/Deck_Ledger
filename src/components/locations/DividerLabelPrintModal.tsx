@@ -301,7 +301,7 @@ export function DividerLabelPrintModal({
             type="button"
             onClick={onClose}
             aria-label="Close divider label printer"
-            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition-colors"
+            className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition-colors md:h-9 md:w-9"
           >
             <X className="h-4 w-4" />
           </button>
@@ -483,22 +483,22 @@ export function DividerLabelPrintModal({
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-between gap-3 border-t border-slate-200 bg-white px-6 pt-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))]">
-          <span className="text-xs text-slate-500">
+        <div className="flex flex-col-reverse gap-3 border-t border-slate-200 bg-white px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+          <span className="text-xs leading-relaxed text-slate-500">
             Tip: Enable &ldquo;Background graphics&rdquo; in your browser print dialog for crisp divider borders.
           </span>
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center justify-end gap-2">
             <button
               type="button"
               onClick={onClose}
-              className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors"
+              className="min-h-[44px] rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors sm:min-h-[36px]"
             >
               Close
             </button>
             <button
               type="button"
               onClick={handlePrint}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 transition-colors"
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 transition-colors sm:min-h-[36px]"
             >
               <Printer className="h-4 w-4" />
               <span>Print {labels.length} {labels.length === 1 ? 'Label' : 'Labels'}</span>

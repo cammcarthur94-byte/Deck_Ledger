@@ -157,6 +157,10 @@ export function LotBundleBuilderModal({
     return null;
   }
 
+  const requestClose = () => {
+    if (!submitting) onClose();
+  };
+
   const toggleItem = (item: InventoryItem) => {
     setSelectedQtyMap((prev) => {
       const next = {...prev};
@@ -234,7 +238,7 @@ export function LotBundleBuilderModal({
       aria-modal="true"
       aria-label="Lot and Bundle Builder"
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-3 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur-xs sm:p-6"
-      onClick={onClose}
+      onClick={requestClose}
     >
       <div
         ref={dialogRef}
@@ -256,9 +260,10 @@ export function LotBundleBuilderModal({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            disabled={submitting}
+            onClick={requestClose}
             aria-label="Close Lot & Bundle Builder"
-            className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-500 hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-[36px] sm:min-w-[36px]"
           >
             <X className="h-4 w-4" />
           </button>
@@ -504,8 +509,9 @@ export function LotBundleBuilderModal({
             <div className="flex items-center gap-2.5">
               <button
                 type="button"
-                onClick={onClose}
-                className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                disabled={submitting}
+                onClick={requestClose}
+                className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 Cancel
               </button>

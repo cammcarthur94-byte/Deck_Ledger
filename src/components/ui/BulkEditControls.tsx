@@ -106,7 +106,7 @@ export function BulkConfirmModal({
             disabled={busy}
             onClick={onCancel}
             aria-label="Close confirmation"
-            className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+            className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700 sm:min-h-[36px] sm:min-w-[36px]"
           >
             <X className="h-4 w-4" />
           </button>
@@ -289,7 +289,7 @@ export function BulkEditBar({
     <>
       <div className="border-b border-emerald-200/80 bg-emerald-50/40 px-4 sm:px-5 py-2.5 space-y-2">
         {selectedCount > 0 && (
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-900">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-emerald-900">
             <span className="font-medium tabular-nums">
               <strong>{selectedCount}</strong> selected ·{' '}
               <span className="text-slate-600">Shift+Click to select a range</span>
@@ -469,15 +469,18 @@ export function BulkEditBar({
             </button>
           )}
           {onDeleteSelected && selectedCount > 0 && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={onDeleteSelected}
-              className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-red-200 bg-white px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-45 whitespace-nowrap"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-              <span>Remove from inventory ({selectedCount})</span>
-            </button>
+            <>
+              <span className="h-px w-full bg-slate-200 sm:h-5 sm:w-px" aria-hidden="true" />
+              <button
+                type="button"
+                disabled={busy}
+                onClick={onDeleteSelected}
+                className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-red-200 bg-white px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-45 whitespace-nowrap"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>Remove from inventory ({selectedCount})</span>
+              </button>
+            </>
           )}
           {selectedCount === 0 && (
             <button

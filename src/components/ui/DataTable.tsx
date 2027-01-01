@@ -278,6 +278,7 @@ export function DataTable<T>({
     emptyHintProp ??
     emptyDescription ??
     'Try adjusting your search or clearing active filters.';
+  const [searchInput, setSearchInput] = useState('');
   const [search, setSearch] = useState('');
   const [filterValues, setFilterValues] = useState<Record<string, string>>(() => {
     const init: Record<string, string> = {};
@@ -462,6 +463,16 @@ export function DataTable<T>({
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, [columnMenuOpen]);
 
+  useEffect(() => {
+    if (searchInput === search) {
+      return;
+    }
+    const timeout = window.setTimeout(() => {
+      setSearch(searchInput);
+    }, 250);
+    return () => window.clearTimeout(timeout);
+  }, [searchInput, search]);
+
   const activeFilters = useMemo(() => {
     const active: Array<{id: string; label: string; valueLabel: string}> = [];
     for (const f of filters) {
@@ -631,6 +642,7 @@ export function DataTable<T>({
   };
 
   const clearAllFilters = () => {
+    setSearchInput('');
     setSearch('');
     const cleared: Record<string, string> = {};
     for (const f of filters) {
@@ -724,7 +736,7 @@ export function DataTable<T>({
             <button
               type="button"
               onClick={clearAllFilters}
-              className="text-xs font-semibold text-emerald-700 hover:text-emerald-800 hover:underline whitespace-nowrap"
+              className="inline-flex min-h-[44px] md:min-h-[28px] items-center text-xs font-semibold text-emerald-700 hover:text-emerald-800 hover:underline whitespace-nowrap"
             >
               Clear all
             </button>
@@ -734,7 +746,7 @@ export function DataTable<T>({
             onClick={() => toggleSidebar(false)}
             aria-label="Collapse filters"
             title="Collapse filter panel"
-            className="hidden lg:inline-flex h-7 w-7 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 motion-safe:transition-colors"
+            className="hidden lg:inline-flex min-h-[44px] min-w-[44px] md:min-h-[32px] md:min-w-[32px] items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 motion-safe:transition-colors"
           >
             <PanelLeftClose className="h-4 w-4" />
           </button>
@@ -746,18 +758,20 @@ export function DataTable<T>({
         <input
           ref={searchInputRef}
           type="text"
-          value={search}
+          aria-label={searchPlaceholder}
+          value={searchInput}
           onChange={(e) => {
-            setSearch(e.target.value);
+            setSearchInput(e.target.value);
             setPage(1);
           }}
           placeholder={searchPlaceholder}
-          className="w-full min-h-[40px] rounded-xl border border-slate-200 bg-white pl-9 pr-8 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none transition-colors"
+          className="w-full min-h-[44px] md:min-h-[40px] rounded-xl border border-slate-200 bg-white pl-9 pr-8 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none transition-colors"
         />
-        {search && (
+        {searchInput && (
           <button
             type="button"
             onClick={() => {
+              setSearchInput('');
               setSearch('');
               setPage(1);
             }}
@@ -790,7 +804,7 @@ export function DataTable<T>({
                     [filter.id]: !prev[filter.id],
                   }))
                 }
-                className="flex w-full items-center justify-between py-0.5 text-left"
+                className="flex w-full min-h-[44px] md:min-h-[32px] items-center justify-between py-0.5 text-left"
               >
                 <span className="text-xs font-semibold text-slate-700">
                   {filter.label}
@@ -817,7 +831,7 @@ export function DataTable<T>({
                     setFilterValues((prev) => ({...prev, [filter.id]: e.target.value}));
                     setPage(1);
                   }}
-                  className="w-full min-h-[38px] rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-emerald-600 focus:outline-none"
+                  className="w-full min-h-[44px] md:min-h-[38px] rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-emerald-600 focus:outline-none"
                 >
                   <option value="all">All {filter.allLabel ?? filter.label}</option>
                   {filter.options.map((opt) => (
@@ -861,7 +875,9 @@ export function DataTable<T>({
             {toolbarLeft}
           </div>
           {toolbarRight && (
-            <div className="flex flex-wrap items-center gap-2 shrink-0">{toolbarRight}</div>
+            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 sm:shrink-0">
+              {toolbarRight}
+            </div>
           )}
         </div>
       )}
@@ -1023,9 +1039,10 @@ export function DataTable<T>({
               <input
                 ref={searchInputRef}
                 type="text"
-                value={search}
+                aria-label={searchPlaceholder}
+                value={searchInput}
                 onChange={(e) => {
-                  setSearch(e.target.value);
+                  setSearchInput(e.target.value);
                   setPage(1);
                 }}
                 placeholder={searchPlaceholder}
@@ -1035,10 +1052,11 @@ export function DataTable<T>({
                     : 'min-h-[44px] md:min-h-[38px]'
                 } rounded-lg border border-slate-200 bg-white pl-9 pr-10 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none transition-colors`}
               />
-              {search && (
+              {searchInput && (
                 <button
                   type="button"
                   onClick={() => {
+                    setSearchInput('');
                     setSearch('');
                     setPage(1);
                   }}
@@ -1362,10 +1380,11 @@ export function DataTable<T>({
                 <button
                   type="button"
                   onClick={() => {
+                    setSearchInput('');
                     setSearch('');
                     setPage(1);
                   }}
-                  className="inline-flex min-h-[36px] md:min-h-[28px] items-center gap-1.5 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 font-medium text-emerald-800 hover:bg-emerald-100 whitespace-nowrap transition-colors"
+                  className="inline-flex min-h-[44px] md:min-h-[28px] items-center gap-1.5 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 font-medium text-emerald-800 hover:bg-emerald-100 whitespace-nowrap transition-colors"
                 >
                   <span>Search: &ldquo;{search.trim()}&rdquo;</span>
                   <X className="h-3.5 w-3.5" />
@@ -1379,7 +1398,7 @@ export function DataTable<T>({
                     setFilterValues((prev) => ({...prev, [af.id]: 'all'}));
                     setPage(1);
                   }}
-                  className="inline-flex min-h-[36px] md:min-h-[28px] items-center gap-1.5 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 font-medium text-emerald-800 hover:bg-emerald-100 whitespace-nowrap transition-colors"
+                  className="inline-flex min-h-[44px] md:min-h-[28px] items-center gap-1.5 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 font-medium text-emerald-800 hover:bg-emerald-100 whitespace-nowrap transition-colors"
                 >
                   <span>
                     {af.label}: {af.valueLabel}
@@ -1390,7 +1409,7 @@ export function DataTable<T>({
               <button
                 type="button"
                 onClick={clearAllFilters}
-                className="ml-1 min-h-[36px] md:min-h-[28px] px-1 text-xs font-semibold text-emerald-700 hover:underline whitespace-nowrap"
+                className="ml-1 inline-flex min-h-[44px] md:min-h-[28px] items-center px-1 text-xs font-semibold text-emerald-700 hover:underline whitespace-nowrap"
               >
                 Clear Filters
               </button>
@@ -1563,6 +1582,15 @@ export function DataTable<T>({
                       <th
                         key={col.id}
                         scope="col"
+                        aria-sort={
+                          isSortable
+                            ? isSorted
+                              ? sortState?.direction === 'desc'
+                                ? 'descending'
+                                : 'ascending'
+                              : 'none'
+                            : undefined
+                        }
                         className={`${headPad} whitespace-nowrap select-none ${alignClass} ${
                           isStickyCol
                             ? 'sticky left-0 z-30 bg-slate-50 shadow-[1px_0_0_0_rgba(226,232,240,1)]'
@@ -1578,7 +1606,7 @@ export function DataTable<T>({
                             <button
                               type="button"
                               onClick={() => toggleSort(col.id)}
-                              className={`inline-flex min-h-[36px] items-center gap-1.5 font-semibold motion-safe:transition-colors whitespace-nowrap ${
+                              className={`inline-flex min-h-[44px] md:min-h-[36px] items-center gap-1.5 font-semibold motion-safe:transition-colors whitespace-nowrap ${
                                 isSorted ? 'text-emerald-700' : 'text-slate-600 hover:text-slate-900'
                               } ${col.align === 'right' ? 'flex-row-reverse' : ''}`}
                             >

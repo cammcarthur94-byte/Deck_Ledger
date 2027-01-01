@@ -889,22 +889,6 @@ export function CreateListingModal({
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-2">
-            <span className="text-xs font-medium tabular-nums text-slate-500 hidden sm:inline">
-              {selectedPlatforms.length}{' '}
-              {selectedPlatforms.length === 1 ? 'channel' : 'channels'} selected
-            </span>
-            <Button variant="secondary" onClick={onClose}>
-              Cancel
-            </Button>
-            <Button
-              type="submit"
-              disabled={submitting || !selectedItem || selectedPlatforms.length === 0}
-              loading={submitting}
-            >
-              {submitting ? 'Creating...' : 'Create Listings'}
-            </Button>
-          </div>
         </div>
 
         <div className="rounded-2xl border border-slate-200/80 bg-white p-5 sm:p-6 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">

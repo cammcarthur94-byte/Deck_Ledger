@@ -142,6 +142,7 @@ export function LocationsView({
   const [viewingLocation, setViewingLocation] = useState<StorageLocation | null>(null);
   const [streamModalOpen, setStreamModalOpen] = useState(false);
   const [pendingDeleteStreamId, setPendingDeleteStreamId] = useState<string | null>(null);
+  const [deletingStreamId, setDeletingStreamId] = useState<string | null>(null);
   const [editingStream, setEditingStream] = useState<ChaosStream | null>(null);
   const [labelPrintPreset, setLabelPrintPreset] =
     useState<DividerLabelPrintPreset | null>(null);
@@ -547,29 +548,49 @@ export function LocationsView({
       });
     }
     const nextStream = advanceChaosStreamPosition(stream, mode, now);
-    await onSaveChaosStream(nextStream);
-    const nextBox = getStreamBoxLabel(nextStream);
-    const nextCode = formatChaosCode(
-      nextStream.prefix,
-      nextBox,
-      nextStream.current_bin_number,
-      nextStream.bin_padding,
-    );
-    pushToast({
-      tone: 'success',
-      title: mode === 'new_box' ? `Started Box ${nextBox}` : 'Opened next bin',
-      description: `${stream.prefix} active slot is now ${nextCode}.`,
-    });
+    try {
+      await onSaveChaosStream(nextStream);
+      const nextBox = getStreamBoxLabel(nextStream);
+      const nextCode = formatChaosCode(
+        nextStream.prefix,
+        nextBox,
+        nextStream.current_bin_number,
+        nextStream.bin_padding,
+      );
+      pushToast({
+        tone: 'success',
+        title: mode === 'new_box' ? `Started Box ${nextBox}` : 'Opened next bin',
+        description: `${nextStream.prefix} active slot is now ${nextCode}.`,
+      });
+    } catch (err) {
+      pushToast({
+        tone: 'error',
+        title: 'Could not advance box prefix',
+        description: err instanceof Error ? err.message : 'Please try again.',
+      });
+    }
   };
 
   const handleDeleteStream = async (stream: ChaosStream) => {
-    if (!onDeleteChaosStream) return;
-    await onDeleteChaosStream(stream.id);
-    pushToast({
-      tone: 'info',
-      title: `Removed ${stream.prefix} stream`,
-      description: 'Existing bin locations were preserved.',
-    });
+    if (!onDeleteChaosStream || deletingStreamId) return;
+    setDeletingStreamId(stream.id);
+    try {
+      await onDeleteChaosStream(stream.id);
+      setPendingDeleteStreamId(null);
+      pushToast({
+        tone: 'info',
+        title: `Removed ${stream.prefix} stream`,
+        description: 'Existing bin locations were preserved.',
+      });
+    } catch (err) {
+      pushToast({
+        tone: 'error',
+        title: `Could not remove ${stream.prefix} stream`,
+        description: err instanceof Error ? err.message : 'Please try again.',
+      });
+    } finally {
+      setDeletingStreamId(null);
+    }
   };
 
   const columns: DataTableColumn<StorageLocation>[] = [
@@ -1143,28 +1164,28 @@ export function LocationsView({
                           <span className="text-[11px] font-medium text-red-800">Delete?</span>
                           <button
                             type="button"
-                            onClick={() => {
-                              setPendingDeleteStreamId(null);
-                              void handleDeleteStream(stream);
-                            }}
-                            className="min-h-[44px] rounded-md bg-red-600 px-2.5 text-[11px] font-semibold text-white hover:bg-red-700 sm:min-h-[30px]"
+                            disabled={deletingStreamId === stream.id}
+                            onClick={() => setPendingDeleteStreamId(null)}
+                            className="min-h-[44px] rounded-md border border-slate-200 bg-white px-2.5 text-[11px] font-semibold text-slate-600 disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-[30px]"
                           >
-                            Confirm
+                            Cancel
                           </button>
                           <button
                             type="button"
-                            onClick={() => setPendingDeleteStreamId(null)}
-                            className="min-h-[44px] rounded-md border border-slate-200 bg-white px-2.5 text-[11px] font-semibold text-slate-600 sm:min-h-[30px]"
+                            disabled={deletingStreamId === stream.id}
+                            onClick={() => void handleDeleteStream(stream)}
+                            className="min-h-[44px] rounded-md bg-red-600 px-2.5 text-[11px] font-semibold text-white hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-[30px]"
                           >
-                            Cancel
+                            {deletingStreamId === stream.id ? 'Deleting...' : 'Confirm'}
                           </button>
                         </span>
                       ) : (
                         <button
                           type="button"
+                          disabled={deletingStreamId !== null}
                           onClick={() => setPendingDeleteStreamId(stream.id)}
                           aria-label={`Delete ${stream.prefix} stream`}
-                          className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg border border-slate-200 bg-white p-1.5 text-slate-500 hover:bg-red-50 hover:text-red-600 sm:min-h-[32px] sm:min-w-[32px]"
+                          className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg border border-slate-200 bg-white p-1.5 text-slate-500 hover:bg-red-50 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-[32px] sm:min-w-[32px]"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -1312,16 +1333,8 @@ export function LocationsView({
                   ))}
                 </select>
               )}
-              <button
-                type="button"
-                onClick={openCreateDrawer}
-                className="inline-flex min-h-[44px] md:min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 motion-safe:transition-colors whitespace-nowrap"
-              >
-                <Plus className="h-4 w-4 shrink-0" />
-                <span>New Manual Box</span>
-              </button>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2 sm:justify-end">
               {groupByBoxButton}
               {onOpenLocationTransfer && (
                 <button
@@ -1334,6 +1347,14 @@ export function LocationsView({
                   <span>Transfer Inventory</span>
                 </button>
               )}
+              <button
+                type="button"
+                onClick={openCreateDrawer}
+                className="inline-flex min-h-[44px] md:min-h-[40px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-emerald-700 motion-safe:transition-colors whitespace-nowrap"
+              >
+                <Plus className="h-4 w-4 shrink-0" />
+                <span>New Manual Box</span>
+              </button>
             </div>
           </div>
         );
@@ -1562,7 +1583,7 @@ export function LocationsView({
                 <button
                   type="button"
                   onClick={openCreateDrawer}
-                  className="inline-flex min-h-[44px] md:min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 motion-safe:transition-colors whitespace-nowrap"
+                  className="inline-flex min-h-[44px] md:min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-emerald-700 motion-safe:transition-colors whitespace-nowrap"
                 >
                   <Plus className="h-4 w-4" />
                   <span>New Manual Box</span>

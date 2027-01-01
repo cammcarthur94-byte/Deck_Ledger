@@ -33,7 +33,17 @@ function renderTopBar(activeView: NavViewId) {
 
 describe('TopBar CTA hierarchy and mobile layout', () => {
   it('uses a secondary Add Card button on routes with their own primary CTA', () => {
-    for (const view of ['listings', 'orders', 'price_rules', 'csv_center'] as NavViewId[]) {
+    for (const view of [
+      'listings',
+      'orders',
+      'price_rules',
+      'csv_center',
+      'inventory',
+      'locations',
+      'scanning',
+      'marketplaces',
+      'settings',
+    ] as NavViewId[]) {
       const {container, unmount} = renderTopBar(view);
       const addButton = container.querySelector('button[aria-label="Add Card"]') as HTMLElement;
       expect(addButton).toBeTruthy();

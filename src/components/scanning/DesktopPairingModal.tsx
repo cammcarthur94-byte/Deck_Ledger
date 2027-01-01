@@ -23,6 +23,7 @@ export function DesktopPairingModal({
   onRegenerate,
 }: DesktopPairingModalProps) {
   const [copied, setCopied] = useState(false);
+  const [copyError, setCopyError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -55,11 +56,16 @@ export function DesktopPairingModal({
   const handleCopy = async () => {
     if (!pairingUrl) return;
     try {
-      await navigator.clipboard?.writeText(pairingUrl);
+      if (!navigator.clipboard?.writeText) {
+        throw new Error('Clipboard unavailable');
+      }
+      await navigator.clipboard.writeText(pairingUrl);
+      setCopyError(null);
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1800);
     } catch {
-      // Ignore clipboard denial
+      setCopied(false);
+      setCopyError('Could not copy the link. Select the pairing link and copy it manually.');
     }
   };
 
@@ -160,13 +166,22 @@ export function DesktopPairingModal({
               </button>
               <button
                 type="button"
-                onClick={onRegenerate}
+                onClick={() => {
+                  setCopied(false);
+                  setCopyError(null);
+                  onRegenerate();
+                }}
                 className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
                 <RefreshCw className="h-3.5 w-3.5" />
                 <span>New Code</span>
               </button>
             </div>
+            {copyError && (
+              <p role="alert" className="w-full text-center text-[11px] font-medium text-rose-700">
+                {copyError}
+              </p>
+            )}
           </div>
         )}
       </div>

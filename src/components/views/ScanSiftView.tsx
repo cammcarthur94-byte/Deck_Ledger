@@ -368,8 +368,17 @@ export function ScanSiftView({
     if (!sessionName.trim()) {
       return;
     }
-    await onCreateScanSession(sessionName.trim(), 'scan_and_sift');
-    setSessionName('');
+    try {
+      await onCreateScanSession(sessionName.trim(), 'scan_and_sift');
+      setSessionName('');
+      showToast(`Started Scan & Sift session "${sessionName.trim()}"`, 'success');
+    } catch (err) {
+      showToast(
+        'Could not start Scan & Sift session',
+        'error',
+        err instanceof Error ? err.message : 'Please try again.',
+      );
+    }
   };
 
   const handleAddCondition = () => {
@@ -500,6 +509,13 @@ export function ScanSiftView({
       await onSaveSiftRule(draft);
       setRuleName('');
       setRulePriority(String(priorityNum + 10));
+      showToast('Sift rule saved', 'success');
+    } catch (err) {
+      showToast(
+        'Could not save sift rule',
+        'error',
+        err instanceof Error ? err.message : 'Please try again.',
+      );
     } finally {
       setSavingRule(false);
     }
@@ -507,11 +523,51 @@ export function ScanSiftView({
 
   const handleAdjustPriority = async (rule: SiftRule, delta: number) => {
     const nextPriority = Math.max(1, rule.priority + delta);
-    await onSaveSiftRule({
-      ...rule,
-      priority: nextPriority,
-      updated_at: new Date().toISOString(),
-    });
+    if (nextPriority === rule.priority) return;
+    try {
+      await onSaveSiftRule({
+        ...rule,
+        priority: nextPriority,
+        updated_at: new Date().toISOString(),
+      });
+      showToast(`Rule priority set to #${nextPriority}`, 'success');
+    } catch (err) {
+      showToast(
+        'Could not update rule priority',
+        'error',
+        err instanceof Error ? err.message : 'Please try again.',
+      );
+    }
+  };
+
+  const handleToggleRuleActive = async (rule: SiftRule) => {
+    try {
+      await onSaveSiftRule({
+        ...rule,
+        is_active: !rule.is_active,
+        updated_at: new Date().toISOString(),
+      });
+      showToast(rule.is_active ? 'Sift rule paused' : 'Sift rule resumed', 'success');
+    } catch (err) {
+      showToast(
+        'Could not update sift rule',
+        'error',
+        err instanceof Error ? err.message : 'Please try again.',
+      );
+    }
+  };
+
+  const handleDeleteRule = async (rule: SiftRule) => {
+    try {
+      await onDeleteSiftRule(rule.id);
+      showToast('Sift rule deleted', 'success');
+    } catch (err) {
+      showToast(
+        'Could not delete sift rule',
+        'error',
+        err instanceof Error ? err.message : 'Please try again.',
+      );
+    }
   };
 
   const loadScanItemIntoTest = (item: ScanItem) => {
@@ -552,6 +608,12 @@ export function ScanSiftView({
         if (action === 'skip') {
           showToast(`Skipped "${item.title}"`, 'info');
         }
+      } catch (err) {
+        showToast(
+          'Could not update this card',
+          'error',
+          err instanceof Error ? err.message : 'Please try again.',
+        );
       } finally {
         setActionBusyId(null);
       }
@@ -1291,13 +1353,7 @@ export function ScanSiftView({
                     </button>
                     <button
                       type="button"
-                      onClick={() =>
-                        onSaveSiftRule({
-                          ...rule,
-                          is_active: !rule.is_active,
-                          updated_at: new Date().toISOString(),
-                        })
-                      }
+                      onClick={() => void handleToggleRuleActive(rule)}
                       className={`rounded-md border px-2.5 py-1 text-xs font-semibold ${
                         rule.is_active
                           ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
@@ -1306,9 +1362,10 @@ export function ScanSiftView({
                     >
                       {rule.is_active ? 'Active' : 'Paused'}
                     </button>
+                    <span className="mx-0.5 h-5 w-px bg-slate-200" aria-hidden="true" />
                     <button
                       type="button"
-                      onClick={() => onDeleteSiftRule(rule.id)}
+                      onClick={() => void handleDeleteRule(rule)}
                       className="rounded-md p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
                       aria-label={`Delete rule ${rule.name || rule.id}`}
                     >

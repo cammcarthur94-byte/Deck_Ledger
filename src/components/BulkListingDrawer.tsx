@@ -8,6 +8,7 @@ import {Button} from '@/src/components/ui/Button';
 import {Checkbox} from '@/src/components/ui/BooleanControls';
 import {Input} from '@/src/components/ui/FormControls';
 import {Modal} from '@/src/components/ui/Modal';
+import {useToast} from '@/src/components/ui/ToastProvider';
 import {
   formatMoneyOrDash,
   type OrgCurrencyContext,
@@ -102,6 +103,7 @@ export function BulkListingDrawer({
   onEnqueueBatch,
   onRetryFailedJobs,
 }: BulkListingDrawerProps) {
+  const {showToast} = useToast();
   const connectedPlatforms = useMemo(
     () =>
       PLATFORMS.filter(
@@ -129,6 +131,7 @@ export function BulkListingDrawer({
   );
   const [activeBatchId, setActiveBatchId] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [retryingFailed, setRetryingFailed] = useState(false);
 
   const filteredByPreset = useMemo(() => {
     if (presetId === 'high_value_20') {
@@ -306,8 +309,38 @@ export function BulkListingDrawer({
 
       await onEnqueueBatch({batch, listings, jobs});
       setActiveBatchId(batchId);
+      showToast(
+        `Queued ${listings.length} ${listings.length === 1 ? 'listing' : 'listings'} for publishing.`,
+        'success',
+      );
+    } catch (err) {
+      showToast(
+        'Bulk publish did not finish',
+        'error',
+        `${err instanceof Error ? err.message : 'Please try again.'} Some listings may already be saved. Check Listings before retrying.`,
+      );
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleRetryFailed = async () => {
+    if (failedJobs.length === 0 || retryingFailed) return;
+    setRetryingFailed(true);
+    try {
+      await onRetryFailedJobs(failedJobs);
+      showToast(
+        `Queued ${failedJobs.length} failed ${failedJobs.length === 1 ? 'job' : 'jobs'} for retry.`,
+        'success',
+      );
+    } catch (err) {
+      showToast(
+        'Could not retry failed listings',
+        'error',
+        err instanceof Error ? err.message : 'Please try again.',
+      );
+    } finally {
+      setRetryingFailed(false);
     }
   };
 
@@ -333,6 +366,7 @@ export function BulkListingDrawer({
     a.download = `deckledger-bulk-listings-${Date.now()}.csv`;
     a.click();
     URL.revokeObjectURL(url);
+    showToast(`Exported ${preflight.ready.length} ready ${preflight.ready.length === 1 ? 'card' : 'cards'} to CSV.`, 'success');
   };
 
   const content = (
@@ -407,7 +441,8 @@ export function BulkListingDrawer({
                   {failedJobs.length > 0 && (
                     <Button
                       size="compact"
-                      onClick={() => void onRetryFailedJobs(failedJobs)}
+                      loading={retryingFailed}
+                      onClick={() => void handleRetryFailed()}
                       icon={<RefreshCw className="h-3.5 w-3.5" />}
                     >
                       Retry Failed ({failedJobs.length})

@@ -40,6 +40,21 @@ export function PricingView({
   const [loadingTarget, setLoadingTarget] = useState<string | null>(null);
   const trialPlan = BILLING_PLANS[0];
 
+  const handleOpenPortal = async () => {
+    setLoadingTarget('portal');
+    try {
+      await onOpenPortal();
+    } catch (err) {
+      pushToast({
+        tone: 'error',
+        title: 'Could not open billing portal',
+        description: err instanceof Error ? err.message : 'Please try again in a moment.',
+      });
+    } finally {
+      setLoadingTarget(null);
+    }
+  };
+
   const handleCheckout = async (params: {
     purchaseType: 'subscription' | 'scan_pack_250' | 'scan_pack_1000';
     planId?: BillingPlanId;
@@ -121,11 +136,12 @@ export function PricingView({
             {billing.stripe_customer_id && (
               <button
                 type="button"
-                onClick={() => void onOpenPortal()}
-                className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                disabled={loadingTarget !== null}
+                onClick={() => void handleOpenPortal()}
+                className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <CreditCard className="h-3.5 w-3.5 text-slate-600" />
-                <span>Manage Subscription</span>
+                <span>{loadingTarget === 'portal' ? 'Opening...' : 'Manage Subscription'}</span>
               </button>
             )}
           </div>

@@ -4,6 +4,7 @@ import {Button} from '@/src/components/ui/Button';
 import {Checkbox} from '@/src/components/ui/BooleanControls';
 import {Field, Input, Select} from '@/src/components/ui/FormControls';
 import {Modal} from '@/src/components/ui/Modal';
+import {useToast} from '@/src/components/ui/ToastProvider';
 import type {InventoryItem} from '@/src/types/domain';
 
 interface PhotoWatermarkStudioModalProps {
@@ -23,6 +24,7 @@ export function PhotoWatermarkStudioModal({
   onClose,
   onSaveCleanedPhoto,
 }: PhotoWatermarkStudioModalProps) {
+  const {pushToast} = useToast();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [sourceImage, setSourceImage] = useState<HTMLImageElement | null>(null);
@@ -235,6 +237,12 @@ export function PhotoWatermarkStudioModal({
       const dataUrl = canvas.toDataURL('image/jpeg', 0.88);
       await onSaveCleanedPhoto(item, dataUrl);
       onClose();
+    } catch (err) {
+      pushToast({
+        tone: 'error',
+        title: 'Could not save cleaned photo',
+        description: err instanceof Error ? err.message : 'Please try again.',
+      });
     } finally {
       setSaving(false);
     }
@@ -242,15 +250,25 @@ export function PhotoWatermarkStudioModal({
 
   return (
     <Modal
-      onClose={onClose}
+      onClose={() => {
+        if (!saving) onClose();
+      }}
       ariaLabel="Listing Photo Cleanup and Watermark Studio"
       title="Listing Photo Cleanup & Shop Watermark"
       subtitle={`Straighten, brighten, clean the studio mat background, and stamp a subtle shop watermark for ${item.title}.`}
       bodyClassName="min-h-0 flex-1 overflow-y-auto overscroll-contain-strict p-4 sm:p-6 grid grid-cols-1 lg:grid-cols-2 gap-6"
       footer={
-        <div className="flex flex-wrap items-center justify-end gap-2.5">
+        <div className="flex w-full flex-wrap items-center justify-end gap-2.5">
           <Button
             variant="secondary"
+            disabled={saving}
+            onClick={onClose}
+          >
+            Cancel
+          </Button>
+          <Button
+            variant="secondary"
+            disabled={saving}
             onClick={handleDownloadPng}
             icon={<Download className="h-3.5 w-3.5" />}
           >

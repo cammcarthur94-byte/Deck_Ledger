@@ -11,7 +11,6 @@ import {
   Trash2,
   Upload,
   Wand2,
-  X,
 } from 'lucide-react';
 import {Modal} from '@/src/components/ui/Modal';
 import {CardThumbnail} from '@/src/components/ui/CardThumbnail';
@@ -33,6 +32,7 @@ import {
 import {
   convertAmount,
   formatMoney,
+  getCurrencySymbol,
   getOrgCurrencyContext,
 } from '@/src/lib/currency';
 import {uploadCardPhotoToStorage} from '@/src/lib/supabaseClient';
@@ -82,6 +82,8 @@ const BUILDER_STEPS: Array<{id: BuilderStep; label: string}> = [
   {id: 2, label: 'Pricing & Photo'},
   {id: 3, label: 'Review & Save'},
 ];
+
+const PERCENT_PRESETS = [70, 80, 85, 90] as const;
 
 const FIELD_CLASS =
   'min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-800 focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 sm:min-h-[40px]';
@@ -182,6 +184,9 @@ export function LotBuilderModal({
   const [photoBusy, setPhotoBusy] = useState(false);
   const [imageUrl, setImageUrl] = useState('');
   const [imagePreview, setImagePreview] = useState('');
+  const [photoSource, setPhotoSource] = useState<'none' | 'collage' | 'upload'>(
+    'none',
+  );
   const [imageError, setImageError] = useState('');
   const [saveBusy, setSaveBusy] = useState<'save' | 'list' | null>(null);
   const [formError, setFormError] = useState('');
@@ -214,6 +219,7 @@ export function LotBuilderModal({
     [workspace.organization],
   );
   const currency = currencyCtx.baseCurrency;
+  const currencySymbol = getCurrencySymbol(currency);
   const fmtMoney = (value: number): string =>
     formatMoney(Number.isFinite(value) ? value : 0, currency) ?? '—';
   const usdSub = (value: number): string | null => {
@@ -231,10 +237,12 @@ export function LotBuilderModal({
   const renderMoney = (value: number) => {
     const sub = usdSub(value);
     return (
-      <span className="inline-flex flex-wrap items-baseline gap-x-1">
-        <span>{fmtMoney(value)}</span>
+      <span className="inline-flex min-w-0 flex-col">
+        <span className="tabular-nums">{fmtMoney(value)}</span>
         {sub && (
-          <span className="text-[10px] font-normal text-slate-500">{sub}</span>
+          <span className="mt-0.5 block text-[10px] font-normal text-slate-500">
+            USD {sub}
+          </span>
         )}
       </span>
     );
@@ -293,6 +301,7 @@ export function LotBuilderModal({
     setTitleTouched(false);
     setImageUrl('');
     setImagePreview('');
+    setPhotoSource('none');
     setImageError('');
     setFormError('');
     setAutoIndex(0);
@@ -681,7 +690,10 @@ export function LotBuilderModal({
         return;
       }
       const preview = await blobToDataUrl(blob);
-      if (preview) setImagePreview(preview);
+      if (preview) {
+        setImagePreview(preview);
+        setPhotoSource('collage');
+      }
       const tempId = makeClientId();
       try {
         const uploaded = await uploadCardPhotoToStorage({
@@ -748,7 +760,10 @@ export function LotBuilderModal({
     setPhotoBusy(true);
     try {
       const preview = await blobToDataUrl(file);
-      if (preview) setImagePreview(preview);
+      if (preview) {
+        setImagePreview(preview);
+        setPhotoSource('upload');
+      }
       const tempId = makeClientId();
       try {
         const uploaded = await uploadCardPhotoToStorage({
@@ -775,6 +790,7 @@ export function LotBuilderModal({
     setImagePreview('');
     setImageUrl('');
     setImageError('');
+    setPhotoSource('none');
   };
 
   const buildPayloads = (): LotBuilderLotPayload[] => {
@@ -919,6 +935,20 @@ export function LotBuilderModal({
     {id: 'per_card', label: 'Per-Card Rate'},
     {id: 'flat', label: 'Flat Price'},
   ];
+  const isCurrencyPricingInput =
+    tab === 'quick' || pricingMode !== 'percent_of_market';
+  const priceFormula =
+    tab === 'quick' || pricingMode === 'flat'
+      ? 'Flat lot price'
+      : pricingMode === 'per_card'
+        ? `${fmtMoney(pricingValueNumber)} × ${pricing.totalCards} card${pricing.totalCards === 1 ? '' : 's'}`
+        : `${pricingValueNumber}% of ${fmtMoney(pricing.totalMarketValue)} market`;
+  const listPriceUsd = usdSub(computedListPrice);
+  const photoStatusLabel = imagePreview
+    ? photoSource === 'upload'
+      ? 'Uploaded Photo'
+      : 'Auto Collage'
+    : 'No Photo';
 
   if (!open) return null;
 
@@ -1027,7 +1057,7 @@ export function LotBuilderModal({
       <div className="space-y-4">
         <nav
           aria-label="Lot builder steps"
-          className="flex flex-wrap items-center gap-1.5 rounded-2xl border border-slate-200 bg-white p-2 shadow-sm sm:gap-2 sm:p-3"
+          className="flex flex-wrap items-center gap-1.5 border-b border-slate-200 pb-3 sm:gap-2 sm:pb-4"
         >
           {BUILDER_STEPS.map((item, index) => {
             const isCurrent = step === item.id;
@@ -1066,7 +1096,7 @@ export function LotBuilderModal({
                       {item.id}
                     </span>
                   )}
-                  {item.id}. {item.label}
+                  {item.label}
                 </button>
                 {index < BUILDER_STEPS.length - 1 && (
                   <span className="text-slate-300" aria-hidden="true">
@@ -1651,54 +1681,108 @@ export function LotBuilderModal({
                   );
                 })}
               </div>
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="space-y-2">
                 <label
                   htmlFor="lot-builder-pricing-value"
-                  className="text-xs font-medium text-slate-600"
+                  className="block text-xs font-medium text-slate-600"
                 >
                   {tab === 'quick' || pricingMode === 'flat'
-                    ? `Flat (${currency})`
+                    ? 'Flat price'
                     : pricingMode === 'per_card'
-                      ? `Per card (${currency})`
-                      : 'Percent (%)'}
+                      ? 'Rate per card'
+                      : 'Percent of market'}
                 </label>
-                <input
-                  id="lot-builder-pricing-value"
-                  value={tab === 'quick' ? quickPrice : pricingValue}
-                  onChange={(e) =>
-                    tab === 'quick'
-                      ? setQuickPrice(e.target.value)
-                      : setPricingValue(e.target.value)
-                  }
-                  inputMode="decimal"
-                  className="min-h-[44px] w-32 rounded-xl border border-slate-200 bg-white px-3 text-right text-sm font-semibold tabular-nums text-slate-900 focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 sm:min-h-[40px]"
-                />
+                <div className="relative w-full max-w-[220px]">
+                  {isCurrencyPricingInput && (
+                    <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-xs font-medium text-slate-400">
+                      {currencySymbol}
+                    </span>
+                  )}
+                  <input
+                    id="lot-builder-pricing-value"
+                    value={tab === 'quick' ? quickPrice : pricingValue}
+                    onChange={(e) =>
+                      tab === 'quick'
+                        ? setQuickPrice(e.target.value)
+                        : setPricingValue(e.target.value)
+                    }
+                    inputMode="decimal"
+                    className={`min-h-[44px] w-full rounded-xl border border-slate-200 bg-white py-2 text-left text-sm font-semibold tabular-nums text-slate-900 focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 sm:min-h-[40px] ${
+                      isCurrencyPricingInput ? 'pl-9 pr-3' : 'pl-3 pr-8'
+                    }`}
+                  />
+                  {!isCurrencyPricingInput && (
+                    <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs font-medium text-slate-400">
+                      %
+                    </span>
+                  )}
+                </div>
+                {tab !== 'quick' && pricingMode === 'percent_of_market' && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {PERCENT_PRESETS.map((preset) => {
+                      const activePreset =
+                        Math.abs(pricingValueNumber - preset) < 1e-9;
+                      return (
+                        <button
+                          key={preset}
+                          type="button"
+                          aria-pressed={activePreset}
+                          onClick={() => {
+                            setPricingMode('percent_of_market');
+                            setPricingValue(String(preset));
+                          }}
+                          className={`min-h-[44px] rounded-full border px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 sm:min-h-[36px] ${
+                            activePreset
+                              ? 'border-emerald-600 bg-emerald-50 text-emerald-800'
+                              : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                          }`}
+                        >
+                          {preset}%
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
-              <div className="grid grid-cols-2 gap-2.5">
-                <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3">
-                  <div className="text-[11px] text-slate-500">Total Market</div>
-                  <div className="mt-1 text-sm font-semibold tabular-nums text-slate-800">
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3.5 sm:p-4">
+                <div className="text-[11px] font-semibold uppercase tracking-wide text-emerald-700">
+                  List Price
+                </div>
+                <div className="mt-1 text-2xl font-bold leading-tight tabular-nums text-emerald-950 sm:text-3xl">
+                  {fmtMoney(computedListPrice)}
+                </div>
+                <div className="mt-1 text-[11px] font-medium text-emerald-800/80">
+                  {priceFormula}
+                </div>
+                {listPriceUsd && (
+                  <div className="mt-0.5 text-[11px] text-emerald-800/60">
+                    USD {listPriceUsd}
+                  </div>
+                )}
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                <div className="min-w-0 rounded-xl border border-slate-200 bg-slate-50/60 p-2.5 sm:p-3">
+                  <div className="text-[10px] text-slate-500 sm:text-[11px]">
+                    Total Market
+                  </div>
+                  <div className="mt-1 text-xs font-semibold text-slate-800 sm:text-sm">
                     {renderMoney(pricing.totalMarketValue)}
                   </div>
                 </div>
-                <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3">
-                  <div className="text-[11px] text-slate-500">Cost Basis</div>
-                  <div className="mt-1 text-sm font-semibold tabular-nums text-slate-800">
+                <div className="min-w-0 rounded-xl border border-slate-200 bg-slate-50/60 p-2.5 sm:p-3">
+                  <div className="text-[10px] text-slate-500 sm:text-[11px]">
+                    Cost Basis
+                  </div>
+                  <div className="mt-1 text-xs font-semibold text-slate-800 sm:text-sm">
                     {renderMoney(pricing.totalCostBasis)}
                   </div>
                 </div>
-                <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3">
-                  <div className="text-[11px] font-medium text-emerald-700">
-                    List Price
+                <div className="min-w-0 rounded-xl border border-slate-200 bg-slate-50/60 p-2.5 sm:p-3">
+                  <div className="text-[10px] text-slate-500 sm:text-[11px]">
+                    Est. Profit
                   </div>
-                  <div className="mt-1 text-base font-bold tabular-nums text-emerald-900">
-                    {renderMoney(computedListPrice)}
-                  </div>
-                </div>
-                <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3">
-                  <div className="text-[11px] text-slate-500">Est. Profit</div>
                   <div
-                    className={`mt-1 text-sm font-semibold tabular-nums ${
+                    className={`mt-1 text-xs font-semibold sm:text-sm ${
                       estimatedProfit >= 0 ? 'text-emerald-700' : 'text-rose-700'
                     }`}
                   >
@@ -1709,13 +1793,24 @@ export function LotBuilderModal({
             </section>
 
             <section className="min-w-0 space-y-3 rounded-2xl border border-slate-200 bg-white p-3.5 shadow-sm sm:p-4">
-              <div>
-                <h2 className="text-sm font-semibold text-slate-900">
-                  Photo &amp; Collage
-                </h2>
-                <p className="mt-0.5 text-xs text-slate-500">
-                  Square preview for eBay and Shopify listings.
-                </p>
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900">
+                    Photo &amp; Collage
+                  </h2>
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    Square preview for eBay and Shopify listings.
+                  </p>
+                </div>
+                <span
+                  className={`inline-flex shrink-0 items-center rounded-full border px-2.5 py-1 text-[10px] font-semibold ${
+                    imagePreview
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                      : 'border-slate-200 bg-slate-50 text-slate-500'
+                  }`}
+                >
+                  {photoStatusLabel}
+                </span>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 {tab !== 'quick' && (
@@ -1755,11 +1850,12 @@ export function LotBuilderModal({
                   <button
                     type="button"
                     onClick={clearPhoto}
-                    aria-label="Remove lot photo"
-                    title="Remove lot photo"
-                    className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg border border-slate-200 bg-white p-2 text-slate-500 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/40 sm:min-h-[38px] sm:min-w-[38px]"
+                    aria-label="Clear lot photo"
+                    title="Clear lot photo"
+                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-600 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/40 sm:min-h-[38px]"
                   >
-                    <X className="h-4 w-4" />
+                    <Trash2 className="h-4 w-4" />
+                    Clear
                   </button>
                 )}
               </div>
@@ -1768,7 +1864,7 @@ export function LotBuilderModal({
                   {imageError}
                 </div>
               )}
-              <div className="relative mx-auto aspect-square w-full max-w-[300px] overflow-hidden rounded-2xl border border-slate-200 bg-slate-50">
+              <div className="relative mx-auto aspect-square w-full max-w-[300px] overflow-hidden rounded-xl border border-slate-200 bg-slate-50 p-2">
                 {collageBusy ? (
                   <div className="flex h-full w-full flex-col items-center justify-center gap-2 text-xs text-slate-500">
                     <Loader2 className="h-6 w-6 animate-spin text-emerald-600" />

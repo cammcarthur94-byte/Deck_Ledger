@@ -127,6 +127,32 @@ interface LocationFormDrawerProps {
 
 const CUSTOM_ROLLOVER_VALUE = '__custom__';
 
+function locationDraftSignature(draft: {
+  name: string;
+  selectedType: LocationContainerType | null;
+  zone: string;
+  areaRoom: string;
+  pickSequenceInput: string;
+  prefix: string;
+  capacityInput: string;
+  customCapacityMode: boolean;
+  rolloverSelect: string;
+  customRolloverPrefix: string;
+}) {
+  return JSON.stringify([
+    draft.name,
+    draft.selectedType,
+    draft.zone,
+    draft.areaRoom,
+    draft.pickSequenceInput,
+    draft.prefix,
+    draft.capacityInput,
+    draft.customCapacityMode,
+    draft.rolloverSelect,
+    draft.customRolloverPrefix,
+  ]);
+}
+
 export function LocationFormDrawer({
   open,
   editingLocation,
@@ -147,11 +173,38 @@ export function LocationFormDrawer({
   const [customRolloverPrefix, setCustomRolloverPrefix] = useState('');
   const [submittedOnce, setSubmittedOnce] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
 
   const capacityInputRef = useRef<HTMLInputElement>(null);
   const nameInputRef = useRef<HTMLInputElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
-  useLegacyDialog(open, dialogRef, onClose, !saving);
+  const initialSignatureRef = useRef('');
+  const currentSignature = locationDraftSignature({
+    name,
+    selectedType,
+    zone,
+    areaRoom,
+    pickSequenceInput,
+    prefix,
+    capacityInput,
+    customCapacityMode,
+    rolloverSelect,
+    customRolloverPrefix,
+  });
+  const requestClose = () => {
+    if (saving) return;
+    if (confirmDiscard) {
+      setConfirmDiscard(false);
+      return;
+    }
+    if (initialSignatureRef.current && currentSignature !== initialSignatureRef.current) {
+      setConfirmDiscard(true);
+      return;
+    }
+    onClose();
+  };
+  useLegacyDialog(open, dialogRef, requestClose, !saving);
 
   const roomSuggestions = useMemo(
     () => getExistingRoomSuggestions(existingLocations),
@@ -170,55 +223,91 @@ export function LocationFormDrawer({
     }
     setSubmittedOnce(false);
     setSaving(false);
+    setSaveError(null);
+    setConfirmDiscard(false);
 
     if (editingLocation) {
-      setName(editingLocation.name);
-      setSelectedType(inferContainerTypeFromName(editingLocation.name));
+      const nextName = editingLocation.name;
+      const nextType = inferContainerTypeFromName(editingLocation.name);
       const rawZone = (editingLocation.zone || 'pick_face').trim();
       const isWarehouseZone = WAREHOUSE_ZONES.some((w) => w.id === rawZone.toLowerCase());
-      setZone(isWarehouseZone ? rawZone.toLowerCase() : 'pick_face');
-      setAreaRoom(isWarehouseZone ? (roomSuggestions[0] ?? 'Main Floor') : rawZone);
-      setPickSequenceInput(String(editingLocation.pick_sequence ?? 1000));
-      setPrefix(sanitizeSlotPrefix(editingLocation.prefix));
-      setCapacityInput(String(editingLocation.max_capacity));
+      const nextZone = isWarehouseZone ? rawZone.toLowerCase() : 'pick_face';
+      const nextRoom = isWarehouseZone ? (roomSuggestions[0] ?? 'Main Floor') : rawZone;
+      const nextPickSequence = String(editingLocation.pick_sequence ?? 1000);
+      const nextPrefix = sanitizeSlotPrefix(editingLocation.prefix);
+      const nextCapacity = String(editingLocation.max_capacity);
       const matchesPreset = CAPACITY_PRESETS.some(
         (preset) => preset.value === editingLocation.max_capacity,
       );
-      setCustomCapacityMode(!matchesPreset);
-
+      const nextCustomCapacityMode = !matchesPreset;
       const cleanNext = editingLocation.next_prefix
         ? sanitizeSlotPrefix(editingLocation.next_prefix)
         : '';
-      if (!cleanNext) {
-        setRolloverSelect('');
-        setCustomRolloverPrefix('');
-      } else {
+      let nextRolloverSelect = '';
+      let nextCustomRolloverPrefix = '';
+      if (cleanNext) {
         const matchesExisting = otherLocations.some(
           (loc) => sanitizeSlotPrefix(loc.prefix) === cleanNext,
         );
         if (matchesExisting) {
-          setRolloverSelect(cleanNext);
-          setCustomRolloverPrefix('');
+          nextRolloverSelect = cleanNext;
         } else {
-          setRolloverSelect(CUSTOM_ROLLOVER_VALUE);
-          setCustomRolloverPrefix(cleanNext);
+          nextRolloverSelect = CUSTOM_ROLLOVER_VALUE;
+          nextCustomRolloverPrefix = cleanNext;
         }
       }
+
+      setName(nextName);
+      setSelectedType(nextType);
+      setZone(nextZone);
+      setAreaRoom(nextRoom);
+      setPickSequenceInput(nextPickSequence);
+      setPrefix(nextPrefix);
+      setCapacityInput(nextCapacity);
+      setCustomCapacityMode(nextCustomCapacityMode);
+      setRolloverSelect(nextRolloverSelect);
+      setCustomRolloverPrefix(nextCustomRolloverPrefix);
+      initialSignatureRef.current = locationDraftSignature({
+        name: nextName,
+        selectedType: nextType,
+        zone: nextZone,
+        areaRoom: nextRoom,
+        pickSequenceInput: nextPickSequence,
+        prefix: nextPrefix,
+        capacityInput: nextCapacity,
+        customCapacityMode: nextCustomCapacityMode,
+        rolloverSelect: nextRolloverSelect,
+        customRolloverPrefix: nextCustomRolloverPrefix,
+      });
     } else {
-      setName('');
-      setSelectedType(null);
-      setZone('pick_face');
-      setAreaRoom(roomSuggestions[0] ?? 'Main Floor');
+      const nextRoom = roomSuggestions[0] ?? 'Main Floor';
       const maxSeq = existingLocations.reduce((max, l) => {
         const seq = Number(l.pick_sequence);
         return Math.max(max, Number.isFinite(seq) ? seq : 1000);
       }, 0);
-      setPickSequenceInput(String(existingLocations.length > 0 ? maxSeq + 10 : 1000));
+      const nextPickSequence = String(existingLocations.length > 0 ? maxSeq + 10 : 1000);
+      setName('');
+      setSelectedType(null);
+      setZone('pick_face');
+      setAreaRoom(nextRoom);
+      setPickSequenceInput(nextPickSequence);
       setPrefix('');
       setCapacityInput('50');
       setCustomCapacityMode(false);
       setRolloverSelect('');
       setCustomRolloverPrefix('');
+      initialSignatureRef.current = locationDraftSignature({
+        name: '',
+        selectedType: null,
+        zone: 'pick_face',
+        areaRoom: nextRoom,
+        pickSequenceInput: nextPickSequence,
+        prefix: '',
+        capacityInput: '50',
+        customCapacityMode: false,
+        rolloverSelect: '',
+        customRolloverPrefix: '',
+      });
     }
   }, [open, editingLocation, existingLocations, otherLocations, roomSuggestions]);
 
@@ -342,6 +431,7 @@ export function LocationFormDrawer({
     }
 
     setSaving(true);
+    setSaveError(null);
     try {
       await onSave(
         {
@@ -358,6 +448,12 @@ export function LocationFormDrawer({
         editingLocation,
       );
       onClose();
+    } catch (err) {
+      setSaveError(
+        err instanceof Error && err.message
+          ? err.message
+          : 'Could not save this location. Check the fields and try again.',
+      );
     } finally {
       setSaving(false);
     }
@@ -386,7 +482,7 @@ export function LocationFormDrawer({
       aria-labelledby="location-drawer-title"
       onClick={(e) => {
         if (e.target === e.currentTarget && !saving) {
-          onClose();
+          requestClose();
         }
       }}
     >
@@ -415,7 +511,7 @@ export function LocationFormDrawer({
             variant="ghost"
             size="icon"
             disabled={saving}
-            onClick={onClose}
+            onClick={requestClose}
             aria-label="Close location form"
             icon={<X className="h-5 w-5" />}
           />
@@ -820,24 +916,79 @@ export function LocationFormDrawer({
         </form>
 
         {/* Sticky Footer */}
-        <div className="shrink-0 flex items-center justify-end gap-2.5 border-t border-slate-200 bg-white px-6 py-3.5 pb-safe">
-          <Button type="button" variant="secondary" disabled={saving} onClick={onClose}>
-            Cancel
-          </Button>
-          <Button
-            type="submit"
-            form="location-drawer-form"
-            loading={saving}
-            disabled={saving || Boolean(validation.capacityError) || Boolean(validation.rolloverError)}
-          >
-            {saving
-              ? 'Saving...'
-              : editingLocation
-                ? 'Save Changes'
-                : 'Save Location'}
-          </Button>
+        <div className="shrink-0 space-y-2.5 border-t border-slate-200 bg-white px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3.5 sm:px-6">
+          {saveError && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700"
+            >
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{saveError}</span>
+            </div>
+          )}
+          <div className="flex flex-col-reverse gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+            <span className="hidden text-xs text-slate-500 sm:block">
+              {editingLocation
+                ? 'Changes apply to new slot assignments immediately.'
+                : `New box · ${previewFitsCap.toLocaleString('en-US')} card capacity`}
+            </span>
+            <div className="flex flex-col-reverse gap-2.5 sm:flex-row sm:items-center sm:justify-end">
+              <Button type="button" variant="secondary" disabled={saving} onClick={requestClose}>
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                form="location-drawer-form"
+                loading={saving}
+                disabled={saving || Boolean(validation.capacityError) || Boolean(validation.rolloverError)}
+              >
+                {saving
+                  ? 'Saving...'
+                  : editingLocation
+                    ? 'Save Changes'
+                    : 'Save Location'}
+              </Button>
+            </div>
+          </div>
         </div>
       </div>
+      {confirmDiscard && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-[1px]"
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="location-discard-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setConfirmDiscard(false);
+          }}
+        >
+          <div className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl space-y-4">
+            <div>
+              <h3 id="location-discard-title" className="text-base font-semibold text-slate-900">
+                Discard unsaved location changes?
+              </h3>
+              <p className="mt-1 text-sm leading-relaxed text-slate-600">
+                Your edits to this location have not been saved and will be lost.
+              </p>
+            </div>
+            <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2">
+              <Button type="button" variant="secondary" onClick={() => setConfirmDiscard(false)}>
+                Keep editing
+              </Button>
+              <Button
+                type="button"
+                variant="dangerSolid"
+                onClick={() => {
+                  setConfirmDiscard(false);
+                  onClose();
+                }}
+              >
+                Discard changes
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 

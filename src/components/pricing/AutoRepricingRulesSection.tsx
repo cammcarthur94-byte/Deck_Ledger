@@ -1,5 +1,5 @@
 import {Check, ChevronDown, Eye, Play, Plus, ShieldAlert, Trash2} from 'lucide-react';
-import {useMemo, useRef, useState, type FormEvent} from 'react';
+import {useEffect, useMemo, useRef, useState, type FormEvent} from 'react';
 import {createPortal} from 'react-dom';
 import {PriceRulePreviewStrip} from '@/src/components/pricing/PriceRulePreviewStrip';
 import {useToast} from '@/src/components/ui/ToastProvider';
@@ -76,6 +76,7 @@ export interface AutoRepricingRuleFormProps {
   onSavePriceRule: (rule: PriceRule) => Promise<void>;
   onCancel?: () => void;
   onCreated?: () => void;
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 export function AutoRepricingRuleForm({
@@ -85,6 +86,7 @@ export function AutoRepricingRuleForm({
   onSavePriceRule,
   onCancel,
   onCreated,
+  onDirtyChange,
 }: AutoRepricingRuleFormProps) {
   const {pushToast} = useToast();
   const [name, setName] = useState(
@@ -120,6 +122,61 @@ export function AutoRepricingRuleForm({
   const [cooldownDays, setCooldownDays] = useState('7');
   const [filtersExpanded, setFiltersExpanded] = useState(false);
   const [saving, setSaving] = useState(false);
+
+  const formSignature = useMemo(
+    () =>
+      JSON.stringify({
+        name,
+        priority,
+        triggerType,
+        approvalMode,
+        tiers,
+        agingBase,
+        deltaDirection,
+        deltaThresholdPct,
+        deltaAction,
+        deltaActionValue,
+        scopeGame,
+        scopeSet,
+        scopeCondition,
+        scopeMinMarket,
+        scopeMaxMarket,
+        excludeBulk,
+        minFloor,
+        minMarginPct,
+        maxDropPct,
+        cooldownDays,
+      }),
+    [
+      name,
+      priority,
+      triggerType,
+      approvalMode,
+      tiers,
+      agingBase,
+      deltaDirection,
+      deltaThresholdPct,
+      deltaAction,
+      deltaActionValue,
+      scopeGame,
+      scopeSet,
+      scopeCondition,
+      scopeMinMarket,
+      scopeMaxMarket,
+      excludeBulk,
+      minFloor,
+      minMarginPct,
+      maxDropPct,
+      cooldownDays,
+    ],
+  );
+  const initialFormSignatureRef = useRef(formSignature);
+  useEffect(() => {
+    onDirtyChange?.(formSignature !== initialFormSignatureRef.current);
+  }, [formSignature, onDirtyChange]);
+  useEffect(() => {
+    return () => onDirtyChange?.(false);
+  }, [onDirtyChange]);
 
   const currencyCtx = useMemo(
     () => getOrgCurrencyContext(workspace.organization),

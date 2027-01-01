@@ -400,7 +400,14 @@ describe('LotBuilderModal 3-step wizard', () => {
 
     const stepText = document.body.textContent ?? '';
     expect(stepText).toContain('Selected cards (2)');
-    expect(stepText).toContain('Build Lot');
+    const stepsNav = document.body.querySelector('nav[aria-label="Lot builder steps"]');
+    const stepsText = stepsNav?.textContent?.replace(/\s+/g, ' ') ?? '';
+    expect(stepsText).toContain('Build Lot');
+    expect(stepsText).toContain('Pricing & Photo');
+    expect(stepsText).toContain('Review & Save');
+    expect(stepsText).not.toMatch(/1\.\s*Build Lot/);
+    expect(stepsText).not.toMatch(/2\.\s*Pricing & Photo/);
+    expect(stepsText).not.toMatch(/3\.\s*Review & Save/);
     expect(document.body.querySelectorAll('img').length).toBeGreaterThan(0);
     expect(
       document.body.querySelector('[data-testid="card-thumbnail-placeholder"]'),
@@ -414,6 +421,15 @@ describe('LotBuilderModal 3-step wizard', () => {
     });
     expect(document.body.textContent).toContain('Photo & Collage');
     expect(document.body.textContent).toContain('Next: Review');
+    expect(document.body.textContent).toContain('CA$8.50');
+
+    const preset80 = findButton('80%');
+    expect(preset80).toBeTruthy();
+    await act(async () => {
+      preset80?.dispatchEvent(new MouseEvent('click', {bubbles: true}));
+    });
+    expect(document.body.textContent).toContain('CA$8.00');
+    expect(document.body.textContent).not.toContain('CA$8.50');
 
     const nextReview = findButton('Next: Review');
     expect(nextReview?.disabled).toBe(false);
@@ -426,7 +442,7 @@ describe('LotBuilderModal 3-step wizard', () => {
     expect(findButton('Save Lot(s)')?.disabled).toBe(false);
     expect(findButton('Save & List Now')?.disabled).toBe(false);
 
-    const backToBuild = findButton('1. Build Lot');
+    const backToBuild = findButton('Build Lot');
     expect(backToBuild?.disabled).toBe(false);
     await act(async () => {
       backToBuild?.dispatchEvent(new MouseEvent('click', {bubbles: true}));
@@ -490,6 +506,7 @@ describe('lot collage', () => {
       static revokeObjectURL = revokeObjectURL;
     }
     vi.stubGlobal('URL', MockURL);
+    const drawImage = vi.fn();
     const fakeCanvas = {
       width: 0,
       height: 0,
@@ -511,7 +528,7 @@ describe('lot collage', () => {
         save: vi.fn(),
         restore: vi.fn(),
         clip: vi.fn(),
-        drawImage: vi.fn(),
+        drawImage,
         measureText: () => ({width: 80}),
         fillText: vi.fn(),
       }),
@@ -523,7 +540,7 @@ describe('lot collage', () => {
       if (tagName === 'canvas') return fakeCanvas as unknown as HTMLCanvasElement;
       return originalCreateElement(tagName);
     });
-    return {createObjectURL, revokeObjectURL};
+    return {createObjectURL, revokeObjectURL, drawImage};
   }
 
   it('returns null when CORS-blocked or broken images leave fewer than 2 loads', async () => {
@@ -576,6 +593,36 @@ describe('lot collage', () => {
     expect(mocks.revokeObjectURL.mock.calls.map(([url]) => url).sort()).toEqual(
       mocks.createObjectURL.mock.results.map((result) => result.value).sort(),
     );
+  });
+
+  it('centers the third card horizontally on row 2 for a 3-card collage', async () => {
+    const {drawImage} = mockCanvasEnvironment({
+      'https://ok.example/1.jpg': 'ok',
+      'https://ok.example/2.jpg': 'ok',
+      'https://ok.example/3.jpg': 'ok',
+    });
+    const result = await generateLotCollageBlob(
+      [
+        {url: 'https://ok.example/1.jpg', marketPrice: 10},
+        {url: 'https://ok.example/2.jpg', marketPrice: 8},
+        {url: 'https://ok.example/3.jpg', marketPrice: 6},
+      ],
+      '3 Cards',
+    );
+    expect(result).toBeInstanceOf(Blob);
+    expect(drawImage).toHaveBeenCalledTimes(3);
+    const placements = drawImage.mock.calls.map((call) => {
+      const dx = call[1] as number;
+      const dy = call[2] as number;
+      const drawWidth = call[3] as number;
+      return {centerX: dx + drawWidth / 2, centerY: dy + (call[4] as number) / 2};
+    });
+    expect(placements[0].centerX).toBeCloseTo(52 + 475 / 2, 5);
+    expect(placements[1].centerX).toBeCloseTo(52 + 475 + 26 + 475 / 2, 5);
+    expect(placements[2].centerX).toBeCloseTo((placements[0].centerX + placements[1].centerX) / 2, 5);
+    expect(placements[2].centerX).toBeCloseTo(540, 5);
+    expect(placements[0].centerY).toBeCloseTo(52 + 475 / 2, 5);
+    expect(placements[2].centerY).toBeCloseTo(52 + 475 + 26 + 475 / 2, 5);
   });
 
   it('revokes object URLs when the proxied image fails to decode', async () => {

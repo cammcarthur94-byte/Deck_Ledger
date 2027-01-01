@@ -2873,39 +2873,6 @@ export function InventoryViews({
                   </span>
                 </button>
               )}
-              {selectedIdsList.length > 0 && onOpenBulkListing && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const selected = workspace.inventoryItems.filter((i) => selectedInvIds[i.id]);
-                    if (selected.length > 0) onOpenBulkListing(selected);
-                  }}
-                  className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 whitespace-nowrap"
-                >
-                  <span>Create Bulk Listings ({selectedIdsList.length})</span>
-                </button>
-              )}
-              <div ref={tipPopoverRef} className="relative">
-                <button
-                  type="button"
-                  onClick={() => setTipPopoverOpen((prev) => !prev)}
-                  aria-label="Inventory editing tips"
-                  aria-expanded={tipPopoverOpen}
-                  title="Inventory editing tips"
-                  className="inline-flex h-[44px] w-[44px] md:h-[38px] md:w-[38px] items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-500 hover:bg-slate-50 hover:text-slate-800 motion-safe:transition-colors"
-                >
-                  <HelpCircle className="h-4 w-4" />
-                </button>
-                {tipPopoverOpen && (
-                  <div
-                    role="dialog"
-                    aria-label="Inventory editing tips"
-                    className="absolute right-0 top-full z-40 mt-1.5 w-72 rounded-xl border border-slate-200 bg-white p-3 text-xs leading-relaxed text-slate-600 shadow-lg"
-                  >
-                    Tip: Check rows or click any cost, price, condition, finish, or location cell to bulk apply. Shift+Click checkboxes to select a range.
-                  </div>
-                )}
-              </div>
               {onOpenPublicBinder && (
                 <button
                   type="button"
@@ -2973,6 +2940,39 @@ export function InventoryViews({
                   </div>
                 )}
               </div>
+              <div ref={tipPopoverRef} className="relative">
+                <button
+                  type="button"
+                  onClick={() => setTipPopoverOpen((prev) => !prev)}
+                  aria-label="Inventory editing tips"
+                  aria-expanded={tipPopoverOpen}
+                  title="Inventory editing tips"
+                  className="inline-flex h-[44px] w-[44px] md:h-[38px] md:w-[38px] items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-500 hover:bg-slate-50 hover:text-slate-800 motion-safe:transition-colors"
+                >
+                  <HelpCircle className="h-4 w-4" />
+                </button>
+                {tipPopoverOpen && (
+                  <div
+                    role="dialog"
+                    aria-label="Inventory editing tips"
+                    className="absolute right-0 top-full z-40 mt-1.5 w-72 rounded-xl border border-slate-200 bg-white p-3 text-xs leading-relaxed text-slate-600 shadow-lg"
+                  >
+                    Tip: Check rows or click any cost, price, condition, finish, or location cell to bulk apply. Shift+Click checkboxes to select a range.
+                  </div>
+                )}
+              </div>
+              {selectedIdsList.length > 0 && onOpenBulkListing && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const selected = workspace.inventoryItems.filter((i) => selectedInvIds[i.id]);
+                    if (selected.length > 0) onOpenBulkListing(selected);
+                  }}
+                  className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap"
+                >
+                  <span>Create Bulk Listings ({selectedIdsList.length})</span>
+                </button>
+              )}
             </>
           }
         />
@@ -3022,9 +3022,20 @@ export function InventoryViews({
             subtitle={getInventoryCardName(mobileEditItem)}
             maxWidth="max-w-xl"
             footer={
-              <div className="flex flex-col-reverse gap-2 sm:flex-row sm:items-center sm:justify-between">
-                {mobileDeleteConfirm ? (
-                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+              mobileDeleteConfirm ? (
+                <div className="flex w-full flex-col-reverse gap-2 sm:flex-row sm:items-center sm:justify-between">
+                  <span className="text-xs font-medium text-red-700">
+                    This removes the card from inventory. This cannot be undone.
+                  </span>
+                  <div className="flex flex-col-reverse gap-2 sm:flex-row sm:items-center">
+                    <button
+                      type="button"
+                      disabled={mobileEditBusy}
+                      onClick={() => setMobileDeleteConfirm(false)}
+                      className="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                    >
+                      Keep Card
+                    </button>
                     <button
                       type="button"
                       disabled={mobileEditBusy}
@@ -3034,48 +3045,42 @@ export function InventoryViews({
                       <Trash2 className="h-4 w-4" />
                       {mobileEditBusy ? 'Deleting...' : 'Confirm Delete'}
                     </button>
-                    <button
-                      type="button"
-                      disabled={mobileEditBusy}
-                      onClick={() => setMobileDeleteConfirm(false)}
-                      className="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-                    >
-                      Keep Card
-                    </button>
                   </div>
-                ) : (
+                </div>
+              ) : (
+                <div className="flex w-full flex-col-reverse gap-2 sm:flex-row sm:items-center sm:justify-between">
                   <button
                     type="button"
                     disabled={mobileEditBusy}
                     onClick={() => setMobileDeleteConfirm(true)}
-                    className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-4 py-2 text-xs font-semibold text-red-700 hover:bg-red-100 disabled:opacity-50"
+                    className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-4 py-2 text-xs font-semibold text-red-700 hover:bg-red-100 disabled:opacity-50 sm:mr-auto"
                   >
                     <Trash2 className="h-4 w-4" />
                     Delete Card
                   </button>
-                )}
-                <div className="flex flex-col-reverse gap-2 sm:flex-row sm:items-center">
-                  <button
-                    type="button"
-                    disabled={mobileEditBusy}
-                    onClick={() => {
-                      setMobileEditItemId(null);
-                      setMobileDeleteConfirm(false);
-                    }}
-                    className="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    disabled={mobileEditBusy}
-                    onClick={() => void handleMobileEditSave()}
-                    className="inline-flex min-h-[44px] items-center justify-center rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
-                  >
-                    {mobileEditBusy ? 'Saving...' : 'Save Changes'}
-                  </button>
+                  <div className="flex flex-col-reverse gap-2 sm:flex-row sm:items-center">
+                    <button
+                      type="button"
+                      disabled={mobileEditBusy}
+                      onClick={() => {
+                        setMobileEditItemId(null);
+                        setMobileDeleteConfirm(false);
+                      }}
+                      className="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={mobileEditBusy}
+                      onClick={() => void handleMobileEditSave()}
+                      className="inline-flex min-h-[44px] items-center justify-center rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                    >
+                      {mobileEditBusy ? 'Saving...' : 'Save Changes'}
+                    </button>
+                  </div>
                 </div>
-              </div>
+              )
             }
           >
             <div className="space-y-4">
@@ -3782,6 +3787,14 @@ export function InventoryViews({
         title: 'Purchase costs updated',
         description: `Applied ${formatMoney(parsedBulkCost, currency)} to ${targets.length} ${targets.length === 1 ? 'card' : 'cards'}.`,
       });
+    } catch (err) {
+      const formatted = formatMerchantError(err, 'Could not update purchase costs. Please try again.');
+      pushToast({
+        tone: 'error',
+        title: 'Could not update purchase costs',
+        description: formatted.summary,
+        details: formatted.details,
+      });
     } finally {
       setBulkCostSaving(false);
     }
@@ -3806,6 +3819,14 @@ export function InventoryViews({
         tone: 'success',
         title: 'All entered costs saved',
         description: `Updated purchase cost for ${dirtyCostEntries.length} ${dirtyCostEntries.length === 1 ? 'card' : 'cards'}.`,
+      });
+    } catch (err) {
+      const formatted = formatMerchantError(err, 'Could not save entered costs. Please try again.');
+      pushToast({
+        tone: 'error',
+        title: 'Could not save entered costs',
+        description: formatted.summary,
+        details: formatted.details,
       });
     } finally {
       setBulkCostSaving(false);
@@ -4143,7 +4164,7 @@ export function InventoryViews({
                       type="button"
                       disabled={!isBulkCostValid || bulkCostSaving}
                       onClick={() => void handleBulkApplyCost(selectedCostItems)}
-                      className="inline-flex min-h-[44px] sm:min-h-[38px] items-center rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-40 whitespace-nowrap"
+                      className="inline-flex min-h-[44px] sm:min-h-[38px] items-center rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-40 whitespace-nowrap"
                     >
                       Apply to Selected ({selectedCostItems.length})
                     </button>
@@ -4324,12 +4345,21 @@ export function InventoryViews({
                   <button
                     type="button"
                     onClick={async () => {
-                      await onUpdateInventoryItem(restoreInventoryItem(item));
-                      pushToast({
-                        tone: 'success',
-                        title: 'Card restored',
-                        description: `${item.title} returned to inventory.`,
-                      });
+                      try {
+                        await onUpdateInventoryItem(restoreInventoryItem(item));
+                        pushToast({
+                          tone: 'success',
+                          title: 'Card restored',
+                          description: `${item.title} returned to inventory.`,
+                        });
+                      } catch (err) {
+                        pushToast({
+                          tone: 'error',
+                          title: 'Could not restore card',
+                          description:
+                            err instanceof Error ? err.message : 'Please try again.',
+                        });
+                      }
                     }}
                     className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 whitespace-nowrap"
                   >

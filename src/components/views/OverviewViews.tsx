@@ -167,14 +167,15 @@ export function OverviewViews({
 
     return (
       <div className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-200/80 bg-white px-5 py-4 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
-          <div>
-            <h2 className="text-base font-semibold text-slate-900">Action Center</h2>
-            <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
-              Resolve urgent storefront alerts, clean up aging or unpriced stock, and approve queued price updates.
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2.5">
+        <div className="space-y-3 rounded-2xl border border-slate-200/80 bg-white px-5 py-4 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">Action Center</h2>
+              <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
+                Resolve urgent storefront alerts, clean up aging or unpriced stock, and approve queued price updates.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
             {actionCenterTab === 'alerts' && urgentCount > 0 && (
               <button
                 type="button"
@@ -225,11 +226,13 @@ export function OverviewViews({
                 <span>Restore ({dismissedCount})</span>
               </button>
             )}
-            <div
-              role="tablist"
-              aria-label="Action Center tabs"
-              className="relative flex flex-nowrap items-center gap-1 overflow-x-auto no-scrollbar rounded-full bg-slate-100 p-1 pr-9 max-w-full after:pointer-events-none after:absolute after:right-0 after:top-0 after:bottom-0 after:w-8 after:rounded-r-full after:bg-gradient-to-l after:from-slate-100 after:to-transparent"
-            >
+            </div>
+          </div>
+          <div
+            role="tablist"
+            aria-label="Action Center tabs"
+            className="relative flex max-w-full flex-nowrap items-center gap-1 self-start overflow-x-auto no-scrollbar rounded-full bg-slate-100 p-1 pr-9 after:pointer-events-none after:absolute after:right-0 after:top-0 after:bottom-0 after:w-8 after:rounded-r-full after:bg-gradient-to-l after:from-slate-100 after:to-transparent"
+          >
             {tabs.map((tab, idx) => {
               const active = activeIndex === idx;
               return (
@@ -274,7 +277,6 @@ export function OverviewViews({
                 </button>
               );
             })}
-            </div>
           </div>
         </div>
 
@@ -809,6 +811,13 @@ export function OverviewViews({
                               description: '60d (-10%) · 90d (-15%) · 180d (-25%) rules evaluated.',
                             }),
                           )
+                          .catch((err) =>
+                            pushToast({
+                              tone: 'error',
+                              title: 'Failed to apply aging rules',
+                              description: err instanceof Error ? err.message : 'Please try again.',
+                            }),
+                          )
                           .finally(() => setBulkBusy(false));
                       }}
                       className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 whitespace-nowrap"
@@ -1219,17 +1228,16 @@ export function OverviewViews({
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('price_rules')}
+                    className="inline-flex min-h-[44px] sm:min-h-[36px] items-center gap-1 text-xs font-semibold text-emerald-700 hover:underline whitespace-nowrap"
+                  >
+                    <span>Open Price Rules</span>
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </button>
                   {selectedList.length > 0 && (
                     <>
-                      <button
-                        type="button"
-                        disabled={pendingBusy}
-                        onClick={() => void handleApproveIds(selectedList)}
-                        className="inline-flex min-h-[44px] sm:min-h-[36px] items-center gap-1 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
-                      >
-                        <Check className="h-3.5 w-3.5" />
-                        <span>Approve Selected ({selectedList.length})</span>
-                      </button>
                       <button
                         type="button"
                         disabled={pendingBusy}
@@ -1239,16 +1247,17 @@ export function OverviewViews({
                         <X className="h-3.5 w-3.5" />
                         <span>Reject Selected ({selectedList.length})</span>
                       </button>
+                      <button
+                        type="button"
+                        disabled={pendingBusy}
+                        onClick={() => void handleApproveIds(selectedList)}
+                        className="inline-flex min-h-[44px] sm:min-h-[36px] items-center gap-1 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                      >
+                        <Check className="h-3.5 w-3.5" />
+                        <span>Approve Selected ({selectedList.length})</span>
+                      </button>
                     </>
                   )}
-                  <button
-                    type="button"
-                    onClick={() => onNavigate('price_rules')}
-                    className="inline-flex min-h-[44px] sm:min-h-[36px] items-center gap-1 text-xs font-semibold text-emerald-700 hover:underline whitespace-nowrap"
-                  >
-                    <span>Open Price Rules</span>
-                    <ArrowRight className="h-3.5 w-3.5" />
-                  </button>
                 </div>
               </div>
 

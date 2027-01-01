@@ -2336,6 +2336,12 @@ export function ScanningView({
               : undefined,
         });
       }
+    } catch (err) {
+      pushToast({
+        tone: 'error',
+        title: 'Could not close scan session',
+        description: err instanceof Error ? err.message : 'Please try again.',
+      });
     } finally {
       setClosingBusy(false);
     }
@@ -3869,54 +3875,61 @@ export function ScanningView({
 
         </div>
 
-        <div className="flex shrink-0 flex-col gap-2 border-t border-slate-200 bg-white px-6 pt-3 pb-[max(1.5rem,env(safe-area-inset-bottom))]">
-          <button
-            type="button"
-            disabled={closingBusy || closeModalSession.readyItems.length === 0}
-            onClick={async () => {
-              const ready = closeModalSession.readyItems.map((q) => ({
-                ...q,
-                destinationLocationId: defaultDestinationId || q.destinationLocationId || null,
-              }));
-              if (ready.length === 0) {
-                return;
-              }
-              setClosingBusy(true);
-              try {
-                await onCommitScanQueue(ready);
-                if (closeModalSession.readyItems.length === closeModalSession.unaddedItems.length) {
-                  await executeCloseSession(closeModalSession.session, 'completed', false);
-                } else {
-                  await executeCloseSession(closeModalSession.session, 'manual_end', true);
-                }
-              } finally {
-                setClosingBusy(false);
-              }
-            }}
-            className="w-full min-h-[44px] rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-45 motion-safe:transition-colors"
-          >
-            Add Ready Cards &amp; Close ({closeModalSession.readyItems.length})
-          </button>
-
+        <div className="flex shrink-0 flex-col gap-2 border-t border-slate-200 bg-white px-6 pt-3 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:flex-row sm:items-center sm:justify-between">
           <button
             type="button"
             disabled={closingBusy}
             onClick={() =>
               void executeCloseSession(closeModalSession.session, 'manual_end', true)
             }
-            className="w-full min-h-[44px] rounded-xl border border-red-200 bg-white px-4 py-2 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50 motion-safe:transition-colors"
+            className="min-h-[44px] rounded-xl border border-red-200 bg-white px-4 py-2 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50 motion-safe:transition-colors"
           >
             End Session Anyway
           </button>
 
-          <button
-            type="button"
-            disabled={closingBusy}
-            onClick={() => setCloseModalSession(null)}
-            className="w-full min-h-[44px] rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 motion-safe:transition-colors"
-          >
-            Keep Scanning
-          </button>
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+            <button
+              type="button"
+              disabled={closingBusy}
+              onClick={() => setCloseModalSession(null)}
+              className="min-h-[44px] rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 motion-safe:transition-colors"
+            >
+              Keep Scanning
+            </button>
+            <button
+              type="button"
+              disabled={closingBusy || closeModalSession.readyItems.length === 0}
+              onClick={async () => {
+                const ready = closeModalSession.readyItems.map((q) => ({
+                  ...q,
+                  destinationLocationId: defaultDestinationId || q.destinationLocationId || null,
+                }));
+                if (ready.length === 0) {
+                  return;
+                }
+                setClosingBusy(true);
+                try {
+                  await onCommitScanQueue(ready);
+                  if (closeModalSession.readyItems.length === closeModalSession.unaddedItems.length) {
+                    await executeCloseSession(closeModalSession.session, 'completed', false);
+                  } else {
+                    await executeCloseSession(closeModalSession.session, 'manual_end', true);
+                  }
+                } catch (err) {
+                  pushToast({
+                    tone: 'error',
+                    title: 'Could not add cards and close session',
+                    description: err instanceof Error ? err.message : 'Please try again.',
+                  });
+                } finally {
+                  setClosingBusy(false);
+                }
+              }}
+              className="min-h-[44px] rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-45 motion-safe:transition-colors"
+            >
+              Add Ready Cards &amp; Close ({closeModalSession.readyItems.length})
+            </button>
+          </div>
         </div>
       </div>
     </div>
@@ -4329,6 +4342,14 @@ export function ScanningView({
                           <button
                             type="button"
                             disabled={clearingEmptyDrafts}
+                            onClick={() => setConfirmClearEmptyDrafts(false)}
+                            className="rounded-lg px-2 py-1 text-xs font-medium text-slate-500 hover:text-slate-800"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            disabled={clearingEmptyDrafts}
                             onClick={async () => {
                               setClearingEmptyDrafts(true);
                               try {
@@ -4337,6 +4358,17 @@ export function ScanningView({
                                 }
                                 setConfirmClearEmptyDrafts(false);
                                 setShowEmptyDrafts(false);
+                                pushToast({
+                                  tone: 'success',
+                                  title: `Cleared ${emptyDraftSessions.length} empty ${emptyDraftSessions.length === 1 ? 'draft' : 'drafts'}`,
+                                });
+                              } catch (err) {
+                                pushToast({
+                                  tone: 'error',
+                                  title: 'Could not clear empty drafts',
+                                  description:
+                                    err instanceof Error ? err.message : 'Please try again.',
+                                });
                               } finally {
                                 setClearingEmptyDrafts(false);
                               }
@@ -4347,14 +4379,6 @@ export function ScanningView({
                               <Loader2 className="h-3 w-3 animate-spin" />
                             )}
                             <span>Confirm clear ({emptyDraftSessions.length})</span>
-                          </button>
-                          <button
-                            type="button"
-                            disabled={clearingEmptyDrafts}
-                            onClick={() => setConfirmClearEmptyDrafts(false)}
-                            className="rounded-lg px-2 py-1 text-xs font-medium text-slate-500 hover:text-slate-800"
-                          >
-                            Cancel
                           </button>
                         </>
                       ) : (
@@ -5289,26 +5313,29 @@ export function ScanningView({
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   <input
                     type="text"
+                    aria-label="New location name"
                     placeholder="Name (e.g. Singles Cabinet A)"
                     value={newLocName}
                     onChange={(e) => setNewLocName(e.target.value)}
-                    className="sm:col-span-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-emerald-500 focus:outline-none"
+                    className="min-h-[44px] sm:col-span-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-emerald-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
                   />
                   <input
                     type="text"
+                    aria-label="New location prefix"
                     placeholder="Prefix (e.g. A)"
                     value={newLocPrefix}
                     onChange={(e) => setNewLocPrefix(e.target.value.toUpperCase())}
-                    className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-emerald-500 focus:outline-none"
+                    className="min-h-[44px] rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-emerald-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
                   />
                 </div>
                 <div className="flex items-center justify-between gap-2">
                   <input
                     type="text"
+                    aria-label="New location zone"
                     placeholder="Zone (e.g. Counter)"
                     value={newLocZone}
                     onChange={(e) => setNewLocZone(e.target.value)}
-                    className="flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-emerald-500 focus:outline-none"
+                    className="min-h-[44px] flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-emerald-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
                   />
                   <button
                     type="button"

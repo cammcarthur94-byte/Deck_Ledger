@@ -1105,80 +1105,20 @@ export function OrdersPickListView({
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white px-5 py-4 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] print:hidden">
-        <div>
-          <h2 className="text-sm font-semibold text-slate-900">
-            Orders &amp; Pull Sheets
-          </h2>
-          <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
-            Track orders across eBay, Shopify, Wix, Square, and in-store counter sales, then print slot-sorted pull sheets for fast packing.
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2.5">
-          {subTab === 'orders' && (
-            <>
-              <div className="hidden items-center gap-2.5 sm:flex">
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="compact"
-                  onClick={() => handleExportTrackingCsv()}
-                  icon={<Download className="h-3.5 w-3.5" />}
-                  className="motion-safe:transition-colors"
-                >
-                  Export Tracking CSV
-                </Button>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="compact"
-                  onClick={() => setImportCsvModalOpen(true)}
-                  icon={<Upload className="h-3.5 w-3.5" />}
-                  className="motion-safe:transition-colors"
-                >
-                  Import Shipping CSV
-                </Button>
-              </div>
-              <details className="relative sm:hidden">
-                <summary className="inline-flex min-h-[44px] cursor-pointer list-none items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 [&::-webkit-details-marker]:hidden">
-                  More
-                  <ChevronDown className="h-3.5 w-3.5" />
-                </summary>
-                <div className="absolute right-0 z-20 mt-1 w-56 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl">
-                  <button
-                    type="button"
-                    onClick={() => handleExportTrackingCsv()}
-                    className="flex min-h-[44px] w-full items-center gap-2 rounded-lg px-3 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                    Export Tracking CSV
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setImportCsvModalOpen(true)}
-                    className="flex min-h-[44px] w-full items-center gap-2 rounded-lg px-3 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                  >
-                    <Upload className="h-3.5 w-3.5" />
-                    Import Shipping CSV
-                  </button>
-                </div>
-              </details>
-              <Button
-                type="button"
-                variant="primary"
-                size="compact"
-                onClick={() => setRecordOrderOpen(true)}
-                icon={<Plus className="h-3.5 w-3.5" />}
-                className="motion-safe:transition-colors"
-              >
-                Record Order
-              </Button>
-            </>
-          )}
+      <div className="flex flex-wrap items-start justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white px-4 py-4 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] sm:px-5 print:hidden">
+        <div className="flex min-w-0 flex-col gap-3">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900">
+              Orders &amp; Pull Sheets
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
+              Track orders across eBay, Shopify, Wix, Square, and in-store counter sales, then print slot-sorted pull sheets for fast packing.
+            </p>
+          </div>
           <div
             role="tablist"
             aria-label="Orders view"
-            className="relative grid grid-cols-2 rounded-full bg-slate-100 p-1"
+            className="relative grid w-fit grid-cols-2 rounded-full bg-slate-100 p-1"
           >
             <span
               aria-hidden="true"
@@ -1215,6 +1155,66 @@ export function OrdersPickListView({
             </button>
           </div>
         </div>
+        {subTab === 'orders' && (
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="hidden items-center gap-2.5 sm:flex">
+              <Button
+                type="button"
+                variant="secondary"
+                size="compact"
+                onClick={() => setImportCsvModalOpen(true)}
+                icon={<Upload className="h-3.5 w-3.5" />}
+                className="motion-safe:transition-colors"
+              >
+                Import Shipping CSV
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                size="compact"
+                onClick={() => handleExportTrackingCsv()}
+                icon={<Download className="h-3.5 w-3.5" />}
+                className="motion-safe:transition-colors"
+              >
+                Export Tracking CSV
+              </Button>
+            </div>
+            <details className="relative sm:hidden">
+              <summary className="inline-flex min-h-[44px] cursor-pointer list-none items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 [&::-webkit-details-marker]:hidden">
+                More
+                <ChevronDown className="h-3.5 w-3.5" />
+              </summary>
+              <div className="absolute right-0 z-20 mt-1 w-56 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl">
+                <button
+                  type="button"
+                  onClick={() => setImportCsvModalOpen(true)}
+                  className="flex min-h-[44px] w-full items-center gap-2 rounded-lg px-3 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  Import Shipping CSV
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleExportTrackingCsv()}
+                  className="flex min-h-[44px] w-full items-center gap-2 rounded-lg px-3 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Export Tracking CSV
+                </button>
+              </div>
+            </details>
+            <Button
+              type="button"
+              variant="primary"
+              size="compact"
+              onClick={() => setRecordOrderOpen(true)}
+              icon={<Plus className="h-3.5 w-3.5" />}
+              className="motion-safe:transition-colors"
+            >
+              Record Order
+            </Button>
+          </div>
+        )}
       </div>
 
       {subTab === 'orders' ? (
@@ -1359,7 +1359,7 @@ export function OrdersPickListView({
                         batch.batchId,
                       )
                     }
-                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                    className="inline-flex min-h-[44px] sm:min-h-[36px] items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
                   >
                     <CheckCircle2 className="h-3.5 w-3.5" />
                     <span>
@@ -1425,21 +1425,21 @@ export function OrdersPickListView({
               if (checkedIds.length === 0) return null;
               return (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2">
-                  <span className="text-xs font-semibold text-emerald-900">
-                    {checkedIds.length} selected · Shift+Click to select a range
-                  </span>
                   <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-semibold text-emerald-900">
+                      {checkedIds.length} selected · Shift+Click to select a range
+                    </span>
                     <Button
                       type="button"
-                      variant="primary"
+                      variant="ghost"
                       size="compact"
-                      onClick={() =>
-                        openConfirmUploadModal(checkedIds, `${checkedIds.length} Selected`)
-                      }
-                      icon={<CheckCircle2 className="h-3.5 w-3.5" />}
+                      onClick={() => setSelectedOrderIds({})}
+                      className="px-2 text-emerald-900 hover:bg-emerald-100"
                     >
-                      Mark Uploaded to TCGplayer ({checkedIds.length})
+                      Clear
                     </Button>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
                     <Button
                       type="button"
                       variant="secondary"
@@ -1455,12 +1455,14 @@ export function OrdersPickListView({
                     </Button>
                     <Button
                       type="button"
-                      variant="ghost"
+                      variant="primary"
                       size="compact"
-                      onClick={() => setSelectedOrderIds({})}
-                      className="px-2"
+                      onClick={() =>
+                        openConfirmUploadModal(checkedIds, `${checkedIds.length} Selected`)
+                      }
+                      icon={<CheckCircle2 className="h-3.5 w-3.5" />}
                     >
-                      Clear
+                      Mark Uploaded to TCGplayer ({checkedIds.length})
                     </Button>
                   </div>
                 </div>

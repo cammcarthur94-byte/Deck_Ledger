@@ -1,5 +1,5 @@
 import {Check, Copy, ExternalLink, QrCode, Search, Send, Share2} from 'lucide-react';
-import {useMemo, useState, type FormEvent} from 'react';
+import {useEffect, useMemo, useState, type FormEvent} from 'react';
 import {Badge} from '@/src/components/ui/Badge';
 import {Button} from '@/src/components/ui/Button';
 import {Card} from '@/src/components/ui/Card';
@@ -330,6 +330,11 @@ export function PublicBinderModal({
   );
   const [tab, setTab] = useState<'configure' | 'preview'>('configure');
   const [copiedKey, setCopiedKey] = useState<'url' | 'embed' | null>(null);
+  const [copyError, setCopyError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) setCopyError(null);
+  }, [open]);
 
   const selectedItems = useMemo(
     () => availableItems.filter((i) => selectedIds.includes(i.id)),
@@ -360,12 +365,13 @@ export function PublicBinderModal({
   }
 
   const copyText = async (text: string, key: 'url' | 'embed') => {
+    setCopyError(null);
     try {
       await navigator.clipboard.writeText(text);
       setCopiedKey(key);
       window.setTimeout(() => setCopiedKey(null), 1800);
     } catch {
-      // Clipboard blocked in restricted sandbox
+      setCopyError('Could not copy automatically. Select the link or embed code and copy it manually.');
     }
   };
 
@@ -513,6 +519,11 @@ export function PublicBinderModal({
             </Card>
 
             <div className="space-y-2">
+              {copyError && (
+                <div role="alert" className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-900">
+                  {copyError}
+                </div>
+              )}
               <label className="block text-xs font-semibold text-slate-700">
                 Shareable Binder Link
               </label>

@@ -8,6 +8,7 @@ import {
 import {useEffect, useMemo, useRef, useState} from 'react';
 import {createPortal} from 'react-dom';
 import {useFocusTrap} from '@/src/hooks/useFocusTrap';
+import {useToast} from '@/src/components/ui/ToastProvider';
 import type {PickListRow, PickListSortMode} from '@/src/lib/orders/pickList';
 import {
   buildPrintablePullSheetHtml,
@@ -233,6 +234,7 @@ export function PullSheetPrintModal({
   sortMode,
   onChangeSortMode,
 }: PullSheetPrintModalProps) {
+  const {showToast} = useToast();
   const [format, setFormat] = useState<PullSheetPaperFormat>(() => readSavedPullSheetFormat());
   const [printFallbackMsg, setPrintFallbackMsg] = useState<string | null>(null);
   const printBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -324,6 +326,7 @@ export function PullSheetPrintModal({
     a.click();
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
+    showToast('Downloaded printable pull sheet HTML.', 'success');
   };
 
   const selectedCfg = getPullSheetFormatConfig(format);
