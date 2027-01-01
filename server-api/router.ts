@@ -12,6 +12,7 @@ import inventoryImportCommitHandler from './inventory/import-commit';
 import inventoryImportMatchHandler from './inventory/import-match';
 import marketplaceConnectCredentialsHandler from './marketplaces/connect-credentials';
 import marketplaceEbayPoliciesHandler from './marketplaces/ebay/policies';
+import marketplaceListingImageHandler from './marketplaces/listing-image';
 import marketplaceOAuthCallbackHandler from './marketplaces/oauth/callback';
 import marketplaceOAuthConnectHandler from './marketplaces/oauth/connect';
 import marketplaceSyncWorkerHandler from './marketplaces/sync-worker';
@@ -86,6 +87,17 @@ export default async function handler(req: Request, res: Response) {
         platform: platformConnectMatch[1],
       } as Request['query'];
       await marketplaceOAuthConnectHandler(req, res);
+      return;
+    }
+    const imagePrefix = '/api/listing-image/';
+    const imageId = pathname.startsWith(imagePrefix) ? pathname.slice(imagePrefix.length) : '';
+    const listingImageMatch = /^[0-9a-fA-F-]{36}$/.test(imageId) ? [pathname, imageId] : null;
+    if (listingImageMatch) {
+      req.query = {
+        ...(req.query ?? {}),
+        itemId: listingImageMatch[1],
+      } as Request['query'];
+      await marketplaceListingImageHandler(req, res);
       return;
     }
     res.status(404).json({error: `API route not found: ${pathname}`});

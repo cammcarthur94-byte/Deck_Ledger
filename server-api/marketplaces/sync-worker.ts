@@ -156,11 +156,9 @@ export default async function handler(req: Request, res: Response) {
     const marker = signIndex >= 0 ? signMarker : publicMarker;
     const markerIndex = signIndex >= 0 ? signIndex : publicIndex;
     if (markerIndex >= 0) {
-      const storagePath = decodeURIComponent(candidate.slice(markerIndex + marker.length).split('?')[0]);
-      const {data: signed} = await supabase.storage
-        .from('card-photos')
-        .createSignedUrl(storagePath, 3600);
-      if (signed?.signedUrl) return signed.signedUrl;
+      const rawBase = (process.env.APP_URL || process.env.VITE_APP_URL || 'https://deckledger.vercel.app').trim();
+      const base = rawBase.endsWith('/') ? rawBase.slice(0, -1) : rawBase;
+      return `${base}/api/listing-image/${encodeURIComponent(inventoryItemId)}`;
     }
     return candidate;
   };

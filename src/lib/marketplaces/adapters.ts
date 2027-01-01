@@ -1353,7 +1353,8 @@ export class EbayAdapter implements MarketplaceAdapter {
   async createListing(input: AdapterCreateListingInput): Promise<AdapterCreateListingResult> {
     const qty = Math.max(0, Math.round(input.quantity));
     const imageUrl = input.imageUrl?.trim();
-    const imageUrls = imageUrl && imageUrl.startsWith('https://') ? [imageUrl] : undefined;
+    const imageUrls =
+      imageUrl && imageUrl.startsWith('https://') && imageUrl.length <= 500 ? [imageUrl] : undefined;
     const res = await this.ebayFetch(
       `https://api.ebay.com/sell/inventory/v1/inventory_item/${encodeURIComponent(input.sku)}`,
       {
