@@ -1352,6 +1352,7 @@ export class EbayAdapter implements MarketplaceAdapter {
 
   async createListing(input: AdapterCreateListingInput): Promise<AdapterCreateListingResult> {
     const qty = Math.max(0, Math.round(input.quantity));
+    const categoryId = this.settings.defaultCategory === 'sports_cards' ? '261328' : '183454';
     const imageUrl = input.imageUrl?.trim();
     const imageUrls =
       imageUrl && imageUrl.startsWith('https://') && imageUrl.length <= 500 ? [imageUrl] : undefined;
@@ -1425,8 +1426,6 @@ export class EbayAdapter implements MarketplaceAdapter {
       'ebay.com.au': {id: 'EBAY_AU', currency: 'AUD'},
     };
     const mp = siteToMarketplace[this.settings.marketplaceSite] ?? {id: 'EBAY_CA', currency: 'CAD'};
-    const categoryId =
-      this.settings.defaultCategory === 'sports_cards' ? '261328' : '183454';
 
     let offerId = '';
     const existingOffersRes = await this.ebayFetch(
