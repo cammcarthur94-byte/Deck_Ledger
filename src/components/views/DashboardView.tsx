@@ -14,14 +14,12 @@ import {
   RotateCcw,
   ScanLine,
   Sparkles,
-  Store,
   Tag,
   X,
 } from 'lucide-react';
 import {useEffect, useMemo, useState} from 'react';
 import {FEATURES} from '@/src/config/features';
-import {MarketplaceLogo} from '@/src/components/ui/MarketplaceLogo';
-import {PageHeaderCard} from '@/src/components/ui/PageHeaderCard';
+import {CardThumbnail} from '@/src/components/ui/CardThumbnail';
 import {useToast} from '@/src/components/ui/ToastProvider';
 import {
   Bar,
@@ -34,16 +32,12 @@ import {
 } from 'recharts';
 import type {NavigationPresetFilter} from '@/src/components/views/AnalyticsView';
 import {
-  convertAmount,
-  DEFAULT_FX_RATES,
   formatMoney,
+  getDisplayMarketPrice,
   getOrgCurrencyContext,
-  resolveItemMarketPriceUsd,
-  roundMoney,
 } from '@/src/lib/currency';
 import {
   computeActiveListingBatches,
-  computeChannelHealth,
   computeDashboardKpis,
   computeGameSnapshot,
   computeGettingStartedSteps,
@@ -52,7 +46,6 @@ import {
   computeTrendSeries,
   findReadyToListItems,
   groupGameSnapshotWithOther,
-  isValidStorageImageUrl,
   type ChecklistStep,
   type DashboardStockMode,
   type DashboardTimeframe,
@@ -231,7 +224,6 @@ export function DashboardView({
     readGetLiveDismissed(orgId),
   );
   const [checklistExpanded, setChecklistExpanded] = useState(false);
-  const [brokenImageIds, setBrokenImageIds] = useState<Set<string>>(() => new Set());
   const [retryingBatchId, setRetryingBatchId] = useState<string | null>(null);
   const [recentSort, setRecentSort] = useState<{
     key: 'title' | 'set' | 'game' | 'condition' | 'slot' | 'qty' | 'price';
@@ -248,22 +240,18 @@ export function DashboardView({
 
   const kpis = useMemo(() => computeDashboardKpis(workspace), [workspace]);
   const totalMarketValue = useMemo(() => {
-    const ctx = getOrgCurrencyContext(workspace.organization);
+    // Use the same shared display-market calculation as Inventory so both pages
+    // show the same Est. Market value for the same stock.
+    const currencyCtx = getOrgCurrencyContext(workspace.organization);
     let marketTotal = 0;
     for (const item of workspace.inventoryItems) {
       if (item.status === 'archived') continue;
-      const usd = resolveItemMarketPriceUsd(item);
-      if (usd != null && usd > 0) {
-        const converted = convertAmount(
-          usd,
-          'USD',
-          currency,
-          ctx.fxRates ?? DEFAULT_FX_RATES,
-        );
-        if (converted != null) marketTotal += converted * item.quantity;
+      const mkt = getDisplayMarketPrice(item, currencyCtx, currency).amount;
+      if (mkt !== null && mkt > 0) {
+        marketTotal += item.quantity * mkt;
       }
     }
-    return roundMoney(marketTotal);
+    return marketTotal;
   }, [workspace.inventoryItems, workspace.organization, currency]);
   const recentInventoryItems = useMemo(() => {
     const getValue = (
@@ -343,7 +331,6 @@ export function DashboardView({
     () => computeMonthlyScanAllowance(workspace),
     [workspace],
   );
-  const channelHealth = useMemo(() => computeChannelHealth(workspace), [workspace]);
   const activeBatches = useMemo(
     () => computeActiveListingBatches(workspace),
     [workspace],
@@ -414,39 +401,7 @@ export function DashboardView({
 
   return (
     <div className="space-y-3.5">
-      {/* 1. Page Header Card with Compact Secondary Shortcuts */}
-      <PageHeaderCard className="flex flex-wrap items-center justify-between gap-2">
-        <div className="min-w-0">
-          <h2 className="text-base font-semibold text-slate-900">Dashboard</h2>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Shop overview for <span className="font-semibold text-slate-700">{workspace.organization.name}</span>
-          </p>
-        </div>
-        <nav aria-label="Quick actions" className="flex flex-wrap items-center gap-1.5 text-xs">
-          {workspace.marketplaceConnections.length === 0 && (
-            <button
-              type="button"
-              onClick={() => onNavigate('marketplaces')}
-              className="inline-flex min-h-[44px] sm:min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-700 hover:border-amber-300 hover:bg-amber-50/40 hover:text-amber-800 motion-safe:transition-colors"
-            >
-              <Store className="h-3.5 w-3.5 text-amber-600" />
-              <span>Connect Store</span>
-            </button>
-          )}
-          {FEATURES.buylistEnabled && (
-            <button
-              type="button"
-              onClick={() => onNavigate('buylist')}
-              className="inline-flex min-h-[44px] sm:min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/40 hover:text-emerald-800 motion-safe:transition-colors"
-            >
-              <HandCoins className="h-3.5 w-3.5 text-emerald-600" />
-              <span>Start Buylist</span>
-            </button>
-          )}
-        </nav>
-      </PageHeaderCard>
-
-      {/* 2. Top 4 KPI Cards */}
+      {/* 1. Top 4 KPI Cards (no page header card: the top bar already shows Overview / Dashboard) */}
       <section aria-label="Key shop metrics" className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         {/* Card 1: In-Stock Inventory */}
         <button
@@ -530,7 +485,7 @@ export function DashboardView({
           </div>
 
           <div className="mt-1 text-xs text-slate-500 tabular-nums truncate">
-            {kpis.listedCopiesCount.toLocaleString('en-US')} listed {kpis.listedCopiesCount === 1 ? 'copy' : 'copies'} · {kpis.connectedChannelsCount} {kpis.connectedChannelsCount === 1 ? 'channel' : 'channels'}
+            {kpis.listedCopiesCount.toLocaleString('en-US')} listed {kpis.listedCopiesCount === 1 ? 'copy' : 'copies'} · {kpis.connectedChannelsCount} live {kpis.connectedChannelsCount === 1 ? 'channel' : 'channels'}
           </div>
         </button>
 
@@ -575,14 +530,26 @@ export function DashboardView({
                 : 'Most urgent tasks across orders, pricing, and syncs.'}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => onNavigate('action_center')}
-            className="inline-flex min-h-[44px] sm:min-h-[36px] items-center gap-1 text-xs font-semibold text-emerald-700 hover:text-emerald-800 whitespace-nowrap"
-          >
-            <span>Open Action Center</span>
-            <ArrowRight className="h-3.5 w-3.5" />
-          </button>
+          <nav aria-label="Quick actions" className="flex flex-wrap items-center gap-3">
+            {FEATURES.buylistEnabled && (
+              <button
+                type="button"
+                onClick={() => onNavigate('buylist')}
+                className="inline-flex min-h-[44px] sm:min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/40 hover:text-emerald-800 motion-safe:transition-colors"
+              >
+                <HandCoins className="h-3.5 w-3.5 text-emerald-600" />
+                <span>Start Buylist</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => onNavigate('action_center')}
+              className="inline-flex min-h-[44px] sm:min-h-[36px] items-center gap-1 text-xs font-semibold text-emerald-700 hover:text-emerald-800 whitespace-nowrap"
+            >
+              <span>Open Action Center</span>
+              <ArrowRight className="h-3.5 w-3.5" />
+            </button>
+          </nav>
         </div>
 
         {actionQueue.length === 0 ? (
@@ -840,76 +807,13 @@ export function DashboardView({
         </section>
       )}
 
-      {/* Channel Sync & Active Batch Health Strip */}
+      {activeBatches.length > 0 && (
       <section
-        aria-label="Channel health and active batches"
-        className="rounded-2xl border border-slate-200 bg-white px-4 py-2.5 space-y-2"
+        aria-label="Active listing batches"
+        className="rounded-2xl border border-slate-200 bg-white px-4 py-3 space-y-2"
       >
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2 pb-0">
-            <span className="mr-1 shrink-0 whitespace-nowrap text-xs font-semibold text-slate-600">Channel Health</span>
-            {channelHealth.length === 0 ? (
-              <button
-                type="button"
-                onClick={() => onNavigate('marketplaces')}
-                className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-medium text-slate-600 hover:border-emerald-300 hover:text-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 sm:min-h-[34px]"
-              >
-                <span className="h-2 w-2 rounded-full bg-slate-400" aria-hidden="true" />
-                <span>No channels configured · Connect</span>
-              </button>
-            ) : (
-              channelHealth.map((ch) => {
-                const dotColor =
-                  ch.status === 'live'
-                    ? 'bg-emerald-500'
-                    : ch.status === 'attention'
-                      ? 'bg-amber-500'
-                      : 'bg-slate-400';
-                const pillBorder =
-                  ch.status === 'attention'
-                    ? 'border-amber-200 bg-amber-50/70 text-amber-900 hover:border-amber-300'
-                    : ch.status === 'live'
-                      ? 'border-slate-200 bg-white text-slate-800 hover:border-emerald-300'
-                      : 'border-slate-200 bg-slate-100/80 text-slate-500 hover:border-slate-300';
-
-                return (
-                  <button
-                    key={ch.connectionId}
-                    type="button"
-                    onClick={() =>
-                      onNavigate(ch.status === 'attention' ? 'action_center' : 'marketplaces')
-                    }
-                    title={
-                      ch.status === 'attention'
-                        ? `${ch.label}: ${ch.issueCount > 0 ? `${ch.issueCount} ${ch.issueCount === 1 ? 'update needs' : 'updates need'} attention` : 'Needs attention'}`
-                        : ch.status === 'live'
-                          ? `${ch.label}: Connected & live`
-                          : `${ch.label}: Configured only — not yet authenticated or live`
-                    }
-                    className={`inline-flex min-h-[44px] max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 motion-safe:transition-colors sm:min-h-[34px] ${pillBorder}`}
-                  >
-                    <MarketplaceLogo platform={ch.platform} size="xs" />
-                    <span>{ch.label}</span>
-                    <span className={`h-2 w-2 rounded-full shrink-0 ${dotColor}`} aria-hidden="true" />
-                    {ch.issueCount > 0 && (
-                      <span className="rounded-full bg-amber-200/80 px-1.5 py-0.2 text-[10px] font-semibold tabular-nums text-amber-900">
-                        {ch.issueCount}
-                      </span>
-                    )}
-                  </button>
-                );
-              })
-            )}
-          </div>
-
-          <button
-            type="button"
-            onClick={() => onNavigate('marketplaces')}
-            className="inline-flex min-h-[44px] shrink-0 items-center gap-1 self-start whitespace-nowrap text-xs font-semibold text-emerald-700 hover:text-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 sm:self-auto sm:min-h-[34px]"
-          >
-            <span>Manage Channels</span>
-            <ArrowRight className="h-3.5 w-3.5" />
-          </button>
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs font-semibold text-slate-600">Active Listing Batches</span>
         </div>
 
         {activeBatches.map((batch) => {
@@ -975,6 +879,7 @@ export function DashboardView({
           );
         })}
       </section>
+      )}
 
       {fullLocations.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-amber-200 bg-amber-50/70 px-5 py-3.5">
@@ -1397,26 +1302,21 @@ export function DashboardView({
                       onClick={() => onNavigate('inventory')}
                       className="flex w-full items-start gap-3 p-3.5 text-left hover:bg-emerald-50/30 motion-safe:transition-colors"
                     >
-                      <div className="flex h-[68px] w-12 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-slate-200 bg-slate-100">
-                        {isValidStorageImageUrl(item.image_url) &&
-                        !brokenImageIds.has(item.id) ? (
-                          <img
-                            src={item.image_url!}
-                            alt={item.title}
-                            className="h-full w-full object-cover"
-                            loading="lazy"
-                            onError={() =>
-                              setBrokenImageIds((prev) => {
-                                const next = new Set(prev);
-                                next.add(item.id);
-                                return next;
-                              })
-                            }
-                          />
-                        ) : (
-                          <Layers className="h-4 w-4 text-slate-400" />
-                        )}
-                      </div>
+                      <CardThumbnail
+                        catalogImageUrl={item.catalog_image_url}
+                        listingImageUrl={item.image_url}
+                        watermarkedImageUrl={item.watermarked_image_url}
+                        scanImageUrl={item.scan_image_url}
+                        tcgplayerId={item.tcgplayer_id}
+                        listingImageSource={item.listing_image_source}
+                        listPrice={item.list_price}
+                        marketPrice={item.market_price}
+                        photoSourceThreshold={workspace.organization.settings?.photoSourceThreshold ?? 20}
+                        watermarkEnabled={workspace.organization.settings?.watermarkEnabled ?? false}
+                        alt={item.title}
+                        size="sm"
+                        placeholderLabel={item.category}
+                      />
                       <div className="min-w-0 flex-1 space-y-1.5">
                         <div className="flex items-start justify-between gap-2">
                           <div className="min-w-0 truncate text-sm font-semibold text-slate-900">
@@ -1510,26 +1410,21 @@ export function DashboardView({
                       >
                         <td className="px-5 py-2.5">
                           <div className="flex items-center gap-3 min-w-0">
-                            <div className="h-10 w-7 shrink-0 overflow-hidden rounded-md border border-slate-200 bg-slate-100 flex items-center justify-center">
-                              {isValidStorageImageUrl(item.image_url) &&
-                              !brokenImageIds.has(item.id) ? (
-                                <img
-                                  src={item.image_url!}
-                                  alt={item.title}
-                                  className="h-full w-full object-cover"
-                                  loading="lazy"
-                                  onError={() =>
-                                    setBrokenImageIds((prev) => {
-                                      const next = new Set(prev);
-                                      next.add(item.id);
-                                      return next;
-                                    })
-                                  }
-                                />
-                              ) : (
-                                <Layers className="h-3.5 w-3.5 text-slate-400" />
-                              )}
-                            </div>
+                            <CardThumbnail
+                              catalogImageUrl={item.catalog_image_url}
+                              listingImageUrl={item.image_url}
+                              watermarkedImageUrl={item.watermarked_image_url}
+                              scanImageUrl={item.scan_image_url}
+                              tcgplayerId={item.tcgplayer_id}
+                              listingImageSource={item.listing_image_source}
+                              listPrice={item.list_price}
+                              marketPrice={item.market_price}
+                              photoSourceThreshold={workspace.organization.settings?.photoSourceThreshold ?? 20}
+                              watermarkEnabled={workspace.organization.settings?.watermarkEnabled ?? false}
+                              alt={item.title}
+                              size="sm"
+                              placeholderLabel={item.category}
+                            />
                             <div className="min-w-0">
                               <div className="font-semibold text-slate-900 truncate">{item.title}</div>
                               <div className="text-xs text-slate-500 mt-0.5 tabular-nums truncate">

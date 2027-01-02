@@ -83,6 +83,27 @@ function makeListingsWorkspace(): TenantWorkspace {
     marketplaceConnections: [],
     marketplaceListings: [
       {
+        id: 'lst-3',
+        org_id: 'org-1',
+        inventory_item_id: 'inv-outlier',
+        connection_id: null,
+        platform: 'shopify',
+        external_listing_id: null,
+        status: 'pending',
+        currency: 'CAD',
+        listed_price: 59.82,
+        listed_quantity: 1,
+        estimated_fees: 2,
+        estimated_earnings: 57.82,
+        template_id: null,
+        rendered_title: 'Ulamog raw',
+        rendered_description: '',
+        rendered_payload: null,
+        last_synced_at: now,
+        created_at: now,
+        updated_at: now,
+      },
+      {
         id: 'lst-1',
         org_id: 'org-1',
         inventory_item_id: 'inv-cad-ok',
@@ -130,7 +151,23 @@ function makeListingsWorkspace(): TenantWorkspace {
     orders: [],
     orderItems: [],
     platformFeeConfigs: [],
-    repricingRules: [],
+    repricingRules: [
+      {
+        id: 'rule-floor',
+        org_id: 'org-1',
+        name: 'Penny / Bulk Floor (< $1.00)',
+        category: 'all',
+        strategy: 'match_market',
+        adjustment_value: 0,
+        floor_price: 0.5,
+        ceiling_price: null,
+        rounding_mode: 'exact',
+        priority: 100,
+        is_active: true,
+        created_at: now,
+        updated_at: now,
+      },
+    ],
     repricingProposals: [],
     syncQueue: [],
     activityLog: [],
@@ -202,10 +239,28 @@ describe('Listings page polish & CAD/USD currency fix', () => {
       );
       expect(helpIcon).toBeTruthy();
 
-      // 4. Normalized titles & Showing X of Y listings
-      expect(text).toContain('Umbreon ex SIR — Prismatic Evolutions #161/131 (NM Holo)');
-      expect(text).toContain('Ulamog, the Defiler — Modern Horizons 3 #224 (NM Foil)');
-      expect(text).toContain('Showing 2 of 2 listings');
+      // 4. Normalized titles (no parenthetical condition/finish) & Showing X of Y listings
+      expect(text).toContain('Umbreon ex SIR — Prismatic Evolutions #161/131');
+      expect(text).toContain('Ulamog, the Defiler — Modern Horizons 3 #224');
+      expect(text).not.toContain('(NM Holo)');
+      expect(text).not.toContain('(NM Foil)');
+      expect(text).toContain('Showing 3 of 3 listings');
+
+      // 4b. Search placeholder fits without truncation
+      const searchInput = container.querySelector(
+        'input[aria-label="Search listings..."]',
+      ) as HTMLInputElement | null;
+      expect(searchInput).toBeTruthy();
+
+      // 4c. Pending listing without a live URL still exposes a Details button
+      const detailsButtons = Array.from(container.querySelectorAll('button')).filter(
+        (b) => b.textContent?.trim() === 'Details',
+      );
+      expect(detailsButtons.length).toBeGreaterThan(0);
+      act(() => {
+        detailsButtons[0].click();
+      });
+      expect(container.textContent).toContain('Listing details');
 
       // 5. Catalog image fallback populated from tcgplayer_id
       const imgs = Array.from(container.querySelectorAll('img'));

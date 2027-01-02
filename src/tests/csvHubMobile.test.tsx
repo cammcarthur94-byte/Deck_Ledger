@@ -133,4 +133,86 @@ describe('CsvHubView mobile activity rows', () => {
     });
     container.remove();
   });
+
+  it('disables Download CSV when a dataset has 0 rows', () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    act(() => {
+      root.render(
+        <ToastProvider>
+          <CsvHubView
+            workspace={makeWorkspace()}
+            categories={['Pokémon']}
+            mode="demo"
+            onRefreshWorkspace={vi.fn(async () => {})}
+          />
+        </ToastProvider>,
+      );
+    });
+
+    const downloadButtons = Array.from(container.querySelectorAll('button')).filter((b) =>
+      b.textContent?.includes('Download CSV'),
+    );
+    expect(downloadButtons.length).toBe(5);
+    for (const button of downloadButtons) {
+      expect(button.disabled).toBe(true);
+      expect(button.getAttribute('title')).toMatch(/No rows/);
+    }
+
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
+  });
+
+  it('hides the Actions column in Recent CSV Activity when no row has actions', () => {
+    const workspace = makeWorkspace();
+    workspace.activityLog = [
+      {
+        id: 'log-export',
+        org_id: 'org-1',
+        actor_label: 'Owner',
+        action: 'csv.exported',
+        entity_type: 'inventory_item',
+        entity_id: 'batch-2',
+        summary: 'Exported inventory.csv',
+        metadata: {
+          dataset: 'Inventory',
+          filename: 'inventory.csv',
+          rowCount: 12,
+          status: 'Completed',
+        },
+        created_at: '2026-12-28T12:00:00.000Z',
+      },
+    ] as unknown as TenantWorkspace['activityLog'];
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    act(() => {
+      root.render(
+        <ToastProvider>
+          <CsvHubView
+            workspace={workspace}
+            categories={['Pokémon']}
+            mode="demo"
+            onRefreshWorkspace={vi.fn(async () => {})}
+          />
+        </ToastProvider>,
+      );
+    });
+
+    const actionHeaders = Array.from(container.querySelectorAll('th')).filter(
+      (th) => th.textContent?.trim() === 'Actions',
+    );
+    expect(actionHeaders.length).toBe(0);
+    expect(container.textContent).toContain('inventory.csv');
+
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
+  });
 });

@@ -1712,7 +1712,7 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
           )}
 
           {/* Row 3: Top Movers & Stock Health (50% / 50%) */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-2">
             {/* Top 5 Cards */}
             <div className="rounded-2xl border border-slate-200 bg-white overflow-hidden flex flex-col">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-5 py-4">
@@ -1790,6 +1790,12 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
                             listingImageUrl={card.item?.image_url}
                             watermarkedImageUrl={card.item?.watermarked_image_url}
                             scanImageUrl={card.item?.scan_image_url}
+                            tcgplayerId={card.item?.tcgplayer_id}
+                            listingImageSource={card.item?.listing_image_source}
+                            listPrice={card.item?.list_price}
+                            marketPrice={card.item?.market_price}
+                            photoSourceThreshold={workspace.organization.settings?.photoSourceThreshold ?? 20}
+                            watermarkEnabled={workspace.organization.settings?.watermarkEnabled ?? false}
                             alt={card.title}
                             size="sm"
                             placeholderLabel={card.category}
@@ -1850,13 +1856,14 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
                 <button
                   type="button"
                   onClick={() => onNavigate?.('action_center', {tab: 'cleanup'})}
-                  className="flex-1 p-5 text-left hover:bg-slate-50/50 motion-safe:transition-colors motion-safe:duration-150 flex flex-col justify-between gap-4"
+                  className="p-5 text-left hover:bg-slate-50/50 motion-safe:transition-colors motion-safe:duration-150 flex flex-col gap-3"
                 >
                   <div>
                     <div className="flex items-center justify-between text-xs text-slate-600 mb-2 tabular-nums">
                       <span>{stockAge.totalUnits.toLocaleString('en-US')} active copies</span>
                       <span className="font-semibold text-slate-900">
-                        {formatMoney(stockAge.totalValue, currency)}
+                        {formatMoney(stockAge.totalValue, currency)}{' '}
+                        <span className="font-normal text-slate-500">(priced)</span>
                       </span>
                     </div>
                     <div className="flex h-3 w-full overflow-hidden rounded-full bg-slate-100">

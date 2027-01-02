@@ -4,6 +4,7 @@ import {
   computeActiveListingBatches,
   computeCardPipeline,
   computeChannelHealth,
+  computeChannelIssues,
   computeDashboardKpis,
   computeGameSnapshot,
   computeGettingStartedSteps,
@@ -210,7 +211,32 @@ describe('Dashboard Command Center Metrics', () => {
     const demo = createDemoWorkspace();
     const health = computeChannelHealth(demo);
     expect(health.length).toBe(demo.marketplaceConnections.length);
-    expect(health.every((h) => ['live', 'attention', 'disconnected'].includes(h.status))).toBe(true);
+    expect(health.every((h) => ['live', 'csv', 'attention', 'disconnected'].includes(h.status))).toBe(
+      true,
+    );
+
+    const csvWorkspace: TenantWorkspace = {
+      ...demo,
+      marketplaceConnections: [
+        {
+          ...demo.marketplaceConnections[0],
+          id: 'conn-tcg',
+          platform: 'tcgplayer',
+          status: 'connected',
+          mode: 'live',
+        },
+        {
+          ...demo.marketplaceConnections[0],
+          id: 'conn-cm',
+          platform: 'cardmarket',
+          status: 'connected',
+          mode: 'live',
+        },
+      ],
+      syncQueue: [],
+    };
+    const csvHealth = computeChannelHealth(csvWorkspace);
+    expect(csvHealth.map((h) => h.status)).toEqual(['csv', 'csv']);
 
     const withBatches: TenantWorkspace = {
       ...demo,
@@ -252,5 +278,62 @@ describe('Dashboard Command Center Metrics', () => {
 
     const queue = computeTodayActionQueue(demo, (amt) => `CA$${amt.toFixed(2)}`);
     expect(queue.length).toBeLessThanOrEqual(4);
+  });
+
+  it('surfaces channel issues in Today’s Action Queue and stays silent when channels are healthy', () => {
+    const demo = createDemoWorkspace();
+    const issues = computeChannelIssues(demo);
+    expect(issues.some((issue) => issue.platform === 'ebay' && issue.kind === 'sync_alert')).toBe(true);
+    const ebayIssue = issues.find((issue) => issue.platform === 'ebay' && issue.kind === 'sync_alert');
+    expect(ebayIssue?.title).toBe('eBay has 1 sync alert');
+    expect(ebayIssue?.severityLabel).toBe('Sync Alert');
+    expect(ebayIssue?.ctaLabel).toBe('Review Sync');
+
+    const queue = computeTodayActionQueue(demo, (amt) => `CA$${amt.toFixed(2)}`);
+    const channelRow = queue.find((row) => row.id.startsWith('channel-issue:'));
+    expect(channelRow?.categoryLabel).toBe('Sync Alert');
+    expect(channelRow?.title).toBe('eBay has 1 sync alert');
+    expect(channelRow?.ctaLabel).toBe('Review Sync');
+    expect(channelRow?.targetView).toBe('marketplaces');
+
+    const healthy: TenantWorkspace = {
+      ...demo,
+      marketplaceConnections: demo.marketplaceConnections.map((c) => ({
+        ...c,
+        status: 'connected',
+        token_expires_at: '2099-01-01T00:00:00.000Z',
+      })),
+      syncQueue: [],
+    };
+    expect(computeChannelIssues(healthy)).toEqual([]);
+    expect(
+      computeTodayActionQueue(healthy, (amt) => `CA$${amt.toFixed(2)}`).some((row) =>
+        row.id.startsWith('channel-issue:'),
+      ),
+    ).toBe(false);
+  });
+
+  it('reports expired or errored connections as Needs Reconnect with a Reconnect CTA', () => {
+    const demo = createDemoWorkspace();
+    const workspace: TenantWorkspace = {
+      ...demo,
+      syncQueue: [],
+      marketplaceConnections: [
+        {
+          ...demo.marketplaceConnections[0],
+          id: 'conn-wix',
+          platform: 'wix',
+          status: 'connected',
+          token_expires_at: '2020-01-01T00:00:00.000Z',
+        },
+      ],
+    };
+    const issues = computeChannelIssues(workspace);
+    expect(issues).toHaveLength(1);
+    expect(issues[0].kind).toBe('reconnect');
+    expect(issues[0].severityLabel).toBe('Needs Reconnect');
+    expect(issues[0].title).toContain('Wix connection expired');
+    expect(issues[0].ctaLabel).toBe('Reconnect');
+    expect(issues[0].targetView).toBe('marketplaces');
   });
 });

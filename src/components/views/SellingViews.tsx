@@ -12,6 +12,7 @@ import {
   RotateCcw,
   Settings,
   ShieldAlert,
+  X,
 } from 'lucide-react';
 import {Fragment, useEffect, useMemo, useRef, useState} from 'react';
 import {type MultiChannelCreatePayload} from '@/src/components/CreateListingModal';
@@ -341,6 +342,16 @@ export function SellingViews({
   const [retryingListingId, setRetryingListingId] = useState<string | null>(null);
   const [listingDensity, setListingDensity] = useState<TableDensity>('comfortable');
   const [lightboxTarget, setLightboxTarget] = useState<LightboxImageTarget | null>(null);
+  const [listingDetailId, setListingDetailId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!listingDetailId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setListingDetailId(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [listingDetailId]);
 
   const runChannelAction = async (
     key: string,
@@ -439,22 +450,28 @@ export function SellingViews({
     const getListingCurrencyPrefix = (currency: SupportedCurrency) =>
       currency === 'CAD' ? 'CA$' : currency === 'EUR' ? '€' : '$';
 
+    const stripListingConditionSuffix = (value: string): string =>
+      value
+        .replace(
+          /\s*\((?:[^)]*\b(?:nm|mint|near[ _-]?mint|lp|lightly played|mp|moderately played|hp|heavily played|dmg|damaged|normal|foil|holo|non-foil|reverse holo|etched)\b[^)]*)\)\s*$/i,
+          '',
+        )
+        .trim();
+
     const formatListingTitle = (lst: MarketplaceListing, inv?: InventoryItem): string => {
-      if (!inv) return lst.rendered_title || 'Listing';
+      // Condition/finish already appear in the subtitle, so do not repeat them in the title.
+      if (!inv) return stripListingConditionSuffix(lst.rendered_title || 'Listing') || 'Listing';
       const setPart = inv.set_name ? ` — ${inv.set_name}` : '';
       const numPart = inv.card_number ? ` #${inv.card_number}` : '';
-      const condFinish = [inv.condition, inv.finish].filter(Boolean).join(' ');
-      const metaPart = condFinish ? ` (${condFinish})` : '';
-      return `${inv.title}${setPart}${numPart}${metaPart}`;
+      return `${stripListingConditionSuffix(inv.title)}${setPart}${numPart}`;
     };
 
     const isPriceSetByPricingRule = (
       inv: InventoryItem,
       lst: MarketplaceListing,
     ): boolean => {
-      if (inv.is_bulk) return true;
       if (inv.manual_price_override || lst.manual_price_override) return false;
-      if (workspace.repricingRules.length === 0) return false;
+      if (workspace.repricingRules.length === 0) return inv.is_bulk;
       const usdMarket = resolveItemMarketPriceUsd(inv, currencyCtx.fxRates);
       const rule = selectWinningRuleForListing(
         workspace.repricingRules,
@@ -462,7 +479,7 @@ export function SellingViews({
         lst.platform,
         usdMarket,
       );
-      if (!rule) return false;
+      if (!rule) return inv.is_bulk;
       const evaluated = evaluateRepricingRuleForItem({
         rule,
         item: inv,
@@ -470,11 +487,15 @@ export function SellingViews({
         feeConfigs: workspace.platformFeeConfigs,
         currencyContext: currencyCtx,
       });
-      if (evaluated.skippedReason || evaluated.proposedPrice <= 0) return false;
-      return (
-        evaluated.guardrail === 'floor' &&
-        Math.abs(evaluated.proposedPrice - lst.listed_price) < 0.02
-      );
+      if (evaluated.skippedReason || evaluated.proposedPrice <= 0) return inv.is_bulk;
+      const priceMatches =
+        Math.abs(evaluated.proposedPrice - lst.listed_price) <=
+        Math.max(0.02, lst.listed_price * 0.01);
+      const ruleIsFloorRule =
+        evaluated.guardrail === 'floor' ||
+        (typeof rule.floor_price === 'number' && rule.floor_price > 0) ||
+        /floor|bulk|penny/i.test(rule.name ?? '');
+      return priceMatches && (ruleIsFloorRule || inv.is_bulk);
     };
 
     const getListingViewUrl = (lst: MarketplaceListing): string | null => {
@@ -641,6 +662,12 @@ export function SellingViews({
                 listingImageUrl={listingImageUrl}
                 watermarkedImageUrl={watermarkedImageUrl}
                 scanImageUrl={scanImageUrl}
+                listingImageSource={inv?.listing_image_source}
+                listPrice={inv?.list_price ?? lst.listed_price}
+                marketPrice={inv?.market_price}
+                tcgplayerId={inv?.tcgplayer_id}
+                photoSourceThreshold={workspace.organization.settings?.photoSourceThreshold ?? 20}
+                watermarkEnabled={workspace.organization.settings?.watermarkEnabled ?? false}
                 prefer="catalog"
                 alt={displayTitle}
                 size={listingDensity === 'compact' ? 'sm' : 'md'}
@@ -714,15 +741,21 @@ export function SellingViews({
                     title={guardTooltip}
                     className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold whitespace-nowrap cursor-help ${
                       softenGuard
-                        ? 'border-slate-200 bg-slate-50 text-slate-500'
+                        ? 'border-slate-200 bg-slate-100 text-slate-600'
                         : 'border-amber-200 bg-amber-50 text-amber-800'
                     }`}
                   >
-                    {!softenGuard && <AlertTriangle className="h-2.5 w-2.5 shrink-0" />}
-                    <span>
-                      {sign}
-                      {guard.variancePct}% vs. {refTarget}
-                    </span>
+                    {softenGuard ? (
+                      <span>Floor rule</span>
+                    ) : (
+                      <>
+                        <AlertTriangle className="h-2.5 w-2.5 shrink-0" />
+                        <span>
+                          {sign}
+                          {guard.variancePct}% vs. {refTarget}
+                        </span>
+                      </>
+                    )}
                   </span>
                 </div>
               )}
@@ -985,9 +1018,21 @@ export function SellingViews({
         sortable: false,
         align: 'right',
         render: (lst) => {
-          const url = getListingViewUrl(lst);
+          const url = lst.status === 'active' ? getListingViewUrl(lst) : null;
           if (!url) {
-            return <span className="text-xs text-slate-400">—</span>;
+            return (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setListingDetailId(lst.id);
+                }}
+                title="Open listing details"
+                className="inline-flex min-h-[36px] items-center whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-semibold text-slate-600 hover:bg-slate-100 hover:text-slate-900 motion-safe:transition-colors"
+              >
+                Details
+              </button>
+            );
           }
           return (
             <a
@@ -1082,6 +1127,11 @@ export function SellingViews({
               inv?.watermarked_image_url ?? lst.inventory_watermarked_image_url ?? null
             }
             scanImageUrl={inv?.scan_image_url ?? lst.inventory_scan_image_url ?? null}
+            listingImageSource={inv?.listing_image_source}
+            listPrice={inv?.list_price ?? lst.listed_price}
+            marketPrice={inv?.market_price}
+            photoSourceThreshold={workspace.organization.settings?.photoSourceThreshold ?? 20}
+            watermarkEnabled={workspace.organization.settings?.watermarkEnabled ?? false}
             title={displayTitle}
             category={inv?.category ?? 'Card'}
           />
@@ -1211,6 +1261,29 @@ export function SellingViews({
                 <span className="tabular-nums text-slate-500 whitespace-nowrap">
                   Market {market.formatted}
                 </span>
+              )}
+              {lst.status === 'active' && getListingViewUrl(lst) ? (
+                <a
+                  href={getListingViewUrl(lst) ?? undefined}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={(e) => e.stopPropagation()}
+                  className="inline-flex min-h-[32px] items-center gap-1 whitespace-nowrap rounded-lg px-2 py-0.5 font-semibold text-emerald-700 hover:bg-emerald-50"
+                >
+                  <span>View</span>
+                  <span aria-hidden="true">↗</span>
+                </a>
+              ) : (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setListingDetailId(lst.id);
+                  }}
+                  className="inline-flex min-h-[32px] items-center whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2.5 py-0.5 font-semibold text-slate-600 hover:bg-slate-50"
+                >
+                  Details
+                </button>
               )}
             </div>
           </div>
@@ -1349,7 +1422,7 @@ export function SellingViews({
             defaultSideFiltersCollapsed={true}
             itemLabel="listings"
             renderMobileCard={(lst) => renderMobileListingCard(lst)}
-            searchPlaceholder="Search listings by card name, listing ID, or channel..."
+            searchPlaceholder="Search listings..."
             searchAccessor={(lst) => {
               const inv = workspace.inventoryItems.find((i) => i.id === lst.inventory_item_id);
               return `${lst.rendered_title ?? ''} ${inv?.title ?? ''} ${inv?.sku ?? ''} ${lst.external_listing_id ?? ''} ${PLATFORM_NAMES[lst.platform]}`;
@@ -1363,6 +1436,86 @@ export function SellingViews({
             }
           />
         )}
+
+        {(() => {
+          if (!listingDetailId) return null;
+          const lst = workspace.marketplaceListings.find((l) => l.id === listingDetailId);
+          if (!lst) return null;
+          const inv = workspace.inventoryItems.find((i) => i.id === lst.inventory_item_id);
+          const feeCfg = workspace.platformFeeConfigs.find((f) => f.platform === lst.platform);
+          const listingCurrency = normalizeCurrency(
+            lst.currency ?? feeCfg?.currency,
+            currencyCtx.baseCurrency,
+          );
+          const market = inv ? getDisplayMarketPrice(inv, currencyCtx, listingCurrency) : null;
+          const tpl = workspace.listingTemplates.find((t) => t.id === lst.template_id);
+          const detailTitle = formatListingTitle(lst, inv);
+          const rows: Array<{label: string; value: string}> = [
+            {label: 'Status', value: lst.status.replace('_', ' ')},
+            {label: 'Channel', value: PLATFORM_NAMES[lst.platform]},
+            {label: 'Listing ID', value: lst.external_listing_id ?? 'Draft'},
+            {label: 'Listed Price', value: formatMoneyOrDash(lst.listed_price, listingCurrency)},
+            {label: 'Quantity', value: String(lst.listed_quantity)},
+          ];
+          if (market?.formatted) rows.push({label: 'Market', value: market.formatted});
+          if (tpl) rows.push({label: 'Template', value: tpl.name});
+          if (inv) {
+            rows.push({label: 'Set', value: `${inv.set_name || 'Unknown Set'}${inv.card_number ? ` #${inv.card_number}` : ''}`});
+            rows.push({label: 'Condition', value: `${inv.condition} · ${normalizeFinish(inv.finish) === 'normal' ? 'Non-Foil' : FINISH_LABELS[normalizeFinish(inv.finish)]} · ${getLanguageShortBadge(normalizeLanguage(inv.language ?? 'EN'))}`});
+            rows.push({label: 'SKU', value: inv.sku});
+          }
+          const viewUrl = lst.status === 'active' ? getListingViewUrl(lst) : null;
+          return (
+            <div className="fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-label={`Listing details: ${detailTitle}`}>
+              <div
+                className="absolute inset-0 bg-slate-900/30 backdrop-blur-xs"
+                onClick={() => setListingDetailId(null)}
+              />
+              <aside className="relative flex h-full w-full max-w-md flex-col overflow-y-auto bg-white shadow-2xl pb-[max(1.25rem,env(safe-area-inset-bottom))]">
+                <div className="sticky top-0 z-10 flex items-start justify-between gap-3 border-b border-slate-200 bg-white px-5 py-4">
+                  <div className="min-w-0">
+                    <h2 className="text-sm font-semibold text-slate-900 break-words">{detailTitle}</h2>
+                    <p className="mt-0.5 text-xs text-slate-500">Listing details</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setListingDetailId(null)}
+                    aria-label="Close listing details"
+                    className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 shrink-0"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+                <div className="flex-1 space-y-4 px-5 py-4">
+                  <dl className="divide-y divide-slate-100 rounded-xl border border-slate-200">
+                    {rows.map((row) => (
+                      <div key={row.label} className="flex items-start justify-between gap-3 px-3.5 py-2.5 text-xs">
+                        <dt className="shrink-0 font-medium text-slate-500">{row.label}</dt>
+                        <dd className="min-w-0 text-right font-semibold text-slate-800 break-words capitalize">{row.value}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                  {lst.last_error && (
+                    <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-3 text-xs text-red-700 break-words">
+                      <div className="font-semibold">Last error</div>
+                      <p className="mt-1">{lst.last_error}</p>
+                    </div>
+                  )}
+                  {viewUrl && (
+                    <a
+                      href={viewUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+                    >
+                      Open live listing <span aria-hidden="true">↗</span>
+                    </a>
+                  )}
+                </div>
+              </aside>
+            </div>
+          );
+        })()}
 
         <CardImageLightboxModal
           target={lightboxTarget}

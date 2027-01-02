@@ -67,7 +67,7 @@ export interface ChannelHealthItem {
   connectionId: string;
   platform: MarketplacePlatform;
   label: string;
-  status: 'live' | 'attention' | 'disconnected';
+  status: 'live' | 'csv' | 'attention' | 'disconnected';
   issueCount: number;
 }
 
@@ -643,6 +643,21 @@ export function computeTodayActionQueue(
 ): ActionQueueItem[] {
   const queue: ActionQueueItem[] = [];
 
+  // 0. Channel Issues (reconnect / failed or retrying syncs) surfaced first.
+  for (const issue of computeChannelIssues(workspace)) {
+    queue.push({
+      id: issue.id,
+      severity:
+        issue.kind === 'reconnect' || issue.kind === 'sync_failed' ? 'critical' : 'warning',
+      categoryLabel: issue.severityLabel,
+      title: issue.title,
+      detail: issue.detail,
+      ctaLabel: issue.ctaLabel,
+      actionType: 'navigate',
+      targetView: issue.targetView,
+    });
+  }
+
   // 1. Missing Price
   const unpriced = findUnpricedItems(workspace.inventoryItems);
   if (unpriced.length > 0) {
@@ -704,24 +719,7 @@ export function computeTodayActionQueue(
     });
   }
 
-  // 4. Failed Sync Jobs / Aging 90+ Days (shown only when > 0)
-  const failedSyncs = workspace.syncQueue.filter((q) => q.status === 'dead_letter');
-  if (failedSyncs.length > 0 && queue.length < 4) {
-    queue.push({
-      id: 'failed-sync-jobs',
-      severity: 'critical',
-      categoryLabel: 'Failed Sync Jobs',
-      title:
-        failedSyncs.length === 1
-          ? '1 channel sync job failed'
-          : `${failedSyncs.length.toLocaleString('en-US')} channel sync jobs failed`,
-      detail: failedSyncs[0].last_error || 'Retry failed channel updates to keep stock aligned.',
-      ctaLabel: 'Fix Sync',
-      actionType: 'navigate',
-      targetView: 'action_center',
-    });
-  }
-
+  // 4. Aging 90+ Days (shown only when > 0)
   const aging90d = findAgingDeadStock(
     workspace.inventoryItems,
     DEFAULT_AGING_DAYS_THRESHOLD,
@@ -788,6 +786,152 @@ const CHANNEL_DISPLAY_NAMES: Record<MarketplacePlatform, string> = {
   cardmarket: 'Cardmarket',
 };
 
+export type ChannelIssueKind = 'reconnect' | 'sync_failed' | 'sync_alert';
+
+export interface ChannelIssue {
+  id: string;
+  connectionId: string | null;
+  platform: MarketplacePlatform;
+  label: string;
+  kind: ChannelIssueKind;
+  severityLabel: 'Needs Reconnect' | 'Channel Issue' | 'Sync Alert';
+  title: string;
+  detail: string;
+  ctaLabel: 'Reconnect' | 'Review Sync' | 'Open Channel Settings';
+  issueCount: number;
+  targetView: NavViewId;
+}
+
+/**
+ * Shared channel issue detection used by Dashboard Today's Action Queue and
+ * the Action Center. Surfaces expired/reconnect connections and failed or
+ * retrying sync jobs; returns nothing when every channel is healthy.
+ */
+export function buildChannelIssues(
+  connections: TenantWorkspace['marketplaceConnections'],
+  syncJobs: TenantWorkspace['syncQueue'],
+  nowMs: number = Date.now(),
+): ChannelIssue[] {
+  const issues: ChannelIssue[] = [];
+  const matchedJobIds = new Set<string>();
+  const isIssueJob = (status: string) =>
+    status === 'dead_letter' || status === 'queued' || status === 'retrying' || status === 'processing';
+
+  for (const conn of connections) {
+    if (conn.status === 'disconnected') continue;
+    const label = CHANNEL_DISPLAY_NAMES[conn.platform] ?? conn.platform;
+    const jobs = syncJobs.filter(
+      (job) => job.connection_id === conn.id || job.platform === conn.platform,
+    );
+    for (const job of jobs) matchedJobIds.add(job.id);
+    const failed = jobs.filter((job) => job.status === 'dead_letter');
+    const pending = jobs.filter(
+      (job) => job.status === 'queued' || job.status === 'retrying' || job.status === 'processing',
+    );
+    const expiresMs = conn.token_expires_at ? Date.parse(conn.token_expires_at) : NaN;
+    const tokenExpired = Number.isFinite(expiresMs) && expiresMs <= nowMs;
+    const needsReconnect = conn.status === 'error' || tokenExpired;
+
+    if (needsReconnect) {
+      const relatedJobCount = failed.length + pending.length;
+      issues.push({
+        id: `channel-issue:${conn.id}:reconnect`,
+        connectionId: conn.id,
+        platform: conn.platform,
+        label,
+        kind: 'reconnect',
+        severityLabel: 'Needs Reconnect',
+        title: `${label} connection expired — reconnect to resume syncing`,
+        detail:
+          relatedJobCount > 0
+            ? `${relatedJobCount} sync ${relatedJobCount === 1 ? 'update needs' : 'updates need'} ${label} reconnected first.`
+            : `Reconnect ${label} in Marketplaces to resume syncing.`,
+        ctaLabel: 'Reconnect',
+        issueCount: 1 + relatedJobCount,
+        targetView: 'marketplaces',
+      });
+      continue;
+    }
+
+    if (failed.length > 0) {
+      const firstError = failed[0]?.last_error?.trim();
+      issues.push({
+        id: `channel-issue:${conn.id}:sync_failed`,
+        connectionId: conn.id,
+        platform: conn.platform,
+        label,
+        kind: 'sync_failed',
+        severityLabel: 'Channel Issue',
+        title: `${label} has ${failed.length} failed sync ${failed.length === 1 ? 'job' : 'jobs'}`,
+        detail: firstError || `Review failed ${label} updates and retry them.`,
+        ctaLabel: 'Review Sync',
+        issueCount: failed.length + pending.length,
+        targetView: 'marketplaces',
+      });
+    } else if (pending.length > 0) {
+      const firstStatus = pending[0]?.last_error?.trim();
+      issues.push({
+        id: `channel-issue:${conn.id}:sync_alert`,
+        connectionId: conn.id,
+        platform: conn.platform,
+        label,
+        kind: 'sync_alert',
+        severityLabel: 'Sync Alert',
+        title: `${label} has ${pending.length} sync ${pending.length === 1 ? 'alert' : 'alerts'}`,
+        detail: firstStatus || `${label} sync is retrying in the background.`,
+        ctaLabel: 'Review Sync',
+        issueCount: pending.length,
+        targetView: 'marketplaces',
+      });
+    }
+  }
+
+  // Orphan sync jobs (no matching active connection) still surface as alerts.
+  const orphanByPlatform = new Map<MarketplacePlatform, TenantWorkspace['syncQueue']>();
+  for (const job of syncJobs) {
+    if (matchedJobIds.has(job.id) || !isIssueJob(job.status)) continue;
+    const list = orphanByPlatform.get(job.platform) ?? [];
+    list.push(job);
+    orphanByPlatform.set(job.platform, list);
+  }
+  for (const [platform, jobs] of orphanByPlatform) {
+    const label = CHANNEL_DISPLAY_NAMES[platform] ?? platform;
+    const failed = jobs.filter((job) => job.status === 'dead_letter');
+    const pending = jobs.filter((job) => job.status !== 'dead_letter');
+    const firstError = (failed[0] ?? pending[0])?.last_error?.trim();
+    const count = failed.length > 0 ? failed.length : pending.length;
+    issues.push({
+      id: `channel-issue:orphan:${platform}`,
+      connectionId: null,
+      platform,
+      label,
+      kind: failed.length > 0 ? 'sync_failed' : 'sync_alert',
+      severityLabel: failed.length > 0 ? 'Channel Issue' : 'Sync Alert',
+      title:
+        failed.length > 0
+          ? `${label} has ${failed.length} failed sync ${failed.length === 1 ? 'job' : 'jobs'}`
+          : `${label} has ${pending.length} sync ${pending.length === 1 ? 'alert' : 'alerts'}`,
+      detail: firstError || `Review ${label} sync updates.`,
+      ctaLabel: 'Review Sync',
+      issueCount: count,
+      targetView: 'marketplaces',
+    });
+  }
+
+  return issues;
+}
+
+export function computeChannelIssues(
+  workspace: TenantWorkspace,
+  nowMs: number = Date.now(),
+): ChannelIssue[] {
+  return buildChannelIssues(
+    workspace.marketplaceConnections,
+    workspace.syncQueue,
+    nowMs,
+  );
+}
+
 export function computeChannelHealth(workspace: TenantWorkspace): ChannelHealthItem[] {
   return workspace.marketplaceConnections.map((conn) => {
     const matchingJobs = workspace.syncQueue.filter(
@@ -801,9 +945,14 @@ export function computeChannelHealth(workspace: TenantWorkspace): ChannelHealthI
         job.status === 'processing',
     );
 
+    const csvOnlyChannel = conn.platform === 'tcgplayer' || conn.platform === 'cardmarket';
+
     let status: ChannelHealthItem['status'] = 'disconnected';
     if (conn.status === 'error' || issueJobs.length > 0) {
       status = 'attention';
+    } else if (conn.status === 'connected' && csvOnlyChannel) {
+      // CSV-only channels never sync live; show them as CSV enabled instead of live.
+      status = 'csv';
     } else if (conn.status === 'connected' && conn.mode === 'live') {
       status = 'live';
     }

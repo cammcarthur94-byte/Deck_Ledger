@@ -99,6 +99,20 @@ export function formatStreamTitle(name: string): string {
     .join(' ');
 }
 
+/**
+ * Drops a trailing " · <slot code>" suffix that auto-allocated chaos bins
+ * include in their name, since the Slot Label column already shows the code.
+ */
+function displayLocationName(loc: Pick<StorageLocation, 'name' | 'prefix'>): string {
+  const name = (loc.name || '').trim();
+  const prefix = (loc.prefix || '').trim();
+  if (!prefix) return name;
+  const suffix = ` · ${prefix}`;
+  return name.toLowerCase().endsWith(suffix.toLowerCase())
+    ? name.slice(0, -suffix.length).trim()
+    : name;
+}
+
 function statusTextClasses(status: LocationStatusKind): string {
   if (status === 'full') {
     return 'text-red-700 bg-red-50 border-red-200';
@@ -657,7 +671,7 @@ export function LocationsView({
       id: 'name',
       header: 'Box / Binder',
       accessor: (loc) => `${loc.name} ${loc.zone} ${loc.prefix}`,
-      sortValue: (loc) => loc.name,
+      sortValue: (loc) => displayLocationName(loc),
       hideable: false,
       render: (loc) => {
         const zoneLabel =
@@ -672,7 +686,7 @@ export function LocationsView({
                   : loc.zone || 'Pick Face';
         return (
           <div className="min-w-0">
-            <div className="text-sm font-semibold text-slate-900">{loc.name}</div>
+            <div className="text-sm font-semibold text-slate-900">{displayLocationName(loc)}</div>
             <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
               <span className="inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
                 {zoneLabel}
@@ -816,7 +830,7 @@ export function LocationsView({
       <div className="space-y-3 p-3.5">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
-            <div className="text-sm font-bold text-slate-900">{loc.name}</div>
+            <div className="text-sm font-bold text-slate-900">{displayLocationName(loc)}</div>
             <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500">
               <span>{loc.zone}</span>
               <span aria-hidden="true">·</span>
@@ -912,11 +926,26 @@ export function LocationsView({
 
   return (
     <div className="space-y-5">
-      <PageHeaderCard>
-        <h2 className="text-base font-semibold text-slate-900">Locations &amp; Storage</h2>
-        <p className="mt-0.5 text-xs text-slate-500 leading-relaxed">
-          Organize where your cards live, set how many cards fit in each box, and click any bin row to view its cards.
-        </p>
+      <PageHeaderCard className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0">
+          <h2 className="text-base font-semibold text-slate-900">Locations &amp; Storage</h2>
+          <p className="mt-0.5 text-xs text-slate-500 leading-relaxed">
+            Organize where your cards live, set how many cards fit in each box, and click any bin row to view its cards.
+          </p>
+        </div>
+        {onSaveChaosStream && (
+          <button
+            type="button"
+            onClick={() => {
+              setEditingStream(null);
+              setStreamModalOpen(true);
+            }}
+            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 transition-colors whitespace-nowrap sm:min-h-[38px]"
+          >
+            <Plus className="h-4 w-4 shrink-0" />
+            <span>New Box Prefix</span>
+          </button>
+        )}
       </PageHeaderCard>
       {actionMenu && actionMenuLocation &&
         createPortal(
@@ -971,11 +1000,7 @@ export function LocationsView({
         <button
           type="button"
           onClick={() => setSummaryFilter('all')}
-          className={`text-left rounded-2xl border bg-white p-2.5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] hover:shadow-md motion-safe:transition-all lg:min-h-[72px] lg:px-4 lg:py-3 ${
-            summaryFilter === 'all'
-              ? 'border-slate-200 bg-emerald-50/25 ring-1 ring-emerald-500/20'
-              : 'border-slate-200/80 hover:border-slate-300'
-          }`}
+          className="text-left rounded-2xl border border-slate-200/80 bg-white p-2.5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] hover:border-slate-300 hover:shadow-md motion-safe:transition-all lg:min-h-[72px] lg:px-4 lg:py-3"
         >
           <div className="text-xs font-semibold text-slate-500">Total Boxes &amp; Binders</div>
           <div className="mt-1 flex items-baseline justify-between gap-2">
@@ -1090,19 +1115,6 @@ export function LocationsView({
               Auto-assign incoming cards to <span className="font-mono-tabular font-semibold">[PREFIX]-[BOX#]-[BIN#]</span> dividers with automatic bin &amp; box rollover.
             </p>
           </div>
-          {onSaveChaosStream && (
-            <button
-              type="button"
-              onClick={() => {
-                setEditingStream(null);
-                setStreamModalOpen(true);
-              }}
-              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 transition-colors whitespace-nowrap sm:min-h-[38px]"
-            >
-              <Plus className="h-4 w-4 shrink-0" />
-              <span>New Box Prefix</span>
-            </button>
-          )}
         </div>
 
         {chaosStreams.length === 0 ? (
@@ -1609,7 +1621,7 @@ export function LocationsView({
         return (
           <DataTable
             title="Active & Historical Bins"
-            subtitle="Organize where your cards live, set how many cards fit in each box, and click any bin row to view its cards."
+            subtitle="Each row is a box, binder, or divider slot. Open a row to view its cards."
             rows={filteredLocations}
             columns={columns}
             getRowId={(loc) => loc.id}

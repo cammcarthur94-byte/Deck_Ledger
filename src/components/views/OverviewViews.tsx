@@ -28,6 +28,7 @@ import {
 } from '@/src/lib/alerts/actionCenterCounts';
 import {useDismissedAlerts} from '@/src/lib/alerts/dismissedAlerts';
 import {findAgingDeadStock} from '@/src/lib/catalog/intelligence';
+import {buildChannelIssues} from '@/src/lib/dashboard/metrics';
 import {
   AGING_THRESHOLDS,
   DEFAULT_AGING_MARKDOWN_RULES,
@@ -128,6 +129,7 @@ export function OverviewViews({
     manualReviewItems,
     pendingProposals,
     failedSyncJobs,
+    pendingChannelSyncJobs,
     openOrdersAlertKey,
     openOrders,
     errorConnsAlertKey,
@@ -141,6 +143,11 @@ export function OverviewViews({
   } = useMemo(
     () => getActionCenterCounts(workspace, dismissedIds, agingThreshold),
     [workspace, dismissedIds, agingThreshold],
+  );
+
+  const channelIssues = useMemo(
+    () => buildChannelIssues(errorConnections, [...failedSyncJobs, ...pendingChannelSyncJobs]),
+    [errorConnections, failedSyncJobs, pendingChannelSyncJobs],
   );
 
   if (view === 'dashboard') {
@@ -184,6 +191,7 @@ export function OverviewViews({
                   if (openOrdersAlertKey) allIds.push(openOrdersAlertKey);
                   if (errorConnsAlertKey) allIds.push(errorConnsAlertKey);
                   for (const job of failedSyncJobs) allIds.push(`sync_job:${job.id}`);
+                  for (const job of pendingChannelSyncJobs) allIds.push(`sync_job:${job.id}`);
                   for (const {item} of priceOutlierEntries) allIds.push(`price_guard:${item.id}`);
                   for (const item of manualReviewItems) allIds.push(`scan_review:${item.id}`);
                   for (const s of pendingBuylists) allIds.push(`buylist:${s.id}`);
@@ -390,35 +398,60 @@ export function OverviewViews({
               </div>
             ))}
 
-            {errorConnections.length > 0 && (
-              <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-amber-200 bg-amber-50/70 px-5 py-4">
-                <div className="flex items-center gap-3">
-                  <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" />
-                  <div className="text-sm text-amber-900">
-                    <span className="font-semibold">
-                      {errorConnections.map((c) => formatPlatformLabel(c.platform)).join(', ')} connection expired.
-                    </span>{' '}
-                    Reconnect in Marketplaces to resume syncing.
+            {channelIssues.length > 0 && (
+              <div className="rounded-2xl border border-amber-200 bg-white shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] overflow-hidden">
+                <div className="flex items-center justify-between border-b border-amber-100 bg-amber-50/70 px-5 py-4">
+                  <div className="flex items-center gap-2">
+                    <AlertTriangle className="h-4 w-4 text-amber-600" />
+                    <h2 className="text-sm font-semibold text-amber-900">
+                      Channel Issues ({channelIssues.length})
+                    </h2>
                   </div>
-                </div>
-                <div className="flex items-center gap-2">
                   <button
                     type="button"
                     onClick={() => onNavigate('marketplaces')}
-                    className="inline-flex min-h-[44px] sm:min-h-[36px] items-center gap-1 rounded-xl border border-amber-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-50 whitespace-nowrap"
+                    className="inline-flex min-h-[44px] sm:min-h-[36px] items-center text-xs font-semibold text-amber-800 hover:underline whitespace-nowrap"
                   >
-                    <span>Fix Connection</span>
-                    <ArrowRight className="h-3.5 w-3.5" />
+                    Open Channel Settings
                   </button>
-                  <button
-                    type="button"
-                    aria-label="Dismiss connection alert"
-                    title="Dismiss alert"
-                    onClick={() => dismissAlert(errorConnsAlertKey)}
-                    className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-[36px] sm:min-w-[36px] items-center justify-center rounded-xl border border-amber-200 bg-white/80 text-amber-700 hover:bg-white hover:text-amber-900"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
+                </div>
+                <div className="divide-y divide-slate-100">
+                  {channelIssues.map((issue) => {
+                    const pillClass =
+                      issue.kind === 'sync_alert'
+                        ? 'border-amber-200 bg-amber-50 text-amber-800'
+                        : 'border-red-200 bg-red-50 text-red-700';
+                    return (
+                      <div
+                        key={issue.id}
+                        className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5"
+                      >
+                        <div className="flex min-w-0 flex-1 items-start gap-3">
+                          <span
+                            className={`mt-0.5 inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap ${pillClass}`}
+                          >
+                            {issue.severityLabel}
+                          </span>
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="text-sm font-semibold text-slate-900">
+                              {issue.title}
+                            </div>
+                            <p className="text-xs text-slate-600 leading-relaxed">
+                              {issue.detail}
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => onNavigate(issue.targetView)}
+                          className="inline-flex min-h-[44px] sm:min-h-[36px] shrink-0 items-center gap-1 rounded-xl border border-amber-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/40 whitespace-nowrap"
+                        >
+                          <span>{issue.ctaLabel}</span>
+                          <ArrowRight className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             )}

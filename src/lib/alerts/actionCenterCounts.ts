@@ -32,6 +32,7 @@ export interface ActionCenterCountsResult {
   manualReviewItems: ScanItem[];
   pendingProposals: RepricingProposal[];
   failedSyncJobs: TenantWorkspace['syncQueue'];
+  pendingChannelSyncJobs: TenantWorkspace['syncQueue'];
   openOrdersAlertKey: string;
   openOrders: Order[];
   errorConnsAlertKey: string;
@@ -57,12 +58,18 @@ export function getActionCenterCounts(
   const rawManualReviewItems = workspace.scanItems.filter((i) => i.status === 'manual_review');
   const pendingProposals = workspace.repricingProposals.filter((p) => p.status === 'pending');
   const rawFailedSyncJobs = workspace.syncQueue.filter((q) => q.status === 'dead_letter');
+  const rawPendingChannelSyncJobs = workspace.syncQueue.filter(
+    (q) => q.status === 'queued' || q.status === 'retrying' || q.status === 'processing',
+  );
   const rawOpenOrders = workspace.orders.filter(
     (o) => o.status === 'pending' || o.status === 'paid',
   );
-  const rawErrorConnections = workspace.marketplaceConnections.filter(
-    (c) => c.status === 'error',
-  );
+  const rawErrorConnections = workspace.marketplaceConnections.filter((c) => {
+    if (c.status === 'error') return true;
+    if (c.status === 'disconnected') return false;
+    const expiresMs = c.token_expires_at ? Date.parse(c.token_expires_at) : NaN;
+    return Number.isFinite(expiresMs) && expiresMs <= Date.now();
+  });
   const rawPendingBuylists = FEATURES.buylistEnabled
     ? workspace.buylistSessions.filter(
         (s) => s.status === 'draft' || s.status === 'quoted',
@@ -91,6 +98,9 @@ export function getActionCenterCounts(
   const failedSyncJobs = rawFailedSyncJobs.filter(
     (job) => !dismissedIds.has(`sync_job:${job.id}`),
   );
+  const pendingChannelSyncJobs = rawPendingChannelSyncJobs.filter(
+    (job) => !dismissedIds.has(`sync_job:${job.id}`),
+  );
   const manualReviewItems = rawManualReviewItems.filter(
     (item) => !dismissedIds.has(`scan_review:${item.id}`),
   );
@@ -116,6 +126,7 @@ export function getActionCenterCounts(
 
   const urgentCount =
     failedSyncJobs.length +
+    pendingChannelSyncJobs.length +
     errorConnections.length +
     openOrders.length +
     pendingBuylists.length +
@@ -136,6 +147,7 @@ export function getActionCenterCounts(
     manualReviewItems,
     pendingProposals,
     failedSyncJobs,
+    pendingChannelSyncJobs,
     openOrdersAlertKey,
     openOrders,
     errorConnsAlertKey,

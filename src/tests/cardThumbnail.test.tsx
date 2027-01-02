@@ -105,6 +105,24 @@ describe('CardThumbnail', () => {
     failing.unmount();
   });
 
+  it('falls back to the TCGplayer CDN URL when stored image URLs fail and a tcgplayerId exists', async () => {
+    const {container, unmount} = mount(
+      <CardThumbnail
+        catalogImageUrl="https://broken.example.com/a.jpg"
+        tcgplayerId="123456"
+        alt="Rayquaza EX"
+      />,
+    );
+    await act(async () => {
+      container.querySelector('img')?.dispatchEvent(new Event('error', {bubbles: true}));
+    });
+    const fallback = container.querySelector('img');
+    expect(fallback?.getAttribute('src')).toBe(
+      'https://tcgplayer-cdn.tcgplayer.com/product/123456_in_200x200.jpg',
+    );
+    unmount();
+  });
+
   it('hydrates catalog_image_url onto listings even when listing image_url is null or expired', async () => {
     const catalogUrl = 'https://cdn.example.com/cards/card-1.jpg';
     const expiredSignedUrl =

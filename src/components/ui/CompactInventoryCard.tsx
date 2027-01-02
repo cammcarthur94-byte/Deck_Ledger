@@ -26,6 +26,11 @@ export interface CompactInventoryCardProps {
   scanImageUrl?: string | null;
   watermarkedImageUrl?: string | null;
   listingImageUrl?: string | null;
+  listingImageSource?: string | null;
+  listPrice?: number | null;
+  marketPrice?: number | null;
+  photoSourceThreshold?: number | null;
+  watermarkEnabled?: boolean | null;
   setCode: string | null;
   cardNumber?: string | null;
   rarity?: string | null;
@@ -41,6 +46,11 @@ export function CompactCardThumb({
   scanImageUrl,
   watermarkedImageUrl,
   listingImageUrl,
+  listingImageSource,
+  listPrice,
+  marketPrice,
+  photoSourceThreshold,
+  watermarkEnabled,
   title,
   category,
 }: {
@@ -49,6 +59,11 @@ export function CompactCardThumb({
   scanImageUrl?: string | null;
   watermarkedImageUrl?: string | null;
   listingImageUrl?: string | null;
+  listingImageSource?: string | null;
+  listPrice?: number | null;
+  marketPrice?: number | null;
+  photoSourceThreshold?: number | null;
+  watermarkEnabled?: boolean | null;
   title: string;
   category: string;
 }) {
@@ -59,6 +74,11 @@ export function CompactCardThumb({
         scanImageUrl={scanImageUrl}
         watermarkedImageUrl={watermarkedImageUrl}
         listingImageUrl={listingImageUrl ?? src}
+        listingImageSource={listingImageSource}
+        listPrice={listPrice}
+        marketPrice={marketPrice}
+        photoSourceThreshold={photoSourceThreshold}
+        watermarkEnabled={watermarkEnabled}
         prefer="catalog"
         alt={title}
         size="md"
@@ -77,6 +97,11 @@ export function CompactInventoryCard({
   scanImageUrl,
   watermarkedImageUrl,
   listingImageUrl,
+  listingImageSource,
+  listPrice,
+  marketPrice,
+  photoSourceThreshold,
+  watermarkEnabled,
   setCode,
   cardNumber,
   rarity,
@@ -144,6 +169,11 @@ export function CompactInventoryCard({
           scanImageUrl={scanImageUrl}
           watermarkedImageUrl={watermarkedImageUrl}
           listingImageUrl={listingImageUrl}
+          listingImageSource={listingImageSource}
+          listPrice={listPrice}
+          marketPrice={marketPrice}
+          photoSourceThreshold={photoSourceThreshold}
+          watermarkEnabled={watermarkEnabled}
           title={title}
           category={item.category}
         />

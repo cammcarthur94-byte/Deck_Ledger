@@ -321,6 +321,9 @@ export function DataTable<T>({
   const [page, setPage] = useState(1);
   const [columnMenuOpen, setColumnMenuOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => {
+    // When a view asks for filters collapsed by default, always start
+    // collapsed even if an older session saved the panel as open.
+    if (defaultSideFiltersCollapsed) return false;
     if (storageKey && typeof window !== 'undefined' && window.localStorage) {
       try {
         const saved = window.localStorage.getItem(`${storageKey}_sidebar_open`);
@@ -348,6 +351,7 @@ export function DataTable<T>({
   const [collapsedFilterGroups, setCollapsedFilterGroups] = useState<Record<string, boolean>>({});
   const [mobileFilterDrawerOpen, setMobileFilterDrawerOpen] = useState(false);
   const [topFiltersOpen, setTopFiltersOpen] = useState<boolean>(() => {
+    if (defaultSideFiltersCollapsed) return false;
     try {
       if (storageKey && typeof window !== 'undefined') {
         const stored = localStorage.getItem(`${storageKey}:topFiltersOpen`);

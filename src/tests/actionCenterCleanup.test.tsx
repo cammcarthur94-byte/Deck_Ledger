@@ -222,4 +222,74 @@ describe('Action Center Cleanup UX', () => {
     expect(dismissedCounts.urgentCount).toBe(0);
     expect(dismissedCounts.totalCount).toBe(0);
   });
+
+  it('counts retrying channel sync jobs as urgent and renders actionable Channel Issue rows', async () => {
+    const base = makeWorkspace([makeItem()]);
+    const workspace: TenantWorkspace = {
+      ...base,
+      marketplaceConnections: [
+        {
+          id: 'conn-ebay',
+          org_id: 'org-1',
+          platform: 'ebay',
+          status: 'connected',
+          mode: 'live',
+          token_expires_at: '2099-01-01T00:00:00.000Z',
+        } as unknown as TenantWorkspace['marketplaceConnections'][number],
+      ],
+      syncQueue: [
+        {
+          id: 'sync-retry-1',
+          org_id: 'org-1',
+          connection_id: 'conn-ebay',
+          platform: 'ebay',
+          status: 'retrying',
+          last_error: 'eBay API rate limit (HTTP 429) — retrying in 5m',
+        } as unknown as TenantWorkspace['syncQueue'][number],
+      ],
+    };
+
+    const counts = getActionCenterCounts(workspace, new Set());
+    expect(counts.urgentCount).toBe(1);
+    const dismissed = getActionCenterCounts(workspace, new Set(['sync_job:sync-retry-1']));
+    expect(dismissed.urgentCount).toBe(0);
+
+    const onNavigate = vi.fn();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(
+        <ToastProvider>
+          <OverviewViews
+            view="action_center"
+            actionCenterTab="alerts"
+            workspace={workspace}
+            onNavigate={onNavigate}
+            onApproveProposal={vi.fn()}
+            onRejectProposal={vi.fn()}
+            onConfirmScanItem={vi.fn()}
+            onRetrySyncJob={vi.fn()}
+          />
+        </ToastProvider>,
+      );
+    });
+
+    expect(container.textContent).toContain('Channel Issues (1)');
+    expect(container.textContent).toContain('Sync Alert');
+    expect(container.textContent).toContain('eBay has 1 sync alert');
+    const reviewButton = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Review Sync'),
+    );
+    expect(reviewButton).toBeTruthy();
+    await act(async () => {
+      reviewButton?.click();
+    });
+    expect(onNavigate).toHaveBeenCalledWith('marketplaces');
+
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
+  });
 });

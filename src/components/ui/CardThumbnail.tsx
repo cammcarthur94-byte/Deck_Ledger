@@ -1,5 +1,7 @@
 import {Image as ImageIcon} from 'lucide-react';
 import {useEffect, useMemo, useState} from 'react';
+import {resolveListingImageSelection} from '@/src/lib/images/listingImageResolver';
+import {useFreshStorageImageUrl} from '@/src/lib/images/useFreshStorageImageUrl';
 
 export type CardThumbnailPrefer = 'catalog' | 'scan' | 'listing';
 export type CardThumbnailSize = 'sm' | 'md' | 'lg';
@@ -9,6 +11,18 @@ export interface CardThumbnailProps {
   scanImageUrl?: string | null;
   watermarkedImageUrl?: string | null;
   listingImageUrl?: string | null;
+  /** Optional TCGplayer product id used as a last-resort CDN image fallback. */
+  tcgplayerId?: string | null;
+  /**
+   * When provided (or when price/threshold props are supplied), the shared
+   * listing image resolver picks the primary photo using the user's
+   * scan / catalog / Auto ($20+ Rule) settings before falling back.
+   */
+  listingImageSource?: string | null;
+  listPrice?: number | null;
+  marketPrice?: number | null;
+  photoSourceThreshold?: number | null;
+  watermarkEnabled?: boolean | null;
   prefer?: CardThumbnailPrefer;
   alt: string;
   size?: CardThumbnailSize;
@@ -36,7 +50,17 @@ function isValidHttpsUrl(value: string | null | undefined): value is string {
 function buildCandidates(
   props: Pick<
     CardThumbnailProps,
-    'catalogImageUrl' | 'scanImageUrl' | 'watermarkedImageUrl' | 'listingImageUrl' | 'prefer'
+    | 'catalogImageUrl'
+    | 'scanImageUrl'
+    | 'watermarkedImageUrl'
+    | 'listingImageUrl'
+    | 'tcgplayerId'
+    | 'listingImageSource'
+    | 'listPrice'
+    | 'marketPrice'
+    | 'photoSourceThreshold'
+    | 'watermarkEnabled'
+    | 'prefer'
   >,
 ): string[] {
   const catalog = props.catalogImageUrl;
@@ -51,14 +75,51 @@ function buildCandidates(
   } else {
     ordered = [catalog, listing, watermarked, scan];
   }
+
   const seen = new Set<string>();
   const result: string[] = [];
-  for (const raw of ordered) {
-    if (!isValidHttpsUrl(raw)) continue;
+  const push = (raw: string | null | undefined) => {
+    if (!isValidHttpsUrl(raw)) return;
     const url = raw.trim();
-    if (seen.has(url)) continue;
+    if (seen.has(url)) return;
     seen.add(url);
     result.push(url);
+  };
+
+  // Shared resolver: honors scan / catalog / Auto ($20+ Rule) settings.
+  const hasResolverInputs =
+    props.listingImageSource !== undefined ||
+    props.listPrice !== undefined ||
+    props.marketPrice !== undefined ||
+    props.photoSourceThreshold !== undefined;
+  if (hasResolverInputs) {
+    const selection = resolveListingImageSelection(
+      {
+        listing_image_source: props.listingImageSource ?? 'auto',
+        catalog_image_url: catalog,
+        scan_image_url: scan,
+        image_url: listing,
+        watermarked_image_url: watermarked,
+        list_price: props.listPrice ?? null,
+        market_price: props.marketPrice ?? null,
+      },
+      {
+        photoSourceThreshold: props.photoSourceThreshold ?? null,
+        watermarkEnabled: props.watermarkEnabled ?? null,
+      },
+    );
+    push(selection.url);
+  }
+
+  for (const raw of ordered) {
+    push(raw);
+  }
+
+  // Last-resort CDN fallback when the stored image URLs are missing or broken.
+  const tcgId = typeof props.tcgplayerId === 'string' ? props.tcgplayerId.trim() : '';
+  if (/^\d+$/.test(tcgId)) {
+    const cdnUrl = `https://tcgplayer-cdn.tcgplayer.com/product/${tcgId}_in_200x200.jpg`;
+    push(cdnUrl);
   }
   return result;
 }
@@ -68,6 +129,12 @@ export function CardThumbnail({
   scanImageUrl,
   watermarkedImageUrl,
   listingImageUrl,
+  tcgplayerId,
+  listingImageSource,
+  listPrice,
+  marketPrice,
+  photoSourceThreshold,
+  watermarkEnabled,
   prefer = 'catalog',
   alt,
   size = 'md',
@@ -80,9 +147,27 @@ export function CardThumbnail({
         scanImageUrl,
         watermarkedImageUrl,
         listingImageUrl,
+        tcgplayerId,
+        listingImageSource,
+        listPrice,
+        marketPrice,
+        photoSourceThreshold,
+        watermarkEnabled,
         prefer,
       }),
-    [catalogImageUrl, scanImageUrl, watermarkedImageUrl, listingImageUrl, prefer],
+    [
+      catalogImageUrl,
+      scanImageUrl,
+      watermarkedImageUrl,
+      listingImageUrl,
+      tcgplayerId,
+      listingImageSource,
+      listPrice,
+      marketPrice,
+      photoSourceThreshold,
+      watermarkEnabled,
+      prefer,
+    ],
   );
   const candidatesKey = candidates.join('|');
   const [candidateIndex, setCandidateIndex] = useState(0);
@@ -91,10 +176,11 @@ export function CardThumbnail({
     setCandidateIndex(0);
   }, [candidatesKey]);
 
-  const currentSrc = candidates[candidateIndex];
+  const currentSrc = candidates[candidateIndex] ?? null;
+  const displaySrc = useFreshStorageImageUrl(currentSrc);
   const sizeClass = SIZE_CLASSES[size];
 
-  if (!currentSrc) {
+  if (!currentSrc || !displaySrc) {
     const label = placeholderLabel?.trim() || null;
     return (
       <div
@@ -118,7 +204,8 @@ export function CardThumbnail({
       className={`${sizeClass} relative shrink-0 overflow-hidden rounded-lg border border-slate-200 bg-slate-100`}
     >
       <img
-        src={currentSrc}
+        key={displaySrc}
+        src={displaySrc}
         alt={alt}
         loading="lazy"
         referrerPolicy="no-referrer"

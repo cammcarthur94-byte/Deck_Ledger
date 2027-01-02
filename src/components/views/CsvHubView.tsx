@@ -1644,6 +1644,11 @@ export function CsvHubView({
     });
   }, [csvActivityRows]);
 
+  const showActivityActionsColumn = useMemo(
+    () => activityDisplayRows.some((row) => row.canRollback || row.problemRows.length > 0),
+    [activityDisplayRows],
+  );
+
   const sortedActivityRows = useMemo(() => {
     const list = [...activityDisplayRows];
     if (activitySort === 'oldest') {
@@ -2029,7 +2034,12 @@ export function CsvHubView({
 
               <button
                 type="button"
-                disabled={exportingId === 'marketplace'}
+                disabled={exportingId === 'marketplace' || estCounts.marketplace === 0}
+                title={
+                  estCounts.marketplace === 0
+                    ? 'No rows match the current marketplace filters'
+                    : undefined
+                }
                 onClick={() =>
                   handleRunExport(
                     'marketplace',
@@ -2037,7 +2047,7 @@ export function CsvHubView({
                     'marketplace',
                   )
                 }
-                className="inline-flex min-h-[44px] sm:min-h-[38px] items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 shrink-0"
+                className="inline-flex min-h-[44px] sm:min-h-[38px] items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400 disabled:opacity-100 disabled:hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 shrink-0"
               >
                 {exportingId === 'marketplace' ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -2165,7 +2175,12 @@ export function CsvHubView({
                 </div>
                 <button
                   type="button"
-                  disabled={exportingId === 'inventory'}
+                  disabled={exportingId === 'inventory' || estCounts.inventory === 0}
+                  title={
+                    estCounts.inventory === 0
+                      ? 'No rows match the current inventory filters'
+                      : undefined
+                  }
                   onClick={() =>
                     handleRunExport(
                       'inventory',
@@ -2179,7 +2194,7 @@ export function CsvHubView({
                       'inventory',
                     )
                   }
-                  className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-1.5 text-xs font-semibold text-emerald-700 transition-colors hover:bg-emerald-600 hover:text-white disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+                  className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-1.5 text-xs font-semibold text-emerald-700 transition-colors hover:bg-emerald-600 hover:text-white disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-400 disabled:hover:bg-slate-100 disabled:hover:text-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
                 >
                   {exportingId === 'inventory' ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -2290,7 +2305,10 @@ export function CsvHubView({
                 </div>
                 <button
                   type="button"
-                  disabled={exportingId === 'scans'}
+                  disabled={exportingId === 'scans' || estCounts.scans === 0}
+                  title={
+                    estCounts.scans === 0 ? 'No rows match the current scan filters' : undefined
+                  }
                   onClick={() =>
                     handleRunExport(
                       'scans',
@@ -2303,7 +2321,7 @@ export function CsvHubView({
                       'scans',
                     )
                   }
-                  className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-1.5 text-xs font-semibold text-emerald-700 transition-colors hover:bg-emerald-600 hover:text-white disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+                  className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-1.5 text-xs font-semibold text-emerald-700 transition-colors hover:bg-emerald-600 hover:text-white disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-400 disabled:hover:bg-slate-100 disabled:hover:text-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
                 >
                   {exportingId === 'scans' ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -2403,7 +2421,10 @@ export function CsvHubView({
                 </div>
                 <button
                   type="button"
-                  disabled={exportingId === 'sales'}
+                  disabled={exportingId === 'sales' || estCounts.sales === 0}
+                  title={
+                    estCounts.sales === 0 ? 'No rows match the current sales filters' : undefined
+                  }
                   onClick={() =>
                     handleRunExport(
                       'sales',
@@ -2415,7 +2436,7 @@ export function CsvHubView({
                       'sales',
                     )
                   }
-                  className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-1.5 text-xs font-semibold text-emerald-700 transition-colors hover:bg-emerald-600 hover:text-white disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+                  className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-1.5 text-xs font-semibold text-emerald-700 transition-colors hover:bg-emerald-600 hover:text-white disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-400 disabled:hover:bg-slate-100 disabled:hover:text-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
                 >
                   {exportingId === 'sales' ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -2509,11 +2530,16 @@ export function CsvHubView({
                 </div>
                 <button
                   type="button"
-                  disabled={exportingId === 'locations'}
+                  disabled={exportingId === 'locations' || estCounts.locations === 0}
+                  title={
+                    estCounts.locations === 0
+                      ? 'No rows match the current location filters'
+                      : undefined
+                  }
                   onClick={() =>
                     handleRunExport('locations', {status: locStatus}, 'locations')
                   }
-                  className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-1.5 text-xs font-semibold text-emerald-700 transition-colors hover:bg-emerald-600 hover:text-white disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+                  className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-1.5 text-xs font-semibold text-emerald-700 transition-colors hover:bg-emerald-600 hover:text-white disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-400 disabled:hover:bg-slate-100 disabled:hover:text-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
                 >
                   {exportingId === 'locations' ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -3833,7 +3859,11 @@ export function CsvHubView({
                   <th className="px-4 py-2.5 font-medium">Filename</th>
                   <th className="px-4 py-2.5 font-medium">Row Summary</th>
                   <th className="px-4 py-2.5 font-medium">Status</th>
-                  <th className="sticky right-0 bg-slate-50 px-4 py-2.5 font-medium text-right">Actions</th>
+                  {showActivityActionsColumn && (
+                    <th className="sticky right-0 bg-slate-50 px-4 py-2.5 font-medium text-right">
+                      Actions
+                    </th>
+                  )}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -3894,6 +3924,7 @@ export function CsvHubView({
                       </td>
                       <td className="px-4 py-2.5 text-slate-700 tabular-nums">{rowSummary}</td>
                       <td className="px-4 py-2.5 text-slate-600">{statusLabel}</td>
+                      {showActivityActionsColumn && (
                       <td className="sticky right-0 bg-white px-4 py-2.5 text-right space-x-1.5 whitespace-nowrap">
                         {problemRows.length > 0 && (
                           <button
@@ -3920,10 +3951,8 @@ export function CsvHubView({
                             <span>Rollback</span>
                           </button>
                         )}
-                        {!canRollback && problemRows.length === 0 && (
-                          <span className="text-slate-300">—</span>
-                        )}
                       </td>
+                      )}
                     </tr>
                   );
                 })}

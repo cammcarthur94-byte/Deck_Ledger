@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
   FlaskConical,
+  Image as ImageIcon,
   Lock,
   Plus,
   Search,
@@ -121,13 +122,47 @@ function formatFinishDisplay(raw: string | null | undefined): string {
 
 function normalizeConditionDisplay(raw: string | null | undefined): string {
   const clean = (raw ?? '').trim();
-  const lower = clean.toLowerCase();
-  if (lower === 'near-mint' || lower === 'near mint' || lower === 'nm') return 'NM';
-  if (lower === 'lightly played' || lower === 'lightly-played' || lower === 'lp') return 'LP';
-  if (lower === 'moderately played' || lower === 'moderately-played' || lower === 'mp') return 'MP';
-  if (lower === 'heavily played' || lower === 'heavily-played' || lower === 'hp') return 'HP';
-  if (lower === 'damaged' || lower === 'dmg') return 'DMG';
+  const key = clean.toLowerCase().replace(/[\s_-]+/g, ' ');
+  if (key === 'near mint' || key === 'nearmint' || key === 'nm' || key === 'mint' || key === 'mt') return 'NM';
+  if (
+    key === 'lightly played' ||
+    key === 'light played' ||
+    key === 'lightlyplayed' ||
+    key === 'lp' ||
+    key === 'excellent' ||
+    key === 'ex'
+  )
+    return 'LP';
+  if (key === 'moderately played' || key === 'moderatelyplayed' || key === 'mp' || key === 'good' || key === 'gd')
+    return 'MP';
+  if (key === 'heavily played' || key === 'heavilyplayed' || key === 'hp' || key === 'played' || key === 'pl')
+    return 'HP';
+  if (key === 'damaged' || key === 'dmg' || key === 'poor' || key === 'po') return 'DMG';
   return clean || 'NM';
+}
+
+function NavigatorCardImage({src, alt}: {src: string | null; alt: string}) {
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const trimmed = (src ?? '').trim();
+  const showImage = trimmed.length > 0 && failedSrc !== src;
+  return (
+    <div className="flex h-28 w-20 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-slate-200 bg-slate-50 sm:h-36 sm:w-28">
+      {showImage ? (
+        <img
+          src={trimmed}
+          alt={alt}
+          onError={() => setFailedSrc(src)}
+          className="h-full w-full object-contain"
+          loading="lazy"
+        />
+      ) : (
+        <div className="flex flex-col items-center gap-1 px-1 text-center text-[10px] font-medium text-slate-400">
+          <ImageIcon className="h-5 w-5" aria-hidden="true" />
+          <span>No photo</span>
+        </div>
+      )}
+    </div>
+  );
 }
 
 const CONDITION_FIELD_LABELS: Record<SiftConditionField, string> = {
@@ -271,9 +306,26 @@ export function ScanSiftView({
     [workspace.scanItems],
   );
 
+  const manualReviewBinId = useMemo(() => {
+    const locked = workspace.siftBins.find(
+      (bin) => bin.is_system_locked && bin.name.toLowerCase().includes('manual review'),
+    );
+    return (
+      locked?.id ??
+      workspace.siftBins.find((bin) => bin.name.toLowerCase().includes('manual review'))?.id ??
+      null
+    );
+  }, [workspace.siftBins]);
+
   const manualReviewCount = useMemo(
-    () => pendingScanItems.filter((item) => item.status === 'manual_review').length,
-    [pendingScanItems],
+    () =>
+      pendingScanItems.filter((item) => {
+        if (item.status === 'manual_review') return true;
+        // Match the bin tab counting rule so the KPI and the Manual Review tab agree.
+        const binId = item.assigned_bin_id ?? workspace.siftBins[0]?.id;
+        return manualReviewBinId !== null && binId === manualReviewBinId;
+      }).length,
+    [pendingScanItems, manualReviewBinId, workspace.siftBins],
   );
 
   const binCounts = useMemo(() => {
@@ -1077,9 +1129,11 @@ export function ScanSiftView({
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-slate-900">
                         <span>{item.title}</span>
-                        {!viewingManualReviewBin && (
-                          <span className="text-xs font-medium text-emerald-700">{binName}</span>
-                        )}
+                        {!viewingManualReviewBin &&
+                          selectedBinId === 'all' &&
+                          !binName.toLowerCase().includes('manual review') && (
+                            <span className="text-xs font-medium text-emerald-700">{binName}</span>
+                          )}
                       </div>
                       <div className="text-xs text-slate-500 mt-0.5">
                         {item.category} · {resolveScanSiftSetName(item)} · {normalizeConditionDisplay(item.condition)} ·{' '}
@@ -1130,8 +1184,13 @@ export function ScanSiftView({
               return (
                 <div className="rounded-xl border border-slate-200 p-4 space-y-4">
                   <div className="flex flex-wrap items-start justify-between gap-4">
-                    <div>
-                      <div className="flex items-center gap-2">
+                    <div className="flex min-w-0 flex-1 flex-wrap items-start gap-3">
+                      <NavigatorCardImage
+                        src={activeNavigatorItem.image_url ?? null}
+                        alt={activeNavigatorItem.title}
+                      />
+                      <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
                         <h4 className="text-base font-semibold text-slate-900">
                           {activeNavigatorItem.title}
                         </h4>
@@ -1155,6 +1214,7 @@ export function ScanSiftView({
                         <span className="tabular-nums">
                           {Math.round(activeNavigatorItem.confidence * 100)}% confidence
                         </span>
+                      </div>
                       </div>
                     </div>
 
@@ -1208,7 +1268,7 @@ export function ScanSiftView({
                     <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
                       Add & List Target Channels (Pre-selected Connected + Per-Channel Template)
                     </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       {(['ebay', 'shopify', 'wix', 'square'] as const).map((plat) => {
                         const checked = listChannels.includes(plat);
                         const tpls = workspace.listingTemplates.filter(

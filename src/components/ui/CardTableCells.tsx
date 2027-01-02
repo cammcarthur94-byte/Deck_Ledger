@@ -22,39 +22,7 @@ import {
 import {sanitizeRarityValue} from '@/src/lib/scanning/decode-card-identifiers';
 import {FINISH_LABELS, normalizeFinish} from '@/src/lib/scanning/foil-detection';
 import type {InventoryItem, OrderPlatform} from '@/src/types/domain';
-import {getSupabaseClient} from '@/src/lib/supabaseClient';
-import {createFreshStorageSignedUrl, parseStorageSignedUrl} from '@/src/lib/images/storageImageUrl';
-
-const signedImageCache = new Map<string, {url: string; fetchedAt: number}>();
-const SIGNED_IMAGE_CACHE_MS = 30 * 60 * 1000;
-
-function useFreshStorageImageUrl(src: string | null): string | null {
-  const [resolved, setResolved] = useState<string | null>(null);
-
-  useEffect(() => {
-    setResolved(null);
-    if (!src) return;
-    const parsed = parseStorageSignedUrl(src);
-    if (!parsed) return;
-    const cacheKey = `${parsed.bucket}/${parsed.objectPath}`;
-    const cached = signedImageCache.get(cacheKey);
-    if (cached && Date.now() - cached.fetchedAt < SIGNED_IMAGE_CACHE_MS) {
-      setResolved(cached.url);
-      return;
-    }
-    let cancelled = false;
-    void createFreshStorageSignedUrl(getSupabaseClient(), src, 3600).then((fresh) => {
-      if (cancelled || !fresh) return;
-      signedImageCache.set(cacheKey, {url: fresh, fetchedAt: Date.now()});
-      setResolved(fresh);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [src]);
-
-  return resolved ?? src;
-}
+import {useFreshStorageImageUrl} from '@/src/lib/images/useFreshStorageImageUrl';
 
 export interface LightboxImageTarget {
   src: string;

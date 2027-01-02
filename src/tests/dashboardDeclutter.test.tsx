@@ -83,11 +83,14 @@ describe('DashboardView declutter & widget polish', () => {
       'Connect Store',
     );
 
-    // 2. Channel Health mutes configured-only (draft) channel
-    const channelBtn = Array.from(container.querySelectorAll('button')).find((b) =>
-      b.getAttribute('title')?.includes('Configured only'),
-    );
-    expect(channelBtn).toBeTruthy();
+    // 2. Channel Health strip is removed from the Dashboard layout
+    expect(container.textContent).not.toContain('Channel Health');
+    expect(container.textContent).not.toContain('Manage Channels');
+    expect(
+      Array.from(container.querySelectorAll('button')).some((b) =>
+        b.getAttribute('title')?.includes('Configured only'),
+      ),
+    ).toBe(false);
 
     // 3. Storage Space and Recent Activity cards are removed from Dashboard
     expect(container.textContent).not.toContain('Storage Space');
