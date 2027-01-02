@@ -12,6 +12,7 @@ import {
   Printer,
   RotateCcw,
   ShoppingBag,
+  Store,
   Upload,
   X,
 } from 'lucide-react';
@@ -24,6 +25,7 @@ import {
   type RecordOrderSubmitPayload,
 } from '@/src/components/orders/RecordOrderModal';
 import {Button} from '@/src/components/ui/Button';
+import {PageHeaderCard} from '@/src/components/ui/PageHeaderCard';
 import {
   FinishBadge,
   MarketplaceChannelBadge,
@@ -83,6 +85,7 @@ interface OrdersPickListViewProps {
     inventoryItemId: string,
     nextLocationId: string,
   ) => Promise<void>;
+  onOpenMarketplaces?: () => void;
 }
 
 const CHANNEL_LABELS: Record<OrderPlatform, string> = {
@@ -179,6 +182,7 @@ export function OrdersPickListView({
   onImportTcgplayerOrders,
   onLinkTcgplayerSku,
   onReassignItemLocation,
+  onOpenMarketplaces,
 }: OrdersPickListViewProps) {
   const {showToast, pushToast} = useToast();
   const currencyCtx = useMemo(
@@ -300,6 +304,39 @@ export function OrdersPickListView({
     () => getTrackingExportBatches(workspace.orders),
     [workspace.orders],
   );
+
+  const fulfillmentKpis = useMemo(() => {
+    const thirtyDaysAgo = Date.now() - 30 * 24 * 60 * 60 * 1000;
+    const toPullStatuses = new Set<Order['status']>([
+      'pending',
+      'paid',
+      'imported',
+      'picked',
+      'needs_attention',
+    ]);
+    const toShipStatuses = new Set<Order['status']>(['packed', 'tracking_exported']);
+    const completedStatuses = new Set<Order['status']>(['confirmed_shipped', 'shipped']);
+    let toPull = 0;
+    let toShip = 0;
+    let completed30 = 0;
+    let revenue30 = 0;
+    for (const order of workspace.orders) {
+      if (toPullStatuses.has(order.status)) toPull += 1;
+      if (toShipStatuses.has(order.status)) toShip += 1;
+      const completedAt = new Date(order.confirmed_shipped_at ?? order.ordered_at).getTime();
+      if (completedStatuses.has(order.status) && completedAt >= thirtyDaysAgo) {
+        completed30 += 1;
+      }
+      if (order.status !== 'canceled' && order.status !== 'refunded') {
+        const orderedAt = new Date(order.ordered_at).getTime();
+        if (orderedAt >= thirtyDaysAgo) {
+          const fx = order.fx_rate_snapshot && order.fx_rate_snapshot > 0 ? order.fx_rate_snapshot : 1;
+          revenue30 += order.total_amount * fx;
+        }
+      }
+    }
+    return {toPull, toShip, completed30, revenue30};
+  }, [workspace.orders]);
 
   const tcgParsePreview: TcgplayerOrderCsvParseResult | null = useMemo(() => {
     if (!tcgCsvText.trim()) return null;
@@ -1090,7 +1127,8 @@ export function OrdersPickListView({
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-start justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white px-4 py-4 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] sm:px-5 print:hidden">
+      <PageHeaderCard className="print:hidden">
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex min-w-0 flex-col gap-3">
           <div>
             <h2 className="text-sm font-semibold text-slate-900">
@@ -1157,9 +1195,10 @@ export function OrdersPickListView({
                 type="button"
                 variant="secondary"
                 size="compact"
+                disabled={workspace.orders.length === 0}
                 onClick={() => handleExportTrackingCsv()}
                 icon={<Download className="h-3.5 w-3.5" />}
-                className="motion-safe:transition-colors"
+                className="motion-safe:transition-colors disabled:cursor-not-allowed disabled:opacity-50"
               >
                 Export Tracking CSV
               </Button>
@@ -1180,8 +1219,9 @@ export function OrdersPickListView({
                 </button>
                 <button
                   type="button"
+                  disabled={workspace.orders.length === 0}
                   onClick={() => handleExportTrackingCsv()}
-                  className="flex min-h-[44px] w-full items-center gap-2 rounded-lg px-3 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  className="flex min-h-[44px] w-full items-center gap-2 rounded-lg px-3 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <Download className="h-3.5 w-3.5" />
                   Export Tracking CSV
@@ -1201,9 +1241,50 @@ export function OrdersPickListView({
           </div>
         )}
       </div>
+      </PageHeaderCard>
 
       {subTab === 'orders' ? (
         <>
+          {workspace.orders.length > 0 && (
+            <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+              {[
+                {
+                  label: 'To Pull',
+                  value: fulfillmentKpis.toPull.toLocaleString(),
+                  hint: 'Paid or pending, not yet packed',
+                },
+                {
+                  label: 'To Ship',
+                  value: fulfillmentKpis.toShip.toLocaleString(),
+                  hint: 'Packed or tracking exported',
+                },
+                {
+                  label: 'Completed (30D)',
+                  value: fulfillmentKpis.completed30.toLocaleString(),
+                  hint: 'Confirmed shipped in 30 days',
+                },
+                {
+                  label: 'Revenue (30D)',
+                  value: formatMoneyOrDash(fulfillmentKpis.revenue30, currencyCtx.baseCurrency),
+                  hint: 'Order totals in last 30 days',
+                },
+              ].map((kpi) => (
+                <div
+                  key={kpi.label}
+                  className="rounded-2xl border border-slate-200/80 bg-white px-3.5 py-3 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]"
+                >
+                  <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    {kpi.label}
+                  </div>
+                  <div className="mt-0.5 text-lg font-bold tabular-nums text-slate-900">
+                    {kpi.value}
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-slate-500">{kpi.hint}</div>
+                </div>
+              ))}
+            </div>
+          )}
+
           {trackingWarningConfirm && (
             <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 space-y-2.5">
               <div className="flex items-start gap-2 text-xs text-amber-900">
@@ -1356,6 +1437,41 @@ export function OrdersPickListView({
             </div>
           )}
 
+          {workspace.orders.length === 0 ? (
+            <div className="rounded-2xl border border-slate-200/80 bg-white px-6 py-10 text-center shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-3">
+              <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-2xl bg-slate-100 text-slate-500">
+                <ShoppingBag className="h-5 w-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-semibold text-slate-900">No orders yet</h3>
+                <p className="mx-auto mt-1 max-w-md text-xs text-slate-500">
+                  New sales from your connected channels and counter POS will appear here automatically.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                {onOpenMarketplaces && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="compact"
+                    onClick={onOpenMarketplaces}
+                    icon={<Store className="h-3.5 w-3.5" />}
+                  >
+                    Check Marketplaces
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="compact"
+                  onClick={() => setRecordOrderOpen(true)}
+                  icon={<Plus className="h-3.5 w-3.5" />}
+                >
+                  Record Order
+                </Button>
+              </div>
+            </div>
+          ) : (
           <DataTable
             rows={displayedOrders}
             rowKey={(o) => o.id}
@@ -1485,6 +1601,7 @@ export function OrdersPickListView({
               ) : undefined
             }
           />
+          )}
 
           {confirmUploadModal && (
             <div

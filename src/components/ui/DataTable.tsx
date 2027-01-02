@@ -20,7 +20,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type CSSProperties,
   type ReactNode,
   type RefObject,
 } from 'react';
@@ -91,6 +90,8 @@ export interface DataTableProps<T> {
   emptyFooter?: ReactNode;
   toolbarLeft?: ReactNode;
   toolbarRight?: ReactNode;
+  /** Optional controls rendered inline on the search row, right after the search input. */
+  toolbarSearchExtra?: ReactNode;
   renderExpandedRow?: (row: T) => ReactNode;
   expandedRowIds?: Record<string, boolean>;
   stickyMaxHeightClass?: string;
@@ -237,6 +238,7 @@ export function DataTable<T>({
   emptyFooter,
   toolbarLeft,
   toolbarRight,
+  toolbarSearchExtra,
   renderExpandedRow,
   expandedRowIds,
   stickyMaxHeightClass,
@@ -373,9 +375,6 @@ export function DataTable<T>({
   const [lastSelectedRowId, setLastSelectedRowId] = useState<string | null>(null);
   const lastShiftKeyRef = useRef(false);
   const columnMenuRef = useRef<HTMLDivElement>(null);
-  const bulkBarRef = useRef<HTMLDivElement>(null);
-  const [bulkBarHeight, setBulkBarHeight] = useState(0);
-
   useEffect(() => {
     setLastSelectedRowId(null);
   }, [sortState, filterValues, search]);
@@ -579,27 +578,10 @@ export function DataTable<T>({
   const pagedRowIds = pagedRows.map((row, idx) => resolveRowId(row, idx));
   const allPagedSelected =
     pagedRowIds.length > 0 && pagedRowIds.every((id) => Boolean(selection?.selectedIds[id]));
-  const inlineBulkBar = renderBulkBar?.({filteredRows: sortedRows, totalFilteredCount: totalCount});
-  const hasBulkBarCandidate = Boolean(mobileBulkBar) || Boolean(inlineBulkBar);
-  const hasReservedBulkBar = bulkBarHeight > 0;
-
-  useEffect(() => {
-    if (!hasBulkBarCandidate) {
-      setBulkBarHeight(0);
-      return;
-    }
-    const node = bulkBarRef.current;
-    if (!node) return;
-    const measure = () => {
-      const next = Math.ceil(node.getBoundingClientRect().height);
-      setBulkBarHeight(next > 0 ? next : 0);
-    };
-    measure();
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [hasBulkBarCandidate]);
+  const selectionBar =
+    mobileBulkBar ??
+    renderBulkBar?.({filteredRows: sortedRows, totalFilteredCount: totalCount});
+  const showSelectionBar = selectedRowCount > 0 && Boolean(selectionBar);
 
   useEffect(() => {
     if (!onVisibleRowIdsChange) {
@@ -753,36 +735,6 @@ export function DataTable<T>({
         </div>
       </div>
 
-      <div className="relative">
-        <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
-        <input
-          ref={searchInputRef}
-          type="text"
-          aria-label={searchPlaceholder}
-          value={searchInput}
-          onChange={(e) => {
-            setSearchInput(e.target.value);
-            setPage(1);
-          }}
-          placeholder={searchPlaceholder}
-          className="w-full min-h-[44px] md:min-h-[40px] rounded-xl border border-slate-200 bg-white pl-9 pr-8 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none transition-colors"
-        />
-        {searchInput && (
-          <button
-            type="button"
-            onClick={() => {
-              setSearchInput('');
-              setSearch('');
-              setPage(1);
-            }}
-            aria-label="Clear search"
-            className="absolute right-1 top-1/2 -translate-y-1/2 inline-flex min-h-[34px] min-w-[34px] items-center justify-center rounded-md text-slate-400 hover:text-slate-700"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        )}
-      </div>
-
       {sidebarQuickFilters && (
         <div className="space-y-1.5 border-t border-slate-100 pt-3">
           {sidebarQuickFilters}
@@ -853,18 +805,7 @@ export function DataTable<T>({
     : null;
 
   const tableCardContent = (
-    <div
-      style={
-        hasReservedBulkBar
-          ? ({['--bulk-bar-h' as string]: `${bulkBarHeight}px`} as CSSProperties)
-          : undefined
-      }
-      className={`rounded-2xl border border-slate-200/80 bg-white shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] overflow-hidden [&_button:focus-visible]:outline-none [&_button:focus-visible]:ring-2 [&_button:focus-visible]:ring-emerald-500 [&_button:focus-visible]:ring-offset-1 [&_select:focus-visible]:outline-none [&_select:focus-visible]:ring-2 [&_select:focus-visible]:ring-emerald-500 [&_select:focus-visible]:ring-offset-1 [&_input:focus-visible]:outline-none [&_input:focus-visible]:ring-2 [&_input:focus-visible]:ring-emerald-500 [&_input:focus-visible]:ring-offset-1 ${
-        hasReservedBulkBar
-          ? 'pb-[calc(var(--bulk-bar-h)+var(--mobile-nav-h)+1rem)] md:pb-[calc(var(--bulk-bar-h)+1.5rem)]'
-          : ''
-      }`}
-    >
+    <div className="rounded-2xl border border-slate-200/80 bg-white shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] overflow-clip [&_button:focus-visible]:outline-none [&_button:focus-visible]:ring-2 [&_button:focus-visible]:ring-emerald-500 [&_button:focus-visible]:ring-offset-1 [&_select:focus-visible]:outline-none [&_select:focus-visible]:ring-2 [&_select:focus-visible]:ring-emerald-500 [&_select:focus-visible]:ring-offset-1 [&_input:focus-visible]:outline-none [&_input:focus-visible]:ring-2 [&_input:focus-visible]:ring-emerald-500 [&_input:focus-visible]:ring-offset-1">
       {!compactSidebarHeader && (title || subtitle || toolbarLeft || toolbarRight) && (
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 sm:px-5 py-4">
           <div className="min-w-0">
@@ -882,12 +823,50 @@ export function DataTable<T>({
         </div>
       )}
 
-      {showControlsBar && isSidebarLayout && (
-        <div className="border-b border-slate-200 bg-slate-50/50 px-4 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex flex-wrap items-center gap-2.5">
+      {(showControlsBar || showSelectionBar) && isSidebarLayout && (
+        showSelectionBar ? (
+          <div
+            data-selection-bar-wrapper="true"
+            className="sticky top-0 z-20 border-b border-emerald-200/80 bg-emerald-50/70 px-4 sm:px-5 py-2 backdrop-blur-sm"
+          >
+            {selectionBar}
+          </div>
+        ) : showControlsBar ? (
+        <div className="border-b border-slate-200 bg-slate-50/50 px-4 sm:px-5 py-2 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
             {compactSidebarHeader && title && (
               <h2 className="text-sm font-bold text-slate-900 mr-1">{title}</h2>
             )}
+            {/* Always-visible compact table search in the main toolbar */}
+            <div className="relative w-full sm:w-56 lg:w-64 shrink-0">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
+              <input
+                ref={searchInputRef}
+                type="text"
+                aria-label={searchPlaceholder}
+                value={searchInput}
+                onChange={(e) => {
+                  setSearchInput(e.target.value);
+                  setPage(1);
+                }}
+                placeholder={searchPlaceholder}
+                className="w-full min-h-[40px] md:min-h-[36px] rounded-lg border border-slate-200 bg-white pl-8 pr-8 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none transition-colors"
+              />
+              {searchInput && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchInput('');
+                    setSearch('');
+                    setPage(1);
+                  }}
+                  aria-label="Clear search"
+                  className="absolute right-1 top-1/2 -translate-y-1/2 inline-flex min-h-[34px] min-w-[34px] items-center justify-center rounded-md text-slate-400 hover:text-slate-700"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
             <button
               type="button"
               onClick={() => toggleSidebar()}
@@ -914,7 +893,7 @@ export function DataTable<T>({
                   : 'Filters'}
               </span>
             </button>
-            <span className="text-xs font-medium text-slate-600 tabular-nums">
+            <span className="text-xs font-medium text-slate-600 tabular-nums whitespace-nowrap">
               Showing {totalCount} of {rows.length} {itemLabel}
               {activeSortColumn && (
                 <span className="text-slate-500">
@@ -1019,6 +998,7 @@ export function DataTable<T>({
             {compactSidebarHeader && toolbarRight}
           </div>
         </div>
+        ) : null
       )}
 
       {showControlsBar && !isSidebarLayout && (
@@ -1067,6 +1047,8 @@ export function DataTable<T>({
                 </button>
               )}
             </div>
+
+            {toolbarSearchExtra}
 
             {collapsibleTopFilters && (filters.length > 0 || quickFilterBar) && (
               <button
@@ -1415,6 +1397,15 @@ export function DataTable<T>({
               </button>
             </div>
           )}
+        </div>
+      )}
+
+      {!isSidebarLayout && showSelectionBar && (
+        <div
+          data-selection-bar-wrapper="true"
+          className="sticky top-0 z-20 border-b border-emerald-200/80 bg-emerald-50/70 px-4 sm:px-5 py-2 backdrop-blur-sm"
+        >
+          {selectionBar}
         </div>
       )}
 
@@ -1810,15 +1801,6 @@ export function DataTable<T>({
         </div>
       )}
 
-      {/* Single fixed bulk action bar, with reserved page space to avoid overlap */}
-      {hasBulkBarCandidate && (
-        <div
-          ref={bulkBarRef}
-          className="fixed left-3 right-3 bottom-[var(--mobile-nav-h)] md:left-auto md:right-6 md:bottom-4 z-30 rounded-xl border border-slate-200 bg-white/95 backdrop-blur-md shadow-lg overflow-hidden animate-sheet-up print:hidden empty:hidden"
-        >
-          {mobileBulkBar ?? inlineBulkBar}
-        </div>
-      )}
     </div>
   );
 

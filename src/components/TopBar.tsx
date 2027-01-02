@@ -138,21 +138,9 @@ export function TopBar({
     }
   }
 
-  const addCardIsSecondary = new Set<NavViewId>([
-    'listings',
-    'listings_new',
-    'orders',
-    'price_rules',
-    'csv_center',
-    'inventory',
-    'locations',
-    'scanning',
-    'scan_sift',
-    'marketplaces',
-    'settings',
-    'buylist',
-    'pricing',
-  ]).has(activeView);
+  // + Add Card is always a secondary white-outline button so each page's own
+  // primary emerald CTA stands out.
+  const addCardIsSecondary = true;
   const remainingAlerts = urgentAlerts.filter(
     (alert) => !acknowledgedAlertKeys.has(alertKey(alert)),
   );

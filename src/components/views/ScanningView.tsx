@@ -174,6 +174,7 @@ import {
 import {
   formatDefaultSessionName,
   formatSessionDisplayName,
+  getClosedSessions,
   partitionOpenSessions,
   type PartitionedSessionEntry,
 } from '@/src/lib/scanning/sessions';
@@ -746,7 +747,6 @@ export function ScanningView({
   const [startingSessionMethod, setStartingSessionMethod] = useState<'computer' | 'mobile' | null>(
     null,
   );
-  const [newSessionExpanded, setNewSessionExpanded] = useState(true);
   const [resumeExpanded, setResumeExpanded] = useState(true);
   const [showEmptyDrafts, setShowEmptyDrafts] = useState(false);
   const [confirmClearEmptyDrafts, setConfirmClearEmptyDrafts] = useState(false);
@@ -4162,6 +4162,134 @@ export function ScanningView({
       );
     };
 
+    const recentClosedSessions = getClosedSessions(workspace.scanSessions).slice(0, 3);
+
+    const renderDraftsManager = () => {
+      if (emptyDraftSessions.length === 0) return null;
+      return (
+        <div className="relative shrink-0">
+          <button
+            type="button"
+            onClick={() => setShowEmptyDrafts((v) => !v)}
+            aria-expanded={showEmptyDrafts}
+            aria-haspopup="dialog"
+            className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-800 motion-safe:transition-colors"
+          >
+            Manage drafts ({emptyDraftSessions.length})
+            <ChevronDown
+              className={`h-3.5 w-3.5 motion-safe:transition-transform motion-safe:duration-150 ${
+                showEmptyDrafts ? 'rotate-180' : ''
+              }`}
+            />
+          </button>
+          {showEmptyDrafts && (
+            <div
+              role="dialog"
+              aria-label="Manage empty drafts"
+              className="absolute right-0 top-full z-40 mt-1.5 w-72 max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl"
+            >
+              <div className="flex items-center justify-between border-b border-slate-100 px-3 py-2">
+                <span className="text-xs font-semibold text-slate-900">
+                  Empty drafts ({emptyDraftSessions.length})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowEmptyDrafts(false)}
+                  aria-label="Close drafts menu"
+                  className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <div className="max-h-56 divide-y divide-slate-100 overflow-y-auto">
+                {emptyDraftSessions.map((entry) => (
+                  <div
+                    key={entry.session.id}
+                    className="flex items-center justify-between gap-2 px-3 py-2"
+                  >
+                    <span className="min-w-0 truncate text-xs text-slate-700">
+                      {formatSessionDisplayName(entry.session)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowEmptyDrafts(false);
+                        openSession(
+                          entry.session.id,
+                          entry.session.mobile_token_hash ? 'mobile' : 'computer',
+                        );
+                      }}
+                      className="shrink-0 rounded-md px-2 py-1 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-50"
+                    >
+                      Open
+                    </button>
+                  </div>
+                ))}
+              </div>
+              {onDeleteSession && (
+                <div className="flex items-center justify-end gap-2 border-t border-slate-100 bg-slate-50/70 px-3 py-2">
+                  {confirmClearEmptyDrafts ? (
+                    <>
+                      <button
+                        type="button"
+                        disabled={clearingEmptyDrafts}
+                        onClick={() => setConfirmClearEmptyDrafts(false)}
+                        className="rounded-lg px-2 py-1 text-xs font-medium text-slate-500 hover:text-slate-800"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        disabled={clearingEmptyDrafts}
+                        onClick={async () => {
+                          setClearingEmptyDrafts(true);
+                          try {
+                            for (const entry of emptyDraftSessions) {
+                              await onDeleteSession(entry.session.id);
+                            }
+                            setConfirmClearEmptyDrafts(false);
+                            setShowEmptyDrafts(false);
+                            pushToast({
+                              tone: 'success',
+                              title: `Cleared ${emptyDraftSessions.length} empty ${emptyDraftSessions.length === 1 ? 'draft' : 'drafts'}`,
+                            });
+                          } catch (err) {
+                            pushToast({
+                              tone: 'error',
+                              title: 'Could not clear empty drafts',
+                              description:
+                                err instanceof Error ? err.message : 'Please try again.',
+                            });
+                          } finally {
+                            setClearingEmptyDrafts(false);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-60"
+                      >
+                        {clearingEmptyDrafts && (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        )}
+                        Confirm clear ({emptyDraftSessions.length})
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClearEmptyDrafts(true)}
+                      className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-slate-500 hover:bg-rose-50 hover:text-rose-600 motion-safe:transition-colors"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                      Clear empty drafts
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      );
+    };
+
     return (
       <div className="space-y-6 animate-page-enter">
         <ScanQuotaBanner
@@ -4172,32 +4300,20 @@ export function ScanningView({
         />
         {/* Card 1: Start New Scan Session */}
         <div className="rounded-2xl border border-emerald-200/90 bg-gradient-to-br from-white via-emerald-50/25 to-white p-6 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-5">
-          <button
-            type="button"
-            onClick={() => setNewSessionExpanded((v) => !v)}
-            className="w-full flex items-center justify-between gap-4 text-left"
-          >
-            <div className="flex items-center gap-3">
-              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-600 text-white shadow-xs">
-                <Plus className="h-4 w-4" />
-              </span>
-              <div>
-                <h3 className="text-base font-bold text-slate-900">Start New Scan Session</h3>
-                <p className="text-xs text-slate-600 mt-0.5">
-                  Create a fresh scanning batch using your computer files, phone camera, or connected sorter.
-                </p>
-              </div>
+          <div className="flex items-center gap-3">
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-600 text-white shadow-xs">
+              <Plus className="h-4 w-4" />
+            </span>
+            <div>
+              <h3 className="text-base font-bold text-slate-900">Start New Scan Session</h3>
+              <p className="text-xs text-slate-600 mt-0.5">
+                Create a fresh scanning batch using your computer files, phone camera, or connected sorter.
+              </p>
             </div>
-            <ChevronDown
-              className={`h-5 w-5 shrink-0 text-slate-400 motion-safe:transition-transform motion-safe:duration-200 ${
-                newSessionExpanded ? 'rotate-180' : ''
-              }`}
-            />
-          </button>
+          </div>
 
-          {newSessionExpanded && (
-            <div className="animate-page-enter pt-1">
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-stretch">
+          <div className="animate-page-enter">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-stretch">
                 <button
                   type="button"
                   disabled={startingSessionMethod !== null}
@@ -4211,15 +4327,20 @@ export function ScanningView({
                       <MonitorUp className="h-5 w-5" />
                     )}
                   </span>
-                  <div>
-                    <div className="text-sm font-bold text-slate-900">
-                      {startingSessionMethod === 'computer'
-                        ? 'Starting Scan Session…'
-                        : 'Upload Images via Computer'}
+                  <div className="flex min-w-0 flex-1 flex-col justify-between gap-3 self-stretch">
+                    <div>
+                      <div className="text-sm font-bold text-slate-900">
+                        {startingSessionMethod === 'computer'
+                          ? 'Starting Scan Session…'
+                          : 'Upload Images via Computer'}
+                      </div>
+                      <p className="mt-1 text-xs text-slate-500 leading-relaxed">
+                        Drag and drop card photos or select a batch from your desktop or scanner folder.
+                      </p>
                     </div>
-                    <p className="mt-1 text-xs text-slate-500 leading-relaxed">
-                      Drag and drop card photos or select a batch from your desktop or scanner folder.
-                    </p>
+                    <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 motion-safe:transition-all motion-safe:duration-150 group-hover:gap-2">
+                      Select Files <span aria-hidden="true">→</span>
+                    </span>
                   </div>
                 </button>
 
@@ -4236,15 +4357,20 @@ export function ScanningView({
                       <Smartphone className="h-5 w-5" />
                     )}
                   </span>
-                  <div>
-                    <div className="text-sm font-bold text-slate-900">
-                      {startingSessionMethod === 'mobile'
-                        ? 'Starting Mobile Session…'
-                        : 'Scan and Upload with Mobile'}
+                  <div className="flex min-w-0 flex-1 flex-col justify-between gap-3 self-stretch">
+                    <div>
+                      <div className="text-sm font-bold text-slate-900">
+                        {startingSessionMethod === 'mobile'
+                          ? 'Starting Mobile Session…'
+                          : 'Scan and Upload with Mobile'}
+                      </div>
+                      <p className="mt-1 text-xs text-slate-500 leading-relaxed">
+                        Pair your phone via QR code and watch cards stream live into this session.
+                      </p>
                     </div>
-                    <p className="mt-1 text-xs text-slate-500 leading-relaxed">
-                      Pair your phone via QR code and watch cards stream live into this session.
-                    </p>
+                    <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 motion-safe:transition-all motion-safe:duration-150 group-hover:gap-2">
+                      Show QR Code <span aria-hidden="true">→</span>
+                    </span>
                   </div>
                 </button>
 
@@ -4256,29 +4382,33 @@ export function ScanningView({
                   <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-700 group-hover:bg-emerald-600 group-hover:text-white motion-safe:transition-colors">
                     <Camera className="h-5 w-5" />
                   </span>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-bold text-slate-900">
-                        Physical Sorter &amp; USB Camera
-                      </span>
-                      <span
-                        className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums ${
-                          activeSorterCount > 0
-                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                            : 'bg-slate-100 text-slate-500 border border-slate-200/80'
-                        }`}
-                      >
-                        {activeSorterCount > 0 ? `${activeSorterCount} active` : 'Not connected'}
-                      </span>
+                  <div className="flex min-w-0 flex-1 flex-col justify-between gap-3 self-stretch">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-bold text-slate-900">
+                          Physical Sorter &amp; USB Camera
+                        </span>
+                        <span
+                          className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums ${
+                            activeSorterCount > 0
+                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                              : 'bg-slate-100 text-slate-500 border border-slate-200/80'
+                          }`}
+                        >
+                          {activeSorterCount > 0 ? `${activeSorterCount} active` : 'Not connected'}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-xs text-slate-500 leading-relaxed">
+                        Stream live captures from a connected tabletop sorter or USB camera bridge.
+                      </p>
                     </div>
-                    <p className="mt-1 text-xs text-slate-500 leading-relaxed">
-                      Stream live captures from a connected tabletop sorter or USB camera bridge.
-                    </p>
+                    <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 motion-safe:transition-all motion-safe:duration-150 group-hover:gap-2">
+                      Connect Sorter <span aria-hidden="true">→</span>
+                    </span>
                   </div>
                 </button>
               </div>
             </div>
-          )}
         </div>
 
         {/* Card 2: Continue Previous Scan Session */}
@@ -4293,216 +4423,112 @@ export function ScanningView({
                   <h3 className="text-sm font-bold text-slate-900">
                     Continue Previous Scan Session
                   </h3>
-                  <span className="text-xs text-slate-500 tabular-nums">
-                    0 active
-                    {emptyDraftSessions.length > 0
-                      ? ` · ${emptyDraftSessions.length} empty ${emptyDraftSessions.length === 1 ? 'draft' : 'drafts'}`
-                      : ''}
-                  </span>
+                  <span className="text-xs text-slate-500">No active sessions</span>
                 </div>
               </div>
-
-              {emptyDraftSessions.length > 0 && (
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => setShowEmptyDrafts((v) => !v)}
-                    className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold text-slate-600 hover:bg-slate-100 hover:text-slate-900 motion-safe:transition-colors"
-                  >
-                    <ChevronRight
-                      className={`h-3.5 w-3.5 motion-safe:transition-transform motion-safe:duration-150 ${
-                        showEmptyDrafts ? 'rotate-90' : ''
-                      }`}
-                    />
-                    <span>
-                      {showEmptyDrafts ? 'Hide' : 'Show'} {emptyDraftSessions.length} empty{' '}
-                      {emptyDraftSessions.length === 1 ? 'draft' : 'drafts'}
-                    </span>
-                  </button>
-
-                  {onDeleteSession && (
-                    <div className="flex items-center gap-1.5">
-                      {confirmClearEmptyDrafts ? (
-                        <>
-                          <button
-                            type="button"
-                            disabled={clearingEmptyDrafts}
-                            onClick={() => setConfirmClearEmptyDrafts(false)}
-                            className="rounded-lg px-2 py-1 text-xs font-medium text-slate-500 hover:text-slate-800"
-                          >
-                            Cancel
-                          </button>
-                          <button
-                            type="button"
-                            disabled={clearingEmptyDrafts}
-                            onClick={async () => {
-                              setClearingEmptyDrafts(true);
-                              try {
-                                for (const entry of emptyDraftSessions) {
-                                  await onDeleteSession(entry.session.id);
-                                }
-                                setConfirmClearEmptyDrafts(false);
-                                setShowEmptyDrafts(false);
-                                pushToast({
-                                  tone: 'success',
-                                  title: `Cleared ${emptyDraftSessions.length} empty ${emptyDraftSessions.length === 1 ? 'draft' : 'drafts'}`,
-                                });
-                              } catch (err) {
-                                pushToast({
-                                  tone: 'error',
-                                  title: 'Could not clear empty drafts',
-                                  description:
-                                    err instanceof Error ? err.message : 'Please try again.',
-                                });
-                              } finally {
-                                setClearingEmptyDrafts(false);
-                              }
-                            }}
-                            className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-60"
-                          >
-                            {clearingEmptyDrafts && (
-                              <Loader2 className="h-3 w-3 animate-spin" />
-                            )}
-                            <span>Confirm clear ({emptyDraftSessions.length})</span>
-                          </button>
-                        </>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => setConfirmClearEmptyDrafts(true)}
-                          className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium text-slate-500 hover:bg-slate-100 hover:text-rose-600 motion-safe:transition-colors"
-                        >
-                          <Trash2 className="h-3 w-3" />
-                          <span>Clear empty drafts</span>
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </div>
-              )}
+              {renderDraftsManager()}
             </div>
-
-            {emptyDraftSessions.length > 0 && showEmptyDrafts && (
-              <div className="divide-y divide-slate-100 rounded-2xl border border-dashed border-slate-200 bg-slate-50/40 overflow-hidden">
-                {emptyDraftSessions.map((entry) => renderSessionRow(entry, false))}
-              </div>
-            )}
           </div>
         ) : (
-          <div className="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
-            <button
-              type="button"
-              onClick={() => setResumeExpanded((v) => !v)}
-              className="w-full flex items-center justify-between gap-4 text-left"
-            >
-              <div className="flex items-center gap-3.5">
-                <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-slate-100 text-slate-700">
-                  <History className="h-5 w-5" />
-                </span>
-                <div>
-                  <h3 className="text-base font-bold text-slate-900">
-                    Continue Previous Scan Session
-                  </h3>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    Pick up where you left off on open or unfinished batches ({activeSessions.length}
-                    {emptyDraftSessions.length > 0
-                      ? ` active · ${emptyDraftSessions.length} empty`
-                      : ''}
-                    ).
-                  </p>
+          <div className="rounded-2xl border border-slate-200/80 bg-white px-5 py-4 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <button
+                type="button"
+                onClick={() => setResumeExpanded((v) => !v)}
+                className="flex min-w-0 flex-1 items-center justify-between gap-4 text-left"
+              >
+                <div className="flex items-center gap-3.5">
+                  <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-slate-100 text-slate-700">
+                    <History className="h-5 w-5" />
+                  </span>
+                  <div>
+                    <h3 className="text-base font-bold text-slate-900">
+                      Continue Previous Scan Session
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Pick up where you left off on open or unfinished batches ({activeSessions.length} active).
+                    </p>
+                  </div>
                 </div>
-              </div>
-              <ChevronDown
-                className={`h-5 w-5 shrink-0 text-slate-400 motion-safe:transition-transform motion-safe:duration-200 ${
-                  resumeExpanded ? 'rotate-180' : ''
-                }`}
-              />
-            </button>
+                <ChevronDown
+                  className={`h-5 w-5 shrink-0 text-slate-400 motion-safe:transition-transform motion-safe:duration-200 ${
+                    resumeExpanded ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+              {renderDraftsManager()}
+            </div>
 
             {resumeExpanded && (
               <div className="animate-page-enter space-y-3 pt-1">
                 <div className="divide-y divide-slate-100 rounded-2xl border border-slate-200 overflow-hidden">
                   {activeSessions.map((entry, idx) => renderSessionRow(entry, idx === 0))}
                 </div>
-
-                {emptyDraftSessions.length > 0 && (
-                  <div className="space-y-2 pt-1">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setShowEmptyDrafts((v) => !v)}
-                        className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-semibold text-slate-500 hover:bg-slate-100 hover:text-slate-800 motion-safe:transition-colors"
-                      >
-                        <ChevronRight
-                          className={`h-3.5 w-3.5 motion-safe:transition-transform motion-safe:duration-150 ${
-                            showEmptyDrafts ? 'rotate-90' : ''
-                          }`}
-                        />
-                        <span>
-                          {showEmptyDrafts ? 'Hide' : 'Show'} {emptyDraftSessions.length} empty{' '}
-                          {emptyDraftSessions.length === 1 ? 'draft' : 'drafts'}
-                        </span>
-                      </button>
-
-                      {onDeleteSession && (
-                        <div className="flex items-center gap-2">
-                          {confirmClearEmptyDrafts ? (
-                            <>
-                              <button
-                                type="button"
-                                disabled={clearingEmptyDrafts}
-                                onClick={async () => {
-                                  setClearingEmptyDrafts(true);
-                                  try {
-                                    for (const entry of emptyDraftSessions) {
-                                      await onDeleteSession(entry.session.id);
-                                    }
-                                    setConfirmClearEmptyDrafts(false);
-                                    setShowEmptyDrafts(false);
-                                  } finally {
-                                    setClearingEmptyDrafts(false);
-                                  }
-                                }}
-                                className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-60"
-                              >
-                                {clearingEmptyDrafts && (
-                                  <Loader2 className="h-3 w-3 animate-spin" />
-                                )}
-                                <span>Confirm clear ({emptyDraftSessions.length})</span>
-                              </button>
-                              <button
-                                type="button"
-                                disabled={clearingEmptyDrafts}
-                                onClick={() => setConfirmClearEmptyDrafts(false)}
-                                className="rounded-lg px-2 py-1 text-xs font-medium text-slate-500 hover:text-slate-800"
-                              >
-                                Cancel
-                              </button>
-                            </>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => setConfirmClearEmptyDrafts(true)}
-                              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-slate-500 hover:bg-slate-100 hover:text-rose-600 motion-safe:transition-colors"
-                            >
-                              <Trash2 className="h-3 w-3" />
-                              <span>Clear empty drafts</span>
-                            </button>
-                          )}
-                        </div>
-                      )}
-                    </div>
-
-                    {showEmptyDrafts && (
-                      <div className="divide-y divide-slate-100 rounded-2xl border border-dashed border-slate-200 bg-slate-50/40 overflow-hidden">
-                        {emptyDraftSessions.map((entry) => renderSessionRow(entry, false))}
-                      </div>
-                    )}
-                  </div>
-                )}
               </div>
             )}
           </div>
+        )}
+
+        {/* Recent Scan History (latest 3 completed batches) */}
+        {recentClosedSessions.length > 0 && (
+          <section className="rounded-2xl border border-slate-200/80 bg-white overflow-hidden shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
+            <div className="flex items-center justify-between gap-3 border-b border-slate-200/80 px-5 py-3">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">Recent Scan History</h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Your last {recentClosedSessions.length} completed scan batches.
+                </p>
+              </div>
+              {onViewHistory && (
+                <button
+                  type="button"
+                  onClick={onViewHistory}
+                  className="inline-flex min-h-[36px] items-center gap-1 rounded-lg px-2.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-50 whitespace-nowrap motion-safe:transition-colors"
+                >
+                  View all <span aria-hidden="true">→</span>
+                </button>
+              )}
+            </div>
+            <div className="divide-y divide-slate-100">
+              {recentClosedSessions.map((sess) => {
+                const when = new Date(sess.closed_at ?? sess.updated_at);
+                const whenLabel = Number.isNaN(when.getTime())
+                  ? ''
+                  : `${when.toLocaleDateString('en-US', {
+                      month: 'short',
+                      day: 'numeric',
+                    })} · ${when.toLocaleTimeString('en-US', {
+                      hour: 'numeric',
+                      minute: '2-digit',
+                    })}`;
+                return (
+                  <div
+                    key={sess.id}
+                    className="flex items-center justify-between gap-3 px-5 py-2.5"
+                  >
+                    <div className="min-w-0">
+                      <div className="truncate text-sm font-semibold text-slate-900">
+                        {formatSessionDisplayName(sess)}
+                      </div>
+                      <div className="text-xs text-slate-500 tabular-nums">
+                        {sess.total_scanned} {sess.total_scanned === 1 ? 'card' : 'cards'}
+                        {whenLabel ? ` · ${whenLabel}` : ''}
+                      </div>
+                    </div>
+                    {onViewHistory && (
+                      <button
+                        type="button"
+                        onClick={onViewHistory}
+                        className="shrink-0 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap motion-safe:transition-colors"
+                      >
+                        View
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </section>
         )}
         {closeSessionModal}
       </div>

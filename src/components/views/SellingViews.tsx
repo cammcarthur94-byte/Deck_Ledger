@@ -11,7 +11,6 @@ import {
   RefreshCw,
   RotateCcw,
   Settings,
-  Share2,
   ShieldAlert,
 } from 'lucide-react';
 import {Fragment, useEffect, useMemo, useRef, useState} from 'react';
@@ -41,6 +40,7 @@ import {
   type TableDensity,
 } from '@/src/components/ui/DataTable';
 import {MarketplaceLogo} from '@/src/components/ui/MarketplaceLogo';
+import {PageHeaderCard} from '@/src/components/ui/PageHeaderCard';
 import {Modal} from '@/src/components/ui/Modal';
 import {CompactCardThumb} from '@/src/components/ui/CompactInventoryCard';
 import {CardThumbnail} from '@/src/components/ui/CardThumbnail';
@@ -61,7 +61,6 @@ import {evaluatePriceGuard} from '@/src/lib/catalog/intelligence';
 import type {MarketplaceChannelSettings} from '@/src/lib/marketplaces/settings';
 import {
   CARD_LANGUAGE_OPTIONS,
-  getLanguageLabel,
   getLanguageShortBadge,
   normalizeLanguage,
 } from '@/src/lib/scanning/language';
@@ -449,6 +448,60 @@ export function SellingViews({
       return `${inv.title}${setPart}${numPart}${metaPart}`;
     };
 
+    const isPriceSetByPricingRule = (
+      inv: InventoryItem,
+      lst: MarketplaceListing,
+    ): boolean => {
+      if (inv.is_bulk) return true;
+      if (inv.manual_price_override || lst.manual_price_override) return false;
+      if (workspace.repricingRules.length === 0) return false;
+      const usdMarket = resolveItemMarketPriceUsd(inv, currencyCtx.fxRates);
+      const rule = selectWinningRuleForListing(
+        workspace.repricingRules,
+        inv,
+        lst.platform,
+        usdMarket,
+      );
+      if (!rule) return false;
+      const evaluated = evaluateRepricingRuleForItem({
+        rule,
+        item: inv,
+        listing: lst,
+        feeConfigs: workspace.platformFeeConfigs,
+        currencyContext: currencyCtx,
+      });
+      if (evaluated.skippedReason || evaluated.proposedPrice <= 0) return false;
+      return (
+        evaluated.guardrail === 'floor' &&
+        Math.abs(evaluated.proposedPrice - lst.listed_price) < 0.02
+      );
+    };
+
+    const getListingViewUrl = (lst: MarketplaceListing): string | null => {
+      const extId = lst.external_listing_id?.trim();
+      if (!extId) return null;
+      if (/^https?:\/\//i.test(extId)) return extId;
+      const conn = workspace.marketplaceConnections.find(
+        (c) => c.id === lst.connection_id || c.platform === lst.platform,
+      );
+      switch (lst.platform) {
+        case 'ebay':
+          return `https://www.ebay.com/itm/${encodeURIComponent(extId)}`;
+        case 'shopify': {
+          const domain = conn?.external_store_id?.replace(/^https?:\/\//i, '').replace(/\/$/, '');
+          return domain ? `https://${domain}/products/${encodeURIComponent(extId)}` : null;
+        }
+        case 'wix': {
+          const domain = conn?.external_store_id?.replace(/^https?:\/\//i, '').replace(/\/$/, '');
+          return domain ? `https://${domain}/product-page/${encodeURIComponent(extId)}` : null;
+        }
+        case 'square':
+          return `https://squareup.com/dashboard/items/library/${encodeURIComponent(extId)}`;
+        default:
+          return null;
+      }
+    };
+
     const evaluateCurrencyMatchedPriceGuard = (
       inv: InventoryItem,
       priceInListingCurrency: number,
@@ -620,11 +673,20 @@ export function SellingViews({
           const displayTitle = formatListingTitle(lst, inv);
           const sign = guard?.direction === 'above' ? '+' : '−';
           const refTarget = guard && guard.siblingCount > 0 ? 'Copies' : 'Market';
+          const ruleSetPrice = inv ? isPriceSetByPricingRule(inv, lst) : false;
+          const softenGuard = Boolean(guard && ruleSetPrice && guard.direction === 'above');
           const guardTooltip = guard
-            ? guard.siblingCount > 0
-              ? `Priced ${guard.variancePct}% ${guard.direction} ${guard.siblingCount} matching ${guard.siblingCount === 1 ? 'copy' : 'copies'} (median ${formatMoneyOrDash(guard.siblingMedian, listingCurrency)}).`
-              : `Priced ${guard.variancePct}% ${guard.direction} market value (${formatMoneyOrDash(guard.siblingMedian, listingCurrency)}).`
+            ? softenGuard
+              ? `Set by your floor pricing rule (${guard.variancePct}% above market).`
+              : guard.siblingCount > 0
+                ? `Priced ${guard.variancePct}% ${guard.direction} ${guard.siblingCount} matching ${guard.siblingCount === 1 ? 'copy' : 'copies'} (median ${formatMoneyOrDash(guard.siblingMedian, listingCurrency)}).`
+                : `Priced ${guard.variancePct}% ${guard.direction} market value (${formatMoneyOrDash(guard.siblingMedian, listingCurrency)}).`
             : undefined;
+          const conditionParts = inv
+            ? [inv.condition, normalizeFinish(inv.finish) === 'normal' ? 'Non-Foil' : FINISH_LABELS[normalizeFinish(inv.finish)], getLanguageShortBadge(normalizeLanguage(inv.language ?? 'EN'))]
+                .filter(Boolean)
+                .join(' · ')
+            : '';
           return (
             <div className="min-w-[220px]">
               <div
@@ -633,6 +695,9 @@ export function SellingViews({
               >
                 {displayTitle}
               </div>
+              {conditionParts && (
+                <div className="text-xs text-slate-500 mt-0.5">{conditionParts}</div>
+              )}
               <div className="text-xs text-slate-500 mt-0.5 tabular-nums flex flex-wrap items-center gap-x-2 gap-y-0.5">
                 <span>{lst.external_listing_id ?? 'Draft'}</span>
                 {tpl && <span>· {tpl.name}</span>}
@@ -647,9 +712,13 @@ export function SellingViews({
                 <div className="mt-1">
                   <span
                     title={guardTooltip}
-                    className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800 whitespace-nowrap cursor-help"
+                    className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold whitespace-nowrap cursor-help ${
+                      softenGuard
+                        ? 'border-slate-200 bg-slate-50 text-slate-500'
+                        : 'border-amber-200 bg-amber-50 text-amber-800'
+                    }`}
                   >
-                    <AlertTriangle className="h-2.5 w-2.5 shrink-0" />
+                    {!softenGuard && <AlertTriangle className="h-2.5 w-2.5 shrink-0" />}
                     <span>
                       {sign}
                       {guard.variancePct}% vs. {refTarget}
@@ -677,35 +746,6 @@ export function SellingViews({
               <MarketplaceChannelBadge platform={lst.platform} />
               <span className="text-xs tabular-nums text-slate-500">({listingCurrency})</span>
             </div>
-          );
-        },
-      },
-      {
-        id: 'language',
-        header: 'Language',
-        accessor: (lst) => {
-          const inv = workspace.inventoryItems.find((i) => i.id === lst.inventory_item_id);
-          return normalizeLanguage(inv?.language ?? 'EN');
-        },
-        sortValue: (lst) => {
-          const inv = workspace.inventoryItems.find((i) => i.id === lst.inventory_item_id);
-          return normalizeLanguage(inv?.language ?? 'EN');
-        },
-        render: (lst) => {
-          const inv = workspace.inventoryItems.find((i) => i.id === lst.inventory_item_id);
-          const lang = normalizeLanguage(inv?.language ?? 'EN');
-          const uncertain = lang === 'UNKNOWN';
-          return (
-            <span
-              title={getLanguageLabel(lang)}
-              className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold whitespace-nowrap ${
-                uncertain
-                  ? 'border-amber-200 bg-amber-50 text-amber-800'
-                  : 'border-slate-200 bg-slate-50 text-slate-700'
-              }`}
-            >
-              {getLanguageShortBadge(lang)}
-            </span>
           );
         },
       },
@@ -842,20 +882,22 @@ export function SellingViews({
 
           return (
             <div className="inline-flex flex-col items-end gap-0.5">
-              <div className="inline-flex items-center justify-end gap-1">
-                <span className="text-xs font-medium text-slate-500 tabular-nums select-none">
-                  {getListingCurrencyPrefix(listingCurrency)}
-                </span>
-                <CommitNumberInput
-                  step="0.01"
-                  min={0}
-                  value={lst.listed_price}
-                  aria-label={`Listed price for ${formatListingTitle(lst, inv)}`}
-                  onCommit={(val) => {
-                    void handleInlinePriceChange(lst, val);
-                  }}
-                  className="w-20 rounded-lg border border-transparent bg-transparent px-1.5 py-1 text-right tabular-nums text-sm font-semibold text-slate-900 hover:border-slate-200 hover:bg-white focus:border-emerald-600 focus:bg-white focus:outline-none motion-safe:transition-colors"
-                />
+              <div className="inline-flex items-center justify-end gap-0.5">
+                <div className="relative inline-flex items-center">
+                  <span className="pointer-events-none absolute left-1.5 text-xs font-medium text-slate-500 tabular-nums select-none">
+                    {getListingCurrencyPrefix(listingCurrency)}
+                  </span>
+                  <CommitNumberInput
+                    step="0.01"
+                    min={0}
+                    value={lst.listed_price}
+                    aria-label={`Listed price for ${formatListingTitle(lst, inv)}`}
+                    onCommit={(val) => {
+                      void handleInlinePriceChange(lst, val);
+                    }}
+                    className="w-24 rounded-lg border border-transparent bg-transparent py-1 pl-7 pr-1.5 text-left tabular-nums text-sm font-semibold text-slate-900 hover:border-slate-200 hover:bg-white focus:border-emerald-600 focus:bg-white focus:outline-none motion-safe:transition-colors"
+                  />
+                </div>
                 <InlineSavedCheck visible={savedListingId === lst.id} />
               </div>
               {ruleHint}
@@ -934,6 +976,31 @@ export function SellingViews({
             <span className="tabular-nums font-semibold text-emerald-700 whitespace-nowrap">
               {formatMoneyOrDash(calc.estimatedEarnings, listingCurrency)}
             </span>
+          );
+        },
+      },
+      {
+        id: 'view',
+        header: 'View',
+        sortable: false,
+        align: 'right',
+        render: (lst) => {
+          const url = getListingViewUrl(lst);
+          if (!url) {
+            return <span className="text-xs text-slate-400">—</span>;
+          }
+          return (
+            <a
+              href={url}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={(e) => e.stopPropagation()}
+              title={`Open ${PLATFORM_NAMES[lst.platform]} listing`}
+              className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2 py-1 text-xs font-semibold text-emerald-700 hover:bg-emerald-50 motion-safe:transition-colors"
+            >
+              <span>View</span>
+              <span aria-hidden="true">↗</span>
+            </a>
           );
         },
       },
@@ -1193,12 +1260,18 @@ export function SellingViews({
 
     return (
       <div className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white px-5 py-4 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
-          <div className="flex flex-wrap items-center gap-3">
+        <PageHeaderCard className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex min-w-0 flex-col gap-2.5">
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">Listings</h2>
+              <p className="mt-0.5 text-xs leading-relaxed text-slate-500">
+                Manage live, pending, and draft listings across every connected channel.
+              </p>
+            </div>
             <div
               role="tablist"
               aria-label="Listings view"
-              className="relative grid grid-cols-2 rounded-full bg-slate-100 p-1"
+              className="relative grid w-fit grid-cols-2 rounded-full bg-slate-100 p-1"
             >
               <span
                 aria-hidden="true"
@@ -1216,7 +1289,7 @@ export function SellingViews({
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                Active Listings ({workspace.marketplaceListings.length})
+                All Listings ({workspace.marketplaceListings.length})
               </button>
               <button
                 type="button"
@@ -1236,35 +1309,23 @@ export function SellingViews({
 
           <div className="flex flex-wrap items-center gap-2">
             {listingsTab === 'active' && (
-              <>
-                {onOpenPublicBinder && (
-                  <button
-                    type="button"
-                    onClick={onOpenPublicBinder}
-                    className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap motion-safe:transition-colors"
-                  >
-                    <Share2 className="h-3.5 w-3.5" />
-                    <span>Share Trade Binder</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => onNavigate?.('listings_new')}
-                  disabled={workspace.inventoryItems.every((i) => i.quantity <= 0)}
-                  title={
-                    workspace.inventoryItems.every((i) => i.quantity <= 0)
-                      ? 'Add in-stock inventory cards first to create a listing'
-                      : undefined
-                  }
-                  className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 whitespace-nowrap motion-safe:transition-colors"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  <span>Create Listing</span>
-                </button>
-              </>
+              <button
+                type="button"
+                onClick={() => onNavigate?.('listings_new')}
+                disabled={workspace.inventoryItems.every((i) => i.quantity <= 0)}
+                title={
+                  workspace.inventoryItems.every((i) => i.quantity <= 0)
+                    ? 'Add in-stock inventory cards first to create a listing'
+                    : undefined
+                }
+                className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 whitespace-nowrap motion-safe:transition-colors"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>Create Listing</span>
+              </button>
             )}
           </div>
-        </div>
+        </PageHeaderCard>
 
         {listingsTab === 'templates' ? (
           <ListingTemplatesTab
@@ -1325,6 +1386,7 @@ export function SellingViews({
         onImportTcgplayerOrders={onImportTcgplayerOrders}
         onLinkTcgplayerSku={onLinkTcgplayerSku}
         onReassignItemLocation={onReassignItemLocation}
+        onOpenMarketplaces={onOpenMarketplaces}
       />
     );
   }
@@ -1564,12 +1626,16 @@ export function SellingViews({
           /HTTP \d+|expired|invalid/i.test(health.message ?? '')),
     );
     const needsReconnect = Boolean(conn && (conn.status === 'error' || healthIndicatesError));
+    const csvOnlyChannel = platform === 'tcgplayer' || platform === 'cardmarket';
     let pillLabel = 'Not Connected';
     let pillClass = 'border-slate-200 bg-slate-50 text-slate-600';
     if (conn) {
       if (needsReconnect) {
         pillLabel = 'Needs Reconnect';
         pillClass = 'border-amber-200 bg-amber-50 text-amber-800';
+      } else if (csvOnlyChannel) {
+        pillLabel = 'CSV Enabled';
+        pillClass = 'border-sky-200 bg-sky-50 text-sky-700';
       } else if (conn.mode === 'live') {
         pillLabel = 'Connected';
         pillClass = 'border-emerald-200 bg-emerald-50 text-emerald-700';
@@ -1626,7 +1692,7 @@ export function SellingViews({
         )}
         onDismiss={dismissPersistentFailure}
       />
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white px-4 py-3 shadow-[0_1px_8px_-4px_rgba(15,23,42,0.05)]">
+      <PageHeaderCard className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-sm font-semibold text-slate-900">
             Sales Channels &amp; Connections
@@ -1654,7 +1720,7 @@ export function SellingViews({
             <span>{verifying ? 'Checking...' : 'Check Connections'}</span>
           </button>
         </div>
-      </div>
+      </PageHeaderCard>
 
       {failedSyncJobs.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-red-200 bg-red-50 px-5 py-3.5">
@@ -1819,7 +1885,9 @@ export function SellingViews({
                         {conn
                           ? needsReconnect
                             ? `${conn.account_label} · Reconnect Required`
-                            : `${conn.account_label} · ${conn.mode === 'live' ? 'Live Sync' : 'Practice Mode'}`
+                            : platform === 'tcgplayer' || platform === 'cardmarket'
+                              ? `${conn.account_label} · CSV Sync`
+                              : `${conn.account_label} · ${conn.mode === 'live' ? 'Live Sync' : 'Practice Mode'}`
                           : 'Ready to connect'}
                       </p>
                     </div>
@@ -2098,7 +2166,7 @@ export function SellingViews({
                     <button
                       type="button"
                       onClick={() => setSettingsConnection(conn)}
-                      className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap motion-safe:transition-colors"
+                      className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold text-slate-500 hover:bg-slate-50 hover:text-slate-800 whitespace-nowrap motion-safe:transition-colors"
                     >
                       <Settings className="h-3.5 w-3.5" />
                       <span>Settings</span>

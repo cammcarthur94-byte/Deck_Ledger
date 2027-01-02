@@ -103,6 +103,7 @@ import {
   type TableDensity,
 } from '@/src/components/ui/DataTable';
 import {InlineSavedCheck, useToast} from '@/src/components/ui/ToastProvider';
+import {PageHeaderCard} from '@/src/components/ui/PageHeaderCard';
 import {formatMerchantError} from '@/src/lib/errors/merchantError';
 import {formatPlatformLabel} from '@/src/lib/merchantLabels';
 import {
@@ -1410,7 +1411,7 @@ export function InventoryViews({
               ? item.catalog_image_url
               : resolveItemThumbUrl(item)) ?? null;
           return (
-            <div className="relative inline-flex flex-col items-center gap-1">
+            <div className="group/image relative inline-flex flex-col items-center gap-1">
               <button
                 type="button"
                 onClick={(e) => {
@@ -1452,7 +1453,7 @@ export function InventoryViews({
                   }}
                   title={`Photo source: ${sourceLabel}. Click to change.`}
                   aria-label={`Photo source for ${displayName}: ${sourceLabel}. Click to change.`}
-                  className={`rounded-full border px-1.5 py-0.5 text-[9px] font-semibold leading-none whitespace-nowrap ${source === 'scan' ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : source === 'catalog' ? 'border-sky-200 bg-sky-50 text-sky-800' : 'border-slate-200 bg-slate-50 text-slate-700'}`}
+                  className={`rounded-full border px-1.5 py-0.5 text-[9px] font-semibold leading-none whitespace-nowrap opacity-0 pointer-events-none group-hover/image:pointer-events-auto group-hover/image:opacity-100 group-focus-within/image:pointer-events-auto group-focus-within/image:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100 motion-safe:transition-opacity ${source === 'scan' ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : source === 'catalog' ? 'border-sky-200 bg-sky-50 text-sky-800' : 'border-slate-200 bg-slate-50 text-slate-700'}`}
                 >
                   {sourceLabel}
                 </button>
@@ -2347,6 +2348,12 @@ export function InventoryViews({
 
     return (
       <div className="space-y-4">
+        <PageHeaderCard>
+          <h2 className="text-base font-semibold text-slate-900">Shop Inventory</h2>
+          <p className="mt-0.5 text-xs text-slate-500 leading-relaxed">
+            Search, customize columns, edit quantities or prices inline, and publish directly to your storefronts.
+          </p>
+        </PageHeaderCard>
         <InventoryQuotaBanner
           billing={resolveWorkspaceBillingRecord(workspace)}
           currentInventoryCount={totalInventoryCount}
@@ -2376,9 +2383,7 @@ export function InventoryViews({
           <button
             type="button"
             onClick={() => setQuickFilter('all')}
-            className={`group text-left rounded-2xl border bg-white p-4 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] hover:shadow-md motion-safe:hover:-translate-y-0.5 motion-safe:transition-all motion-safe:duration-200 ${
-              quickFilter === 'all' ? 'border-emerald-300 ring-1 ring-emerald-200' : 'border-slate-200/80'
-            }`}
+            className="group text-left rounded-2xl border border-slate-200/80 bg-white p-3 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] hover:border-emerald-300 hover:shadow-md motion-safe:hover:-translate-y-0.5 motion-safe:transition-all motion-safe:duration-200"
           >
             <div className="flex items-center gap-2.5">
               <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-700">
@@ -2397,7 +2402,7 @@ export function InventoryViews({
           <button
             type="button"
             onClick={() => setQuickFilter('all')}
-            className="group text-left rounded-2xl border border-slate-200/80 bg-white p-4 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] hover:border-emerald-300 hover:shadow-md motion-safe:hover:-translate-y-0.5 motion-safe:transition-all motion-safe:duration-200"
+            className="group text-left rounded-2xl border border-slate-200/80 bg-white p-3 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] hover:border-emerald-300 hover:shadow-md motion-safe:hover:-translate-y-0.5 motion-safe:transition-all motion-safe:duration-200"
           >
             <div className="flex items-center gap-2.5">
               <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700">
@@ -2414,7 +2419,7 @@ export function InventoryViews({
           <button
             type="button"
             onClick={() => setQuickFilter('needs_price')}
-            className={`group text-left rounded-2xl border bg-white p-4 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] hover:shadow-md motion-safe:hover:-translate-y-0.5 motion-safe:transition-all motion-safe:duration-200 ${
+            className={`group text-left rounded-2xl border bg-white p-3 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] hover:shadow-md motion-safe:hover:-translate-y-0.5 motion-safe:transition-all motion-safe:duration-200 ${
               quickFilter === 'needs_price' ? 'border-amber-300 ring-1 ring-amber-200' : 'border-slate-200/80'
             }`}
           >
@@ -2439,7 +2444,7 @@ export function InventoryViews({
             onClick={() =>
               setQuickFilter((prev) => (prev === 'unlisted' ? 'listed' : 'unlisted'))
             }
-            className={`group text-left rounded-2xl border bg-white p-4 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] hover:shadow-md motion-safe:hover:-translate-y-0.5 motion-safe:transition-all motion-safe:duration-200 ${
+            className={`group text-left rounded-2xl border bg-white p-3 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)] hover:shadow-md motion-safe:hover:-translate-y-0.5 motion-safe:transition-all motion-safe:duration-200 ${
               quickFilter === 'unlisted' || quickFilter === 'listed'
                 ? 'border-indigo-300 ring-1 ring-indigo-200'
                 : 'border-slate-200/80'
@@ -2459,8 +2464,6 @@ export function InventoryViews({
         </div>
 
         <DataTable
-          title="Shop Inventory"
-          subtitle="Search, customize columns, edit quantities or prices inline, and publish directly to your storefronts."
           rows={groupedInventory}
           columns={invColumns}
           renderMobileCard={(item) => {
@@ -2692,6 +2695,7 @@ export function InventoryViews({
           }
           onResetColumns={() => toggleSplitPriceCost(false)}
           filterLayout="sidebar"
+          defaultSideFiltersCollapsed
           selection={{
             selectedIds: selectedInvIds,
             onChangeSelectedIds: setSelectedInvIds,
@@ -2768,6 +2772,16 @@ export function InventoryViews({
                     ? () => onOpenBundleBuilder(selectedIdsList)
                     : undefined
                 }
+                onBulkList={
+                  onOpenBulkListing
+                    ? () => {
+                        const selected = workspace.inventoryItems.filter(
+                          (i) => selectedInvIds[i.id],
+                        );
+                        if (selected.length > 0) onOpenBulkListing(selected);
+                      }
+                    : undefined
+                }
               />
             );
           }}
@@ -2840,7 +2854,7 @@ export function InventoryViews({
           }
           toolbarRight={
             <>
-              {onOpenBundleBuilder && (
+              {onOpenBundleBuilder && selectedIdsList.length < 2 && (
                 <button
                   type="button"
                   onClick={() =>
@@ -2851,11 +2865,7 @@ export function InventoryViews({
                   className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap"
                 >
                   <Layers className="h-3.5 w-3.5 text-emerald-600" />
-                  <span>
-                    {selectedIdsList.length >= 2
-                      ? `Create Lot (${selectedIdsList.length})`
-                      : 'Lot Builder'}
-                  </span>
+                  <span>Lot Builder</span>
                 </button>
               )}
               {onOpenPublicBinder && (
@@ -2946,18 +2956,6 @@ export function InventoryViews({
                   </div>
                 )}
               </div>
-              {selectedIdsList.length > 0 && onOpenBulkListing && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const selected = workspace.inventoryItems.filter((i) => selectedInvIds[i.id]);
-                    if (selected.length > 0) onOpenBulkListing(selected);
-                  }}
-                  className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap"
-                >
-                  <span>Create Bulk Listings ({selectedIdsList.length})</span>
-                </button>
-              )}
             </>
           }
         />

@@ -30,6 +30,8 @@ import {
   YAxis,
 } from 'recharts';
 import {FinishBadge, MarketplaceChannelBadge} from '@/src/components/ui/CardTableCells';
+import {CardThumbnail} from '@/src/components/ui/CardThumbnail';
+import {PageHeaderCard} from '@/src/components/ui/PageHeaderCard';
 import {useToast} from '@/src/components/ui/ToastProvider';
 import {
   computeAnalyticsSalesSummary,
@@ -515,6 +517,7 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
     readInitialRangeFromUrl(),
   );
   const [comparePrevious, setComparePrevious] = useState(false);
+  const [topCardMetric, setTopCardMetric] = useState<'market' | 'list'>('market');
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const exportMenuRef = useRef<HTMLDivElement>(null);
   const exportMenuButtonRef = useRef<HTMLButtonElement>(null);
@@ -778,6 +781,44 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
     [workspace, filteredOrders],
   );
 
+  // Top 5 Cards: sold-profit ranking when sales exist, otherwise rank stock by
+  // market value (default) or list price so unpriced high-value cards are not buried.
+  const topMoverRows = useMemo(() => {
+    if (topMovers.mode === 'sold_profit') {
+      return topMovers.rows.map((row) => ({
+        ...row,
+        item: workspace.inventoryItems.find((i) => i.id === row.id) ?? null,
+      }));
+    }
+    const ctx = getOrgCurrencyContext(workspace.organization);
+    return workspace.inventoryItems
+      .filter((i) => i.status !== 'archived' && i.status !== 'sold_out' && i.quantity > 0)
+      .map((item) => {
+        let unitAmount = 0;
+        if (topCardMetric === 'market') {
+          const usd = resolveItemMarketPriceUsd(item);
+          if (usd != null && usd > 0) {
+            unitAmount =
+              convertAmount(usd, 'USD', currency, ctx.fxRates ?? DEFAULT_FX_RATES) ?? 0;
+          }
+        } else {
+          unitAmount = item.list_price;
+        }
+        return {
+          id: item.id,
+          title: item.title,
+          category: item.category,
+          setLabel: `${item.set_name} #${item.card_number}`,
+          units: item.quantity,
+          metricAmount: roundMoney(item.quantity * unitAmount),
+          secondaryLabel: '',
+          item,
+        };
+      })
+      .sort((a, b) => b.metricAmount - a.metricAmount)
+      .slice(0, 5);
+  }, [topMovers, workspace.inventoryItems, workspace.organization, currency, topCardMetric]);
+
   const salesByGameData = useMemo(
     () =>
       computeSalesByGame(workspace, filteredOrders).map((row) => ({
@@ -957,7 +998,7 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
   return (
     <div className="space-y-4">
       {/* 1. Header + Timeframe + Export CSV + Single-Row Scrollable 5 Tabs */}
-      <div className="rounded-2xl border border-slate-200 bg-white px-5 py-3 space-y-2.5">
+      <PageHeaderCard className="space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div>
             <h2 className="text-base font-semibold text-slate-900">Shop Analytics</h2>
@@ -1112,7 +1153,7 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
             );
           })}
         </div>
-      </div>
+      </PageHeaderCard>
 
       {/* 2. Top 4 KPI Cards (Overview Tab Only) */}
       {activeTab === 'overview' && (
@@ -1121,7 +1162,7 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
         <button
           type="button"
           onClick={() => onNavigate?.('orders')}
-          className="group text-left rounded-2xl border border-slate-200 bg-white p-5 hover:border-blue-300 hover:shadow-md motion-safe:hover:-translate-y-0.5 motion-safe:transition-all motion-safe:duration-200"
+          className="group text-left rounded-2xl border border-slate-200 bg-white p-4 hover:border-blue-300 hover:shadow-md motion-safe:hover:-translate-y-0.5 motion-safe:transition-all motion-safe:duration-200"
         >
           <div className="flex items-start justify-between gap-2">
             <div className="flex items-center gap-2.5">
@@ -1146,7 +1187,7 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
         <button
           type="button"
           onClick={() => setActiveTab('sales_profit')}
-          className="group text-left rounded-2xl border border-slate-200 bg-white p-5 hover:border-emerald-300 hover:shadow-md motion-safe:hover:-translate-y-0.5 motion-safe:transition-all motion-safe:duration-200"
+          className="group text-left rounded-2xl border border-slate-200 bg-white p-4 hover:border-emerald-300 hover:shadow-md motion-safe:hover:-translate-y-0.5 motion-safe:transition-all motion-safe:duration-200"
         >
           <div className="flex items-start justify-between gap-2">
             <div className="flex items-center gap-2.5">
@@ -1178,7 +1219,7 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
               onNavigate?.('inventory');
             }
           }}
-          className="group cursor-pointer text-left rounded-2xl border border-slate-200 bg-white p-5 hover:border-indigo-300 hover:shadow-md motion-safe:hover:-translate-y-0.5 motion-safe:transition-all motion-safe:duration-200"
+          className="group cursor-pointer text-left rounded-2xl border border-slate-200 bg-white p-4 hover:border-indigo-300 hover:shadow-md motion-safe:hover:-translate-y-0.5 motion-safe:transition-all motion-safe:duration-200"
         >
           <div className="flex items-start justify-between gap-2">
             <div className="flex items-center gap-2.5">
@@ -1225,7 +1266,7 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
         <button
           type="button"
           onClick={() => onNavigate?.('scanning', {scanningNeedsReview: true})}
-          className="group text-left rounded-2xl border border-slate-200 bg-white p-5 hover:border-amber-300 hover:shadow-md motion-safe:hover:-translate-y-0.5 motion-safe:transition-all motion-safe:duration-200"
+          className="group text-left rounded-2xl border border-slate-200 bg-white p-4 hover:border-amber-300 hover:shadow-md motion-safe:hover:-translate-y-0.5 motion-safe:transition-all motion-safe:duration-200"
         >
           <div className="flex items-start justify-between gap-2">
             <div className="flex items-center gap-2.5">
@@ -1282,23 +1323,16 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
                   <button
                     type="button"
                     onClick={() => setTimeframe('all')}
-                    className="inline-flex min-h-[34px] items-center rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 motion-safe:transition-colors whitespace-nowrap"
+                    className="inline-flex min-h-[34px] items-center px-1.5 py-1 text-xs font-semibold text-emerald-700 hover:text-emerald-800 hover:underline motion-safe:transition-colors whitespace-nowrap"
                   >
                     View All Time
                   </button>
                 )}
-                <button
-                  type="button"
-                  onClick={() => onNavigate?.('inventory')}
-                  className="inline-flex min-h-[34px] items-center rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 motion-safe:transition-colors whitespace-nowrap"
-                >
-                  View Inventory
-                </button>
                 {readyToListCount > 0 && (
                   <button
                     type="button"
                     onClick={() => onNavigate?.('listings')}
-                    className="inline-flex min-h-[34px] items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 motion-safe:transition-colors whitespace-nowrap"
+                    className="inline-flex min-h-[34px] items-center gap-1 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 motion-safe:transition-colors whitespace-nowrap"
                   >
                     <span>Publish Ready Listings ({readyToListCount})</span>
                     <ArrowRight className="h-3.5 w-3.5" />
@@ -1687,15 +1721,47 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
                   <p className="text-xs text-slate-500 mt-0.5">
                     {topMovers.mode === 'sold_profit'
                       ? `Highest-profit sold cards (${timeframeLabel})`
-                      : 'Highest-value cards currently in stock'}
+                      : topCardMetric === 'market'
+                        ? 'Highest market value cards currently in stock'
+                        : 'Highest list price cards currently in stock'}
                   </p>
                 </div>
-                <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold text-slate-700">
-                  {topMovers.mode === 'sold_profit' ? 'By Sold Profit' : 'By Stock Value'}
-                </span>
+                {topMovers.mode === 'sold_profit' ? (
+                  <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold text-slate-700">
+                    By Sold Profit
+                  </span>
+                ) : (
+                  <div
+                    role="tablist"
+                    aria-label="Top 5 Cards value metric"
+                    className="inline-flex rounded-lg bg-slate-100 p-0.5"
+                  >
+                    {(
+                      [
+                        {id: 'market', label: 'Market Value'},
+                        {id: 'list', label: 'List Price'},
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={topCardMetric === opt.id}
+                        onClick={() => setTopCardMetric(opt.id)}
+                        className={`min-h-[32px] rounded-md px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap motion-safe:transition-colors ${
+                          topCardMetric === opt.id
+                            ? 'bg-white text-slate-900 shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
 
-              {topMovers.rows.length === 0 ? (
+              {topMoverRows.length === 0 ? (
                 <div className="p-5 flex-1 flex">
                   <AnalyticsEmptyCard
                     icon={ScanLine}
@@ -1707,7 +1773,7 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
                 </div>
               ) : (
                 <div className="divide-y divide-slate-100">
-                  {topMovers.rows.map((card, idx) => (
+                  {topMoverRows.map((card, idx) => (
                     <button
                       key={card.id}
                       type="button"
@@ -1715,8 +1781,19 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
                       className="w-full flex items-center justify-between gap-3 px-5 py-3 text-left hover:bg-slate-50/80 motion-safe:transition-colors motion-safe:duration-150"
                     >
                       <div className="flex items-center gap-3 min-w-0">
-                        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-xs font-bold tabular-nums text-slate-700">
-                          {idx + 1}
+                        <span className="relative shrink-0">
+                          <span className="absolute -left-1 -top-1 z-10 flex h-4 w-4 items-center justify-center rounded-full bg-slate-900 text-[9px] font-bold tabular-nums text-white">
+                            {idx + 1}
+                          </span>
+                          <CardThumbnail
+                            catalogImageUrl={card.item?.catalog_image_url}
+                            listingImageUrl={card.item?.image_url}
+                            watermarkedImageUrl={card.item?.watermarked_image_url}
+                            scanImageUrl={card.item?.scan_image_url}
+                            alt={card.title}
+                            size="sm"
+                            placeholderLabel={card.category}
+                          />
                         </span>
                         <div className="min-w-0">
                           <div className="text-sm font-semibold text-slate-900">{card.title}</div>
@@ -1730,7 +1807,9 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
                         <div className="text-sm font-bold text-emerald-700">
                           {formatMoney(card.metricAmount, currency)}
                         </div>
-                        <div className="text-[11px] text-slate-500">{card.secondaryLabel}</div>
+                        {card.secondaryLabel && (
+                          <div className="text-[11px] text-slate-500">{card.secondaryLabel}</div>
+                        )}
                       </div>
                     </button>
                   ))}
@@ -1794,26 +1873,21 @@ export function AnalyticsView({workspace, onNavigate}: AnalyticsViewProps) {
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-3">
+                  <div className="grid grid-cols-2 gap-x-3 gap-y-3 sm:grid-cols-4">
                     {stockAge.buckets.map((bucket) => (
-                      <div
-                        key={bucket.id}
-                        className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5"
-                      >
-                        <div className="flex items-center gap-2 text-xs font-semibold text-slate-700">
+                      <div key={bucket.id} className="min-w-0">
+                        <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-600">
                           <span
-                            className="h-2.5 w-2.5 rounded-full shrink-0"
+                            className="h-2 w-2 rounded-full shrink-0"
                             style={{backgroundColor: bucket.dotColor}}
                           />
-                          <span>{bucket.label}</span>
+                          <span className="truncate">{bucket.label}</span>
                         </div>
-                        <div className="mt-1.5 flex items-baseline justify-between gap-2 tabular-nums">
-                          <span className="text-sm font-bold text-slate-900">
-                            {bucket.units} {bucket.units === 1 ? 'copy' : 'copies'}
-                          </span>
-                          <span className="text-xs text-slate-500">
-                            {formatMoney(bucket.value, currency)}
-                          </span>
+                        <div className="mt-1 text-sm font-bold tabular-nums text-slate-900">
+                          {bucket.units} {bucket.units === 1 ? 'copy' : 'copies'}
+                        </div>
+                        <div className="text-[11px] tabular-nums text-slate-500">
+                          {formatMoney(bucket.value, currency)}
                         </div>
                       </div>
                     ))}

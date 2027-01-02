@@ -87,6 +87,16 @@ function TestHarness({onBulkApply}: {onBulkApply: (p: BulkEditApplyPayload, rows
   );
 }
 
+function openBulkEditMenu(container: HTMLElement) {
+  const bulkEditButton = Array.from(container.querySelectorAll('button')).find((b) =>
+    b.textContent?.includes('Bulk Edit'),
+  )!;
+  expect(bulkEditButton).toBeTruthy();
+  act(() => {
+    bulkEditButton.click();
+  });
+}
+
 function mount(ui: React.ReactElement) {
   const container = document.createElement('div');
   document.body.appendChild(container);
@@ -109,7 +119,9 @@ describe('Side Filter Panel & Bulk Edit Controls', () => {
     const {container, unmount} = mount(<TestHarness onBulkApply={spy} />);
 
     expect(container.querySelector('[aria-label="Table filters"]')).toBeTruthy();
-    expect(container.textContent).toContain('Showing 12 of 12 cards');
+    expect(container.querySelector('[data-selection-bar="true"]')?.textContent).toContain(
+      '2 selected',
+    );
 
     const gameSelect = container.querySelector('select[aria-label="Game"]') as HTMLSelectElement;
     act(() => {
@@ -118,10 +130,20 @@ describe('Side Filter Panel & Bulk Edit Controls', () => {
       gameSelect.dispatchEvent(new Event('change', {bubbles: true}));
     });
 
-    expect(container.textContent).toContain('Showing 1 of 12 cards');
+    expect(container.querySelectorAll('tbody tr')).toHaveLength(1);
+    expect(container.textContent).toContain('Charizard #12');
     expect(container.textContent).toContain('Clear all');
-    expect(container.textContent).toContain('Apply to All (1)');
+    openBulkEditMenu(container);
+    expect(document.body.textContent).toContain('Apply to All (1)');
     expect(container.querySelector('[aria-label="Collapse filters"]')).toBeTruthy();
+
+    const clearBtn = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'Clear',
+    )!;
+    act(() => {
+      clearBtn.click();
+    });
+    expect(container.querySelector('[data-selection-bar="true"]')).toBeNull();
 
     const hideBtn = Array.from(container.querySelectorAll('button')).find((b) =>
       b.textContent?.includes('Hide Filters'),
@@ -137,7 +159,8 @@ describe('Side Filter Panel & Bulk Edit Controls', () => {
     const spy = vi.fn();
     const {container, unmount} = mount(<TestHarness onBulkApply={spy} />);
 
-    const priceInput = container.querySelector(
+    openBulkEditMenu(container);
+    const priceInput = document.querySelector(
       'input[aria-label="Bulk edit price value"]',
     ) as HTMLInputElement;
     act(() => {
@@ -147,7 +170,7 @@ describe('Side Filter Panel & Bulk Edit Controls', () => {
       priceInput.dispatchEvent(new Event('change', {bubbles: true}));
     });
 
-    const applyAllBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+    const applyAllBtn = Array.from(document.querySelectorAll('button')).find((b) =>
       b.textContent?.includes('Apply to All (12)'),
     )!;
     act(() => {
@@ -157,7 +180,7 @@ describe('Side Filter Panel & Bulk Edit Controls', () => {
     expect(container.textContent).toContain('Apply Listing Price to 12 cards?');
     expect(spy).not.toHaveBeenCalled();
 
-    const confirmBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+    const confirmBtn = Array.from(document.querySelectorAll('button')).find((b) =>
       b.textContent?.includes('Apply to 12 Cards'),
     )!;
     await act(async () => {
@@ -237,7 +260,10 @@ describe('Side Filter Panel & Bulk Edit Controls', () => {
     const {container, unmount} = mount(<TestHarness onBulkApply={spy} />);
 
     expect(container.textContent).toContain('2 selected');
-    expect(container.textContent).toContain('Shift+Click to select a range');
+    expect(container.querySelector('[data-selection-bar="true"]')).toBeTruthy();
+    expect(container.querySelector('[data-selection-bar-wrapper="true"]')?.className).toContain(
+      'sticky top-0 z-20',
+    );
 
     const clearBtn = Array.from(container.querySelectorAll('button')).find(
       (b) => b.textContent?.trim() === 'Clear',
@@ -245,7 +271,7 @@ describe('Side Filter Panel & Bulk Edit Controls', () => {
     act(() => {
       clearBtn.click();
     });
-    expect(container.textContent).toContain('Apply to 0 selected');
+    expect(container.querySelector('[data-selection-bar="true"]')).toBeNull();
     unmount();
   });
 
@@ -271,6 +297,73 @@ describe('Side Filter Panel & Bulk Edit Controls', () => {
       deleteBtn.click();
     });
     expect(onDeleteSelected).toHaveBeenCalledTimes(1);
+    unmount();
+  });
+
+  it('7. BulkEditBar uses a single-row selection bar with dropdown menus for edit and photo source', () => {
+    const onSetPhotoSource = vi.fn();
+    const onCreateLot = vi.fn();
+    const onBulkList = vi.fn();
+    const {container, unmount} = mount(
+      <BulkEditBar
+        selectedCount={3}
+        filteredCount={12}
+        locations={[]}
+        currencySymbol="CA$"
+        onClearSelection={vi.fn()}
+        onSetPhotoSource={onSetPhotoSource}
+        onCreateLot={onCreateLot}
+        onBulkList={onBulkList}
+        onDeleteSelected={vi.fn()}
+        onApply={async () => {}}
+      />,
+    );
+
+    const bar = container.querySelector('[data-selection-bar="true"]') as HTMLElement;
+    expect(bar).toBeTruthy();
+    expect(bar.className).toContain('flex-nowrap');
+    expect(bar.textContent).toContain('3 selected');
+    expect(bar.textContent).toContain('Clear');
+    expect(bar.textContent).toContain('Bulk Edit');
+    expect(bar.textContent).toContain('Photo Source');
+    expect(bar.textContent).toContain('Create Lot (3)');
+    expect(bar.textContent).toContain('Bulk List (3)');
+    expect(bar.textContent).toContain('Remove from inventory (3)');
+
+    // Bulk Edit inputs live in a dropdown, not inline in the bar.
+    expect(document.querySelector('input[aria-label="Bulk edit price value"]')).toBeNull();
+    openBulkEditMenu(container);
+    expect(document.querySelector('input[aria-label="Bulk edit price value"]')).toBeTruthy();
+    expect(document.body.textContent).toContain('Apply to 3');
+    expect(document.body.textContent).toContain('Apply to All (12)');
+
+    const photoBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Photo Source'),
+    )!;
+    act(() => {
+      photoBtn.click();
+    });
+    expect(document.body.textContent).toContain('Use My Photo');
+    expect(document.body.textContent).toContain('Use Catalog Image');
+    expect(document.body.textContent).toContain('Auto ($20+ Rule)');
+    const catalogBtn = Array.from(document.querySelectorAll('button')).find((b) =>
+      b.textContent?.trim() === 'Use Catalog Image',
+    )!;
+    act(() => {
+      catalogBtn.click();
+    });
+    expect(onSetPhotoSource).toHaveBeenCalledWith('catalog');
+
+    act(() => {
+      Array.from(container.querySelectorAll('button'))
+        .find((b) => b.textContent?.includes('Bulk List (3)'))!
+        .click();
+      Array.from(container.querySelectorAll('button'))
+        .find((b) => b.textContent?.includes('Create Lot (3)'))!
+        .click();
+    });
+    expect(onBulkList).toHaveBeenCalledTimes(1);
+    expect(onCreateLot).toHaveBeenCalledTimes(1);
     unmount();
   });
 });

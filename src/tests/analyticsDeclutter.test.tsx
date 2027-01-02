@@ -79,9 +79,16 @@ describe('AnalyticsView Overview declutter & zero-sales polish', () => {
 
     // 2. Single compact zero-sales banner + no duplicate Connect Store CTAs
     expect(text).toContain('No sales recorded in this period (30D)');
-    expect(text).toContain('View Inventory');
+    expect(text).toContain('View All Time');
+    expect(text).not.toContain('View Inventory');
     expect(text).toContain('Publish Ready Listings (1)');
     expect(text).not.toContain('Connect Store');
+
+    // Top 5 Cards defaults to Market Value with a List Price toggle and no repeated sub-label
+    expect(text).toContain('Top 5 Cards');
+    expect(text).toContain('Market Value');
+    expect(text).toContain('List Price');
+    expect(text).not.toContain('stock value');
 
     // 3. Channel chart type toggle hidden when no sales data
     expect(container.querySelector('[aria-label="Channel chart type"]')).toBeNull();

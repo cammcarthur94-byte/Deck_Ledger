@@ -19,6 +19,7 @@ import {AutoRepricingRuleForm} from '@/src/components/pricing/AutoRepricingRules
 import {PriceRulePreviewStrip} from '@/src/components/pricing/PriceRulePreviewStrip';
 import {MarketplaceChannelBadge} from '@/src/components/ui/CardTableCells';
 import {DataTable, type DataTableColumn} from '@/src/components/ui/DataTable';
+import {PageHeaderCard} from '@/src/components/ui/PageHeaderCard';
 import {useToast} from '@/src/components/ui/ToastProvider';
 import {calculateListingPrice} from '@/src/lib/pricing/calculateListingPrice';
 import {
@@ -94,6 +95,54 @@ const PLATFORM_NAMES: Record<MarketplacePlatform, string> = {
   tcgplayer: 'TCGplayer',
   cardmarket: 'Cardmarket',
 };
+
+function RuleActiveSwitch({
+  active,
+  name,
+  onToggle,
+}: {
+  active: boolean;
+  name: string;
+  onToggle: () => void;
+}) {
+  return (
+    <span className="-my-2 inline-flex items-center gap-2 sm:my-0">
+      <button
+        type="button"
+        role="switch"
+        aria-checked={active}
+        aria-label={`${active ? 'Pause' : 'Enable'} ${name}`}
+        title={active ? 'On' : 'Off'}
+        onClick={onToggle}
+        className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border p-0.5 motion-safe:transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 ${
+          active
+            ? 'border-emerald-300 bg-emerald-500'
+            : 'border-slate-200 bg-slate-200'
+        }`}
+      >
+        <span
+          aria-hidden="true"
+          className={`inline-block h-4.5 w-4.5 rounded-full bg-white shadow-sm motion-safe:transition-transform motion-safe:duration-150 ${
+            active ? 'translate-x-[20px]' : 'translate-x-0'
+          }`}
+        />
+      </button>
+      <span
+        className={`text-[11px] font-semibold tabular-nums ${
+          active ? 'text-emerald-700' : 'text-slate-500'
+        }`}
+      >
+        {active ? 'On' : 'Off'}
+      </span>
+    </span>
+  );
+}
+
+function formatRuleCategory(category: string | null | undefined): string {
+  const trimmed = (category ?? '').trim();
+  if (!trimmed || trimmed.toLowerCase() === 'all') return 'All Games';
+  return trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
+}
 
 const STRATEGY_LABELS: Record<RepricingStrategy, string> = {
   pct_below: '% Below Market',
@@ -1029,7 +1078,7 @@ export function PriceRulesView({
 
   const getRuleScopeLabel = (row: UnifiedRuleRow) => {
     if (row.kind === 'channel_markup') {
-      return row.rule.category || 'All Games';
+      return formatRuleCategory(row.rule.category);
     }
     return row.rule.scope?.games?.length ? row.rule.scope.games.join(', ') : 'All Games';
   };
@@ -1098,25 +1147,16 @@ export function PriceRulesView({
             <span className="min-w-0 truncate text-sm font-semibold text-slate-900">
               {r.name}
             </span>
+            <span className="inline-flex items-center rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium text-slate-500 whitespace-nowrap">
+              {row.kind === 'channel_markup' ? 'Channel Markup' : 'Auto-Repricing'}
+            </span>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
-            <span
-              className={`inline-flex items-center whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold ${
-                r.is_active
-                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                  : 'border-slate-200 bg-slate-50 text-slate-500'
-              }`}
-            >
-              {r.is_active ? 'Active' : 'Paused'}
-            </span>
-            <button
-              type="button"
-              onClick={() => toggleRuleActive(row)}
-              aria-label={`${r.is_active ? 'Pause' : 'Enable'} ${r.name}`}
-              className="inline-flex min-h-[44px] sm:min-h-[36px] shrink-0 items-center whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
-            >
-              {r.is_active ? 'Pause' : 'Enable'}
-            </button>
+            <RuleActiveSwitch
+              active={r.is_active}
+              name={r.name}
+              onToggle={() => toggleRuleActive(row)}
+            />
           </div>
         </div>
 
@@ -1136,7 +1176,7 @@ export function PriceRulesView({
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-          <div className="inline-flex items-center gap-1 tabular-nums text-xs text-slate-600">
+          <div className="inline-flex items-center gap-1 tabular-nums text-xs text-slate-600" title="First matching rule wins">
             <button
               type="button"
               disabled={idx <= 0}
@@ -1212,38 +1252,6 @@ export function PriceRulesView({
 
   const ruleColumns: DataTableColumn<UnifiedRuleRow>[] = [
     {
-      id: 'type',
-      header: 'Type',
-      accessor: (row) =>
-        row.kind === 'channel_markup'
-          ? 'Channel Markup'
-          : row.rule.trigger_type === 'aging_unsold'
-            ? 'Aging Markdown'
-            : 'Market Change',
-      sortable: true,
-      render: (row) => {
-        if (row.kind === 'channel_markup') {
-          return (
-            <span className="inline-flex items-center rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-700 whitespace-nowrap">
-              Channel Markup
-            </span>
-          );
-        }
-        const isAging = row.rule.trigger_type === 'aging_unsold';
-        return (
-          <span
-            className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold whitespace-nowrap ${
-              isAging
-                ? 'border-amber-200 bg-amber-50 text-amber-800'
-                : 'border-emerald-200 bg-emerald-50 text-emerald-700'
-            }`}
-          >
-            {isAging ? 'Aging Markdown' : 'Market Change'}
-          </span>
-        );
-      },
-    },
-    {
       id: 'name',
       header: 'Rule & Scope',
       accessor: (row) => row.rule.name,
@@ -1259,23 +1267,34 @@ export function PriceRulesView({
                 {firstPlat && <MarketplaceChannelBadge platform={firstPlat} />}
                 <span className="font-semibold text-slate-900">{r.name}</span>
               </div>
-              <div className="text-[11px] text-slate-500">
-                {r.category || 'All Games'}
-                {r.condition_filter ? ` · ${r.condition_filter}` : ''} ·{' '}
-                {r.auto_apply ? 'Auto-Apply' : 'Manual Approval'}
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="inline-flex items-center rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium text-slate-500 whitespace-nowrap">
+                  Channel Markup
+                </span>
+                <span className="text-[11px] text-slate-500">
+                  {formatRuleCategory(r.category)}
+                  {r.condition_filter ? ` · ${r.condition_filter}` : ''} ·{' '}
+                  {r.auto_apply ? 'Auto-Apply' : 'Manual Approval'}
+                </span>
               </div>
             </div>
           );
         }
         const r = row.rule;
         const gamesLabel = r.scope?.games?.length ? r.scope.games.join(', ') : 'All Games';
+        const triggerTag = r.trigger_type === 'aging_unsold' ? 'Aging Markdown' : 'Market Change';
         return (
           <div className="space-y-0.5">
             <div className="font-semibold text-slate-900">{r.name}</div>
-            <div className="text-[11px] text-slate-500">
-              {gamesLabel}
-              {r.scope?.conditions?.length ? ` · ${r.scope.conditions.join(', ')}` : ''} ·{' '}
-              {r.approval_mode === 'auto' ? 'Auto-Apply' : 'Queue for Approval'}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="inline-flex items-center rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium text-slate-500 whitespace-nowrap">
+                Auto-Repricing
+              </span>
+              <span className="text-[11px] text-slate-500">
+                {triggerTag} · {gamesLabel}
+                {r.scope?.conditions?.length ? ` · ${r.scope.conditions.join(', ')}` : ''} ·{' '}
+                {r.approval_mode === 'auto' ? 'Auto-Apply' : 'Queue for Approval'}
+              </span>
             </div>
           </div>
         );
@@ -1368,6 +1387,7 @@ export function PriceRulesView({
     {
       id: 'priority',
       header: 'Priority',
+      headerTooltip: 'First matching rule wins',
       accessor: (row) => row.priority,
       sortable: true,
       align: 'center',
@@ -1409,23 +1429,11 @@ export function PriceRulesView({
       align: 'right',
       render: (row) => (
         <div className="inline-flex items-center justify-end gap-2">
-          <span
-            className={`inline-flex items-center rounded-full border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap ${
-              row.rule.is_active
-                ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                : 'border-slate-200 bg-slate-50 text-slate-500'
-            }`}
-          >
-            {row.rule.is_active ? 'Active' : 'Paused'}
-          </span>
-          <button
-            type="button"
-            onClick={() => toggleRuleActive(row)}
-            aria-label={`${row.rule.is_active ? 'Pause' : 'Enable'} ${row.rule.name}`}
-            className="inline-flex min-h-[44px] sm:min-h-[32px] items-center justify-center rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 whitespace-nowrap"
-          >
-            {row.rule.is_active ? 'Pause' : 'Enable'}
-          </button>
+          <RuleActiveSwitch
+            active={row.rule.is_active}
+            name={row.rule.name}
+            onToggle={() => toggleRuleActive(row)}
+          />
           {row.kind === 'channel_markup' && (
             <button
               type="button"
@@ -1698,7 +1706,7 @@ export function PriceRulesView({
     <div className="space-y-4">
       {/* Unified Price Rules Header */}
       <section className="space-y-3.5">
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white px-5 py-4 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
+        <PageHeaderCard className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-base font-semibold text-slate-900">
@@ -1815,7 +1823,7 @@ export function PriceRulesView({
               <span>New Rule</span>
             </button>
           </div>
-        </div>
+        </PageHeaderCard>
 
         {dryRunPreview && (
           <div className="rounded-2xl border border-emerald-200 bg-emerald-50/50 p-5 space-y-4">

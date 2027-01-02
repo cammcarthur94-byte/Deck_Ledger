@@ -110,6 +110,8 @@ describe('Inventory Table Polish & Data Mapping', () => {
         onDeleteLocation={vi.fn().mockResolvedValue(undefined)}
         onMergeDuplicateGroup={vi.fn().mockResolvedValue(undefined)}
         onImportCsvRows={vi.fn().mockResolvedValue(undefined)}
+        onOpenBundleBuilder={vi.fn()}
+        onOpenBulkListing={vi.fn()}
       />,
     );
 
@@ -187,6 +189,29 @@ describe('Inventory Table Polish & Data Mapping', () => {
     });
     expect(container.textContent).toContain('1 selected');
     expect(container.textContent).toContain('Bulk Edit');
+
+    // Selecting multiple cards swaps the toolbar for the sticky selection bar
+    // and keeps lot/list actions in one place.
+    const rowCheckboxes = container.querySelectorAll('tbody input[type="checkbox"]');
+    act(() => {
+      (rowCheckboxes[1] as HTMLInputElement).click();
+    });
+    expect(container.textContent).toContain('2 selected');
+    expect(container.querySelector('[data-selection-bar="true"]')).toBeTruthy();
+    expect(container.querySelector('[data-selection-bar-wrapper="true"]')?.className).toContain(
+      'sticky top-0 z-20',
+    );
+    expect(
+      Array.from(container.querySelectorAll('button')).filter(
+        (b) => b.textContent?.trim() === 'Create Lot (2)',
+      ),
+    ).toHaveLength(1);
+    expect(
+      Array.from(container.querySelectorAll('button')).filter(
+        (b) => b.textContent?.trim() === 'Bulk List (2)',
+      ),
+    ).toHaveLength(1);
+    expect(container.textContent).not.toContain('Create Bulk Listings');
 
     unmount();
   });

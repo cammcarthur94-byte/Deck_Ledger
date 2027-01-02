@@ -278,4 +278,42 @@ describe('Orders page redesign', () => {
     });
     container.remove();
   });
+
+  it('shows a friendly empty state with quick actions and hides unused controls when there are 0 orders', () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const base = makeTestWorkspace();
+    const emptyWorkspace = {...base, orders: [], orderItems: []} as TenantWorkspace;
+
+    act(() => {
+      root.render(
+        <ToastProvider>
+          <OrdersPickListView
+            workspace={emptyWorkspace}
+            onSimulateOrder={vi.fn(async () => {})}
+            onUpdateOrderStatus={vi.fn(async () => {})}
+            onOpenMarketplaces={vi.fn()}
+          />
+        </ToastProvider>,
+      );
+    });
+
+    const text = container.textContent ?? '';
+    expect(text).toContain('No orders yet');
+    expect(text).not.toContain('No matching orders');
+    expect(text).toContain('Check Marketplaces');
+    expect(text).not.toContain('Comfortable');
+    expect(text).not.toContain('Customize');
+    const exportBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Export Tracking CSV'),
+    ) as HTMLButtonElement | undefined;
+    expect(exportBtn).toBeTruthy();
+    expect(exportBtn?.disabled).toBe(true);
+
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
+  });
 });

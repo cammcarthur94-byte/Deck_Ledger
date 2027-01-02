@@ -271,6 +271,11 @@ export function ScanSiftView({
     [workspace.scanItems],
   );
 
+  const manualReviewCount = useMemo(
+    () => pendingScanItems.filter((item) => item.status === 'manual_review').length,
+    [pendingScanItems],
+  );
+
   const binCounts = useMemo(() => {
     const counts = new Map<string, number>();
     for (const bin of workspace.siftBins) {
@@ -316,6 +321,12 @@ export function ScanSiftView({
   }, [navigatorItems.length]);
 
   const activeNavigatorItem = navigatorItems[navigatorIndex] ?? null;
+
+  const selectedBin = workspace.siftBins.find((bin) => bin.id === selectedBinId) ?? null;
+  const viewingManualReviewBin = Boolean(
+    selectedBin && selectedBin.name.toLowerCase().includes('manual review'),
+  );
+  const sorterConnected = workspace.sorterDevices.some((device) => device.is_active);
 
   useEffect(() => {
     if (!activeNavigatorItem) {
@@ -724,25 +735,25 @@ export function ScanSiftView({
     <div className="space-y-6">
       {/* Calm Bin-Routing Summary Strip */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-        <div className="rounded-2xl border border-slate-200/80 bg-white px-4 py-3.5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
+        <div className="rounded-2xl border border-slate-200/80 bg-white px-4 py-2.5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
           <div className="text-xs font-semibold text-slate-500">Active Sift Bins</div>
-          <div className="mt-1.5 text-2xl font-bold tabular-nums text-slate-900">
+          <div className="mt-1 text-2xl font-bold tabular-nums text-slate-900">
             {workspace.siftBins.length}
           </div>
         </div>
-        <div className="rounded-2xl border border-slate-200/80 bg-white px-4 py-3.5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
+        <div className="rounded-2xl border border-slate-200/80 bg-white px-4 py-2.5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
           <div className="text-xs font-semibold text-slate-500">Routed Cards</div>
-          <div className="mt-1.5 text-2xl font-bold tabular-nums text-emerald-700">
+          <div className="mt-1 text-2xl font-bold tabular-nums text-emerald-700">
             {workspace.scanItems.filter((i) => Boolean(i.assigned_bin_id)).length}
           </div>
         </div>
-        <div className="rounded-2xl border border-slate-200/80 bg-white px-4 py-3.5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
-          <div className="text-xs font-semibold text-slate-500">Needs Review</div>
-          <div className="mt-1.5 text-2xl font-bold tabular-nums text-amber-700">
-            {workspace.scanItems.filter((i) => i.status === 'manual_review').length}
+        <div className="rounded-2xl border border-slate-200/80 bg-white px-4 py-2.5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
+          <div className="text-xs font-semibold text-slate-500">Pending in Bin Navigator</div>
+          <div className="mt-1 text-2xl font-bold tabular-nums text-amber-700">
+            {pendingScanItems.length}
           </div>
           <div className="mt-0.5 text-[11px] text-slate-500">
-            {pendingScanItems.length} pending in bin navigator
+            {manualReviewCount} flagged for manual review
           </div>
         </div>
       </div>
@@ -763,6 +774,21 @@ export function ScanSiftView({
             <div className="text-xs text-slate-500 tabular-nums whitespace-nowrap">
               Active Rule Set: {workspace.siftRuleSets[0]?.name ?? 'Default Intake Sifter'}
             </div>
+            {!sorterConnected && (
+              <button
+                type="button"
+                onClick={() => setShowHardwareMapping((v) => !v)}
+                aria-expanded={showHardwareMapping}
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-[11px] font-semibold text-slate-600 hover:border-emerald-300 hover:bg-emerald-50/60 hover:text-emerald-800 motion-safe:transition-colors whitespace-nowrap"
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    showHardwareMapping ? 'bg-emerald-500' : 'bg-slate-400'
+                  }`}
+                />
+                Hardware: Practice Mode · Configure
+              </button>
+            )}
             <HotkeyToolbarControls
               enabled={hotkeysEnabled}
               onToggleEnabled={() => setHotkeysEnabled(!hotkeysEnabled)}
@@ -793,7 +819,8 @@ export function ScanSiftView({
         </div>
       </form>
 
-      {/* Physical Sorter Chute Mapping (Collapsible) */}
+      {/* Physical Sorter Chute Mapping (shown when connected or configured) */}
+      {(sorterConnected || showHardwareMapping) && (
       <section className="rounded-2xl border border-slate-200/80 bg-white overflow-hidden shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
         <div className="px-5 py-4 flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -803,21 +830,17 @@ export function ScanSiftView({
               </h3>
               <span
                 className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
-                  workspace.sorterDevices.some((d) => d.is_active)
+                  sorterConnected
                     ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
                     : 'border-slate-200 bg-slate-100 text-slate-700'
                 }`}
               >
                 <span
                   className={`h-1.5 w-1.5 rounded-full ${
-                    workspace.sorterDevices.some((d) => d.is_active)
-                      ? 'bg-emerald-500'
-                      : 'bg-slate-400'
+                    sorterConnected ? 'bg-emerald-500' : 'bg-slate-400'
                   }`}
                 />
-                {workspace.sorterDevices.some((d) => d.is_active)
-                  ? 'Connected'
-                  : 'Practice Mode'}
+                {sorterConnected ? 'Connected' : 'Practice Mode'}
               </span>
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
@@ -894,6 +917,7 @@ export function ScanSiftView({
         </div>
         )}
       </section>
+      )}
 
       {/* Post-Scan Bin Navigator */}
       <section className="rounded-2xl border border-slate-200/80 bg-white overflow-hidden shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
@@ -986,9 +1010,11 @@ export function ScanSiftView({
               : 'No pending cards in this bin. Send scanned cards to Scan & Sift bins from Scanning, or run Live Rule Test below.'}
           </div>
         ) : (
-          <div className="p-5 space-y-4">
-            {/* Stepper Header */}
-            <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="p-4 sm:p-5">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+              <div className="lg:col-span-5 min-w-0 space-y-3 lg:flex lg:flex-col">
+                {/* Stepper Header */}
+                <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="text-xs text-slate-500 tabular-nums">
                 Card {navigatorIndex + 1} of {navigatorItems.length}
               </div>
@@ -1018,7 +1044,7 @@ export function ScanSiftView({
 
             {/* Selectable Bin Queue List */}
             <div
-              className="max-h-52 overflow-y-auto rounded-xl border border-slate-200 divide-y divide-slate-100"
+              className="max-h-52 lg:max-h-[calc(100dvh-21rem)] overflow-y-auto rounded-xl border border-slate-200 divide-y divide-slate-100"
               role="listbox"
               aria-label="Cards in selected bin"
             >
@@ -1051,7 +1077,9 @@ export function ScanSiftView({
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-slate-900">
                         <span>{item.title}</span>
-                        <span className="text-xs font-medium text-emerald-700">{binName}</span>
+                        {!viewingManualReviewBin && (
+                          <span className="text-xs font-medium text-emerald-700">{binName}</span>
+                        )}
                       </div>
                       <div className="text-xs text-slate-500 mt-0.5">
                         {item.category} · {resolveScanSiftSetName(item)} · {normalizeConditionDisplay(item.condition)} ·{' '}
@@ -1066,9 +1094,11 @@ export function ScanSiftView({
                   </button>
                 );
               })}
-            </div>
+                </div>
+              </div>
 
-            {activeNavigatorItem && (() => {
+              <div className="lg:col-span-7 min-w-0 lg:max-h-[calc(100dvh-17rem)] lg:overflow-y-auto lg:pr-1">
+                {activeNavigatorItem && (() => {
               const payload = activeNavigatorItem.raw_ai_payload ?? {};
               const evalRes = evaluateSiftCandidate({
                 candidate: {
@@ -1278,6 +1308,8 @@ export function ScanSiftView({
                 </div>
               );
             })()}
+              </div>
+            </div>
           </div>
         )}
       </section>

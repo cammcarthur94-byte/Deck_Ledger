@@ -5,6 +5,7 @@ import {
   Boxes,
   Camera,
   CheckCircle2,
+  ChevronDown,
   Download,
   Eye,
   FileSpreadsheet,
@@ -25,6 +26,7 @@ import {createPortal} from 'react-dom';
 import {handleToastAwareTab} from '@/src/components/ui/toastFocus';
 import {useToast} from '@/src/components/ui/ToastProvider';
 import {PersistentFailureBanner} from '@/src/components/ui/PersistentFailureBanner';
+import {PageHeaderCard} from '@/src/components/ui/PageHeaderCard';
 import {usePersistentFailures} from '@/src/lib/alerts/persistentFailures';
 import {formatMerchantError} from '@/src/lib/errors/merchantError';
 import {
@@ -226,6 +228,9 @@ export function CsvHubView({
   const [locStatus, setLocStatus] = useState('all');
   const [locZone, setLocZone] = useState('all');
   const [previewColsCard, setPreviewColsCard] = useState<string | null>(null);
+  const [expandedExportFilter, setExpandedExportFilter] = useState<
+    'inventory' | 'scans' | 'sales' | 'locations' | null
+  >(null);
 
   const [mktTarget, setMktTarget] = useState<MarketplaceExportTarget>('tcgplayer');
   const [mktGame, setMktGame] = useState('all');
@@ -1888,70 +1893,75 @@ export function CsvHubView({
         onDismiss={dismissPersistentFailure}
       />
       {/* Page Header */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="text-xl font-semibold text-slate-900 tracking-tight">CSV Hub</h1>
-          <p className="text-sm text-slate-500 mt-0.5">
-            Export shop data, download ready-to-use templates, or import inventory, sales, and locations.
-          </p>
-        </div>
+      <PageHeaderCard>
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h1 className="text-xl font-semibold text-slate-900 tracking-tight">CSV Hub</h1>
+            <p className="text-sm text-slate-500 mt-0.5">
+              Export shop data, download ready-to-use templates, or import inventory, sales, and locations.
+            </p>
+          </div>
 
-        {/* Top-Level 3 Tabs (Segmented Control) */}
-        <div className="inline-flex rounded-xl bg-slate-100 p-1 self-start">
-          {(
-            [
-              {id: 'export', label: 'Export Data', icon: Download},
-              {id: 'templates', label: 'Templates', icon: FileSpreadsheet},
-              {id: 'import', label: 'Import / Upload', icon: Upload},
-            ] as const
-          ).map((tab) => {
-            const Icon = tab.icon;
-            const isActive = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setActiveTab(tab.id)}
-                className={`inline-flex min-h-[44px] sm:min-h-[36px] items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 ${
-                  isActive
-                    ? 'bg-white text-slate-900 font-medium shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <Icon className="h-3.5 w-3.5" />
-                <span>{tab.label}</span>
-              </button>
-            );
-          })}
+          <div className="flex flex-col items-start gap-2 sm:items-end">
+            {/* Top-Level 3 Tabs (Segmented Control) */}
+            <div className="inline-flex rounded-xl bg-slate-100 p-1 self-start">
+              {(
+                [
+                  {id: 'export', label: 'Export Data', icon: Download},
+                  {id: 'templates', label: 'Templates', icon: FileSpreadsheet},
+                  {id: 'import', label: 'Import / Upload', icon: Upload},
+                ] as const
+              ).map((tab) => {
+                const Icon = tab.icon;
+                const isActive = activeTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setActiveTab(tab.id)}
+                    className={`inline-flex min-h-[44px] sm:min-h-[36px] items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 ${
+                      isActive
+                        ? 'bg-white text-slate-900 font-medium shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5" />
+                    <span>{tab.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {activeTab === 'export' && (
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="inline-flex min-h-[32px] items-center gap-1.5 text-[11px] font-medium text-slate-600 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={includeBom}
+                    onChange={(e) => setIncludeBom(e.target.checked)}
+                    className="h-3.5 w-3.5 rounded border-slate-300 text-emerald-600 accent-emerald-600 focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+                  />
+                  <span>UTF-8 BOM (Excel compatible)</span>
+                </label>
+                <span
+                  title="All exports neutralize formula-injection characters (= + - @) and paginate large tables safely."
+                  className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50/70 px-2 py-0.5 text-[11px] font-medium text-emerald-700 cursor-help"
+                >
+                  <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
+                  <span>Formula-safe CSV</span>
+                </span>
+              </div>
+            )}
+          </div>
         </div>
-      </div>
+      </PageHeaderCard>
 
       {/* ── TAB 1: EXPORT DATA ──────────────────────────────────────────────── */}
       {activeTab === 'export' && (
         <div className="space-y-4">
-          {/* Compact Settings & Safety Strip */}
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-2.5 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
-            <label className="inline-flex min-h-[36px] items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={includeBom}
-                onChange={(e) => setIncludeBom(e.target.checked)}
-                className="h-4 w-4 rounded border-slate-300 text-emerald-600 accent-emerald-600 focus-visible:ring-2 focus-visible:ring-emerald-500/40"
-              />
-              <span>UTF-8 BOM (Excel compatible)</span>
-            </label>
-            <span
-              title="All exports neutralize formula-injection characters (= + - @) and paginate large tables safely."
-              className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50/70 px-2.5 py-1 text-[11px] font-medium text-emerald-700 cursor-help"
-            >
-              <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
-              <span>Formula-safe CSV</span>
-            </span>
-          </div>
-
           {/* Featured Marketplace-Ready Exports Card */}
           <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
-            <div className="border-b border-slate-200 bg-slate-50/60 px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+            <div className="border-b border-slate-200 bg-slate-50/60 px-4 py-3 sm:px-5 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2.5">
                 <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600">
                   <Store className="h-4.5 w-4.5" />
@@ -1968,7 +1978,7 @@ export function CsvHubView({
               </span>
             </div>
 
-            <div className="p-4 sm:p-5 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+            <div className="p-3.5 sm:p-4 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
               <div className="grid grid-cols-1 gap-2.5 sm:flex sm:flex-wrap sm:items-center">
                 <div className="flex w-full items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 h-11 sm:h-9 sm:w-auto">
                   <img
@@ -2041,7 +2051,7 @@ export function CsvHubView({
 
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             {/* Inventory Export Card */}
-            <div className="h-full rounded-2xl border border-slate-200 bg-white p-5 flex flex-col gap-4 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
+            <div className="h-full rounded-2xl border border-slate-200 bg-white p-4 flex flex-col gap-3 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
               <div className="space-y-3">
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex items-center gap-2.5">
@@ -2052,7 +2062,7 @@ export function CsvHubView({
                       <div className="flex items-center gap-2">
                         <h2 className="text-sm font-semibold text-slate-900">Inventory</h2>
                         <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium tabular-nums text-slate-600">
-                          21 cols
+                          21 cols · {estCounts.inventory.toLocaleString()} rows
                         </span>
                       </div>
                       <p className="text-xs text-slate-500">
@@ -2061,7 +2071,9 @@ export function CsvHubView({
                     </div>
                   </div>
                 </div>
-                <div className="grid grid-cols-1 gap-3 pt-1 sm:grid-cols-2">
+                <div
+                  className={`${expandedExportFilter === 'inventory' ? 'grid' : 'hidden'} grid-cols-1 gap-3 pt-1 sm:grid-cols-2`}
+                >
                   <div>
                     <label className="block text-[11px] font-medium text-slate-500 mb-1">From</label>
                     <input
@@ -2130,9 +2142,19 @@ export function CsvHubView({
               )}
               <div className="mt-auto flex items-center justify-between border-t border-slate-100 pt-4">
                 <div className="flex items-center gap-2">
-                  <span className="rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-medium tabular-nums text-slate-700">
-                    {estCounts.inventory.toLocaleString()} rows
-                  </span>
+                  <button
+                    type="button"
+                    aria-expanded={expandedExportFilter === 'inventory'}
+                    onClick={() =>
+                      setExpandedExportFilter((c) => (c === 'inventory' ? null : 'inventory'))
+                    }
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600 hover:text-emerald-700"
+                  >
+                    <span>Filter export</span>
+                    <ChevronDown
+                      className={`h-3 w-3 transition-transform ${expandedExportFilter === 'inventory' ? 'rotate-180' : ''}`}
+                    />
+                  </button>
                   <button
                     type="button"
                     onClick={() => setPreviewColsCard((c) => (c === 'inventory' ? null : 'inventory'))}
@@ -2170,7 +2192,7 @@ export function CsvHubView({
             </div>
 
             {/* Scans Export Card */}
-            <div className="h-full rounded-2xl border border-slate-200 bg-white p-5 flex flex-col gap-4 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
+            <div className="h-full rounded-2xl border border-slate-200 bg-white p-4 flex flex-col gap-3 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
               <div className="space-y-3">
                 <div className="flex items-center gap-2.5">
                   <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-700">
@@ -2180,7 +2202,7 @@ export function CsvHubView({
                     <div className="flex items-center gap-2">
                       <h2 className="text-sm font-semibold text-slate-900">Scans</h2>
                       <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium tabular-nums text-slate-600">
-                        10 cols
+                        10 cols · {estCounts.scans.toLocaleString()} rows
                       </span>
                     </div>
                     <p className="text-xs text-slate-500">
@@ -2188,7 +2210,9 @@ export function CsvHubView({
                     </p>
                   </div>
                 </div>
-                <div className="grid grid-cols-1 gap-3 pt-1 sm:grid-cols-2">
+                <div
+                  className={`${expandedExportFilter === 'scans' ? 'grid' : 'hidden'} grid-cols-1 gap-3 pt-1 sm:grid-cols-2`}
+                >
                   <div>
                     <label className="block text-[11px] font-medium text-slate-500 mb-1">From</label>
                     <input
@@ -2243,9 +2267,19 @@ export function CsvHubView({
               )}
               <div className="mt-auto flex items-center justify-between border-t border-slate-100 pt-4">
                 <div className="flex items-center gap-2">
-                  <span className="rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-medium tabular-nums text-slate-700">
-                    {estCounts.scans.toLocaleString()} rows
-                  </span>
+                  <button
+                    type="button"
+                    aria-expanded={expandedExportFilter === 'scans'}
+                    onClick={() =>
+                      setExpandedExportFilter((c) => (c === 'scans' ? null : 'scans'))
+                    }
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600 hover:text-emerald-700"
+                  >
+                    <span>Filter export</span>
+                    <ChevronDown
+                      className={`h-3 w-3 transition-transform ${expandedExportFilter === 'scans' ? 'rotate-180' : ''}`}
+                    />
+                  </button>
                   <button
                     type="button"
                     onClick={() => setPreviewColsCard((c) => (c === 'scans' ? null : 'scans'))}
@@ -2282,7 +2316,7 @@ export function CsvHubView({
             </div>
 
             {/* Sales / Orders Export Card */}
-            <div className="h-full rounded-2xl border border-slate-200 bg-white p-5 flex flex-col gap-4 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
+            <div className="h-full rounded-2xl border border-slate-200 bg-white p-4 flex flex-col gap-3 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
               <div className="space-y-3">
                 <div className="flex items-center gap-2.5">
                   <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-700">
@@ -2292,7 +2326,7 @@ export function CsvHubView({
                     <div className="flex items-center gap-2">
                       <h2 className="text-sm font-semibold text-slate-900">Sales / Orders</h2>
                       <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium tabular-nums text-slate-600">
-                        12 cols
+                        12 cols · {estCounts.sales.toLocaleString()} rows
                       </span>
                     </div>
                     <p className="text-xs text-slate-500">
@@ -2300,7 +2334,9 @@ export function CsvHubView({
                     </p>
                   </div>
                 </div>
-                <div className="grid grid-cols-1 gap-3 pt-1 sm:grid-cols-2">
+                <div
+                  className={`${expandedExportFilter === 'sales' ? 'grid' : 'hidden'} grid-cols-1 gap-3 pt-1 sm:grid-cols-2`}
+                >
                   <div>
                     <label className="block text-[11px] font-medium text-slate-500 mb-1">From</label>
                     <input
@@ -2344,9 +2380,19 @@ export function CsvHubView({
               )}
               <div className="mt-auto flex items-center justify-between border-t border-slate-100 pt-4">
                 <div className="flex items-center gap-2">
-                  <span className="rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-medium tabular-nums text-slate-700">
-                    {estCounts.sales.toLocaleString()} rows
-                  </span>
+                  <button
+                    type="button"
+                    aria-expanded={expandedExportFilter === 'sales'}
+                    onClick={() =>
+                      setExpandedExportFilter((c) => (c === 'sales' ? null : 'sales'))
+                    }
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600 hover:text-emerald-700"
+                  >
+                    <span>Filter export</span>
+                    <ChevronDown
+                      className={`h-3 w-3 transition-transform ${expandedExportFilter === 'sales' ? 'rotate-180' : ''}`}
+                    />
+                  </button>
                   <button
                     type="button"
                     onClick={() => setPreviewColsCard((c) => (c === 'sales' ? null : 'sales'))}
@@ -2382,7 +2428,7 @@ export function CsvHubView({
             </div>
 
             {/* Locations Export Card */}
-            <div className="h-full rounded-2xl border border-slate-200 bg-white p-5 flex flex-col gap-4 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
+            <div className="h-full rounded-2xl border border-slate-200 bg-white p-4 flex flex-col gap-3 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.06)]">
               <div className="space-y-3">
                 <div className="flex items-center gap-2.5">
                   <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-700">
@@ -2392,7 +2438,7 @@ export function CsvHubView({
                     <div className="flex items-center gap-2">
                       <h2 className="text-sm font-semibold text-slate-900">Locations</h2>
                       <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium tabular-nums text-slate-600">
-                        7 cols
+                        7 cols · {estCounts.locations.toLocaleString()} rows
                       </span>
                     </div>
                     <p className="text-xs text-slate-500">
@@ -2400,7 +2446,9 @@ export function CsvHubView({
                     </p>
                   </div>
                 </div>
-                <div className="grid grid-cols-1 gap-3 pt-1 sm:grid-cols-2">
+                <div
+                  className={`${expandedExportFilter === 'locations' ? 'grid' : 'hidden'} grid-cols-1 gap-3 pt-1 sm:grid-cols-2`}
+                >
                   <div>
                     <label className="block text-[11px] font-medium text-slate-500 mb-1">Status</label>
                     <select
@@ -2438,9 +2486,19 @@ export function CsvHubView({
               )}
               <div className="mt-auto flex items-center justify-between border-t border-slate-100 pt-4">
                 <div className="flex items-center gap-2">
-                  <span className="rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-medium tabular-nums text-slate-700">
-                    {estCounts.locations.toLocaleString()} rows
-                  </span>
+                  <button
+                    type="button"
+                    aria-expanded={expandedExportFilter === 'locations'}
+                    onClick={() =>
+                      setExpandedExportFilter((c) => (c === 'locations' ? null : 'locations'))
+                    }
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600 hover:text-emerald-700"
+                  >
+                    <span>Filter export</span>
+                    <ChevronDown
+                      className={`h-3 w-3 transition-transform ${expandedExportFilter === 'locations' ? 'rotate-180' : ''}`}
+                    />
+                  </button>
                   <button
                     type="button"
                     onClick={() => setPreviewColsCard((c) => (c === 'locations' ? null : 'locations'))}

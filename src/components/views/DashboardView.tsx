@@ -16,12 +16,12 @@ import {
   Sparkles,
   Store,
   Tag,
-  Upload,
   X,
 } from 'lucide-react';
 import {useEffect, useMemo, useState} from 'react';
 import {FEATURES} from '@/src/config/features';
 import {MarketplaceLogo} from '@/src/components/ui/MarketplaceLogo';
+import {PageHeaderCard} from '@/src/components/ui/PageHeaderCard';
 import {useToast} from '@/src/components/ui/ToastProvider';
 import {
   Bar,
@@ -33,7 +33,14 @@ import {
   YAxis,
 } from 'recharts';
 import type {NavigationPresetFilter} from '@/src/components/views/AnalyticsView';
-import {formatMoney, getOrgCurrencyContext} from '@/src/lib/currency';
+import {
+  convertAmount,
+  DEFAULT_FX_RATES,
+  formatMoney,
+  getOrgCurrencyContext,
+  resolveItemMarketPriceUsd,
+  roundMoney,
+} from '@/src/lib/currency';
 import {
   computeActiveListingBatches,
   computeChannelHealth,
@@ -194,9 +201,24 @@ export function DashboardView({
   const currency = getOrgCurrencyContext(workspace.organization).baseCurrency;
   const orgId = workspace.organization.id;
 
-  const [timeframe, setTimeframe] = useState<DashboardTimeframe>('30d');
+  const defaultTimeframe = useMemo<DashboardTimeframe>(() => {
+    // Use 7D when the shop has less than 7 days of history so recent intake is visible.
+    const timestamps: number[] = [];
+    for (const item of workspace.inventoryItems) {
+      const ts = new Date(item.created_at).getTime();
+      if (Number.isFinite(ts)) timestamps.push(ts);
+    }
+    for (const order of workspace.orders) {
+      const ts = new Date(order.ordered_at).getTime();
+      if (Number.isFinite(ts)) timestamps.push(ts);
+    }
+    if (timestamps.length === 0) return '7d';
+    const earliest = Math.min(...timestamps);
+    return Date.now() - earliest < 7 * 86_400_000 ? '7d' : '30d';
+  }, [workspace.inventoryItems, workspace.orders]);
+  const [timeframe, setTimeframe] = useState<DashboardTimeframe>(defaultTimeframe);
   const [trendMetric, setTrendMetric] = useState<DashboardTrendMetric>(() => {
-    const initial = computeTrendSeries(workspace, '30d');
+    const initial = computeTrendSeries(workspace, defaultTimeframe);
     return initial.totals.revenue === 0 && initial.totals.cards_added > 0
       ? 'cards_added'
       : 'revenue';
@@ -225,6 +247,24 @@ export function DashboardView({
   }, [orgId]);
 
   const kpis = useMemo(() => computeDashboardKpis(workspace), [workspace]);
+  const totalMarketValue = useMemo(() => {
+    const ctx = getOrgCurrencyContext(workspace.organization);
+    let marketTotal = 0;
+    for (const item of workspace.inventoryItems) {
+      if (item.status === 'archived') continue;
+      const usd = resolveItemMarketPriceUsd(item);
+      if (usd != null && usd > 0) {
+        const converted = convertAmount(
+          usd,
+          'USD',
+          currency,
+          ctx.fxRates ?? DEFAULT_FX_RATES,
+        );
+        if (converted != null) marketTotal += converted * item.quantity;
+      }
+    }
+    return roundMoney(marketTotal);
+  }, [workspace.inventoryItems, workspace.organization, currency]);
   const recentInventoryItems = useMemo(() => {
     const getValue = (
       item: InventoryItem,
@@ -374,12 +414,15 @@ export function DashboardView({
 
   return (
     <div className="space-y-3.5">
-      {/* 1. Compact Inline Secondary Intake Shortcuts */}
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-        <span className="text-slate-500">
-          Shop overview for <span className="font-semibold text-slate-700">{workspace.organization.name}</span>
-        </span>
-        <nav aria-label="Quick actions" className="flex flex-wrap items-center gap-1.5">
+      {/* 1. Page Header Card with Compact Secondary Shortcuts */}
+      <PageHeaderCard className="flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0">
+          <h2 className="text-base font-semibold text-slate-900">Dashboard</h2>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Shop overview for <span className="font-semibold text-slate-700">{workspace.organization.name}</span>
+          </p>
+        </div>
+        <nav aria-label="Quick actions" className="flex flex-wrap items-center gap-1.5 text-xs">
           {workspace.marketplaceConnections.length === 0 && (
             <button
               type="button"
@@ -390,14 +433,6 @@ export function DashboardView({
               <span>Connect Store</span>
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => onNavigate('inventory', {openImportCsv: true})}
-            className="inline-flex min-h-[44px] sm:min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-700 hover:border-indigo-300 hover:bg-indigo-50/40 hover:text-indigo-800 motion-safe:transition-colors"
-          >
-            <Upload className="h-3.5 w-3.5 text-indigo-600" />
-            <span>Import CSV</span>
-          </button>
           {FEATURES.buylistEnabled && (
             <button
               type="button"
@@ -409,7 +444,7 @@ export function DashboardView({
             </button>
           )}
         </nav>
-      </div>
+      </PageHeaderCard>
 
       {/* 2. Top 4 KPI Cards */}
       <section aria-label="Key shop metrics" className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
@@ -417,7 +452,7 @@ export function DashboardView({
         <button
           type="button"
           onClick={() => onNavigate('inventory')}
-          className="group text-left rounded-2xl border border-slate-200 bg-white p-4 hover:border-emerald-300 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 motion-safe:hover:-translate-y-0.5 motion-safe:transition-all motion-safe:duration-200"
+          className="group text-left rounded-2xl border border-slate-200 bg-white p-3 hover:border-emerald-300 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 motion-safe:hover:-translate-y-0.5 motion-safe:transition-all motion-safe:duration-200"
         >
           <div className="flex items-start justify-between gap-2">
             <div className="flex items-center gap-2.5">
@@ -434,11 +469,13 @@ export function DashboardView({
             {kpis.totalCopiesInStock === 1 ? 'copy' : 'copies'}
           </div>
 
-          <div className="mt-1 text-xs text-slate-500 tabular-nums truncate">
+          <div className="mt-1 text-xs text-slate-500 tabular-nums leading-relaxed">
             {kpis.totalCardEntries.toLocaleString('en-US')}{' '}
             {kpis.totalCardEntries === 1 ? 'title' : 'titles'}
             <span className="mx-1.5 text-slate-300" aria-hidden="true">·</span>
-            Market {kpis.totalRetailValue > 0 ? formatMoney(kpis.totalRetailValue, currency) : '—'}
+            Est. Market {totalMarketValue > 0 ? formatMoney(totalMarketValue, currency) : '—'}
+            <span className="mx-1.5 text-slate-300" aria-hidden="true">·</span>
+            Retail (Priced) {kpis.totalRetailValue > 0 ? formatMoney(kpis.totalRetailValue, currency) : '—'}
           </div>
         </button>
 
@@ -446,7 +483,7 @@ export function DashboardView({
         <button
           type="button"
           onClick={() => onNavigate('orders', {ordersStatus: 'open'})}
-          className="group text-left rounded-2xl border border-slate-200 bg-white p-4 hover:border-emerald-300 hover:shadow-md motion-safe:hover:-translate-y-0.5 motion-safe:transition-all motion-safe:duration-200"
+          className="group text-left rounded-2xl border border-slate-200 bg-white p-3 hover:border-emerald-300 hover:shadow-md motion-safe:hover:-translate-y-0.5 motion-safe:transition-all motion-safe:duration-200"
         >
           <div className="flex items-start justify-between gap-2">
             <div className="flex items-center gap-2.5">
@@ -471,7 +508,7 @@ export function DashboardView({
         <button
           type="button"
           onClick={() => onNavigate('listings')}
-          className="group text-left rounded-2xl border border-slate-200 bg-white p-4 hover:border-indigo-300 hover:shadow-md motion-safe:hover:-translate-y-0.5 motion-safe:transition-all motion-safe:duration-200"
+          className="group text-left rounded-2xl border border-slate-200 bg-white p-3 hover:border-indigo-300 hover:shadow-md motion-safe:hover:-translate-y-0.5 motion-safe:transition-all motion-safe:duration-200"
         >
           <div className="flex items-start justify-between gap-2">
             <div className="flex items-center gap-2.5">
@@ -501,7 +538,7 @@ export function DashboardView({
         <button
           type="button"
           onClick={() => onNavigate('action_center')}
-          className="group text-left rounded-2xl border border-slate-200 bg-white p-4 hover:border-amber-300 hover:shadow-md motion-safe:hover:-translate-y-0.5 motion-safe:transition-all motion-safe:duration-200"
+          className="group text-left rounded-2xl border border-slate-200 bg-white p-3 hover:border-amber-300 hover:shadow-md motion-safe:hover:-translate-y-0.5 motion-safe:transition-all motion-safe:duration-200"
         >
           <div className="flex items-start justify-between gap-2">
             <div className="flex items-center gap-2.5">
@@ -622,7 +659,11 @@ export function DashboardView({
                         }
                         onNavigate(item.targetView, item.preset);
                       }}
-                      className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/50 hover:text-emerald-800 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 motion-safe:transition-colors motion-safe:duration-150 sm:min-h-[38px] sm:flex-initial"
+                      className={
+                        item.id === 'missing-price'
+                          ? 'inline-flex min-h-[44px] flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-xl border border-transparent bg-transparent px-2 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-50 hover:text-emerald-800 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 motion-safe:transition-colors motion-safe:duration-150 sm:min-h-[38px] sm:flex-initial'
+                          : 'inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/50 hover:text-emerald-800 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 motion-safe:transition-colors motion-safe:duration-150 sm:min-h-[38px] sm:flex-initial'
+                      }
                     >
                       <span>
                         {item.actionType === 'sync_price_drift' && syncingDrift
@@ -1165,7 +1206,7 @@ export function DashboardView({
               </div>
             </div>
           ) : (
-            <div className="h-[220px] w-full">
+            <div className="h-44 w-full">
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart
                   data={trend.points}

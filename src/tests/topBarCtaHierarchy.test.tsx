@@ -32,8 +32,11 @@ function renderTopBar(activeView: NavViewId) {
 }
 
 describe('TopBar CTA hierarchy and mobile layout', () => {
-  it('uses a secondary Add Card button on routes with their own primary CTA', () => {
+  it('uses a secondary Add Card button on every route', () => {
     for (const view of [
+      'dashboard',
+      'action_center',
+      'analytics',
       'listings',
       'orders',
       'price_rules',
@@ -41,6 +44,7 @@ describe('TopBar CTA hierarchy and mobile layout', () => {
       'inventory',
       'locations',
       'scanning',
+      'scan_sift',
       'marketplaces',
       'settings',
     ] as NavViewId[]) {
@@ -50,19 +54,12 @@ describe('TopBar CTA hierarchy and mobile layout', () => {
       expect(addButton.className).toContain('border-slate-200');
       expect(addButton.className).toContain('bg-white');
       expect(addButton.className).not.toContain('bg-emerald-600');
+      expect(addButton.className).toContain('min-h-[44px]');
+      expect(addButton.className).toContain('min-w-[44px]');
+      const label = addButton.querySelector('span');
+      expect(label?.className).toContain('hidden');
+      expect(label?.className).toContain('sm:inline');
       unmount();
     }
-  });
-
-  it('keeps Add Card emerald on routes without a competing primary CTA', () => {
-    const {container, unmount} = renderTopBar('dashboard');
-    const addButton = container.querySelector('button[aria-label="Add Card"]') as HTMLElement;
-    expect(addButton.className).toContain('bg-emerald-600');
-    expect(addButton.className).toContain('min-h-[44px]');
-    expect(addButton.className).toContain('min-w-[44px]');
-    const label = addButton.querySelector('span');
-    expect(label?.className).toContain('hidden');
-    expect(label?.className).toContain('sm:inline');
-    unmount();
   });
 });

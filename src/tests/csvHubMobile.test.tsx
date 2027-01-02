@@ -93,4 +93,44 @@ describe('CsvHubView mobile activity rows', () => {
     });
     container.remove();
   });
+
+  it('shows export options in the header and collapses dataset filters by default', () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    act(() => {
+      root.render(
+        <ToastProvider>
+          <CsvHubView
+            workspace={makeWorkspace()}
+            categories={['Pokémon']}
+            mode="demo"
+            onRefreshWorkspace={vi.fn(async () => {})}
+          />
+        </ToastProvider>,
+      );
+    });
+
+    const text = container.textContent ?? '';
+    expect(text).toContain('UTF-8 BOM (Excel compatible)');
+    expect(text).toContain('Formula-safe CSV');
+    const filterToggles = Array.from(container.querySelectorAll('button')).filter((b) =>
+      b.textContent?.includes('Filter export'),
+    );
+    expect(filterToggles.length).toBe(4);
+    expect(filterToggles.every((b) => b.getAttribute('aria-expanded') === 'false')).toBe(true);
+    const hiddenFilterGrids = container.querySelectorAll('.hidden.grid-cols-1');
+    expect(hiddenFilterGrids.length).toBe(4);
+
+    act(() => {
+      filterToggles[0]?.click();
+    });
+    expect(filterToggles[0]?.getAttribute('aria-expanded')).toBe('true');
+
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
+  });
 });

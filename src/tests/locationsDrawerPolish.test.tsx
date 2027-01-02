@@ -137,8 +137,15 @@ describe('Locations slide-over drawer polish', () => {
         );
       });
 
-      // Open Edit drawer for Singles Cabinet A
-      const editBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      // Open the row overflow menu, then open the Edit drawer for Singles Cabinet A
+      const moreBtn = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="More actions for Singles Cabinet A"]',
+      );
+      expect(moreBtn).toBeTruthy();
+      act(() => {
+        moreBtn?.click();
+      });
+      const editBtn = Array.from(document.querySelectorAll('button')).find((b) =>
         b.textContent?.includes('Edit Limit'),
       );
       expect(editBtn).toBeTruthy();
@@ -170,9 +177,15 @@ describe('Locations slide-over drawer polish', () => {
       });
       expect(document.body.querySelector('[role="dialog"]')).toBeNull();
 
-      // Re-open and verify backdrop click closes cleanly
+      // Re-open via the overflow menu and verify backdrop click closes cleanly
       act(() => {
-        editBtn?.click();
+        moreBtn?.click();
+      });
+      const editBtnAgain = Array.from(document.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('Edit Limit'),
+      );
+      act(() => {
+        editBtnAgain?.click();
       });
       const reopened = document.body.querySelector<HTMLElement>('[role="dialog"]');
       expect(reopened).toBeTruthy();
